@@ -445,7 +445,7 @@ function ConnectionSettingsPanel({
   );
 
   return (
-    <div className="settings-panel">
+    <div className="settings-panel conn-settings-panel">
       <h3 className="settings-panel-title">接続先設定</h3>
 
       <div className="preset-list-header">
@@ -455,84 +455,93 @@ function ConnectionSettingsPanel({
         <button className="btn-primary btn-sm" onClick={handleAddHost}>ホストを追加</button>
       </div>
 
-      {hosts.length === 0 && (
-        <p className="preset-empty">接続先がまだ登録されていません。「ホストを追加」ボタンで登録できます。</p>
-      )}
+      <div className="conn-settings-body">
+        <div className="conn-settings-tree-pane">
+          {hosts.length === 0 && (
+            <p className="preset-empty">接続先がまだ登録されていません。「ホストを追加」ボタンで登録できます。</p>
+          )}
 
-      {hosts.length > 0 && (
-        <ul className="conn-tree conn-settings-tree">
-          {hosts.map((h) => (
-            <li key={h.id}>
-              {row(
-                { level: 1, hostId: h.id },
-                h.name,
-                h.target.type === "local" ? "Local" : h.target.host_alias,
-                () => handleAddDir(h.id),
-                "作業ディレクトリを追加"
-              )}
-              <ul>
-                {h.directories.map((d) => (
-                  <li key={d.id}>
-                    {row(
-                      { level: 2, hostId: h.id, dirId: d.id },
-                      d.name,
-                      d.directory || "~",
-                      () => handleAddLauncher(h.id, d.id),
-                      "claude 設定を追加"
-                    )}
-                    <ul>
-                      {d.launchers.map((l) => (
-                        <li key={l.id}>
-                          {row(
-                            { level: 3, hostId: h.id, dirId: d.id, launcherId: l.id },
-                            l.name,
-                            `${l.agent_profile || "default"} / ${l.command || "claude"}`
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-              </ul>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {current && (
-        <div className="preset-editor">
-          <h4 className="preset-editor-title">
-            {joinConnectionName(current.path)} の編集
-          </h4>
-          {current.launcher ? (
-            <LauncherEditor
-              key={current.launcher.id}
-              launcher={current.launcher}
-              onUpdate={(l) =>
-                saveHosts(
-                  mapDir(current.host.id, current.dir.id, (d) => ({
-                    ...d,
-                    launchers: d.launchers.map((x) => (x.id === l.id ? l : x)),
-                  }))
-                )
-              }
-            />
-          ) : current.dir ? (
-            <DirectoryEditor
-              key={current.dir.id}
-              dir={current.dir}
-              isLocal={current.host.target.type === "local"}
-              onUpdate={(d) => saveHosts(mapDir(current.host.id, d.id, () => d))}
-            />
-          ) : (
-            <HostEditor
-              key={current.host.id}
-              host={current.host}
-              onUpdate={(h) => saveHosts(mapHost(h.id, () => h))}
-            />
+          {hosts.length > 0 && (
+            <ul className="conn-tree conn-settings-tree">
+              {hosts.map((h) => (
+                <li key={h.id}>
+                  {row(
+                    { level: 1, hostId: h.id },
+                    h.name,
+                    h.target.type === "local" ? "Local" : h.target.host_alias,
+                    () => handleAddDir(h.id),
+                    "作業ディレクトリを追加"
+                  )}
+                  <ul>
+                    {h.directories.map((d) => (
+                      <li key={d.id}>
+                        {row(
+                          { level: 2, hostId: h.id, dirId: d.id },
+                          d.name,
+                          d.directory || "~",
+                          () => handleAddLauncher(h.id, d.id),
+                          "claude 設定を追加"
+                        )}
+                        <ul>
+                          {d.launchers.map((l) => (
+                            <li key={l.id}>
+                              {row(
+                                { level: 3, hostId: h.id, dirId: d.id, launcherId: l.id },
+                                l.name,
+                                `${l.agent_profile || "default"} / ${l.command || "claude"}`
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
-      )}
+
+        <div className="conn-settings-editor-pane">
+          {!current && (
+            <p className="preset-empty">左の一覧から編集する行を選んでください。</p>
+          )}
+          {current && (
+            <div className="preset-editor">
+              <h4 className="preset-editor-title">
+                {joinConnectionName(current.path)} の編集
+              </h4>
+              {current.launcher ? (
+                <LauncherEditor
+                  key={current.launcher.id}
+                  launcher={current.launcher}
+                  onUpdate={(l) =>
+                    saveHosts(
+                      mapDir(current.host.id, current.dir.id, (d) => ({
+                        ...d,
+                        launchers: d.launchers.map((x) => (x.id === l.id ? l : x)),
+                      }))
+                    )
+                  }
+                />
+              ) : current.dir ? (
+                <DirectoryEditor
+                  key={current.dir.id}
+                  dir={current.dir}
+                  isLocal={current.host.target.type === "local"}
+                  onUpdate={(d) => saveHosts(mapDir(current.host.id, d.id, () => d))}
+                />
+              ) : (
+                <HostEditor
+                  key={current.host.id}
+                  host={current.host}
+                  onUpdate={(h) => saveHosts(mapHost(h.id, () => h))}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      </div>
 
       {removeTarget && pendingRemove && (
         <ConfirmDialog

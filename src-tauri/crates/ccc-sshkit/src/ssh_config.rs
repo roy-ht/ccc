@@ -171,6 +171,11 @@ pub fn build_master_ssh_args(alias: &str, hook_port: u16) -> anyhow::Result<Vec<
         "ServerAliveInterval=15".into(),
         "-o".into(),
         "ServerAliveCountMax=3".into(),
+        // ユーザー設定の `LogLevel QUIET` を上書きし、起動失敗の理由（認証・forward 失敗等）
+        // を stderr に残す（失敗時は ~/.ccc/logs/ssh-master-error.log に記録される）。
+        // ProxyJump 先の ssh にはコマンドライン指定が伝わらない点に注意。
+        "-o".into(),
+        "LogLevel=ERROR".into(),
         "-R".into(),
         format!("127.0.0.1:{hook_port}:127.0.0.1:{hook_port}"),
         alias.into(),

@@ -24,6 +24,16 @@ pub fn archive_db_path() -> anyhow::Result<PathBuf> {
     Ok(archive_dir()?.join("sessions.db"))
 }
 
+/// `~/.ccc/logs/` または dev 時 `~/.ccc/dev/logs/`（インスタンスに紐づかない障害ログ）
+pub fn logs_dir() -> anyhow::Result<PathBuf> {
+    Ok(data_root()?.join("logs"))
+}
+
+/// ccc 専用 ssh master の起動失敗ログ `~/.ccc[/dev]/logs/ssh-master-error.log`
+pub fn ssh_master_error_log_path() -> anyhow::Result<PathBuf> {
+    Ok(logs_dir()?.join("ssh-master-error.log"))
+}
+
 /// `~/.ccc/agent_settings/`（dev/本番で共有）
 pub fn agent_settings_dir() -> anyhow::Result<PathBuf> {
     Ok(ccc_root()?.join("agent_settings"))
@@ -44,6 +54,7 @@ pub fn ensure_layout() -> anyhow::Result<()> {
     std::fs::create_dir_all(data_root()?)?;
     std::fs::create_dir_all(instances_dir()?)?;
     std::fs::create_dir_all(archive_dir()?)?;
+    std::fs::create_dir_all(logs_dir()?)?;
     std::fs::create_dir_all(default_claude_agent_settings_dir()?)?;
     Ok(())
 }

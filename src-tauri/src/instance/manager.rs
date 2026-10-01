@@ -2006,6 +2006,58 @@ impl InstanceManager {
 
 // ─── ヘルパー関数 ─────────────────────────────────────────────────────────────
 
+/// ccc 専用 master（`ssh -M -N -f`）を起動し、成功したかを返す。
+///
+/// ProxyCommand（踏み台の認証ツール等）を含む stderr は一時ファイルで受け、失敗時のみ
+/// `~/.ccc/logs/ssh-master-error.log` に追記する。パイプで受けないのは、`-f` で裏に回った
+/// master が stderr を握り続けるため読み取り側が EOF まで待ち続けてしまうから。
+/// 一時ファイルは成否にかかわらず削除する（master が書き続けても unlink 済みなので残らない）。
+fn spawn_ssh_master(host_alias: &str, args: &[String]) -> bool {
+    let stderr_tmp = crate::paths::logs_dir()
+        .ok()
+        .map(|d| d.join(format!(".ssh-master-{}.stderr", uuid::Uuid::new_v4())));
+    let stderr_file = stderr_tmp.as_ref().and_then(|p| {
+        let _ = std::fs::create_dir_all(p.parent()?);
+        std::fs::File::create(p).ok()
+    });
+
+    let mut cmd = Command::new("ssh");
+    cmd.args(args);
+    if let Some(f) = stderr_file {
+        cmd.stderr(std::process::Stdio::from(f));
+    }
+    let status = cmd.status();
+
+    let succeeded = matches!(&status, Ok(s) if s.success());
+    if !succeeded {
+        let stderr = stderr_tmp
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        let outcome = match &status {
+            Ok(s) => format!("{s}"),
+            Err(e) => format!("spawn error: {e}"),
+        };
+        if let Ok(log) = crate::paths::ssh_master_error_log_path() {
+            let _ = std::fs::create_dir_all(log.parent().unwrap_or(Path::new(".")));
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                use std::io::Write;
+                let _ = writeln!(
+                    f,
+                    "=== {} host={host_alias} {outcome}\nargs: ssh {}\n{}\n",
+                    debug_log::utc_datetime_str(),
+                    args.join(" "),
+                    stderr.trim_end()
+                );
+            }
+        }
+    }
+    if let Some(p) = &stderr_tmp {
+        let _ = std::fs::remove_file(p);
+    }
+    succeeded
+}
+
 /// `ensure_remote_master` の本体実装。`InstanceManager` を持たない `tauri::async_runtime::spawn`
 /// 内からも `Arc<DashMap<...>>` をクローンして呼び出せるよう自由関数として切り出してある。
 ///
@@ -2069,27 +2121,25 @@ pub(crate) async fn ensure_remote_master_impl(
     let t = std::time::Instant::now();
     let host_for_spawn = host_alias.to_string();
     let args_for_spawn = args.clone();
-    let started = tokio::task::spawn_blocking(move || {
-        Command::new("ssh")
-            .args(&args_for_spawn)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    })
-    .await
-    .unwrap_or(false);
+    let started =
+        tokio::task::spawn_blocking(move || spawn_ssh_master(&host_for_spawn, &args_for_spawn))
+            .await
+            .unwrap_or(false);
 
     if !started {
         debug_log::append(
             log_path,
             &format!(
-                "[master] {host_for_spawn}: ssh -M -N -f 起動失敗 (+{}ms) args={args:?}",
+                "[master] {host_alias}: ssh -M -N -f 起動失敗 (+{}ms) args={args:?}",
                 t.elapsed().as_millis()
             ),
         );
-        return Err(
-            "ssh ControlMaster の起動に失敗しました（forward bind 衝突またはSSH接続失敗）".into(),
-        );
+        let detail = crate::paths::ssh_master_error_log_path()
+            .map(|p| format!("（詳細: {}）", p.display()))
+            .unwrap_or_default();
+        return Err(format!(
+            "ssh ControlMaster の起動に失敗しました（forward bind 衝突またはSSH接続失敗）{detail}"
+        ));
     }
     debug_log::append(
         log_path,

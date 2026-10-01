@@ -2074,6 +2074,34 @@ html, body, #root {
   margin: 0;
 }
 
+/* 接続先設定は 一覧（左）と編集フォーム（右）を並べ、各ペインを個別にスクロールする。
+   一覧が長くなっても編集フォームが常に見えるようにするため。 */
+.settings-panel.conn-settings-panel {
+  max-width: none;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.conn-settings-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 16px;
+}
+
+.conn-settings-tree-pane {
+  flex: 1;
+  min-width: 280px;
+  overflow-y: auto;
+}
+
+.conn-settings-editor-pane {
+  width: 380px;
+  flex-shrink: 0;
+  overflow-y: auto;
+}
+
 .conn-settings-tree {
   border: 1px solid var(--border);
   border-radius: 6px;
