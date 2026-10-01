@@ -2006,6 +2006,22 @@ impl InstanceManager {
 
 // ─── ヘルパー関数 ─────────────────────────────────────────────────────────────
 
+/// `~/.ccc[/dev]/logs/ssh-master-error.log` に master 起動失敗の記録を追記する。
+fn append_ssh_master_error_log(host_alias: &str, outcome: &str, args: &[String], detail: &str) {
+    let Ok(log) = crate::paths::ssh_master_error_log_path() else { return };
+    let _ = std::fs::create_dir_all(log.parent().unwrap_or(Path::new(".")));
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+        use std::io::Write;
+        let _ = writeln!(
+            f,
+            "=== {} host={host_alias} {outcome}\nargs: ssh {}\n{}\n",
+            debug_log::utc_datetime_str(),
+            args.join(" "),
+            detail.trim_end()
+        );
+    }
+}
+
 /// ccc 専用 master（`ssh -M -N -f`）を起動し、成功したかを返す。
 ///
 /// ProxyCommand（踏み台の認証ツール等）を含む stderr は一時ファイルで受け、失敗時のみ
@@ -2038,19 +2054,7 @@ fn spawn_ssh_master(host_alias: &str, args: &[String]) -> bool {
             Ok(s) => format!("{s}"),
             Err(e) => format!("spawn error: {e}"),
         };
-        if let Ok(log) = crate::paths::ssh_master_error_log_path() {
-            let _ = std::fs::create_dir_all(log.parent().unwrap_or(Path::new(".")));
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
-                use std::io::Write;
-                let _ = writeln!(
-                    f,
-                    "=== {} host={host_alias} {outcome}\nargs: ssh {}\n{}\n",
-                    debug_log::utc_datetime_str(),
-                    args.join(" "),
-                    stderr.trim_end()
-                );
-            }
-        }
+        append_ssh_master_error_log(host_alias, &outcome, args, &stderr);
     }
     if let Some(p) = &stderr_tmp {
         let _ = std::fs::remove_file(p);
@@ -2112,6 +2116,28 @@ pub(crate) async fn ensure_remote_master_impl(
     // 旧 master が居れば破棄（失敗は無視）
     let _ = ssh_master_exit(host_alias);
 
+    // 異常終了した master のソケットファイルが残っていると、新しい master はソケットを
+    // 作れず「多重化なしの普通の接続」として起動してしまう（exit 0 で成功に見え、
+    // forward 操作だけが失敗し、次の起動では hook ポートの -R が衝突する）。先に掃除する。
+    match ssh_config::ccc_control_path(host_alias) {
+        Ok(Some(path)) => {
+            if ssh_config::remove_stale_control_socket(&path) {
+                debug_log::append(
+                    log_path,
+                    &format!(
+                        "[master] {host_alias}: 残骸の control socket を削除: {}",
+                        path.display()
+                    ),
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(e) => debug_log::append(
+            log_path,
+            &format!("[master] {host_alias}: control path の解決に失敗: {e}"),
+        ),
+    }
+
     // v0.14: gpg socket はリモートの relay デーモンが所有するため、新 master の
     // bind 前に残骸を掃除する必要は無くなった（この master は hook 逆転送しか持たない）。
 
@@ -2148,6 +2174,18 @@ pub(crate) async fn ensure_remote_master_impl(
             t.elapsed().as_millis()
         ),
     );
+
+    // 起動成功（exit 0）でも control socket を作れていなければ master として機能しない。
+    // health check は master が無いと直接接続に切り替わって通ってしまうので、ここで確かめる。
+    if !ssh_master_check(host_alias) {
+        let msg = "master は起動したが control socket に接続できない（ソケットを作れず多重化なしで動いている可能性）";
+        debug_log::append(log_path, &format!("[master] {host_alias}: {msg}"));
+        append_ssh_master_error_log(host_alias, "ssh -O check failed", &args, msg);
+        let detail = crate::paths::ssh_master_error_log_path()
+            .map(|p| format!("（詳細: {}）", p.display()))
+            .unwrap_or_default();
+        return Err(format!("ssh ControlMaster として起動できませんでした{detail}"));
+    }
 
     // health check（リモート上で `ccc-hook.sh --health-check` を実行）
     if let Err(e) = health_check_via_master(host_alias).await {

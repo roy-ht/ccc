@@ -182,6 +182,51 @@ pub fn build_master_ssh_args(alias: &str, hook_port: u16) -> anyhow::Result<Vec<
     ])
 }
 
+/// ccc 専用 master の ControlPath を、`ssh -G` にトークン（`%C` 等）を展開させて返す。
+/// 展開されずに `%` が残った場合（古い OpenSSH）は None。
+pub fn ccc_control_path(alias: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let out = crate::exec::run_with_timeout(
+        std::process::Command::new("ssh").args([
+            "-G",
+            "-o",
+            &format!("ControlPath={CCC_CONTROL_PATH}"),
+            alias,
+        ]),
+        std::time::Duration::from_secs(10),
+    )?;
+    if !out.success() {
+        anyhow::bail!("ssh -G {alias} が失敗しました: {}", out.stderr.trim());
+    }
+    Ok(parse_control_path(&out.stdout))
+}
+
+fn parse_control_path(ssh_g_output: &str) -> Option<std::path::PathBuf> {
+    ssh_g_output
+        .lines()
+        .find_map(|line| line.strip_prefix("controlpath "))
+        .map(str::trim)
+        .filter(|p| p.starts_with('/') && !p.contains('%'))
+        .map(std::path::PathBuf::from)
+}
+
+/// 誰も listen していない ControlPath のソケットファイル（master が異常終了した残骸）を
+/// 削除し、削除したら true を返す。
+///
+/// ControlMaster=yes の master は既存ファイルがあるとソケットを作れず、「多重化を
+/// 諦めた普通の接続」として起動してしまう（exit 0 なので起動成功に見える）。接続が
+/// 拒否される＝生きた master がいないことが確定している場合だけ消す。
+pub fn remove_stale_control_socket(path: &std::path::Path) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    match std::os::unix::net::UnixStream::connect(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            std::fs::remove_file(path).is_ok()
+        }
+        _ => false,
+    }
+}
+
 /// `ssh -G` が解決した ServerAliveInterval（秒）を返す。0 = keepalive 無効。
 /// 対象ホストが 0 の場合、網断時の master 自滅が期待できないため、liveness 層が
 /// 警告ログや再確立時の `-o ServerAliveInterval` 注入の判断に使う。
@@ -460,6 +505,38 @@ controlpersist 30
             .as_deref()
             .is_some_and(|v| !matches!(v, "no" | "none" | "false"));
         assert!(has_cm, "ControlMaster=auto はアクティブと判定されるべき");
+    }
+
+    // ── ccc_control_path / remove_stale_control_socket ─────────────────
+    #[test]
+    fn parse_control_path_requires_expanded_absolute_path() {
+        assert_eq!(
+            parse_control_path("user u\ncontrolpath /Users/user/.ssh/ccc-cm-abc\n"),
+            Some(std::path::PathBuf::from("/Users/user/.ssh/ccc-cm-abc"))
+        );
+        assert_eq!(parse_control_path("controlpath ~/.ssh/ccc-cm-%C\n"), None);
+        assert_eq!(parse_control_path("controlpath none\n"), None);
+    }
+
+    #[test]
+    fn remove_stale_control_socket_only_removes_dead_socket() {
+        let dir = std::env::temp_dir().join(format!("ccc-cm-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // listener を閉じた後のソケットファイル = 異常終了した master の残骸
+        let stale = dir.join("stale");
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        assert!(remove_stale_control_socket(&stale));
+        assert!(!stale.exists());
+
+        // 生きている listener のソケットは消さない
+        let live = dir.join("live");
+        let _listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
+        assert!(!remove_stale_control_socket(&live));
+        assert!(live.exists());
+
+        // 存在しないパスは何もしない
+        assert!(!remove_stale_control_socket(&dir.join("none")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── build_master_ssh_args / build_slave_ssh_args ────────────────────
