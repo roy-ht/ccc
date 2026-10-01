@@ -118,19 +118,34 @@ export type PresetTarget =
   | { type: "local" }
   | { type: "remote" } & RemoteConfig;
 
-export interface ConnectionPreset {
+/** 接続先 階層 1: ホスト（ローカル or リモート） */
+export interface ConnectionHost {
   id: string;
   name: string;
   target: PresetTarget;
-  command: string;
+  directories: ConnectionDirectory[];
+}
+
+/** 接続先 階層 2: 作業ディレクトリ（claude の起動ディレクトリ） */
+export interface ConnectionDirectory {
+  id: string;
+  name: string;
   directory: string;
+  launchers: ConnectionLauncher[];
+}
+
+/** 接続先 階層 3: claude 設定と起動コマンド。起動できるのはこの階層のみ */
+export interface ConnectionLauncher {
+  id: string;
+  name: string;
   /** ~/.ccc/agent_settings/claude/<name>/ — 既定は "default" */
   agent_profile: string;
+  command: string;
 }
 
 export interface AppSettings {
   display: DisplaySettings;
-  connections: ConnectionPreset[];
+  connection_hosts: ConnectionHost[];
 }
 
 // ─── アーカイブ（Sessions / Memories 主画面タブ） ──────────────────────────────

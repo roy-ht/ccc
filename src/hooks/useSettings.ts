@@ -12,7 +12,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     status_message_lines: 2,
     use_webgl: true,
   },
-  connections: [],
+  connection_hosts: [],
 };
 
 export function useSettings() {

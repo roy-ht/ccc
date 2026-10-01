@@ -1,6 +1,16 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AppSettings, ConnectionPreset, PresetTarget, SshHost, CliToolStatus, InstallResult } from "../types";
+import {
+  AppSettings,
+  ConnectionHost,
+  ConnectionDirectory,
+  ConnectionLauncher,
+  PresetTarget,
+  SshHost,
+  CliToolStatus,
+  InstallResult,
+} from "../types";
+import { joinConnectionName } from "../utils/connectionName";
 import { useClaudeProfiles } from "../hooks/useClaudeProfiles";
 import { TERMINAL_THEMES, DEFAULT_TERMINAL_THEME_ID } from "../constants";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -267,6 +277,24 @@ function DisplaySettingsPanel({
 }
 
 // ─── 接続先設定パネル ────────────────────────────────────────────────────────
+//
+// 接続先は ホスト → 作業ディレクトリ → 起動設定（claude 設定＋コマンド）の 3 階層。
+// どの階層の行からも「+」で 1 つ下の階層に子を追加できる。
+
+type ConnSelection =
+  | { level: 1; hostId: string }
+  | { level: 2; hostId: string; dirId: string }
+  | { level: 3; hostId: string; dirId: string; launcherId: string };
+
+/** 区切り文字 "/" は連結名で使うため、各階層の名前からは取り除く */
+function sanitizeNodeName(name: string): string {
+  return name.replace(/\//g, "-").trim();
+}
+
+function basenameOf(directory: string): string {
+  const parts = directory.trim().split("/").filter((p) => p !== "");
+  return parts[parts.length - 1] || "~";
+}
 
 function ConnectionSettingsPanel({
   settings,
@@ -275,174 +303,280 @@ function ConnectionSettingsPanel({
   settings: AppSettings;
   onSave: (s: AppSettings) => Promise<void>;
 }) {
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [pendingRemoveId, setPendingRemoveId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<ConnSelection | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<ConnSelection | null>(null);
+  const hosts = settings.connection_hosts;
 
-  const handleAdd = useCallback(() => {
-    const newPreset: ConnectionPreset = {
-      id: crypto.randomUUID(),
-      name: "",
-      target: { type: "local" },
-      command: "claude",
-      directory: "",
-      agent_profile: "default",
-    };
-    setEditingId(newPreset.id);
-    onSave({
-      ...settings,
-      connections: [...settings.connections, newPreset],
-    });
-  }, [settings, onSave]);
-
-  const handleUpdate = useCallback(
-    async (preset: ConnectionPreset) => {
-      const updated: AppSettings = {
-        ...settings,
-        connections: settings.connections.map((c) =>
-          c.id === preset.id ? preset : c
-        ),
-      };
-      await onSave(updated);
-    },
+  const saveHosts = useCallback(
+    (next: ConnectionHost[]) => onSave({ ...settings, connection_hosts: next }),
     [settings, onSave]
   );
 
-  const handleRemove = useCallback(
-    async (id: string) => {
-      if (editingId === id) setEditingId(null);
-      const updated: AppSettings = {
-        ...settings,
-        connections: settings.connections.filter((c) => c.id !== id),
-      };
-      await onSave(updated);
-    },
-    [settings, onSave, editingId]
+  const mapHost = useCallback(
+    (hostId: string, f: (h: ConnectionHost) => ConnectionHost) =>
+      hosts.map((h) => (h.id === hostId ? f(h) : h)),
+    [hosts]
   );
 
-  const pendingRemoveTarget = pendingRemoveId
-    ? settings.connections.find((c) => c.id === pendingRemoveId) ?? null
-    : null;
+  const mapDir = useCallback(
+    (hostId: string, dirId: string, f: (d: ConnectionDirectory) => ConnectionDirectory) =>
+      mapHost(hostId, (h) => ({
+        ...h,
+        directories: h.directories.map((d) => (d.id === dirId ? f(d) : d)),
+      })),
+    [mapHost]
+  );
 
-  const editing = settings.connections.find((c) => c.id === editingId) ?? null;
+  const handleAddHost = useCallback(() => {
+    const host: ConnectionHost = {
+      id: crypto.randomUUID(),
+      name: "local",
+      target: { type: "local" },
+      directories: [],
+    };
+    setSelected({ level: 1, hostId: host.id });
+    saveHosts([...hosts, host]);
+  }, [hosts, saveHosts]);
+
+  const handleAddDir = useCallback(
+    (hostId: string) => {
+      const dir: ConnectionDirectory = {
+        id: crypto.randomUUID(),
+        name: "~",
+        directory: "",
+        launchers: [],
+      };
+      setSelected({ level: 2, hostId, dirId: dir.id });
+      saveHosts(mapHost(hostId, (h) => ({ ...h, directories: [...h.directories, dir] })));
+    },
+    [mapHost, saveHosts]
+  );
+
+  const handleAddLauncher = useCallback(
+    (hostId: string, dirId: string) => {
+      const launcher: ConnectionLauncher = {
+        id: crypto.randomUUID(),
+        name: "default",
+        agent_profile: "default",
+        command: "claude",
+      };
+      setSelected({ level: 3, hostId, dirId, launcherId: launcher.id });
+      saveHosts(mapDir(hostId, dirId, (d) => ({ ...d, launchers: [...d.launchers, launcher] })));
+    },
+    [mapDir, saveHosts]
+  );
+
+  const handleRemove = useCallback(
+    async (sel: ConnSelection) => {
+      setSelected(null);
+      if (sel.level === 1) {
+        await saveHosts(hosts.filter((h) => h.id !== sel.hostId));
+      } else if (sel.level === 2) {
+        await saveHosts(
+          mapHost(sel.hostId, (h) => ({
+            ...h,
+            directories: h.directories.filter((d) => d.id !== sel.dirId),
+          }))
+        );
+      } else {
+        await saveHosts(
+          mapDir(sel.hostId, sel.dirId, (d) => ({
+            ...d,
+            launchers: d.launchers.filter((l) => l.id !== sel.launcherId),
+          }))
+        );
+      }
+    },
+    [hosts, mapHost, mapDir, saveHosts]
+  );
+
+  // 選択中ノードの実体と、ルートからの名前（確認ダイアログ・見出し用）
+  const resolve = (sel: ConnSelection | null) => {
+    if (!sel) return null;
+    const host = hosts.find((h) => h.id === sel.hostId);
+    if (!host) return null;
+    if (sel.level === 1) return { host, path: [host.name] };
+    const dir = host.directories.find((d) => d.id === sel.dirId);
+    if (!dir) return null;
+    if (sel.level === 2) return { host, dir, path: [host.name, dir.name] };
+    const launcher = dir.launchers.find((l) => l.id === sel.launcherId);
+    if (!launcher) return null;
+    return { host, dir, launcher, path: [host.name, dir.name, launcher.name] };
+  };
+
+  const current = resolve(selected);
+  const removeTarget = resolve(pendingRemove);
+
+  const isSelected = (sel: ConnSelection) =>
+    selected !== null &&
+    selected.level === sel.level &&
+    selected.hostId === sel.hostId &&
+    (sel.level === 1 || (selected.level !== 1 && selected.dirId === sel.dirId)) &&
+    (sel.level !== 3 || (selected.level === 3 && selected.launcherId === sel.launcherId));
+
+  const row = (
+    sel: ConnSelection,
+    name: string,
+    detail: string,
+    onAddChild?: () => void,
+    addChildTitle?: string
+  ) => (
+    <div
+      className={`conn-tree-row level-${sel.level}${isSelected(sel) ? " active" : ""}`}
+      onClick={() => setSelected(sel)}
+    >
+      <span className="conn-tree-name">{name || "(未設定)"}</span>
+      <span className="conn-tree-detail">{detail}</span>
+      {onAddChild && (
+        <button
+          className="btn-icon conn-tree-add"
+          title={addChildTitle}
+          onClick={(e) => { e.stopPropagation(); onAddChild(); }}
+        >+</button>
+      )}
+      <button
+        className="btn-close"
+        title="削除（配下もすべて削除）"
+        onClick={(e) => { e.stopPropagation(); setPendingRemove(sel); }}
+      >
+        ×
+      </button>
+    </div>
+  );
 
   return (
     <div className="settings-panel">
       <h3 className="settings-panel-title">接続先設定</h3>
 
       <div className="preset-list-header">
-        <span className="preset-list-label">登録済み接続先</span>
-        <button className="btn-primary btn-sm" onClick={handleAdd}>追加</button>
+        <span className="preset-list-label">
+          ホスト ▸ 作業ディレクトリ ▸ claude 設定（行の + で下の階層を追加）
+        </span>
+        <button className="btn-primary btn-sm" onClick={handleAddHost}>ホストを追加</button>
       </div>
 
-      {settings.connections.length === 0 && (
-        <p className="preset-empty">接続先がまだ登録されていません。「追加」ボタンで登録できます。</p>
+      {hosts.length === 0 && (
+        <p className="preset-empty">接続先がまだ登録されていません。「ホストを追加」ボタンで登録できます。</p>
       )}
 
-      <ul className="preset-list">
-        {settings.connections.map((c) => (
-          <li
-            key={c.id}
-            className={`preset-item${c.id === editingId ? " active" : ""}`}
-            onClick={() => setEditingId(c.id)}
-          >
-            <div className="preset-item-info">
-              <span className="preset-item-name">{c.name || "(未設定)"}</span>
-              <span className="preset-item-detail">
-                {c.target.type === "local" ? "Local" : c.target.host_alias}
-                {c.command ? ` / ${c.command}` : ""}
-                {c.agent_profile && c.agent_profile !== "default" ? ` [${c.agent_profile}]` : ""}
-              </span>
-            </div>
-            <button
-              className="btn-close"
-              title="この接続先を削除"
-              onClick={(e) => { e.stopPropagation(); setPendingRemoveId(c.id); }}
-            >
-              ×
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      {editing && (
-        <ConnectionPresetEditor
-          preset={editing}
-          onUpdate={handleUpdate}
-        />
+      {hosts.length > 0 && (
+        <ul className="conn-tree conn-settings-tree">
+          {hosts.map((h) => (
+            <li key={h.id}>
+              {row(
+                { level: 1, hostId: h.id },
+                h.name,
+                h.target.type === "local" ? "Local" : h.target.host_alias,
+                () => handleAddDir(h.id),
+                "作業ディレクトリを追加"
+              )}
+              <ul>
+                {h.directories.map((d) => (
+                  <li key={d.id}>
+                    {row(
+                      { level: 2, hostId: h.id, dirId: d.id },
+                      d.name,
+                      d.directory || "~",
+                      () => handleAddLauncher(h.id, d.id),
+                      "claude 設定を追加"
+                    )}
+                    <ul>
+                      {d.launchers.map((l) => (
+                        <li key={l.id}>
+                          {row(
+                            { level: 3, hostId: h.id, dirId: d.id, launcherId: l.id },
+                            l.name,
+                            `${l.agent_profile || "default"} / ${l.command || "claude"}`
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
       )}
 
-      {pendingRemoveTarget && (
+      {current && (
+        <div className="preset-editor">
+          <h4 className="preset-editor-title">
+            {joinConnectionName(current.path)} の編集
+          </h4>
+          {current.launcher ? (
+            <LauncherEditor
+              key={current.launcher.id}
+              launcher={current.launcher}
+              onUpdate={(l) =>
+                saveHosts(
+                  mapDir(current.host.id, current.dir.id, (d) => ({
+                    ...d,
+                    launchers: d.launchers.map((x) => (x.id === l.id ? l : x)),
+                  }))
+                )
+              }
+            />
+          ) : current.dir ? (
+            <DirectoryEditor
+              key={current.dir.id}
+              dir={current.dir}
+              isLocal={current.host.target.type === "local"}
+              onUpdate={(d) => saveHosts(mapDir(current.host.id, d.id, () => d))}
+            />
+          ) : (
+            <HostEditor
+              key={current.host.id}
+              host={current.host}
+              onUpdate={(h) => saveHosts(mapHost(h.id, () => h))}
+            />
+          )}
+        </div>
+      )}
+
+      {removeTarget && pendingRemove && (
         <ConfirmDialog
           title="接続先を削除"
-          message={`「${pendingRemoveTarget.name || "(未設定)"}」を削除します。よろしいですか？`}
+          message={`「${joinConnectionName(removeTarget.path)}」${
+            pendingRemove.level < 3 ? "と配下の設定すべて" : ""
+          }を削除します。よろしいですか？`}
           confirmLabel="削除"
           destructive
           onConfirm={() => {
-            const id = pendingRemoveTarget.id;
-            setPendingRemoveId(null);
-            handleRemove(id);
+            const sel = pendingRemove;
+            setPendingRemove(null);
+            handleRemove(sel);
           }}
-          onCancel={() => setPendingRemoveId(null)}
+          onCancel={() => setPendingRemove(null)}
         />
       )}
     </div>
   );
 }
 
-// ─── 接続先プリセットエディタ ────────────────────────────────────────────────
+// ─── 階層 1: ホストの編集 ────────────────────────────────────────────────────
 
-function ConnectionPresetEditor({
-  preset,
+function HostEditor({
+  host,
   onUpdate,
 }: {
-  preset: ConnectionPreset;
-  onUpdate: (p: ConnectionPreset) => Promise<void>;
+  host: ConnectionHost;
+  onUpdate: (h: ConnectionHost) => Promise<void>;
 }) {
-  const [name, setName] = useState(preset.name);
-  const [targetType, setTargetType] = useState<"local" | "remote">(preset.target.type);
-  const [command, setCommand] = useState(preset.command);
-  const [directory, setDirectory] = useState(preset.directory);
+  const [name, setName] = useState(host.name);
+  const [targetType, setTargetType] = useState<"local" | "remote">(host.target.type);
   const [hostAlias, setHostAlias] = useState(
-    preset.target.type === "remote" ? preset.target.host_alias : ""
+    host.target.type === "remote" ? host.target.host_alias : ""
   );
-  const [agentProfile, setAgentProfile] = useState(preset.agent_profile || "default");
-  const profileChoices = useClaudeProfiles(preset.agent_profile || "default");
   const [sshHosts, setSshHosts] = useState<SshHost[]>([]);
   const [showHostPicker, setShowHostPicker] = useState(false);
 
-  // preset が変わったら同期
-  useEffect(() => {
-    setName(preset.name);
-    setTargetType(preset.target.type);
-    setCommand(preset.command);
-    setDirectory(preset.directory);
-    setAgentProfile(preset.agent_profile || "default");
-    if (preset.target.type === "remote") {
-      setHostAlias(preset.target.host_alias);
-    } else {
-      setHostAlias("");
-    }
-  }, [preset.id]);
-
   const handleSave = useCallback(async () => {
-    let target: PresetTarget;
-    if (targetType === "remote") {
-      target = {
-        type: "remote",
-        host_alias: hostAlias,
-      };
-    } else {
-      target = { type: "local" };
-    }
-    await onUpdate({
-      ...preset,
-      name: name.trim(),
-      target,
-      command: command.trim() || "claude",
-      directory: directory.trim(),
-      agent_profile: agentProfile.trim() || "default",
-    });
-  }, [preset, name, targetType, command, directory, hostAlias, agentProfile, onUpdate]);
+    const target: PresetTarget =
+      targetType === "remote" ? { type: "remote", host_alias: hostAlias.trim() } : { type: "local" };
+    const fallback = targetType === "remote" ? hostAlias.trim() : "local";
+    await onUpdate({ ...host, name: sanitizeNodeName(name) || sanitizeNodeName(fallback), target });
+  }, [host, name, targetType, hostAlias, onUpdate]);
 
   const handleLoadSshHosts = useCallback(async () => {
     try {
@@ -460,16 +594,16 @@ function ConnectionPresetEditor({
   }, []);
 
   return (
-    <div className="preset-editor">
-      <h4 className="preset-editor-title">接続先の編集</h4>
-
-      <label className="settings-label">名前</label>
+    <>
+      <label className="settings-label">
+        名前<span className="settings-hint">空欄ならホスト名（Local は local）</span>
+      </label>
       <input
         className="settings-input"
         type="text"
         value={name}
         onChange={(e) => setName(e.target.value)}
-        placeholder="例: ccc, myproject"
+        placeholder="例: local, dev"
         spellCheck={false}
       />
 
@@ -488,48 +622,6 @@ function ConnectionPresetEditor({
           Remote
         </button>
       </div>
-
-      <label className="settings-label">コマンド</label>
-      <input
-        className="settings-input"
-        type="text"
-        value={command}
-        onChange={(e) => setCommand(e.target.value)}
-        placeholder="claude"
-        spellCheck={false}
-        style={{ fontFamily: "monospace" }}
-      />
-
-      <label className="settings-label">作業ディレクトリ</label>
-      <input
-        className="settings-input"
-        type="text"
-        value={directory}
-        onChange={(e) => setDirectory(e.target.value)}
-        placeholder={targetType === "local" ? "~/projects/myapp" : "/home/user/work"}
-        spellCheck={false}
-        style={{ fontFamily: "monospace" }}
-      />
-
-      <label className="settings-label">
-        Claude プロファイル
-        <span className="settings-hint">~/.ccc/agent_settings/claude/&lt;name&gt;/</span>
-      </label>
-      <input
-        className="settings-input"
-        type="text"
-        list={`profile-list-${preset.id}`}
-        value={agentProfile}
-        onChange={(e) => setAgentProfile(e.target.value)}
-        placeholder="default"
-        spellCheck={false}
-        style={{ fontFamily: "monospace" }}
-      />
-      <datalist id={`profile-list-${preset.id}`}>
-        {profileChoices.map((p) => (
-          <option key={p} value={p} />
-        ))}
-      </datalist>
 
       {targetType === "remote" && (
         <>
@@ -576,7 +668,137 @@ function ConnectionPresetEditor({
       <div className="settings-panel-actions">
         <button className="btn-primary" onClick={handleSave}>保存</button>
       </div>
-    </div>
+    </>
+  );
+}
+
+// ─── 階層 2: 作業ディレクトリの編集 ──────────────────────────────────────────
+
+function DirectoryEditor({
+  dir,
+  isLocal,
+  onUpdate,
+}: {
+  dir: ConnectionDirectory;
+  isLocal: boolean;
+  onUpdate: (d: ConnectionDirectory) => Promise<void>;
+}) {
+  const [name, setName] = useState(dir.name);
+  const [directory, setDirectory] = useState(dir.directory);
+
+  const handleSave = useCallback(async () => {
+    await onUpdate({
+      ...dir,
+      name: sanitizeNodeName(name) || basenameOf(directory),
+      directory: directory.trim(),
+    });
+  }, [dir, name, directory, onUpdate]);
+
+  return (
+    <>
+      <label className="settings-label">
+        名前<span className="settings-hint">空欄ならディレクトリ名</span>
+      </label>
+      <input
+        className="settings-input"
+        type="text"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="例: ccc, myproject"
+        spellCheck={false}
+      />
+
+      <label className="settings-label">作業ディレクトリ</label>
+      <input
+        className="settings-input"
+        type="text"
+        value={directory}
+        onChange={(e) => setDirectory(e.target.value)}
+        placeholder={isLocal ? "~/projects/myapp（空欄で HOME）" : "/home/user/work（空欄でリモートの既定）"}
+        spellCheck={false}
+        style={{ fontFamily: "monospace" }}
+      />
+
+      <div className="settings-panel-actions">
+        <button className="btn-primary" onClick={handleSave}>保存</button>
+      </div>
+    </>
+  );
+}
+
+// ─── 階層 3: claude 設定と起動コマンドの編集 ─────────────────────────────────
+
+function LauncherEditor({
+  launcher,
+  onUpdate,
+}: {
+  launcher: ConnectionLauncher;
+  onUpdate: (l: ConnectionLauncher) => Promise<void>;
+}) {
+  const [name, setName] = useState(launcher.name);
+  const [agentProfile, setAgentProfile] = useState(launcher.agent_profile || "default");
+  const [command, setCommand] = useState(launcher.command);
+  const profileChoices = useClaudeProfiles(launcher.agent_profile || "default");
+
+  const handleSave = useCallback(async () => {
+    const profile = agentProfile.trim() || "default";
+    await onUpdate({
+      ...launcher,
+      name: sanitizeNodeName(name) || sanitizeNodeName(profile),
+      agent_profile: profile,
+      command: command.trim() || "claude",
+    });
+  }, [launcher, name, agentProfile, command, onUpdate]);
+
+  return (
+    <>
+      <label className="settings-label">
+        名前<span className="settings-hint">空欄ならプロファイル名</span>
+      </label>
+      <input
+        className="settings-input"
+        type="text"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="例: default, work"
+        spellCheck={false}
+      />
+
+      <label className="settings-label">
+        Claude プロファイル
+        <span className="settings-hint">~/.ccc/agent_settings/claude/&lt;name&gt;/</span>
+      </label>
+      <input
+        className="settings-input"
+        type="text"
+        list={`profile-list-${launcher.id}`}
+        value={agentProfile}
+        onChange={(e) => setAgentProfile(e.target.value)}
+        placeholder="default"
+        spellCheck={false}
+        style={{ fontFamily: "monospace" }}
+      />
+      <datalist id={`profile-list-${launcher.id}`}>
+        {profileChoices.map((p) => (
+          <option key={p} value={p} />
+        ))}
+      </datalist>
+
+      <label className="settings-label">コマンド</label>
+      <input
+        className="settings-input"
+        type="text"
+        value={command}
+        onChange={(e) => setCommand(e.target.value)}
+        placeholder="claude"
+        spellCheck={false}
+        style={{ fontFamily: "monospace" }}
+      />
+
+      <div className="settings-panel-actions">
+        <button className="btn-primary" onClick={handleSave}>保存</button>
+      </div>
+    </>
   );
 }
 

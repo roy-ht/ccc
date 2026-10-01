@@ -369,6 +369,23 @@ html, body, #root {
   color: #93c5fd;
 }
 
+/* 接続先の連結名 "ホスト ▸ ディレクトリ ▸ claude 設定"。
+   階層 1 は上の kind 色を継承し、階層 2 は本文色、階層 3 は控えめな黄で区別する。 */
+.instance-name-part.level-2 {
+  color: var(--text-primary);
+}
+
+.instance-name-part.level-3 {
+  color: #e5c07b;
+  font-weight: 400;
+}
+
+.instance-name-sep {
+  color: var(--text-muted);
+  font-size: 10px;
+  margin: 0 4px;
+}
+
 /* セッションタイトル（aiTitle 優先・なければ first_user）。
    セッションごとの識別を最優先したいので、name と同じサイズで白太字に強調する。
    長文プロンプトでも省略せず折り返してすべて読めるようにする。 */
@@ -2047,6 +2064,97 @@ html, body, #root {
   resize: vertical;
   min-height: 120px;
   line-height: 1.4;
+}
+
+/* ─── Connection tree（設定画面・新規インスタンスで共用） ─── */
+.conn-tree,
+.conn-tree ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.conn-settings-tree {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+
+.conn-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.conn-tree > li:last-child > .conn-tree-row:last-child {
+  border-bottom: none;
+}
+
+.conn-tree-row:hover {
+  background: var(--bg-hover);
+}
+
+.conn-tree-row.active {
+  background: var(--bg-active);
+}
+
+.conn-tree-row.level-2 {
+  padding-left: 28px;
+}
+
+.conn-tree-row.level-3 {
+  padding-left: 46px;
+}
+
+.conn-tree-caret {
+  width: 10px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.conn-tree-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.conn-tree-row.level-1 .conn-tree-name {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.conn-tree-row.level-3 .conn-tree-name {
+  color: #e5c07b;
+}
+
+.conn-tree-detail {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conn-tree-row .btn-close,
+.conn-tree-add {
+  opacity: 0;
+}
+
+.conn-tree-row:hover .btn-close,
+.conn-tree-row.active .btn-close,
+.conn-tree-row:hover .conn-tree-add,
+.conn-tree-row.active .conn-tree-add {
+  opacity: 1;
 }
 
 /* ─── New Instance mode toggle ─── */

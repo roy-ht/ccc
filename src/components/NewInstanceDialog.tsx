@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo, useEffect } from "react";
-import { SshHost, ConnectionPreset, AuthInfo } from "../types";
+import { SshHost, ConnectionHost, ConnectionDirectory, ConnectionLauncher, AuthInfo } from "../types";
+import { joinConnectionName } from "../utils/connectionName";
 import { useDirectoryHistory } from "../hooks/useDirectoryHistory";
 import { useClaudeProfiles } from "../hooks/useClaudeProfiles";
 
@@ -26,7 +27,7 @@ function deriveDefaultName(target: "local" | string, directory: string): string 
 
 interface Props {
   sshHosts: SshHost[];
-  presets: ConnectionPreset[];
+  connectionHosts: ConnectionHost[];
   agentCommands: string[];
   authSources: AuthInfo[];
   onAddCommand: (cmd: string) => void;
@@ -38,7 +39,7 @@ interface Props {
 
 export function NewInstanceDialog({
   sshHosts,
-  presets,
+  connectionHosts,
   agentCommands,
   authSources,
   onAddCommand,
@@ -47,7 +48,9 @@ export function NewInstanceDialog({
   onOpenSettings,
   onClose,
 }: Props) {
-  const [mode, setMode] = useState<"preset" | "manual">(presets.length > 0 ? "preset" : "manual");
+  const [mode, setMode] = useState<"preset" | "manual">(
+    connectionHosts.length > 0 ? "preset" : "manual"
+  );
   const [copyAuthFrom, setCopyAuthFrom] = useState<string>("");
 
   const credentialedAuthSources = useMemo(
@@ -98,7 +101,7 @@ export function NewInstanceDialog({
 
         {mode === "preset" ? (
           <PresetMode
-            presets={presets}
+            connectionHosts={connectionHosts}
             onLaunch={wrappedLaunch}
             onOpenSettings={onOpenSettings}
             onClose={onClose}
@@ -167,32 +170,38 @@ function AuthSourceSelector({
 // ─── プリセットモード ────────────────────────────────────────────────────────
 
 function PresetMode({
-  presets,
+  connectionHosts,
   onLaunch,
   onOpenSettings,
   onClose,
   authSelector,
 }: {
-  presets: ConnectionPreset[];
+  connectionHosts: ConnectionHost[];
   onLaunch: (config: LaunchConfig) => void;
   onOpenSettings: () => void;
   onClose: () => void;
   authSelector?: React.ReactNode;
 }) {
+  // 折りたたんだホスト・ディレクトリの ID（既定は全展開）
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+
+  const toggle = useCallback((id: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
   const handleSelect = useCallback(
-    (preset: ConnectionPreset) => {
-      const target =
-        preset.target.type === "local" ? "local" : preset.target.host_alias;
-      const name =
-        preset.name && preset.name.trim() !== ""
-          ? preset.name
-          : deriveDefaultName(target, preset.directory);
+    (host: ConnectionHost, dir: ConnectionDirectory, launcher: ConnectionLauncher) => {
       onLaunch({
-        target,
-        command: preset.command,
-        directory: preset.directory,
-        name,
-        agentProfile: preset.agent_profile || "default",
+        target: host.target.type === "local" ? "local" : host.target.host_alias,
+        command: launcher.command || "claude",
+        directory: dir.directory,
+        name: joinConnectionName([host.name, dir.name, launcher.name]),
+        agentProfile: launcher.agent_profile || "default",
       });
     },
     [onLaunch]
@@ -205,7 +214,7 @@ function PresetMode({
 
   return (
     <div className="new-instance-body">
-      {presets.length === 0 ? (
+      {connectionHosts.length === 0 ? (
         <div className="preset-empty-state">
           <p>接続先が登録されていません。</p>
           <button className="btn-primary btn-sm" onClick={handleEditSettings}>
@@ -213,23 +222,49 @@ function PresetMode({
           </button>
         </div>
       ) : (
-        <ul className="preset-launch-list">
-          {presets.map((p) => (
-            <li
-              key={p.id}
-              className="preset-launch-item"
-              onClick={() => handleSelect(p)}
-            >
-              <div className="preset-launch-info">
-                <span className="preset-launch-name">{p.name || "(未設定)"}</span>
-                <span className="preset-launch-detail">
-                  {p.target.type === "local" ? "Local" : p.target.host_alias}
-                  {p.directory ? ` - ${p.directory}` : ""}
-                  {p.command ? ` / ${p.command}` : ""}
-                  {p.agent_profile && p.agent_profile !== "default" ? ` [${p.agent_profile}]` : ""}
+        <ul className="conn-tree conn-launch-tree">
+          {connectionHosts.map((h) => (
+            <li key={h.id}>
+              <div className="conn-tree-row level-1" onClick={() => toggle(h.id)}>
+                <span className="conn-tree-caret">{collapsed.has(h.id) ? "▸" : "▾"}</span>
+                <span className="conn-tree-name">{h.name || "(未設定)"}</span>
+                <span className="conn-tree-detail">
+                  {h.target.type === "local" ? "Local" : h.target.host_alias}
                 </span>
               </div>
-              <span className="preset-launch-arrow">&rarr;</span>
+              {!collapsed.has(h.id) && (
+                <ul>
+                  {h.directories.map((d) => (
+                    <li key={d.id}>
+                      <div className="conn-tree-row level-2" onClick={() => toggle(d.id)}>
+                        <span className="conn-tree-caret">{collapsed.has(d.id) ? "▸" : "▾"}</span>
+                        <span className="conn-tree-name">{d.name || "(未設定)"}</span>
+                        <span className="conn-tree-detail">{d.directory || "~"}</span>
+                      </div>
+                      {!collapsed.has(d.id) && (
+                        <ul>
+                          {d.launchers.map((l) => (
+                            <li key={l.id}>
+                              <div
+                                className="conn-tree-row level-3 launchable"
+                                onClick={() => handleSelect(h, d, l)}
+                                title="クリックで起動"
+                              >
+                                <span className="conn-tree-caret" />
+                                <span className="conn-tree-name">{l.name || "(未設定)"}</span>
+                                <span className="conn-tree-detail">
+                                  {l.agent_profile || "default"} / {l.command || "claude"}
+                                </span>
+                                <span className="preset-launch-arrow">&rarr;</span>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </li>
           ))}
         </ul>

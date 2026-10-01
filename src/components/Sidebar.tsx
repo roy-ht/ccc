@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
   DndContext,
   DragEndEvent,
@@ -15,6 +15,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { InstanceInfo, InstanceId, PromptOption } from "../types";
 import { statusLabel } from "../utils/instanceStatus";
+import { splitConnectionName } from "../utils/connectionName";
 import { StatusIndicator } from "./StatusIndicator";
 import { useStatusTransitions } from "../hooks/useStatusTransitions";
 import { TypewriterText, useChangeSeq } from "./TypewriterText";
@@ -248,7 +249,7 @@ function SortableInstanceItem({
             className={`instance-name kind-${instance.kind}`}
             title={instance.name}
           >
-            {instance.name}
+            <InstanceName name={instance.name} />
           </span>
           <button
             className="btn-close"
@@ -414,4 +415,20 @@ function classifyOption(label: string): "yes" | "no" | "neutral" {
     return "yes";
   }
   return "neutral";
+}
+
+/// 接続先の連結名（"ホスト/ディレクトリ/claude 設定"）を階層ごとに色分けし、
+/// 区切りを「▸」で表示する。区切りの無い名前（手動接続など）はそのまま出す。
+function InstanceName({ name }: { name: string }) {
+  const parts = splitConnectionName(name);
+  return (
+    <>
+      {parts.map((p, i) => (
+        <Fragment key={i}>
+          {i > 0 && <span className="instance-name-sep">▸</span>}
+          <span className={`instance-name-part level-${Math.min(i + 1, 3)}`}>{p}</span>
+        </Fragment>
+      ))}
+    </>
+  );
 }

@@ -380,7 +380,7 @@ function App() {
       {showNewDialog && (
         <NewInstanceDialog
           sshHosts={sshHosts}
-          presets={settings.connections}
+          connectionHosts={settings.connection_hosts}
           agentCommands={agentCommands}
           authSources={authSources}
           onAddCommand={addCommand}
