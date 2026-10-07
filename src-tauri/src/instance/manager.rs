@@ -121,7 +121,7 @@ pub struct InstanceManager {
     resilience_strikes: Arc<DashMap<String, u32>>,
     /// ホストごとの gpg agent forward 疎通状態（60 秒監視ループが更新、非永続）。
     /// UI がバッジ表示 / Tauri command `get_gpg_forward_status` で取得する。
-    forward_status: Arc<DashMap<String, ccc_sshkit::gpg_uplink::ForwardHealth>>,
+    forward_status: Arc<DashMap<String, ccc_sshkit::relay_uplink::ForwardHealth>>,
     /// `restore()` が既に実行されたか（プロセス生存中 1 回きり）。
     /// フロントの二重 invoke（webview リロード等）で復元が再実行されると、
     /// 生きているインスタンスに対して PTY をもう一本張ってしまい、
@@ -234,11 +234,13 @@ impl InstanceManager {
     pub fn forward_status_snapshot(
         &self,
         host_alias: &str,
-    ) -> Option<ccc_sshkit::gpg_uplink::ForwardHealth> {
+    ) -> Option<ccc_sshkit::relay_uplink::ForwardHealth> {
         self.forward_status.get(host_alias).map(|v| *v.value())
     }
 
-    /// gpg relay の面倒見（v0.14）。60 秒監視ループの `Alive` 分岐で呼ぶ。
+    /// relay の面倒見（v0.14）。60 秒監視ループの `Alive` 分岐で呼ぶ。
+    /// 設定変更（ルールの追加・無効化）の反映もここで行われる（`ensure_uplink` が
+    /// 構成の違いを見て張り直す・止める）。
     ///
     /// v0.13 までは mux 経由でリモート実行して疎通を測り、broken なら修復（さらに
     /// master 世代交代まで）していた。v0.14 では **uplink デーモンが自分で再接続
@@ -249,8 +251,8 @@ impl InstanceManager {
     ///
     /// uplink は GUI の子プロセスではないため、GUI が落ちても生き続ける。
     /// 次の起動時は「既に居る」で終わる。
-    async fn ensure_gpg_uplink(&self, host_alias: &str) {
-        use ccc_sshkit::gpg_uplink::{self, EnsureOutcome, ForwardHealth};
+    async fn ensure_relay_uplink(&self, host_alias: &str) {
+        use ccc_sshkit::relay_uplink::{self, EnsureOutcome, ForwardHealth};
 
         let Ok(launcher) = crate::paths::ccc_ssh_bin() else {
             return;
@@ -258,8 +260,8 @@ impl InstanceManager {
         let host = host_alias.to_string();
         let (outcome, health) = tokio::task::spawn_blocking(move || {
             let log = |msg: &str| eprintln!("[ccc] {msg}");
-            let outcome = gpg_uplink::ensure_uplink(&host, &launcher, &log);
-            (outcome, gpg_uplink::health(&host))
+            let outcome = relay_uplink::ensure_uplink(&host, &launcher, &log);
+            (outcome, relay_uplink::health(&host))
         })
         .await
         .unwrap_or((Ok(EnsureOutcome::StartFailed), ForwardHealth::Unreachable));
@@ -267,7 +269,7 @@ impl InstanceManager {
         if let Err(e) = &outcome {
             eprintln!("[ccc] [monitor] {host_alias}: uplink の起動確認に失敗: {e}");
         }
-        // 監視対象外（gpg.json で無効）なら状態を持たない = UI もバッジを出さない
+        // 監視対象外（relay 無効）なら状態を持たない = UI もバッジを出さない
         if health == ForwardHealth::NoForward {
             self.forward_status.remove(host_alias);
             return;
@@ -276,7 +278,7 @@ impl InstanceManager {
         let previous = self.forward_status.insert(host_alias.to_string(), health);
         if previous != Some(health) {
             eprintln!(
-                "[ccc] [monitor] {host_alias}: gpg relay 状態遷移 → {}",
+                "[ccc] [monitor] {host_alias}: relay 状態遷移 → {}",
                 health.as_slug()
             );
             // 自動復旧は uplink 自身が行うので、GUI からの heal 発火は無い
@@ -288,7 +290,7 @@ impl InstanceManager {
     fn emit_forward_status(
         &self,
         host_alias: &str,
-        health: ccc_sshkit::gpg_uplink::ForwardHealth,
+        health: ccc_sshkit::relay_uplink::ForwardHealth,
         auto_heal_triggered: bool,
     ) {
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -354,7 +356,7 @@ impl InstanceManager {
                 self.resilience_strikes.remove(host_alias);
                 // gpg forward の状態プローブ（ゲートなし）→ broken なら無条件で自動 heal。
                 // 台帳の世代交代リプレイもここで巻き込む（旧来と同じ位置づけ）。
-                self.ensure_gpg_uplink(host_alias).await;
+                self.ensure_relay_uplink(host_alias).await;
                 let host = host_alias.to_string();
                 let _ = tokio::task::spawn_blocking(move || {
                     crate::forwards::sync_ledger(&host);
@@ -850,7 +852,7 @@ impl InstanceManager {
         // gpg を要求する場合（secret-tool 等）の即死を起動前に防ぐ。
         // v0.14: uplink が居ることを保証するだけ（数 ms、リモート実行なし）。
         // 起動できなくてもインスタンス起動は続行する（即死は pane-died 検知が保全する）。
-        self.ensure_gpg_uplink(host_alias).await;
+        self.ensure_relay_uplink(host_alias).await;
 
         let info = InstanceInfo {
             id: id.clone(),
@@ -996,7 +998,7 @@ impl InstanceManager {
                 };
 
                 // gpg relay の uplink を確認する（create_remote と同様）。
-                self.ensure_gpg_uplink(&host_alias).await;
+                self.ensure_relay_uplink(&host_alias).await;
 
                 let ssh_args =
                     ssh_config::build_slave_ssh_args(&host_alias, ccc_master, self.hook_port())?;

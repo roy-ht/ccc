@@ -5,10 +5,11 @@
 //! | 役割 | 実体 | チャネルの起点 |
 //! |---|---|---|
 //! | [`Role::Acceptor`] | リモートの relay デーモン | 自分が accept した接続を OPEN で通知する |
-//! | [`Role::Connector`] | ローカルの uplink | OPEN を受けてローカル agent へ connect する |
+//! | [`Role::Connector`] | ローカルの uplink | OPEN を受けて forward 名に対応するローカル socket へ connect する |
 //!
-//! gpg クライアントはリモートにしか居ないため、OPEN は acceptor → connector の
-//! 一方向にしか流れない。
+//! クライアントはリモートにしか居ないため、OPEN は acceptor → connector の
+//! 一方向にしか流れない。OPEN の payload は forward 名で、connector は
+//! [`Targets`] からローカルの接続先を引く。
 //!
 //! スレッド構成（セッションごと）:
 //!
@@ -41,7 +42,7 @@ use crate::protocol::{
 pub enum Role {
     /// socket を listen し、accept した接続をチャネルにする側（relay デーモン）
     Acceptor,
-    /// OPEN を受けてローカルの agent socket へ繋ぐ側（uplink）
+    /// OPEN を受けてローカルの socket へ繋ぐ側（uplink）
     Connector,
 }
 
@@ -82,6 +83,26 @@ pub struct MuxConfig {
     pub socket_path: String,
     /// HELLO で相手に申告する grace 秒（診断用）
     pub grace_secs: u64,
+    /// HELLO で相手に申告する forward 名（診断用）
+    pub forwards: Vec<String>,
+}
+
+/// connector 側の接続先: forward 名 → ローカル socket。
+pub type Targets = HashMap<String, PathBuf>;
+
+/// forward 1 本だけの接続先（テストや単純な構成向け）。
+pub fn single_target(name: &str, path: &Path) -> Targets {
+    HashMap::from([(name.to_string(), path.to_path_buf())])
+}
+
+/// OPEN の forward 名から接続先を引く。
+///
+/// 名前が空で接続先が 1 本だけなら、それを使う（名前を省略した相手への寛容）。
+fn resolve_target<'a>(targets: &'a Targets, name: &str) -> Option<&'a Path> {
+    if name.is_empty() && targets.len() == 1 {
+        return targets.values().next().map(PathBuf::as_path);
+    }
+    targets.get(name).map(PathBuf::as_path)
 }
 
 /// ping スレッドが停止要求を確認する間隔。`ping_interval` はこの刻みで数える。
@@ -144,6 +165,7 @@ impl Default for MuxConfig {
             total_buffer_limit: 8 << 20,
             socket_path: String::new(),
             grace_secs: 0,
+            forwards: Vec::new(),
         }
     }
 }
@@ -450,12 +472,13 @@ impl Session {
 
 /// connector 側（uplink）のセッションを回す。
 ///
-/// OPEN を受けるたびに `target`（ローカルの `S.gpg-agent.extra` 等）へ connect する。
+/// OPEN を受けるたびに、その forward 名に対応する `targets` の socket
+/// （ローカルの `S.gpg-agent.extra` 等）へ connect する。
 /// 呼び出したスレッドが reader を担い、セッション終了までブロックする。
 pub fn run_connector<R, W>(
     reader: R,
     writer: W,
-    target: &Path,
+    targets: Targets,
     cfg: MuxConfig,
     hooks: MuxHooks,
 ) -> io::Result<MuxEnd>
@@ -465,17 +488,18 @@ where
 {
     let mut cfg = cfg;
     cfg.role = Role::Connector;
-    run_session(reader, writer, cfg, Some(target.to_path_buf()), None, hooks)
+    run_session(reader, writer, cfg, Some(targets), None, hooks)
 }
 
 /// acceptor 側（relay デーモン）のセッションを回す。
 ///
-/// `incoming` から受け取った接続をチャネルとして OPEN する。accept と grace 待機は
-/// 呼び出し側（[`crate::daemon`]）の責務で、ここには確立済みの接続だけが届く。
+/// `incoming` から受け取った接続（forward 名と組）をチャネルとして OPEN する。
+/// accept と grace 待機は呼び出し側（[`crate::daemon`]）の責務で、ここには
+/// 確立済みの接続だけが届く。
 pub fn run_acceptor<R, W>(
     reader: R,
     writer: W,
-    incoming: Receiver<UnixStream>,
+    incoming: Receiver<(String, UnixStream)>,
     cfg: MuxConfig,
     hooks: MuxHooks,
 ) -> io::Result<MuxEnd>
@@ -492,8 +516,8 @@ fn run_session<R, W>(
     mut reader: R,
     mut writer: W,
     cfg: MuxConfig,
-    connect_target: Option<PathBuf>,
-    incoming: Option<Receiver<UnixStream>>,
+    connect_targets: Option<Targets>,
+    incoming: Option<Receiver<(String, UnixStream)>>,
     hooks: MuxHooks,
 ) -> io::Result<MuxEnd>
 where
@@ -506,6 +530,7 @@ where
         role: cfg.role.as_str().to_string(),
         socket_path: cfg.socket_path.clone(),
         grace_secs: cfg.grace_secs,
+        forwards: cfg.forwards.clone(),
     };
     write_frame(&mut writer, &hello.to_frame())?;
     let peer = Hello::from_frame(&read_frame(&mut reader)?)?;
@@ -596,9 +621,9 @@ where
             .spawn(move || {
                 while !session.stopping() {
                     match rx.recv_timeout(Duration::from_millis(200)) {
-                        Ok(stream) => {
+                        Ok((forward, stream)) => {
                             let id = session.alloc_channel_id();
-                            if session.tx.push(Frame::open(id)).is_err() {
+                            if session.tx.push(Frame::open(id, &forward)).is_err() {
                                 return;
                             }
                             if session.register_channel(id, stream).is_err() {
@@ -618,7 +643,7 @@ where
     };
 
     // reader ループ（このスレッド）
-    let end = reader_loop(&mut reader, &session, connect_target.as_deref());
+    let end = reader_loop(&mut reader, &session, connect_targets.as_ref());
 
     session.request_stop();
     let _ = writer_thread.join();
@@ -638,7 +663,7 @@ where
 fn reader_loop<R: Read>(
     reader: &mut R,
     session: &Arc<Session>,
-    connect_target: Option<&Path>,
+    connect_targets: Option<&Targets>,
 ) -> io::Result<MuxEnd> {
     loop {
         if session.stopping() {
@@ -675,11 +700,21 @@ fn reader_loop<R: Read>(
                     .store(session.now_ms(), Ordering::Relaxed);
             }
             FrameType::Open => {
-                let Some(target) = connect_target else {
+                let Some(targets) = connect_targets else {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "acceptor 側が OPEN を受け取りました（OPEN は一方向です）",
                     ));
+                };
+                let forward = String::from_utf8_lossy(&frame.payload);
+                let Some(target) = resolve_target(targets, &forward) else {
+                    // relay とローカルの設定がずれている（設定変更の反映前など）。
+                    // このチャネルだけ失敗させ、セッションは維持する
+                    let _ = session.tx.push(Frame::close(
+                        frame.channel,
+                        &format!("unknown forward: {forward}"),
+                    ));
+                    continue;
                 };
                 match UnixStream::connect(target) {
                     Ok(stream) => {
@@ -690,7 +725,7 @@ fn reader_loop<R: Read>(
                         }
                     }
                     Err(e) => {
-                        // ローカル gpg-agent が居ない/死んでいる。このチャネルだけ失敗させる
+                        // ローカルの接続先（gpg-agent 等）が居ない/死んでいる。このチャネルだけ失敗させる
                         let _ = session
                             .tx
                             .push(Frame::close(frame.channel, &format!("connect failed: {e}")));
@@ -795,6 +830,23 @@ mod tests {
     fn push_after_close_fails() {
         let q = SendQueue::new(1 << 20, 8 << 20);
         q.close();
-        assert_eq!(q.push(Frame::open(1)), Err(PushError::Closed));
+        assert_eq!(q.push(Frame::open(1, "gpg")), Err(PushError::Closed));
+    }
+
+    #[test]
+    fn resolve_target_picks_by_name() {
+        let mut targets = single_target("gpg", Path::new("/tmp/a"));
+        targets.insert("ssh-agent".into(), PathBuf::from("/tmp/b"));
+        assert_eq!(resolve_target(&targets, "ssh-agent"), Some(Path::new("/tmp/b")));
+        assert_eq!(resolve_target(&targets, "gpg"), Some(Path::new("/tmp/a")));
+        assert_eq!(resolve_target(&targets, "nope"), None);
+        // 名前省略は 1 本だけのときに限る（どれか分からないものに繋がない）
+        assert_eq!(resolve_target(&targets, ""), None);
+    }
+
+    #[test]
+    fn resolve_target_tolerates_empty_name_with_single_target() {
+        let targets = single_target("gpg", Path::new("/tmp/a"));
+        assert_eq!(resolve_target(&targets, ""), Some(Path::new("/tmp/a")));
     }
 }

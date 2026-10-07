@@ -2,6 +2,9 @@
 //!
 //! gpg は `gpg` / `gpgsm` / 並列 git などから同時に agent へ接続するため、
 //! 1 本の stdio パイプ上で複数の assuan セッションを多重化する必要がある。
+//! v2 からは gpg に限らず任意の unix socket を複数本運べるよう、OPEN の
+//! payload に「どの forward への接続か」を表す forward 名を載せる
+//! （specs/remote-forwards.md）。
 //!
 //! フレーム形式（すべて big endian）:
 //!
@@ -18,7 +21,10 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 /// プロトコル版。HELLO で交換し、不一致なら即切断する。
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// - 1: gpg socket 1 本のみ（v0.14）
+/// - 2: OPEN の payload に forward 名を載せ、複数の socket を運ぶ
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// 1 フレームの上限（type + channel_id + payload）。
 /// 壊れた入力やプロトコル不一致で巨大な確保をしないためのガード。
@@ -35,7 +41,8 @@ pub const DATA_CHUNK: usize = 32 * 1024;
 pub enum FrameType {
     /// プロトコル版・役割・socket パスの交換（channel_id = 0）
     Hello = 1,
-    /// acceptor 側が accept した新チャネルの通知（acceptor → connector の一方向）
+    /// acceptor 側が accept した新チャネルの通知（acceptor → connector の一方向）。
+    /// payload は forward 名（UTF-8）
     Open = 2,
     /// assuan バイト列
     Data = 3,
@@ -81,8 +88,9 @@ impl Frame {
         Frame::new(ty, 0, Vec::new())
     }
 
-    pub fn open(channel: u32) -> Self {
-        Frame::new(FrameType::Open, channel, Vec::new())
+    /// `forward` は接続を受けた listener の forward 名。
+    pub fn open(channel: u32, forward: &str) -> Self {
+        Frame::new(FrameType::Open, channel, forward.as_bytes().to_vec())
     }
 
     pub fn data(channel: u32, payload: Vec<u8>) -> Self {
@@ -112,6 +120,9 @@ pub struct Hello {
     /// relay 側が uplink 未接続時に accept を待たせる秒数（診断用の申告）
     #[serde(default)]
     pub grace_secs: u64,
+    /// 自分が扱う forward 名の一覧（診断用。動作には影響しない）
+    #[serde(default)]
+    pub forwards: Vec<String>,
 }
 
 impl Hello {
@@ -206,7 +217,7 @@ mod tests {
 
     #[test]
     fn roundtrip_empty_payload() {
-        let f = Frame::open(1);
+        let f = Frame::control(FrameType::Pong);
         assert_eq!(roundtrip(&f), f);
         let f = Frame::control(FrameType::Ping);
         assert_eq!(roundtrip(&f), f);
@@ -223,7 +234,7 @@ mod tests {
     #[test]
     fn multiple_frames_read_in_order() {
         let frames = vec![
-            Frame::open(1),
+            Frame::open(1, "gpg"),
             Frame::data(1, b"abc".to_vec()),
             Frame::close(1, "eof"),
         ];
@@ -244,6 +255,7 @@ mod tests {
             role: "relay".into(),
             socket_path: "/home/user/.gnupg/S.gpg-agent".into(),
             grace_secs: 5,
+            forwards: vec!["gpg".into(), "ssh-agent".into()],
         };
         let parsed = Hello::from_frame(&roundtrip(&hello.to_frame())).unwrap();
         assert_eq!(parsed, hello);
@@ -251,7 +263,7 @@ mod tests {
 
     #[test]
     fn hello_rejects_other_frame_types() {
-        assert!(Hello::from_frame(&Frame::open(1)).is_err());
+        assert!(Hello::from_frame(&Frame::open(1, "gpg")).is_err());
     }
 
     #[test]
@@ -264,6 +276,14 @@ mod tests {
         let hello = Hello::from_frame(&frame).unwrap();
         assert_eq!(hello.grace_secs, 0);
         assert!(hello.socket_path.is_empty());
+        assert!(hello.forwards.is_empty());
+    }
+
+    #[test]
+    fn open_carries_forward_name() {
+        let f = roundtrip(&Frame::open(9, "ssh-agent"));
+        assert_eq!(f.ty, FrameType::Open);
+        assert_eq!(f.payload, b"ssh-agent");
     }
 
     #[test]

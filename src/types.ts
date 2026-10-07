@@ -317,25 +317,92 @@ export interface GlobalForwardRow {
 }
 
 /**
- * gpg agent forward（relay 方式, v0.14）の 1 ホット分。Rust `GpgForwardRow` と対応。
+ * unix socket forward（relay 方式）の設定。Rust `relay_config::RelayConfig` と対応
+ * （specs/remote-forwards.md）。ホストパターンごとのルールを並べる。
+ */
+export type RelayForwardKind = "socket" | "gpg";
+
+export interface RelayForwardDef {
+  name: string;
+  /** 省略時は socket */
+  kind?: RelayForwardKind;
+  /** false なら下位ルールの同名 forward を打ち消す */
+  enabled?: boolean | null;
+  /** リモート側 socket（~/ はリモートの HOME）。gpg で省略すると gpg の既定 */
+  remote?: string | null;
+  /** ローカル側の接続先（~/ はローカルの HOME）。gpg で省略すると S.gpg-agent.extra */
+  local?: string | null;
+}
+
+export interface RelayRule {
+  /** ホストパターン（* と ? のワイルドカード可） */
+  host: string;
+  /** 省略時は有効 */
+  enabled?: boolean | null;
+  grace_secs?: number | null;
+  forwards: RelayForwardDef[];
+}
+
+export interface RelayConfig {
+  schema: number;
+  rules: RelayRule[];
+}
+
+export interface RelayConfigView {
+  config: RelayConfig;
+  path: string;
+  /** v0.14 の gpg.json から変換した内容（保存すると新しいファイルになる） */
+  from_legacy: boolean;
+}
+
+/** uplink が運んでいる forward 1 本の状態。Rust `ForwardState` と対応。 */
+export interface RelayForwardState {
+  name: string;
+  kind: RelayForwardKind;
+  remote: string | null;
+  local: string;
+  /** ローカルの接続先へ繋げるか（ok / down / unknown） */
+  local_status: string;
+}
+
+/**
+ * uplink 1 本分（ホスト単位）。Rust `UplinkRow` と対応。
  * 状態は uplink デーモンが書いた状態ファイルと flock から作られる（リモート実行なし）。
  */
-export interface GpgForwardRow {
+export interface RelayUplinkRow {
   host_alias: string;
-  /** ~/.ccc/gpg.json で有効か */
+  /** 現在の設定でこのホストの relay が有効か */
   enabled: boolean;
   /** uplink デーモンが常駐しているか */
   running: boolean;
   health: "healthy" | "broken" | "unreachable" | "no_forward";
-  /** uplink が一度も動いていなければ null */
+  /** uplink が動いていなければ null */
   phase: "connecting" | "connected" | "retrying" | "auth_failed" | "stopped" | null;
   generation: number;
   reconnects: number;
   /** 最終疎通の unix 秒（未疎通は null） */
   last_ok_epoch: number | null;
-  remote_socket: string | null;
-  local_socket: string | null;
-  /** ローカル gpg-agent へ繋げるか */
-  local_agent: string | null;
+  forwards: RelayForwardState[];
   last_error: string | null;
+}
+
+export interface RelayResolvedForward {
+  name: string;
+  kind: RelayForwardKind;
+  remote: string | null;
+  local: string;
+  /** この forward を採ったルールのパターン */
+  from_rule: string;
+}
+
+/** あるホストに適用される内容（ルールの合算結果）。 */
+export interface RelayResolveView {
+  matched_rules: string[];
+  resolved: {
+    alias: string;
+    forwards: RelayResolvedForward[];
+    grace_secs: number;
+    matched_rules: string[];
+    warnings: string[];
+  } | null;
 }

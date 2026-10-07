@@ -60,7 +60,7 @@ export function Sidebar({
   // 状態変化の未読マーカー
   const { unread } = useStatusTransitions(instances, activeId);
 
-  // gpg agent forward の疎通状態バッジ（60 秒監視ループがバックエンドで更新）
+  // relay forward の疎通状態バッジ（60 秒監視ループがバックエンドで更新）
   const remoteHosts = useMemo(() => {
     const set = new Set<string>();
     for (const inst of instances) {
@@ -295,7 +295,7 @@ function SortableInstanceItem({
 }
 
 /**
- * gpg relay の疎通状態バッジ（v0.14）。healthy 時は非表示（クリーン UI）、
+ * relay（gpg agent 等の unix socket forward）の疎通状態バッジ（v0.14）。healthy 時は非表示（クリーン UI）、
  * broken / unreachable のときだけ小さなドットで注意を引く。復旧は uplink
  * デーモンが自動で行うため、バッジは「今どうなっているか」を伝えるだけ。
  */
@@ -329,26 +329,26 @@ function describeForwardStatus(entry: GpgForwardStatusEntry): {
     case "broken":
       return {
         kind: "broken",
-        label: "gpg⚠",
+        label: "fwd⚠",
         title: entry.auto_heal_triggered
-          ? `gpg relay 断を検知 (${agoStr})。自動で再接続を試みています`
-          : `gpg relay は繋がっていますが gpg を使えません (${agoStr})。ローカルの gpg-agent が停止している可能性があります（ccc-ssh gpg doctor <host>）`,
+          ? `relay 断を検知 (${agoStr})。自動で再接続を試みています`
+          : `relay は繋がっていますが使えない forward があります (${agoStr})。ローカルの gpg-agent などの接続先が停止している可能性があります（ccc-ssh relay doctor <host>）`,
       };
     case "unreachable":
       return {
         kind: "warn",
-        label: "gpg?",
-        title: `gpg relay に接続していません (${agoStr})。再接続待ちか、uplink が停止しています（ccc-ssh gpg status <host>）`,
+        label: "fwd?",
+        title: `relay に接続していません (${agoStr})。再接続待ちか、uplink が停止しています（ccc-ssh relay status <host>）`,
       };
     case "no_gpg":
       return {
         kind: "warn",
-        label: "gpg−",
-        title: `gpg relay の状態を判定できません (${agoStr})`,
+        label: "fwd−",
+        title: `relay の状態を判定できません (${agoStr})`,
       };
     // TypeScript の exhaustiveness には union で healthy が残るため fallback を返す
     default:
-      return { kind: "warn", label: "gpg?", title: "unknown state" };
+      return { kind: "warn", label: "fwd?", title: "unknown state" };
   }
 }
 

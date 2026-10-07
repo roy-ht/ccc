@@ -15,9 +15,9 @@ import { useClaudeProfiles } from "../hooks/useClaudeProfiles";
 import { TERMINAL_THEMES, DEFAULT_TERMINAL_THEME_ID } from "../constants";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ForwardsPanel } from "./ForwardsPanel";
-import { GpgForwardPanel } from "./GpgForwardPanel";
+import { RemoteForwardPanel } from "./RemoteForwardPanel";
 
-type Category = "display" | "connections" | "forwards" | "gpg" | "tools";
+type Category = "display" | "connections" | "forwards" | "relay" | "tools";
 
 interface Props {
   settings: AppSettings;
@@ -62,10 +62,10 @@ export function SettingsPage({ settings, onSave, onClose }: Props) {
             ポートフォワード
           </button>
           <button
-            className={`settings-nav-item${category === "gpg" ? " active" : ""}`}
-            onClick={() => setCategory("gpg")}
+            className={`settings-nav-item${category === "relay" ? " active" : ""}`}
+            onClick={() => setCategory("relay")}
           >
-            gpg forward
+            リモートフォワード
           </button>
           <button
             className={`settings-nav-item${category === "tools" ? " active" : ""}`}
@@ -82,7 +82,7 @@ export function SettingsPage({ settings, onSave, onClose }: Props) {
             <ConnectionSettingsPanel settings={settings} onSave={onSave} />
           )}
           {category === "forwards" && <ForwardsPanel />}
-          {category === "gpg" && <GpgForwardPanel />}
+          {category === "relay" && <RemoteForwardPanel />}
           {category === "tools" && <ToolsSettingsPanel />}
         </div>
       </div>

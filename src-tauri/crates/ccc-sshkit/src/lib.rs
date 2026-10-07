@@ -2,7 +2,8 @@
 //!
 //! - `ssh_config`: `~/.ssh/config` / `ssh -G` のパース
 //! - `forwards`: port forward 台帳・mux 操作・世代検知リプレイ
-//! - `gpg_config` / `gpg_uplink` / `gpg_deploy`: gpg agent forward の relay 方式（v0.14）
+//! - `relay_config` / `relay_uplink` / `relay_deploy`: unix socket forward の relay 方式
+//!   （v0.14 の gpg 専用から汎用化。specs/remote-forwards.md）
 //! - `liveness`: master の死活プローブと half-open 復旧（v0.13）
 //! - `exec`: タイムアウト付き子プロセス実行
 //! - `paths`: `~/.ccc[/dev]` の解決（CCC_DEV 環境変数で切替）
@@ -14,11 +15,11 @@
 
 pub mod exec;
 pub mod forwards;
-pub mod gpg_config;
-pub mod gpg_deploy;
-pub mod gpg_uplink;
 pub mod liveness;
 pub mod log;
 pub mod paths;
+pub mod relay_config;
+pub mod relay_deploy;
+pub mod relay_uplink;
 pub mod ssh_config;
 pub mod upload;

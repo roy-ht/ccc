@@ -6,7 +6,7 @@ mod commands;
 mod env_setup;
 mod explorer;
 mod forwards;
-mod gpg_forward;
+mod relay_forward;
 mod hook_receiver;
 mod hook_setup;
 mod instance;
@@ -95,13 +95,13 @@ pub fn run() {
                 Ok(false) => {}
                 Err(e) => eprintln!("[ccc] hook バイナリ配信に失敗: {e}"),
             }
-            // gpg relay をリモートへ配る用に `~/.ccc/bin/remote/<platform>/` へ展開する。
+            // relay をリモートへ配る用に `~/.ccc/bin/remote/<platform>/` へ展開する。
             // 同梱リソースを持つのは GUI だけなので、ここで置いておくと
             // `ccc-ssh` 単独でもリモートへ配信できる（specs/v0.14 §4）。
             match hook_setup::binary::stage_remote_payload(hook_setup::binary::GPG_RELAY) {
-                Ok(0) => eprintln!("[ccc] gpg relay の配信用バイナリが見つかりません"),
-                Ok(n) => eprintln!("[ccc] gpg relay の配信用バイナリを {n} 種類配置しました"),
-                Err(e) => eprintln!("[ccc] gpg relay の配置に失敗: {e}"),
+                Ok(0) => eprintln!("[ccc] relay の配信用バイナリが見つかりません"),
+                Ok(n) => eprintln!("[ccc] relay の配信用バイナリを {n} 種類配置しました"),
+                Err(e) => eprintln!("[ccc] relay の配置に失敗: {e}"),
             }
             // 既存の全 Claude プロファイル（`~/.ccc/agent_settings/claude/*/`）の
             // settings.json に hook 定義を冪等マージする。restore 経由で
@@ -256,13 +256,15 @@ pub fn run() {
             forwards::forwards_add,
             forwards::forwards_remove,
             agent_socket::get_gpg_forward_status,
-            gpg_forward::gpg_forward_list,
-            gpg_forward::gpg_forward_set_enabled,
-            gpg_forward::gpg_forward_remove,
-            gpg_forward::gpg_forward_up,
-            gpg_forward::gpg_forward_down,
-            gpg_forward::gpg_forward_restart,
-            gpg_forward::gpg_forward_stale_config,
+            relay_forward::relay_config_get,
+            relay_forward::relay_config_save,
+            relay_forward::relay_resolve,
+            relay_forward::relay_uplinks,
+            relay_forward::relay_up,
+            relay_forward::relay_down,
+            relay_forward::relay_restart,
+            relay_forward::relay_forget,
+            relay_forward::relay_stale_config,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

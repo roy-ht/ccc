@@ -1,7 +1,7 @@
 //! ccc-ssh: ssh ラッパー CLI。
 //!
-//! - サブコマンド（`fwd` / `down` / `heal` / `gpg`）以外はすべて素の ssh へ透過する。
-//!   透過前に pre-connect フック（master の死活復旧・gpg relay の uplink 確認・
+//! - サブコマンド（`fwd` / `down` / `heal` / `relay`（別名 `gpg`））以外はすべて素の ssh へ透過する。
+//!   透過前に pre-connect フック（master の死活復旧・relay の uplink 確認・
 //!   port forward 台帳のリプレイ）を実行する
 //! - 素の ssh と同じ config・ControlMaster・ソケットに相乗りするだけなので、
 //!   素の ssh と併用しても安全（台帳に載せた forward の削除だけは ccc 側で行う）
@@ -11,10 +11,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-mod gpg;
+mod relay;
 
 use ccc_sshkit::liveness::{self, MasterLiveness};
-use ccc_sshkit::{forwards, gpg_uplink, ssh_config};
+use ccc_sshkit::{forwards, relay_uplink, ssh_config};
 
 /// 親（ccc-ssh 自身）が受けたシグナルを子（ssh）に転送するために共有する PID。
 /// シグナルハンドラから async-signal-safe に読み書きしたいので AtomicI32。
@@ -27,8 +27,10 @@ fn main() {
         Some("fwd") => cmd_fwd(&args[1..]),
         Some("down") => cmd_down(&args[1..]),
         Some("heal") => cmd_heal(&args[1..]),
-        Some("gpg") => gpg::dispatch(&args[1..]),
-        Some("gpg-uplink") => gpg::run_uplink_daemon(&args[1..]),
+        Some("relay") => relay::dispatch(&args[1..], false),
+        // v0.14 互換: `gpg enable <host>` は gpg プリセットのルールを作る
+        Some("gpg") => relay::dispatch(&args[1..], true),
+        Some("gpg-uplink") => relay::run_uplink_daemon(&args[1..]),
         Some("--ccc-help") | None => {
             print_help();
             0
@@ -40,7 +42,7 @@ fn main() {
 
 fn print_help() {
     eprintln!(
-        "ccc-ssh: port forward 台帳と gpg agent forward（relay 方式）を仕込んだ ssh ラッパー
+        "ccc-ssh: port forward 台帳と unix socket forward（relay 方式）を仕込んだ ssh ラッパー
 
 使い方:
   ccc-ssh <ssh引数...>                  pre-connect フック後に ssh へ透過
@@ -48,8 +50,8 @@ fn print_help() {
   ccc-ssh fwd add <host> <L:H:P|port>   forward 追加（例: 8080:localhost:80、port のみなら同番転送）
   ccc-ssh fwd rm <host> <listen_port>   ccc 台帳の forward を削除
   ccc-ssh down <host>                   master を安全に終了（-O exit。無応答なら kill まで行う）
-  ccc-ssh gpg <サブコマンド>            gpg agent forward（relay 方式）。詳細は ccc-ssh gpg
-  ccc-ssh heal <host>                   master の死活復旧 + 台帳リプレイ + gpg uplink の張り直し
+  ccc-ssh relay <サブコマンド>          unix socket forward（relay 方式、gpg を含む）。詳細は ccc-ssh relay
+  ccc-ssh heal <host>                   master の死活復旧 + 台帳リプレイ + relay uplink の張り直し
 
 pre-connect フックは網断で half-open になった master も検知し、自動で畳んで
 再確立します（ユーザー ControlMaster 設定時は ssh -N -f で復旧）。
@@ -176,10 +178,10 @@ fn pre_connect_hook(host: &str) {
         }
     };
     preflight_master(host, &log);
-    // gpg relay の uplink が居ることを保証する（v0.14）。flock を試すだけなので
+    // relay の uplink が居ることを保証する（v0.14）。flock を試すだけなので
     // 数 ms で、リモート実行は発生しない。切断からの復旧は uplink 自身が行う。
     if let Ok(launcher) = std::env::current_exe() {
-        if let Err(e) = gpg_uplink::ensure_uplink(host, &launcher, &log) {
+        if let Err(e) = relay_uplink::ensure_uplink(host, &launcher, &log) {
             log(&format!("[uplink] {host}: 起動確認に失敗しました: {e}"));
         }
     }
@@ -392,20 +394,20 @@ fn cmd_heal(args: &[String]) -> i32 {
     preflight_master(host, &stderr_log);
     forwards::sync_ledger(host);
 
-    if gpg_uplink::is_running(host) {
-        match gpg_uplink::stop_uplink(host, &stderr_log) {
+    if relay_uplink::is_running(host) {
+        match relay_uplink::stop_uplink(host, &stderr_log) {
             Ok(_) => {}
             Err(e) => eprintln!("ccc-ssh: uplink の停止に失敗しました: {e}"),
         }
     }
     match std::env::current_exe() {
-        Ok(launcher) => match gpg_uplink::ensure_uplink(host, &launcher, &stderr_log) {
-            Ok(gpg_uplink::EnsureOutcome::Disabled) => {
-                println!("OK（このホストでは gpg relay は無効です）");
+        Ok(launcher) => match relay_uplink::ensure_uplink(host, &launcher, &stderr_log) {
+            Ok(relay_uplink::EnsureOutcome::Disabled) => {
+                println!("OK（このホストでは relay は無効です）");
                 0
             }
-            Ok(gpg_uplink::EnsureOutcome::StartFailed) => {
-                eprintln!("ccc-ssh: uplink を起動できませんでした（ccc-ssh gpg doctor {host}）");
+            Ok(relay_uplink::EnsureOutcome::StartFailed) => {
+                eprintln!("ccc-ssh: uplink を起動できませんでした（ccc-ssh relay doctor {host}）");
                 1
             }
             Ok(_) => {

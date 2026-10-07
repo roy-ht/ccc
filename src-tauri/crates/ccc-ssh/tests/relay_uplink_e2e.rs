@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use ccc_gpg_relay::daemon::{self, DaemonConfig, DaemonHandle};
+use ccc_gpg_relay::daemon::{self, DaemonConfig, DaemonHandle, Listener};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const HOST: &str = "testhost";
@@ -71,32 +71,68 @@ struct Env {
     gpg_socket: PathBuf,
 }
 
+/// テスト用の設定。ワイルドカードのルール（`test*`）で HOST に当てる。
+fn write_config(home: &Path, with_ssh: bool) {
+    let mut forwards = vec![serde_json::json!({
+        "name": "gpg",
+        "kind": "gpg",
+        "remote": home.join("S.agent").to_string_lossy(),
+        "local": home.join("S.local").to_string_lossy(),
+    })];
+    if with_ssh {
+        forwards.push(serde_json::json!({
+            "name": "ssh",
+            "remote": home.join("S.ssh").to_string_lossy(),
+            "local": home.join("S.local2").to_string_lossy(),
+        }));
+    }
+    let config = serde_json::json!({
+        "schema": 1,
+        "rules": [{ "host": "test*", "forwards": forwards }]
+    });
+    std::fs::write(
+        home.join(".ccc/remote-forwards.json"),
+        serde_json::to_string_pretty(&config).unwrap(),
+    )
+    .unwrap();
+}
+
 impl Env {
     fn setup(tag: &str) -> Env {
+        Env::setup_with(tag, false)
+    }
+
+    /// `with_ssh` なら gpg に加えて 2 本目の forward（ssh）も運ぶ。
+    fn setup_with(tag: &str, with_ssh: bool) -> Env {
         let home =
             std::env::temp_dir().join(format!("ccc-uplink-e2e-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join(".ccc/run")).unwrap();
 
-        // 疑似 gpg-agent（uplink の接続先）
-        let agent = home.join("S.local");
-        spawn_fake_agent(&agent);
+        // 疑似 agent（uplink の接続先）
+        spawn_fake_agent(&home.join("S.local"));
+        if with_ssh {
+            spawn_fake_agent(&home.join("S.local2"));
+        }
 
-        // gpg.json（forward 定義は ssh config ではなくここに持つ）
-        let config = serde_json::json!({
-            "schema": 1,
-            "hosts": { HOST: { "enabled": true, "local_socket": agent.to_string_lossy() } }
-        });
-        std::fs::write(
-            home.join(".ccc/gpg.json"),
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
+        // forward 定義は ssh config ではなくここに持つ
+        write_config(&home, with_ssh);
 
-        // relay デーモン（本番ではリモート側）。パスは relay の既定と揃える
+        // relay デーモン（本番ではリモート側）。uplink が要求する構成と揃えておく
+        // （揃っていないと `--ensure-daemon` が入れ替えようとする）
         let gpg_socket = home.join("S.agent");
-        let mut cfg = DaemonConfig::new(
-            gpg_socket.clone(),
+        let mut listeners = vec![Listener {
+            name: "gpg".into(),
+            path: gpg_socket.clone(),
+        }];
+        if with_ssh {
+            listeners.push(Listener {
+                name: "ssh".into(),
+                path: home.join("S.ssh"),
+            });
+        }
+        let mut cfg = DaemonConfig::with_listeners(
+            listeners,
             home.join(".ccc/run/gpg-relay.sock"),
             home.join(".ccc/run/gpg-relay.lock"),
         );
@@ -232,8 +268,9 @@ fn uplink_daemon_connects_and_relays_gpg_traffic() {
         "状態ファイルが connected になる",
     );
     let state = env.state_json().unwrap();
-    assert_eq!(state["local_agent"], "ok");
-    assert_eq!(state["schema"], 1);
+    assert_eq!(state["forwards"][0]["local_status"], "ok");
+    assert_eq!(state["schema"], 2);
+    assert_eq!(state["alias"], HOST);
     assert!(state["last_ok_epoch"].as_u64().unwrap() > 0);
 }
 
@@ -304,15 +341,17 @@ fn uplink_reconnects_after_the_bridge_dies() {
 #[test]
 fn disabled_host_is_not_started() {
     let env = Env::setup("disabled");
-    // enabled を落とす
+    // 完全一致のルールでワイルドカードの有効化を打ち消す
     std::fs::write(
-        env.home.join(".ccc/gpg.json"),
-        r#"{"schema":1,"hosts":{"testhost":{"enabled":false}}}"#,
+        env.home.join(".ccc/remote-forwards.json"),
+        r#"{"schema":1,"rules":[
+            {"host":"test*","forwards":[{"name":"gpg","kind":"gpg"}]},
+            {"host":"testhost","enabled":false}]}"#,
     )
     .unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_ccc-ssh"))
-        .args(["gpg", "up", HOST])
+        .args(["relay", "up", HOST])
         .env("HOME", &env.home)
         .env_remove("CCC_DEV")
         .output()
@@ -320,4 +359,96 @@ fn disabled_host_is_not_started() {
     assert!(!output.status.success(), "無効なホストは起動しない");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("無効"), "理由を伝える: {stderr}");
+}
+
+/// ワイルドカードのルールで当たった 2 本の forward が、それぞれのローカル
+/// socket へ届く（specs/remote-forwards.md）。
+#[test]
+fn wildcard_rule_carries_multiple_forwards() {
+    if !relay_bin().exists() {
+        eprintln!("ccc-gpg-relay が未ビルドのためスキップします");
+        return;
+    }
+    let mut env = Env::setup_with("multi", true);
+    env.start_uplink();
+    env.wait_uplink_connected();
+
+    for socket in ["S.agent", "S.ssh"] {
+        let mut client = UnixStream::connect(env.home.join(socket)).unwrap();
+        client.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        let mut greeting = [0u8; 3];
+        client
+            .read_exact(&mut greeting)
+            .unwrap_or_else(|e| panic!("{socket} に挨拶が届きませんでした: {e}"));
+        assert_eq!(&greeting, b"OK\n");
+    }
+    wait_for(
+        || {
+            env.state_json()
+                .and_then(|v| v["forwards"].as_array().map(|a| a.len() == 2))
+                .unwrap_or(false)
+        },
+        "状態ファイルに 2 本の forward が載る",
+    );
+}
+
+/// 設定を変えると、次の ensure（`relay up`）で uplink が張り直される。
+#[test]
+fn configuration_change_restarts_the_uplink() {
+    if !relay_bin().exists() {
+        eprintln!("ccc-gpg-relay が未ビルドのためスキップします");
+        return;
+    }
+    let env = Env::setup("reconfig");
+    let up = || {
+        Command::new(env!("CARGO_BIN_EXE_ccc-ssh"))
+            .args(["relay", "up", HOST])
+            .env("HOME", &env.home)
+            .env("CCC_SSH_BIN", env.home.join("mock-ssh"))
+            .env("CCC_GPG_REMOTE_BIN", relay_bin())
+            .env_remove("CCC_DEV")
+            .env_remove("GNUPGHOME")
+            .output()
+            .expect("relay up の実行に失敗")
+    };
+    let pid = || env.state_json().and_then(|v| v["pid"].as_u64());
+
+    assert!(up().status.success());
+    env.wait_uplink_connected();
+    wait_for(|| pid().is_some(), "状態ファイルができる");
+    let first = pid().unwrap();
+
+    // 同じ構成なら何もしない
+    let out = up();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("既に動作しています"));
+    assert_eq!(pid(), Some(first));
+
+    // grace を変えると張り直す（relay 側の構成も変わるため、テスト用の relay は
+    // 入れ替えられずに失敗し続けるが、uplink が作り直されたことは pid で分かる）
+    let mut config: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(env.home.join(".ccc/remote-forwards.json")).unwrap(),
+    )
+    .unwrap();
+    config["rules"][0]["grace_secs"] = serde_json::json!(9);
+    std::fs::write(
+        env.home.join(".ccc/remote-forwards.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    let out = up();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("起動しました"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    wait_for(
+        || pid().is_some_and(|p| p != first),
+        "新しい uplink が状態ファイルを書く",
+    );
+    // 後始末（Env の Drop は子プロセスとして起動した uplink しか知らない）
+    let _ = Command::new(env!("CARGO_BIN_EXE_ccc-ssh"))
+        .args(["relay", "down", HOST])
+        .env("HOME", &env.home)
+        .env_remove("CCC_DEV")
+        .output();
 }

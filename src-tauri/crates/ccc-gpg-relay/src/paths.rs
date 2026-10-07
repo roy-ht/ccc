@@ -56,6 +56,17 @@ pub fn default_gpg_socket() -> Result<PathBuf> {
     Ok(gnupg_home()?.join("S.gpg-agent"))
 }
 
+/// 先頭の `~/` だけを展開する（uplink から渡された forward のパス向け）。
+///
+/// uplink は `~` をクォートして送るのでリモートのシェルは展開しない。
+/// relay 自身がリモートの HOME で解決する。
+pub fn expand_tilde(path: &str) -> Result<PathBuf> {
+    match path.strip_prefix("~/") {
+        Some(rest) => Ok(home()?.join(rest)),
+        None => Ok(PathBuf::from(path)),
+    }
+}
+
 pub fn gnupg_home() -> Result<PathBuf> {
     match std::env::var("GNUPGHOME") {
         Ok(v) if !v.is_empty() => Ok(PathBuf::from(v)),

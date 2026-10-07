@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ccc_gpg_relay::daemon::{self, DaemonConfig, DaemonHandle};
+use ccc_gpg_relay::daemon::{self, DaemonConfig, DaemonHandle, Listener};
 use ccc_gpg_relay::mux::{self, MuxConfig, MuxHooks};
 use ccc_gpg_relay::protocol::{write_frame, Hello, PROTOCOL_VERSION};
 
@@ -168,7 +168,13 @@ impl Harness {
             let _ = interrupt_stream.shutdown(Shutdown::Both);
         });
         let thread = std::thread::spawn(move || {
-            let _ = mux::run_connector(reader, writer, &target, cfg, MuxHooks::new(interrupt));
+            let _ = mux::run_connector(
+                reader,
+                writer,
+                mux::single_target("gpg", &target),
+                cfg,
+                MuxHooks::new(interrupt),
+            );
         });
         UplinkHandle {
             stream,
@@ -530,7 +536,7 @@ fn bridge_binary_relays_stdio_to_ctl_socket() {
         let _ = mux::run_connector(
             reader,
             writer,
-            &target,
+            mux::single_target("gpg", &target),
             cfg,
             MuxHooks::new(mux::no_interrupt()),
         );
@@ -619,6 +625,7 @@ fn connect_silent_uplink(ctl_socket: &Path, role: &str, version: u32) -> UnixStr
         role: role.to_string(),
         socket_path: String::new(),
         grace_secs: 0,
+        forwards: Vec::new(),
     };
     write_frame(&mut stream, &hello.to_frame()).expect("HELLO の送信に失敗");
     stream
@@ -676,4 +683,167 @@ fn role_collision_is_rejected() {
         || !h.daemon.as_ref().unwrap().has_uplink(),
         "役割が衝突する接続は切断される",
     );
+}
+
+/// 複数の forward が、それぞれ forward 名に対応するローカル socket へ届く
+/// （specs/remote-forwards.md）。
+#[test]
+fn multiple_forwards_reach_their_own_targets() {
+    let dir = std::env::temp_dir().join(format!("ccc-e2e-fwds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let gpg_agent = FakeAgent::start(dir.join("L.gpg"));
+    let ssh_agent = FakeAgent::start(dir.join("L.ssh"));
+    let ctl_socket = dir.join("ctl");
+
+    let mut cfg = DaemonConfig::with_listeners(
+        vec![
+            Listener {
+                name: "gpg".into(),
+                path: dir.join("R.gpg"),
+            },
+            Listener {
+                name: "ssh".into(),
+                path: dir.join("R.ssh"),
+            },
+            // ローカル側に対応が無い forward（設定のずれ）
+            Listener {
+                name: "orphan".into(),
+                path: dir.join("R.orphan"),
+            },
+        ],
+        ctl_socket.clone(),
+        dir.join("lock"),
+    );
+    cfg.mux.ping_interval = Duration::from_secs(60);
+    let daemon = daemon::start(cfg, daemon::null_log()).unwrap().unwrap();
+
+    let stream = UnixStream::connect(&ctl_socket).unwrap();
+    let reader = stream.try_clone().unwrap();
+    let writer = stream.try_clone().unwrap();
+    let mut targets = mux::single_target("gpg", &gpg_agent.path);
+    targets.insert("ssh".into(), ssh_agent.path.clone());
+    let connector = std::thread::spawn(move || {
+        let cfg = MuxConfig {
+            ping_interval: Duration::from_secs(60),
+            ..MuxConfig::default()
+        };
+        let _ = mux::run_connector(reader, writer, targets, cfg, MuxHooks::new(mux::no_interrupt()));
+    });
+    wait_for(|| daemon.has_uplink(), "uplink が採用される");
+
+    let connect = |name: &str| {
+        let s = UnixStream::connect(dir.join(name)).unwrap();
+        s.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        s
+    };
+    let mut ssh_client = connect("R.ssh");
+    read_greeting(&mut ssh_client);
+    assert_eq!(roundtrip(&mut ssh_client, b"ssh\n"), b"ssh\n");
+    assert_eq!(ssh_agent.connection_count(), 1, "ssh の forward は ssh 側へ");
+    assert_eq!(gpg_agent.connection_count(), 0, "gpg 側には届かない");
+
+    let mut gpg_client = connect("R.gpg");
+    read_greeting(&mut gpg_client);
+    assert_eq!(gpg_agent.connection_count(), 1);
+
+    // 対応の無い forward はそのチャネルだけ閉じられ、セッションは維持される
+    let mut orphan = connect("R.orphan");
+    let mut buf = [0u8; 1];
+    assert!(matches!(orphan.read(&mut buf), Ok(0)));
+    assert!(daemon.has_uplink());
+    assert_eq!(roundtrip(&mut gpg_client, b"still\n"), b"still\n");
+
+    let _ = stream.shutdown(Shutdown::Both);
+    let _ = connector.join();
+    daemon.stop();
+    assert!(!dir.join("R.ssh").exists(), "停止時に全 forward の socket を unlink する");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// どれか 1 本でも bind できなければ起動せず、bind 済みの socket も残さない。
+#[test]
+fn failing_listener_aborts_start_without_leftovers() {
+    let dir = std::env::temp_dir().join(format!("ccc-e2e-bindfail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 親がファイルなので bind できないパス
+    std::fs::write(dir.join("file"), b"").unwrap();
+    let cfg = DaemonConfig::with_listeners(
+        vec![
+            Listener {
+                name: "ok".into(),
+                path: dir.join("R.ok"),
+            },
+            Listener {
+                name: "bad".into(),
+                path: dir.join("file/R.bad"),
+            },
+        ],
+        dir.join("ctl"),
+        dir.join("lock"),
+    );
+    assert!(daemon::start(cfg, daemon::null_log()).is_err());
+    assert!(!dir.join("R.ok").exists(), "bind 済みの分は unlink される");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--ensure-daemon` は構成が同じなら何もせず、違えば入れ替える。
+/// 設定変更やバイナリ更新が、動いている旧デーモンに阻まれないことの確認。
+#[test]
+fn ensure_daemon_restarts_only_when_configuration_changes() {
+    use ccc_gpg_relay::lock;
+    use std::process::Command;
+
+    let dir = std::env::temp_dir().join(format!("ccc-e2e-ensure-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lock_path = dir.join("lock");
+    let ensure = |forward: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ccc-gpg-relay"))
+            .arg("--ensure-daemon")
+            .arg("--forward")
+            .arg(forward)
+            .arg("--ctl-socket")
+            .arg(dir.join("ctl"))
+            .arg("--lock-path")
+            .arg(&lock_path)
+            .arg("--log-file")
+            .arg(dir.join("log"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        lock::holder_pid(&lock_path).unwrap()
+    };
+
+    let first = ensure(&format!("a={}", dir.join("R.a").display()));
+    assert!(dir.join("R.a").exists());
+    let same = ensure(&format!("a={}", dir.join("R.a").display()));
+    assert_eq!(first, same, "構成が同じなら入れ替えない");
+
+    let changed = ensure(&format!("a={}", dir.join("R.b").display()));
+    assert_ne!(first, changed, "構成が違えば入れ替える");
+    assert!(dir.join("R.b").exists());
+    assert!(!dir.join("R.a").exists(), "旧デーモンの socket は片付いている");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_ccc-gpg-relay"))
+        .arg("--stop")
+        .arg("--lock-path")
+        .arg(&lock_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// uplink と版が合わないバイナリは終了コード 3 で失敗する（uplink が配信し直す合図）。
+#[test]
+fn protocol_flag_mismatch_exits_with_code_3() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ccc-gpg-relay"))
+        .arg("--status")
+        .arg("--protocol")
+        .arg((PROTOCOL_VERSION + 1).to_string())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
 }

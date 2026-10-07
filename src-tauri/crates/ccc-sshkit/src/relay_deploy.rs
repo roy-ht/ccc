@@ -7,7 +7,8 @@
 //!
 //! 配信のタイミングは「リモートで relay が起動できなかったとき」だけ。
 //! 毎回バージョンを問い合わせると接続のたびに往復が増えるため、
-//! 失敗を検知してから配る（`gpg_uplink::ensure_remote_daemon`）。
+//! 失敗を検知してから配る（`relay_uplink::ensure_remote_daemon`）。
+//! 「無い」だけでなく「古い」（`--protocol` が通じない）も失敗として検知する。
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -40,7 +41,7 @@ pub fn platform_from_uname(uname_sm: &str) -> Result<&'static str> {
         ("Linux", "aarch64") | ("Linux", "arm64") => Ok("linux-arm64"),
         ("Linux", "x86_64") | ("Linux", "amd64") => Ok("linux-amd64"),
         _ => Err(anyhow!(
-            "未対応のプラットフォームです: {os} {arch}（gpg relay を配信できません）"
+            "未対応のプラットフォームです: {os} {arch}（relay を配信できません）"
         )),
     }
 }

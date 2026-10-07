@@ -1,6 +1,7 @@
-//! ローカル uplink デーモン（specs/v0.14 §4, §6）。
+//! ローカル uplink デーモン（specs/v0.14 §4, §6、specs/remote-forwards.md）。
 //!
-//! ホスト単位に 1 個の常駐プロセスを置き、**GUI も `ccc-ssh` も対等なクライアント**
+//! ホスト単位に 1 個の常駐プロセスを置き、そのホストに当たる forward をすべて
+//! 1 本の ssh 上で運ぶ。**GUI も `ccc-ssh` も対等なクライアント**
 //! として扱う。所有権は先に flock を取った方が持ち、それ以外は状態ファイルを
 //! 読むだけになる。uplink は GUI の子プロセスではないので、GUI を終了しても
 //! 生き残り、`ccc-ssh` 単独運用でも同じものが共有される。
@@ -22,13 +23,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
-use ccc_gpg_relay::mux::{self, MuxConfig, MuxHooks};
+use ccc_gpg_relay::mux::{self, MuxConfig, MuxHooks, Targets};
+use ccc_gpg_relay::protocol::PROTOCOL_VERSION;
 use ccc_gpg_relay::{lock, signal};
 use serde::{Deserialize, Serialize};
 
 use crate::forwards::sanitize_alias;
-use crate::gpg_config::{self, ResolvedHost};
 use crate::log::Log;
+use crate::relay_config::{self, ForwardKind, ResolvedForward, ResolvedHost};
 
 /// リモートに配信された relay バイナリのパス（hook バイナリと同じ流儀）。
 const REMOTE_BIN: &str = "~/.ccc/bin/ccc-gpg-relay";
@@ -54,7 +56,7 @@ const AUTH_FAIL_BACKOFF: Duration = Duration::from_secs(600);
 /// リモート relay の冪等起動にかける上限。
 const ENSURE_REMOTE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// ローカル gpg-agent の生死を確認する間隔。
+/// ローカルの接続先（gpg-agent 等）の生死を確認する間隔。
 const LOCAL_AGENT_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 /// 停止要求を確認する刻み。
@@ -77,6 +79,21 @@ pub enum UplinkPhase {
     Stopped,
 }
 
+/// 状態ファイルの schema 版。v0.14（gpg 1 本）は 1。
+pub const STATE_SCHEMA: u32 = 2;
+
+/// uplink が運んでいる forward 1 本の状態。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardState {
+    pub name: String,
+    pub kind: ForwardKind,
+    /// リモート側 socket（`None` = gpg プリセットで relay の既定）
+    pub remote: Option<String>,
+    pub local: String,
+    /// ローカルの接続先へ繋げるか（"ok" / "down" / "unknown"）
+    pub local_status: String,
+}
+
 /// GUI・CLI が読む uplink の状態（specs/v0.14 §9）。
 ///
 /// **これを読むだけで健全性が分かる**ので、v0.13 までの `probe_agent_forward`
@@ -84,38 +101,60 @@ pub enum UplinkPhase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UplinkState {
     pub schema: u32,
+    /// ホスト名（ファイル名は sanitize 済みなので、元の名前はここで持つ）
+    pub alias: String,
     pub pid: u32,
     pub state: UplinkPhase,
     pub generation: u64,
     pub since_epoch: u64,
     pub last_ok_epoch: u64,
-    pub remote_socket: Option<String>,
-    pub local_socket: String,
-    /// ローカル gpg-agent へ繋げるか（"ok" / "down" / "unknown"）
-    pub local_agent: String,
+    pub grace_secs: u64,
+    pub forwards: Vec<ForwardState>,
     pub reconnects: u64,
     pub last_error: Option<String>,
 }
 
 impl UplinkState {
-    /// gpg が使える見込みがあるか（UI のバッジ判定用）。
+    /// forward が使える見込みがあるか（UI のバッジ判定用）。
     pub fn is_healthy(&self) -> bool {
-        self.state == UplinkPhase::Connected && self.local_agent != "down"
+        self.state == UplinkPhase::Connected && self.down_forwards().is_empty()
+    }
+
+    /// ローカルの接続先に繋がらない forward 名。
+    pub fn down_forwards(&self) -> Vec<&str> {
+        self.forwards
+            .iter()
+            .filter(|f| f.local_status == "down")
+            .map(|f| f.name.as_str())
+            .collect()
+    }
+
+    /// 設定から解決した内容と同じ構成で動いているか。
+    fn matches(&self, host: &ResolvedHost) -> bool {
+        self.grace_secs == host.grace_secs
+            && self.forwards.len() == host.forwards.len()
+            && self.forwards.iter().zip(&host.forwards).all(|(s, f)| {
+                s.name == f.name
+                    && s.kind == f.kind
+                    && s.remote == f.remote
+                    && Path::new(&s.local) == f.local
+            })
     }
 }
 
 /// UI が読む疎通状態。
 ///
 /// v0.13 の `agent_socket::ForwardHealth` のスラッグを踏襲しているため、
-/// フロントエンド（`useGpgForwardStatus`）の型は変わらない。
+/// フロントエンド（`useGpgForwardStatus`）の型は変わらない。gpg に限らず
+/// そのホストの forward 全体の状態を表す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForwardHealth {
     /// このホストでは relay を使わない（監視対象外・バッジ非表示）
     NoForward,
-    /// 疎通していて、ローカル gpg-agent も生きている
+    /// 疎通していて、ローカルの接続先もすべて生きている
     Healthy,
-    /// 繋がってはいるが gpg は使えない（ローカル agent 死亡・認証失敗）
+    /// 繋がってはいるが使えない forward がある（ローカル接続先の死亡・認証失敗）
     Broken,
     /// まだ繋がっていない（接続中・再接続待ち・停止中）
     Unreachable,
@@ -137,7 +176,7 @@ impl ForwardHealth {
 /// v0.13 までは mux 経由で `gpg-connect-agent` を叩いていた（100–200ms/回）。
 /// v0.14 では uplink が自分の状態を書き出しているので、ファイルを読むだけで済む。
 pub fn health(alias: &str) -> ForwardHealth {
-    let enabled = gpg_config::load()
+    let enabled = relay_config::load()
         .map(|c| c.is_enabled(alias))
         .unwrap_or(false);
     if !enabled {
@@ -148,7 +187,7 @@ pub fn health(alias: &str) -> ForwardHealth {
     }
     match read_state(alias) {
         Some(state) if state.is_healthy() => ForwardHealth::Healthy,
-        // 繋がっているのに不健全 = ローカル agent 側の問題
+        // 繋がっているのに不健全 = ローカル接続先の問題
         Some(state) if state.state == UplinkPhase::Connected => ForwardHealth::Broken,
         Some(state) if state.state == UplinkPhase::AuthFailed => ForwardHealth::Broken,
         // 接続中・再接続待ち・停止直後
@@ -164,11 +203,57 @@ pub fn lock_path(alias: &str) -> Result<PathBuf> {
     Ok(crate::paths::forwards_dir()?.join(format!("{}.uplink.lock", sanitize_alias(alias))))
 }
 
-/// 状態ファイルを読む（無ければ `None`）。
+/// 状態ファイルを読む（無い・旧 schema なら `None`）。
 pub fn read_state(alias: &str) -> Option<UplinkState> {
-    let path = state_path(alias).ok()?;
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    match read_state_file(&state_path(alias).ok()?) {
+        StateFile::Current(state) => Some(*state),
+        _ => None,
+    }
+}
+
+enum StateFile {
+    Missing,
+    /// 読めたが今の形式ではない（v0.14 の uplink が書いたもの等）
+    Outdated,
+    Current(Box<UplinkState>),
+}
+
+fn read_state_file(path: &Path) -> StateFile {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return StateFile::Missing;
+    };
+    match serde_json::from_str::<UplinkState>(&text) {
+        Ok(state) if state.schema == STATE_SCHEMA => StateFile::Current(Box::new(state)),
+        _ => StateFile::Outdated,
+    }
+}
+
+/// uplink の状態ファイルがあるホストの一覧（停止中の残骸も含む）。
+///
+/// ルールにワイルドカードがあると「どのホストで動いているか」を設定から
+/// 列挙できないため、状態ファイルを見る。
+pub fn known_aliases() -> Vec<String> {
+    let Ok(dir) = crate::paths::forwards_dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut aliases: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".uplink.json")?.to_string();
+            // 元のホスト名は中身から取る（ファイル名は sanitize 済み）
+            Some(match read_state_file(&e.path()) {
+                StateFile::Current(state) => state.alias,
+                _ => stem,
+            })
+        })
+        .collect();
+    aliases.sort();
+    aliases.dedup();
+    aliases
 }
 
 /// uplink デーモンが動いているか。
@@ -208,11 +293,11 @@ fn write_state(alias: &str, state: &UplinkState) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnsureOutcome {
-    /// 設定で無効（このホストは relay を使わない）
+    /// 設定で無効（このホストは relay を使わない）。動いていた uplink は止めた
     Disabled,
-    /// 既に常駐していた
+    /// 既に同じ構成で常駐していた
     AlreadyRunning,
-    /// 起動した
+    /// 起動した（構成が変わっていた場合は止めてから起動し直した）
     Started,
     /// 起動を試みたが確認できなかった
     StartFailed,
@@ -220,9 +305,11 @@ pub enum EnsureOutcome {
 
 /// uplink が居ることを保証する（冪等・数 ms）。
 ///
-/// 1. flock を **non-blocking で試す**
-/// 2. 失敗 = 既に常駐している → 何もしない
-/// 3. 成功 = 不在 → 解放して `launcher gpg-uplink --daemon <alias>` を spawn
+/// 1. 設定を解決する。無効なら、動いている uplink を止めて終わる
+/// 2. flock を **non-blocking で試す**
+/// 3. 失敗 = 既に常駐している → 状態ファイルの構成が設定と同じなら何もしない。
+///    違えば（設定変更・旧版の uplink）止めて 4 へ
+/// 4. 不在 → `launcher gpg-uplink --daemon <alias>` を spawn
 ///
 /// 手順 3 の隙間で二重 spawn が起こり得るが、子側が起動直後に flock を取れなければ
 /// 即 exit するので 1 つに収束する。
@@ -230,12 +317,30 @@ pub enum EnsureOutcome {
 /// `launcher` は `ccc-ssh` の実行パス。CLI からは `current_exe`、GUI からは
 /// 同梱 sidecar のパスを渡す（**GUI と CLI が同じコードパスを通る**）。
 pub fn ensure_uplink(alias: &str, launcher: &Path, log: Log) -> Result<EnsureOutcome> {
-    if !gpg_config::load()?.is_enabled(alias) {
+    let Some(host) = relay_config::load()?.resolve(alias)? else {
+        if is_running(alias) {
+            log(&format!(
+                "[uplink] {alias}: 設定で無効になったため停止します"
+            ));
+            stop_uplink(alias, log)?;
+        }
         return Ok(EnsureOutcome::Disabled);
-    }
+    };
     let lock = lock_path(alias)?;
     if lock::is_held(&lock) {
-        return Ok(EnsureOutcome::AlreadyRunning);
+        match read_state_file(&state_path(alias)?) {
+            // 起動直後で状態ファイルがまだ無い。邪魔をしない
+            StateFile::Missing => return Ok(EnsureOutcome::AlreadyRunning),
+            StateFile::Current(state) if state.matches(&host) => {
+                return Ok(EnsureOutcome::AlreadyRunning)
+            }
+            _ => {
+                log(&format!(
+                    "[uplink] {alias}: 構成が変わったため張り直します"
+                ));
+                stop_uplink(alias, log)?;
+            }
+        }
     }
 
     let mut cmd = Command::new(launcher);
@@ -293,6 +398,37 @@ pub fn stop_uplink(alias: &str, log: Log) -> Result<bool> {
     Err(anyhow!("pid {pid} が 5 秒以内に終了しませんでした"))
 }
 
+/// 停止中の uplink の状態ファイルを消す（[`known_aliases`] の一覧から外す）。
+///
+/// ロックファイルは消さない（`ccc_gpg_relay::lock` の方針: 消すと別 inode を
+/// ロックするレースが生まれる）。
+pub fn forget(alias: &str) -> Result<()> {
+    if is_running(alias) {
+        return Err(anyhow!("{alias}: uplink が動作中です（先に停止してください）"));
+    }
+    match std::fs::remove_file(state_path(alias)?) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// 動いている uplink すべてについて [`ensure_uplink`] をかけ直す。
+///
+/// 設定を変更した直後に呼ぶ。ワイルドカードのルールを無効にしたときなど、
+/// 影響するホストを設定から列挙できない場合でも、動いている uplink を
+/// 設定に揃えられる（無効なら止め、構成が違えば張り直す）。
+pub fn reconcile_running(launcher: &Path, log: Log) {
+    for alias in known_aliases() {
+        if !is_running(&alias) {
+            continue;
+        }
+        if let Err(e) = ensure_uplink(&alias, launcher, log) {
+            log(&format!("[uplink] {alias}: 設定の反映に失敗しました: {e}"));
+        }
+    }
+}
+
 /// `ssh -G` に残っている unix socket の `RemoteForward` を列挙する（診断用）。
 ///
 /// **移行時の最大のリスク**（specs/v0.14 §11.2 の層 1）: ここに残っていると、
@@ -327,9 +463,9 @@ pub fn run_daemon(alias: &str, log: Log) -> Result<()> {
         return Ok(());
     };
 
-    let host = gpg_config::load()?
+    let host = relay_config::load()?
         .resolve(alias)?
-        .ok_or_else(|| anyhow!("{alias} は gpg.json で有効になっていません"))?;
+        .ok_or_else(|| anyhow!("{alias} では relay が有効になっていません"))?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
@@ -365,7 +501,7 @@ pub fn run_daemon(alias: &str, log: Log) -> Result<()> {
                 tracker.publish(UplinkPhase::AuthFailed, Some(msg));
                 backoff = AUTH_FAIL_BACKOFF;
             }
-            Err(SessionError::MissingBinary) => {
+            Err(SessionError::NeedsDeploy) => {
                 // ensure_remote_daemon が配信して再試行しても解決しなかった場合のみ届く
                 tracker.publish(UplinkPhase::Retrying, Some("relay の配信に失敗".into()));
                 backoff = next_backoff(backoff);
@@ -392,8 +528,8 @@ pub fn run_daemon(alias: &str, log: Log) -> Result<()> {
 enum SessionError {
     /// BatchMode で認証できない（長いバックオフへ）
     Auth(String),
-    /// リモートに relay バイナリが無い（配信して再試行する）
-    MissingBinary,
+    /// リモートに relay バイナリが無い・古い（配信して再試行する）
+    NeedsDeploy,
     Other(String),
 }
 
@@ -433,14 +569,25 @@ fn session_once(
     };
     let on_ready = tracker.ready_callback();
     let cfg = MuxConfig {
-        socket_path: host.local_socket.to_string_lossy().into_owned(),
+        socket_path: host
+            .forwards
+            .iter()
+            .map(|f| f.local.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(","),
         grace_secs: host.grace_secs,
+        forwards: host.forwards.iter().map(|f| f.name.clone()).collect(),
         ..MuxConfig::default()
     };
+    let targets: Targets = host
+        .forwards
+        .iter()
+        .map(|f| (f.name.clone(), f.local.clone()))
+        .collect();
     let outcome = mux::run_connector(
         stdout,
         stdin,
-        &host.local_socket,
+        targets,
         cfg,
         MuxHooks::new(interrupt).with_ready(on_ready),
     );
@@ -475,19 +622,21 @@ fn session_once(
 
 /// リモートの relay デーモンを冪等に起動する。
 ///
-/// バイナリが未配信なら 1 度だけ配信してから再試行する。毎回バージョンを
+/// バイナリが未配信・旧版なら 1 度だけ配信してから再試行する。毎回バージョンを
 /// 問い合わせると接続のたびに往復が増えるため、**失敗を検知してから配る**。
+/// 配信後に動いている旧世代のデーモンは、relay の `--ensure-daemon` が
+/// 構成の違いを見て入れ替える。
 fn ensure_remote_daemon(host: &ResolvedHost, log: Log) -> Result<(), SessionError> {
     match try_ensure_remote_daemon(host, log) {
-        Err(SessionError::MissingBinary) => {
+        Err(SessionError::NeedsDeploy) => {
             log(&format!(
-                "[uplink] {}: リモートに relay がないため配信します",
+                "[uplink] {}: リモートの relay が無い（または古い）ため配信します",
                 host.alias
             ));
-            crate::gpg_deploy::deliver(&host.alias, log)
+            crate::relay_deploy::deliver(&host.alias, log)
                 .map_err(|e| SessionError::Other(format!("relay の配信に失敗しました: {e}")))?;
             match try_ensure_remote_daemon(host, log) {
-                Err(SessionError::MissingBinary) => Err(SessionError::Other(
+                Err(SessionError::NeedsDeploy) => Err(SessionError::Other(
                     "配信後もリモートで relay を起動できませんでした".into(),
                 )),
                 other => other,
@@ -509,6 +658,18 @@ fn is_missing_binary(code: &Option<i32>, stderr: &str) -> bool {
     lower.contains("no such file or directory") || lower.contains("not found")
 }
 
+/// リモートの relay バイナリが古い（または新しすぎる）ことを示す応答か。
+///
+/// - 3: `--protocol` の版が合わない（`ccc-gpg-relay` の取り決め）
+/// - 2 + "unexpected argument": `--protocol` 自体を知らない v0.14 世代（clap の使い方エラー）
+fn is_outdated_binary(code: &Option<i32>, stderr: &str) -> bool {
+    match code {
+        Some(3) => true,
+        Some(2) => stderr.contains("unexpected argument"),
+        _ => false,
+    }
+}
+
 fn try_ensure_remote_daemon(host: &ResolvedHost, log: Log) -> Result<(), SessionError> {
     let mut args = base_ssh_args(host);
     args.push(host.alias.clone());
@@ -528,8 +689,9 @@ fn try_ensure_remote_daemon(host: &ResolvedHost, log: Log) -> Result<(), Session
         if is_auth_failure(&outcome.code, &stderr) {
             return Err(SessionError::Auth(stderr));
         }
-        if is_missing_binary(&outcome.code, &stderr) {
-            return Err(SessionError::MissingBinary);
+        if is_missing_binary(&outcome.code, &stderr) || is_outdated_binary(&outcome.code, &stderr)
+        {
+            return Err(SessionError::NeedsDeploy);
         }
         return Err(SessionError::Other(format!(
             "リモート relay を起動できません（code={:?}）: {stderr}",
@@ -599,16 +761,28 @@ fn uplink_ssh_args(host: &ResolvedHost) -> Vec<String> {
     args
 }
 
-/// リモートで実行するコマンド行。`~` はリモートのシェルが展開する。
+/// リモートで実行するコマンド行。
+///
+/// relay バイナリのパス（先頭の `~`）はリモートのシェルが展開する。forward の
+/// パスはクォートして渡し、`~/` は relay 自身がリモートの HOME で展開する。
 fn remote_command(host: &ResolvedHost, mode: &str) -> String {
-    let mut cmd = format!("{} {mode}", remote_bin());
-    if let Some(socket) = &host.remote_socket {
-        cmd.push_str(&format!(" --gpg-socket {}", shell_quote(socket)));
-    }
+    let mut cmd = format!("{} {mode} --protocol {PROTOCOL_VERSION}", remote_bin());
     if mode == "--ensure-daemon" {
+        for f in &host.forwards {
+            cmd.push_str(&forward_arg(f));
+        }
         cmd.push_str(&format!(" --grace {}", host.grace_secs));
     }
     cmd
+}
+
+fn forward_arg(f: &ResolvedForward) -> String {
+    match (&f.remote, f.kind) {
+        (None, ForwardKind::Gpg) => format!(" --gpg-forward {}", shell_quote(&f.name)),
+        (Some(remote), _) => format!(" --forward {}", shell_quote(&format!("{}={remote}", f.name))),
+        // validate で弾いているが、念のため何も渡さない（relay 側で欠落が分かる）
+        (None, ForwardKind::Socket) => String::new(),
+    }
 }
 
 fn shell_quote(s: &str) -> String {
@@ -695,18 +869,29 @@ struct StateTracker {
 
 impl StateTracker {
     fn new(alias: &str, host: &ResolvedHost, stop: &Arc<AtomicBool>) -> Self {
+        let forwards = host
+            .forwards
+            .iter()
+            .map(|f| ForwardState {
+                name: f.name.clone(),
+                kind: f.kind,
+                remote: f.remote.clone(),
+                local: f.local.to_string_lossy().into_owned(),
+                local_status: check_local_target(&f.local),
+            })
+            .collect();
         StateTracker {
             alias: alias.to_string(),
             state: Arc::new(Mutex::new(UplinkState {
-                schema: 1,
+                schema: STATE_SCHEMA,
+                alias: alias.to_string(),
                 pid: std::process::id(),
                 state: UplinkPhase::Connecting,
                 generation: 0,
                 since_epoch: now_epoch(),
                 last_ok_epoch: 0,
-                remote_socket: host.remote_socket.clone(),
-                local_socket: host.local_socket.to_string_lossy().into_owned(),
-                local_agent: check_local_agent(&host.local_socket),
+                grace_secs: host.grace_secs,
+                forwards,
                 reconnects: 0,
                 last_error: None,
             })),
@@ -724,11 +909,11 @@ impl StateTracker {
     }
 
     fn publish(&mut self, phase: UplinkPhase, error: Option<String>) {
-        // ローカル gpg-agent の生死も定期的に反映する（ローカル完結なので安価）
+        // ローカル接続先の生死も定期的に反映する（ローカル完結なので安価）
         let recheck = self.local_agent_checked.elapsed() > LOCAL_AGENT_CHECK_INTERVAL;
         let mut state = self.state.lock().unwrap();
         if recheck {
-            state.local_agent = check_local_agent(Path::new(&state.local_socket));
+            recheck_local_targets(&mut state);
             self.local_agent_checked = Instant::now();
         }
         state.state = phase;
@@ -746,7 +931,7 @@ impl StateTracker {
                 return;
             }
             let mut state = shared.lock().unwrap();
-            state.local_agent = check_local_agent(Path::new(&state.local_socket));
+            recheck_local_targets(&mut state);
             state.state = UplinkPhase::Connected;
             state.last_ok_epoch = now_epoch();
             state.last_error = None;
@@ -755,8 +940,14 @@ impl StateTracker {
     }
 }
 
-/// ローカル gpg-agent へ繋げるか（connect するだけで即閉じる）。
-fn check_local_agent(path: &Path) -> String {
+fn recheck_local_targets(state: &mut UplinkState) {
+    for f in state.forwards.iter_mut() {
+        f.local_status = check_local_target(Path::new(&f.local));
+    }
+}
+
+/// ローカルの接続先（gpg-agent 等）へ繋げるか（connect するだけで即閉じる）。
+pub fn check_local_target(path: &Path) -> String {
     match std::os::unix::net::UnixStream::connect(path) {
         Ok(_) => "ok".into(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "down".into(),
@@ -769,12 +960,49 @@ fn check_local_agent(path: &Path) -> String {
 mod tests {
     use super::*;
 
+    fn gpg_forward() -> ResolvedForward {
+        ResolvedForward {
+            name: "gpg".into(),
+            kind: ForwardKind::Gpg,
+            remote: None,
+            local: PathBuf::from("/Users/user/.gnupg/S.gpg-agent.extra"),
+            from_rule: "mybox".into(),
+        }
+    }
+
     fn host() -> ResolvedHost {
         ResolvedHost {
             alias: "mybox".into(),
-            remote_socket: None,
-            local_socket: PathBuf::from("/Users/user/.gnupg/S.gpg-agent.extra"),
+            forwards: vec![gpg_forward()],
             grace_secs: 5,
+            matched_rules: vec!["mybox".into()],
+            warnings: Vec::new(),
+        }
+    }
+
+    fn state_for(host: &ResolvedHost) -> UplinkState {
+        UplinkState {
+            schema: STATE_SCHEMA,
+            alias: host.alias.clone(),
+            pid: 1,
+            state: UplinkPhase::Connected,
+            generation: 1,
+            since_epoch: 0,
+            last_ok_epoch: 0,
+            grace_secs: host.grace_secs,
+            forwards: host
+                .forwards
+                .iter()
+                .map(|f| ForwardState {
+                    name: f.name.clone(),
+                    kind: f.kind,
+                    remote: f.remote.clone(),
+                    local: f.local.to_string_lossy().into_owned(),
+                    local_status: "ok".into(),
+                })
+                .collect(),
+            reconnects: 0,
+            last_error: None,
         }
     }
 
@@ -797,26 +1025,99 @@ mod tests {
     fn uplink_args_end_with_alias_and_remote_command() {
         let args = uplink_ssh_args(&host());
         assert_eq!(args[args.len() - 2], "mybox");
-        assert_eq!(args[args.len() - 1], "~/.ccc/bin/ccc-gpg-relay --uplink");
-    }
-
-    #[test]
-    fn remote_command_passes_custom_socket() {
-        let mut h = host();
-        h.remote_socket = Some("/run/user/1000/gnupg/S.gpg-agent".into());
         assert_eq!(
-            remote_command(&h, "--uplink"),
-            "~/.ccc/bin/ccc-gpg-relay --uplink --gpg-socket '/run/user/1000/gnupg/S.gpg-agent'"
+            args[args.len() - 1],
+            format!("~/.ccc/bin/ccc-gpg-relay --uplink --protocol {PROTOCOL_VERSION}")
         );
     }
 
     #[test]
-    fn ensure_daemon_command_carries_grace() {
-        let h = host();
+    fn ensure_daemon_command_lists_every_forward() {
+        let mut h = host();
+        let mut custom_gpg = gpg_forward();
+        custom_gpg.name = "gpg2".into();
+        custom_gpg.remote = Some("/run/user/1000/gnupg/S.gpg-agent".into());
+        h.forwards.push(custom_gpg);
+        h.forwards.push(ResolvedForward {
+            name: "ssh".into(),
+            kind: ForwardKind::Socket,
+            remote: Some("~/.ccc/run/ssh agent.sock".into()),
+            local: PathBuf::from("/tmp/ssh.sock"),
+            from_rule: "mydev-*".into(),
+        });
         assert_eq!(
             remote_command(&h, "--ensure-daemon"),
-            "~/.ccc/bin/ccc-gpg-relay --ensure-daemon --grace 5"
+            format!(
+                "~/.ccc/bin/ccc-gpg-relay --ensure-daemon --protocol {PROTOCOL_VERSION} \
+                 --gpg-forward 'gpg' \
+                 --forward 'gpg2=/run/user/1000/gnupg/S.gpg-agent' \
+                 --forward 'ssh=~/.ccc/run/ssh agent.sock' --grace 5"
+            )
         );
+    }
+
+    #[test]
+    fn outdated_binary_is_detected() {
+        // 版違い（ccc-gpg-relay の取り決め）
+        assert!(is_outdated_binary(&Some(3), "protocol mismatch"));
+        // --protocol を知らない v0.14 世代（clap の使い方エラー）
+        assert!(is_outdated_binary(
+            &Some(2),
+            "error: unexpected argument '--protocol' found"
+        ));
+        assert!(!is_outdated_binary(&Some(2), "something else"));
+        assert!(!is_outdated_binary(&Some(1), "unexpected argument"));
+    }
+
+    #[test]
+    fn state_matches_only_the_same_configuration() {
+        let h = host();
+        let state = state_for(&h);
+        assert!(state.matches(&h));
+
+        let mut grace = h.clone();
+        grace.grace_secs = 9;
+        assert!(!state.matches(&grace));
+
+        let mut added = h.clone();
+        added.forwards.push(ResolvedForward {
+            name: "ssh".into(),
+            kind: ForwardKind::Socket,
+            remote: Some("/r".into()),
+            local: PathBuf::from("/l"),
+            from_rule: "x".into(),
+        });
+        assert!(!state.matches(&added));
+
+        let mut moved = h.clone();
+        moved.forwards[0].local = PathBuf::from("/elsewhere");
+        assert!(!state.matches(&moved));
+
+        // どのルールから来たかは構成ではない
+        let mut other_rule = h.clone();
+        other_rule.forwards[0].from_rule = "*".into();
+        assert!(state.matches(&other_rule));
+    }
+
+    #[test]
+    fn outdated_state_file_is_not_read_as_current() {
+        let dir = std::env::temp_dir().join(format!("ccc-uplink-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.uplink.json");
+        assert!(matches!(read_state_file(&path), StateFile::Missing));
+        // v0.14 の uplink が書いた形式
+        std::fs::write(
+            &path,
+            r#"{"schema":1,"pid":1,"state":"connected","generation":1,"since_epoch":0,
+                "last_ok_epoch":0,"remote_socket":null,"local_socket":"/x","local_agent":"ok",
+                "reconnects":0,"last_error":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(read_state_file(&path), StateFile::Outdated));
+        std::fs::write(&path, serde_json::to_string(&state_for(&host())).unwrap()).unwrap();
+        assert!(matches!(read_state_file(&path), StateFile::Current(_)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -880,7 +1181,7 @@ localforward 3000 [localhost]:3000
     #[test]
     fn local_agent_is_down_when_socket_is_missing() {
         assert_eq!(
-            check_local_agent(Path::new("/nonexistent/ccc/S.gpg-agent")),
+            check_local_target(Path::new("/nonexistent/ccc/S.gpg-agent")),
             "down"
         );
     }
@@ -904,23 +1205,12 @@ localforward 3000 [localhost]:3000
 
     #[test]
     fn healthy_requires_connected_and_live_agent() {
-        let mut state = UplinkState {
-            schema: 1,
-            pid: 1,
-            state: UplinkPhase::Connected,
-            generation: 1,
-            since_epoch: 0,
-            last_ok_epoch: 0,
-            remote_socket: None,
-            local_socket: "/tmp/x".into(),
-            local_agent: "ok".into(),
-            reconnects: 0,
-            last_error: None,
-        };
+        let mut state = state_for(&host());
         assert!(state.is_healthy());
-        state.local_agent = "down".into();
-        assert!(!state.is_healthy(), "ローカル agent が死んでいれば不健全");
-        state.local_agent = "ok".into();
+        state.forwards[0].local_status = "down".into();
+        assert!(!state.is_healthy(), "ローカル接続先が死んでいれば不健全");
+        assert_eq!(state.down_forwards(), vec!["gpg"]);
+        state.forwards[0].local_status = "ok".into();
         state.state = UplinkPhase::Retrying;
         assert!(!state.is_healthy());
     }
