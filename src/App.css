@@ -1512,44 +1512,77 @@ html, body, #root {
   padding: 0 1px;
 }
 
-/* ─── Error toast ─── */
-.error-toast {
-  position: fixed;
-  bottom: 16px;
-  right: 16px;
-  background: #dc2626;
-  color: #fff;
-  padding: 10px 16px;
-  border-radius: 8px;
-  font-size: 13px;
-  max-width: 400px;
-  z-index: 200;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  animation: toast-in 0.2s ease-out;
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.error-toast-close {
-  background: none;
-  border: none;
-  color: #fff;
+/* ─── Error log ─── */
+.btn-error-log {
+  margin-right: auto;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 4px 10px;
   cursor: pointer;
-  font-size: 14px;
+}
+
+.btn-error-log.unread {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.btn-error-log:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.error-log-dialog {
+  width: 560px;
+}
+
+.error-log-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 14px;
+}
+
+.error-log-empty {
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 12px 0;
+}
+
+.error-log-list {
+  list-style: none;
+  margin: 0;
   padding: 0;
-  line-height: 1;
-  flex-shrink: 0;
-  opacity: 0.8;
 }
 
-.error-toast-close:hover {
-  opacity: 1;
+.error-log-item {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
 }
 
-@keyframes toast-in {
-  from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0); }
+.error-log-item:last-child {
+  border-bottom: none;
+}
+
+.error-log-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  gap: 8px;
+}
+
+.error-log-count {
+  color: var(--text-secondary);
+}
+
+.error-log-message {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
 }
 
 .settings-label {

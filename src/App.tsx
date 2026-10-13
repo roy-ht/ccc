@@ -9,6 +9,7 @@ import { ExplorerPanel } from "./components/explorer/ExplorerPanel";
 import { NewInstanceDialog } from "./components/NewInstanceDialog";
 import { SettingsPage } from "./components/SettingsPage";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ErrorLogDialog } from "./components/ErrorLogDialog";
 import { useInstanceManager } from "./hooks/useInstanceManager";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useSettings } from "./hooks/useSettings";
@@ -17,6 +18,7 @@ import { useAgentCommands } from "./hooks/useAgentCommands";
 import { useAuthSwitch } from "./hooks/useAuthSwitch";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useFileDrop } from "./hooks/useFileDrop";
+import { useErrorLog } from "./hooks/useErrorLog";
 import { InstanceId, InstanceKind, SshHost, InstanceInfo, MainTab } from "./types";
 import "./App.css";
 
@@ -45,7 +47,14 @@ function App() {
   const [showNewDialog, setShowNewDialog] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [sshHosts, setSshHosts] = useState<SshHost[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    entries: errorEntries,
+    unread: unreadErrors,
+    reportError,
+    markRead: markErrorsRead,
+    clear: clearErrors,
+  } = useErrorLog();
+  const [showErrorLog, setShowErrorLog] = useState(false);
   const [closingId, setClosingId] = useState<InstanceId | null>(null);
   const [instanceOrder, setInstanceOrder] = useState<InstanceId[]>([]);
   const [reconnectEpochs, setReconnectEpochs] = useState<Record<InstanceId, number>>({});
@@ -202,10 +211,10 @@ function App() {
         refreshAuthSources();
       } catch (err) {
         const label = target === "local" ? "ローカル" : target;
-        setError(`インスタンス作成に失敗 (${label}): ${err}`);
+        reportError(`インスタンス作成に失敗 (${label}): ${err}`);
       }
     },
-    [createLocalInstance, createRemoteInstance, addToHistory, refreshAuthSources]
+    [createLocalInstance, createRemoteInstance, addToHistory, refreshAuthSources, reportError]
   );
 
   /// permission ボタン応答：選択肢のキー文字をターミナルに送信する。
@@ -231,22 +240,31 @@ function App() {
         // 新規 PTY は default 80x24 で生成されるため、TerminalPanel に再同期を促す
         setReconnectEpochs((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
       } catch (err) {
-        setError(`再接続に失敗: ${err}`);
+        reportError(`再接続に失敗: ${err}`);
       }
     },
-    [reconnectInstance]
+    [reconnectInstance, reportError]
   );
 
   const handleRecreate = useCallback(
     async (id: InstanceId) => {
       try {
         const newId = await recreateInstance(id);
+        // 新しい id は一覧の末尾に足されるので、古い側が居た位置へ戻す
+        const position = instanceOrder.indexOf(id);
+        if (position >= 0) {
+          setInstanceOrder((prev) => {
+            const rest = prev.filter((x) => x !== id && x !== newId);
+            rest.splice(Math.min(position, rest.length), 0, newId);
+            return rest;
+          });
+        }
         setActiveId(newId);
       } catch (err) {
-        setError(`再作成に失敗: ${err}`);
+        reportError(`再作成に失敗: ${err}`);
       }
     },
-    [recreateInstance]
+    [recreateInstance, instanceOrder, reportError]
   );
 
   const handleTerminalReady = useCallback(
@@ -270,7 +288,7 @@ function App() {
     (instanceId: InstanceId, data: Uint8Array) => {
       const instance = instances.find((s) => s.id === instanceId);
       if (instance && (instance.status === "disconnected" || instance.status === "terminated")) {
-        setError(
+        reportError(
           instance.status === "disconnected"
             ? "接続が切れているため入力を送れません。サイドバーの「再接続」を実行してください。"
             : "このインスタンスは終了しています。サイドバーの「再作成」を実行してください。"
@@ -279,7 +297,7 @@ function App() {
       }
       writeToInstance(instanceId, data).catch(() => {});
     },
-    [writeToInstance, instances]
+    [writeToInstance, instances, reportError]
   );
 
   const handleResize = useCallback(
@@ -342,14 +360,14 @@ function App() {
         shellSubscriptionsRef.current.set(id, cleanup);
       } catch (err) {
         shellStartedRef.current.delete(id);
-        setError(`Terminal タブの起動に失敗: ${err}`);
+        reportError(`Terminal タブの起動に失敗: ${err}`);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [activeTab, activeId, reconnectEpochs, ensureShellStarted, subscribeShellOutput]);
+  }, [activeTab, activeId, reconnectEpochs, ensureShellStarted, subscribeShellOutput, reportError]);
 
   useKeyboardShortcuts({
     instances,
@@ -399,6 +417,12 @@ function App() {
         onRecreate={handleRecreate}
         onNew={handleNew}
         onOpenSettings={() => setShowSettings(true)}
+        errorCount={errorEntries.length}
+        unreadErrorCount={unreadErrors}
+        onOpenErrors={() => {
+          setShowErrorLog(true);
+          markErrorsRead();
+        }}
         onReorder={handleReorder}
         onPromptResponse={handlePromptResponse}
         width={sidebarWidth}
@@ -483,11 +507,15 @@ function App() {
           onCancel={() => setClosingId(null)}
         />
       )}
-      {error && (
-        <div className="error-toast">
-          <span>{error}</span>
-          <button className="error-toast-close" onClick={() => setError(null)}>✕</button>
-        </div>
+      {showErrorLog && (
+        <ErrorLogDialog
+          entries={errorEntries}
+          onClear={clearErrors}
+          onClose={() => {
+            setShowErrorLog(false);
+            markErrorsRead();
+          }}
+        />
       )}
     </div>
   );

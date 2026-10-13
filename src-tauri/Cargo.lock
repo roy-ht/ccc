@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "ccc"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "ccc-gpg-relay"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",

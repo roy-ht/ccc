@@ -164,12 +164,29 @@ export function useInstanceManager(): UseInstanceManagerReturn {
   // 同じ設定 (kind / host / dir / command / profile / name) で新規インスタンスを
   // 作り直す。古いインスタンスはバックエンド側で自動 close される。
   // 戻り値は新しい instance id（呼び出し側で active 切り替えに使う）。
+  //
+  // リモートの作成は ssh 接続を待つので数秒〜数十秒かかる。その間に UI が無反応に
+  // 見えないよう、新規作成と同じく直ちに「接続中」へ移す（古い側の行をそのまま使う。
+  // 成功すれば新しい id の行に置き換わり、失敗すれば元の状態に戻す）。
   const recreateInstance = useCallback(async (id: InstanceId): Promise<InstanceId> => {
-    const newId = await invoke<InstanceId>("recreate_instance", { id });
-    const updated = await invoke<InstanceInfo[]>("list_instances");
-    setInstances((prev) => reconcileInstances(prev, updated));
-    return newId;
-  }, []);
+    let previous: InstanceInfo["status"] | undefined;
+    setInstances((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        previous = s.status;
+        return { ...s, status: "connecting", status_message: null, pending_prompt: null };
+      })
+    );
+    try {
+      const newId = await invoke<InstanceId>("recreate_instance", { id });
+      const updated = await invoke<InstanceInfo[]>("list_instances");
+      setInstances((prev) => reconcileInstances(prev, updated));
+      return newId;
+    } catch (err) {
+      if (previous) setStatusOnly(id, previous);
+      throw err;
+    }
+  }, [setStatusOnly]);
 
   const listSshHosts = useCallback(async (): Promise<SshHost[]> => {
     return invoke<SshHost[]>("list_ssh_hosts");

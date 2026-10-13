@@ -33,6 +33,11 @@ interface Props {
   onRecreate: (id: InstanceId) => void;
   onNew: () => void;
   onOpenSettings: () => void;
+  /** エラー履歴の件数（0 ならボタンを出さない） */
+  errorCount: number;
+  /** 最後にエラー詳細を開いた後に起きた件数 */
+  unreadErrorCount: number;
+  onOpenErrors: () => void;
   onReorder: (fromId: InstanceId, toId: InstanceId) => void;
   onPromptResponse: (id: InstanceId, key: string) => void;
   width: number;
@@ -49,6 +54,9 @@ export function Sidebar({
   onRecreate,
   onNew,
   onOpenSettings,
+  errorCount,
+  unreadErrorCount,
+  onOpenErrors,
   onReorder,
   onPromptResponse,
   width,
@@ -128,6 +136,15 @@ export function Sidebar({
       </DndContext>
 
       <div className="sidebar-footer">
+        {errorCount > 0 && (
+          <button
+            className={`btn-error-log${unreadErrorCount > 0 ? " unread" : ""}`}
+            onClick={onOpenErrors}
+            title="接続失敗などのエラーの詳細を見る"
+          >
+            エラー詳細…{unreadErrorCount > 0 && ` (${unreadErrorCount})`}
+          </button>
+        )}
         <button className="btn-settings" onClick={onOpenSettings} title="設定">⚙</button>
         <div className="help-wrap">
           <button

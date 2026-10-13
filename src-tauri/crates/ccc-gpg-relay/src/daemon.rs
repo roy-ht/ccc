@@ -564,7 +564,9 @@ fn spawn_socket_watch(
                 };
                 (shared.log)(&format!(
                     "[relay] socket の所有権を失いました（{}）。\
-                     素の ssh の RemoteForward が発動した可能性があります。\
+                     素の ssh の RemoteForward が発動したか、\
+                     別のコンテナの ccc relay と同じパスを奪い合っている可能性があります\
+                     （コンテナ間で共有されたディレクトリ、例えば ~/.cache 配下に socket を置いている場合）。\
                      デーモンを終了し、次の uplink 接続で作り直します",
                     lost.path().display()
                 ));
