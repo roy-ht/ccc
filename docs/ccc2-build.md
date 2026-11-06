@@ -1,0 +1,83 @@
+# ccc2 のビルド
+
+## 1. 準備
+
+| もの | 入れ方 |
+|---|---|
+| Rust 1.99.1 | `rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy` |
+| Zig 0.16.0 | `mise install zig@0.16.0`（`justfile` は `mise exec zig@0.16.0 --` で使う） |
+| just | 任意の方法で |
+
+## 2. 依存の取得（ネットワークを使うのはここだけ）
+
+```sh
+just setup        # third_party/ghostty（submodule、commit 固定）と Zig の依存を取得
+just deps-fetch   # Cargo.lock の版の crate を取得し、取得元を確かめる
+```
+
+### supply chain 対策
+
+- `.cargo/config.toml` で `net.offline = true`。通常のビルドは通信せず、取得済みの crate だけを使う
+- crate の中身は `Cargo.lock` の checksum で照合される。`cargo update` は使わない
+- 最初の `Cargo.lock` は、herdr-app / herdr-core / 旧 ccc の lockfile の版を引き継いで作った
+  （公開されたばかりの版が勝手に入らないようにするため）
+- `just deps-check`（`scripts/check-lock.py`）で、取得元が crates.io と手元のパスだけであることを確かめる。
+  git 依存や別のレジストリは使わない
+- GPUI は `vendor/gpui` のソースで差し替える（`Cargo.toml` の `[patch.crates-io]`）
+- ghostty は submodule の commit で固定し、Zig の依存は `build.zig.zon` のハッシュで照合される
+- 依存を増やすときは、版を既存の lockfile にあるものにそろえ、`just deps-fetch` → `just deps-check` で確かめてから入れる
+
+## 3. ビルド
+
+```sh
+just build-debug  # target/debug/{ccc2, ccc2-mcp, ccc2-runtime}
+just test
+just lint         # clippy（警告もエラー扱い）
+just app          # target/release をまとめて dist/ccc2.app を作る（ad-hoc 署名）
+```
+
+3 つの実行ファイルは同じ場所に置く必要がある（ccc2 は自分と同じ場所の `ccc2-mcp` と `ccc2-runtime` を使う）。
+
+## 4. 保存場所
+
+| 場所 | 中身 |
+|---|---|
+| `~/.ccc2/config.json` | アカウントの設定（無ければ起動しない。用意の手順は `ccc2 --help-migration`） |
+| `~/.ccc2/levels.json` | 起動時に固定したアカウントのレベル（ccc2 が書く。MCP サーバーが読む） |
+| `~/.ccc2/exchange.db` | アカウントをまたぐ連携（引き継ぎ・請け負い）の台帳 |
+| `~/.ccc2/accounts/<ID>/profile/` | claude の設定の正（ccc2 が管理する） |
+| `~/.ccc2/accounts/<ID>/claude/` | エージェントの CLAUDE_CONFIG_DIR（profile を配ったもの＋claude の状態。0700） |
+| `~/.ccc2/accounts/<ID>/status/` | statusLine から受け取ったエージェントの状態 |
+| `~/.ccc2/accounts/<ID>/managed.json` | 前回配った設定の印（書き換えの検知に使う） |
+| `~/.ccc2/accounts/<ID>/board.db` | Task Board |
+| `~/.ccc2/accounts/<ID>/rt/` | 実行基盤の状態と socket |
+| `~/.ccc2/accounts/<ID>/worktrees/` | タスク用の git worktree |
+| `~/.ccc2/accounts/<ID>/mcp/` | エージェントに渡す MCP の設定 |
+| `~/.ccc2/accounts/<ID>/logs/` | 片付けた Task Agent の最後の画面、書き換えられた設定（`tampered-*`） |
+| macOS の Keychain（サービス名 `ccc2 secret`） | secret の値 |
+
+`CCC2_HOME` で `~/.ccc2` の場所を変えられる（`just dev` は `~/.ccc2-dev`。こちらにも config.json と profile を用意する）。
+
+## 5. 開発・画面確認用の環境変数
+
+| 変数 | 働き |
+|---|---|
+| `CCC2_HOME` | 保存場所 |
+| `CCC2_RUNTIME_BIN` / `CCC2_MCP_BIN` / `CCC2_CLAUDE_BIN` | 各実行ファイルの場所 |
+| `CCC2_CLAUDE_CMD` | claude の起動コマンドの頭を差し替える（空白区切り。擬似 claude で画面を確かめるとき） |
+| `CCC2_SNAPSHOT=<png>` | 全ウィンドウの描画を定期的に PNG に書き出す（画面収録の権限が無くても使える） |
+| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select task 3` / `side activity|links` / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu task 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key task-3 enter` など）を実行する |
+
+## 6. 実行基盤を止める
+
+ccc2 は常駐する。ウィンドウを閉じても、アカウントのオーケストレーターとエージェントは動き続け、
+メニューバーのアイコンから開き直せる。
+
+**ccc2 を終了すると、設定にあるすべてのアカウントの実行基盤（Main session と Task Agent）を止める。**
+終了のしかたは、メニューバーのアイコンの「ccc2 を終了」・Dock のアイコンの右クリックの「終了」・⌘Q のどれでもよい。
+
+ccc2 が落ちたなどで実行基盤だけが残ったときは、アカウントごとに止める:
+
+```sh
+just runtime-stop <アカウント名>
+```

@@ -1,0 +1,100 @@
+//! エージェント向けの MCP サーバー（stdio、1 行 1 メッセージの JSON-RPC）。
+//!
+//! Main session と Task Agent に、それぞれの役割に合った道具を渡す。
+//! 道具は Task Board（SQLite）に直接書き込む。ccc2 本体がそれを読んで、
+//! Main session への知らせやエージェントへの指示の配送を行う。
+
+mod peers;
+mod tools;
+
+use ccc2_board::Board;
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+
+pub use peers::Peers;
+pub use tools::Role;
+
+const PROTOCOL: &str = "2025-06-18";
+
+pub struct Server {
+    pub board: Board,
+    pub role: Role,
+    /// アカウントをまたぐ連携（Main session だけ。None なら連携の道具を出さない）
+    pub peers: Option<Peers>,
+}
+
+impl Server {
+    fn peers(&self) -> Option<&Peers> {
+        self.peers.as_ref().filter(|_| self.role == Role::Main)
+    }
+
+    fn instructions(&self) -> String {
+        let mut s = self.role.instructions().to_string();
+        if self.peers().is_some() {
+            s.push_str(peers::instructions());
+        }
+        s
+    }
+
+    /// 1 つの要求を処理する。通知（id なし）には None を返す。
+    pub fn handle(&self, req: &Value) -> Option<Value> {
+        let id = req.get("id")?.clone();
+        let method = req["method"].as_str().unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or(Value::Null);
+        let result = match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "ccc2", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": self.instructions(),
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => {
+                let mut t = tools::list(&self.role);
+                if self.peers().is_some() {
+                    t.extend(peers::list());
+                }
+                Ok(json!({"tools": t}))
+            }
+            "tools/call" => {
+                let name = params["name"].as_str().unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                let r = self
+                    .peers()
+                    .and_then(|p| peers::call(&self.board, p, name, &args))
+                    .unwrap_or_else(|| tools::call(&self.board, &self.role, name, &args));
+                Ok(match r {
+                    Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
+                    Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
+                })
+            }
+            _ => Err(json!({"code": -32601, "message": format!("method not found: {method}")})),
+        };
+        Some(match result {
+            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+            Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
+        })
+    }
+
+    pub fn serve(&self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+        for line in input.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let resp = match serde_json::from_str::<Value>(&line) {
+                Ok(req) => self.handle(&req),
+                Err(e) => Some(json!({"jsonrpc": "2.0", "id": null,
+                                       "error": {"code": -32700, "message": e.to_string()}})),
+            };
+            if let Some(r) = resp {
+                writeln!(output, "{r}")?;
+                output.flush()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

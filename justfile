@@ -1,163 +1,81 @@
-# ccc (Claude Code Conductor) - 開発タスクランナー
+# ccc2 - 開発タスクランナー
+# ghostty（端末処理の部品）のビルドに Zig 0.16 が必要。mise で入れたものを使う。
 
-# デフォルト: 利用可能なレシピ一覧を表示
+zig := "mise exec zig@0.16.0 --"
+
 default:
     @just --list
 
-# --- セットアップ ---
+# --- 準備（ネットワークを使う。最初の 1 回と、依存を変えたときだけ） ---
 
-# 依存パッケージをインストール
+# ghostty のソースと、そのビルドに必要な Zig の依存を取得する
 setup:
-    pnpm install
+    git submodule update --init --depth 1 third_party/ghostty
+    cd third_party/ghostty && {{zig}} zig build -Demit-lib-vt -Demit-xcframework=false -Doptimize=ReleaseFast -Dcpu=baseline --prefix /tmp/ccc2-ghostty-prefetch
+
+# crate を取得する（Cargo.lock の版のみ。取得後に取得元を確かめる）
+deps-fetch:
+    cargo fetch --locked --config net.offline=false
+    just deps-check
+
+# Cargo.lock の取得元が crates.io と手元のパスだけかを確かめる
+deps-check:
+    python3 -I scripts/check-lock.py Cargo.lock
 
 # --- 開発 ---
 
-# Tauri 開発サーバーを起動（フロント HMR + Rust ホットリロード）
-# 開発版は settings.json と instances/ を ~/.ccc/dev/ 配下に分離する。
-# agent_settings/ は ~/.ccc/ 直下を共有するため、CLAUDE_CONFIG_DIR が変わらず
-# 配布版で取得した Claude 認証情報をそのまま使える。
-dev: prepare-hook
-    CCC_DEV=1 pnpm tauri dev
+# デバッグビルド（ccc2 / ccc2-mcp / ccc2-runtime）
+build-debug:
+    {{zig}} cargo build --locked -p ccc2 -p ccc2-mcp -p ccc2-runtime
 
-# フロントエンドのみの開発サーバーを起動（Vite）
-dev-front:
-    pnpm dev
+# 開発用の保存先（~/.ccc2-dev）で起動する
+dev: build-debug
+    CCC2_HOME="$HOME/.ccc2-dev" ./target/debug/ccc2
 
-# --- ビルド ---
-
-# プロダクションビルド（フロント + Rust → アプリバンドル生成）
-# リモート配信用に Linux 用 hook バイナリも同梱する
-build: prepare-sidecar prepare-cli prepare-hook-all
-    pnpm tauri build
-
-# フロントエンドのみビルド（tsc + vite build）
-build-front:
-    pnpm build
-
-# Rust バックエンドのみビルド (workspace 全体: ccc 本体 + ccc-claude-auth)
-build-rust:
-    cd src-tauri && cargo build --workspace
-
-# sidecar バイナリ (ccc-claude-auth) のみビルド
-build-sidecar:
-    cd src-tauri && cargo build -p ccc-claude-auth
-
-# sidecar を release ビルドし src-tauri/binaries/ccc-claude-auth-<triple> へ配置
-# (tauri.conf.json の bundle.externalBin 用)
-prepare-sidecar:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd src-tauri
-    TRIPLE=$(rustc -vV | sed -n 's/host: //p')
-    cargo build -p ccc-claude-auth --release
-    mkdir -p binaries
-    cp -f "target/release/ccc-claude-auth" "binaries/ccc-claude-auth-${TRIPLE}"
-    echo "sidecar: binaries/ccc-claude-auth-${TRIPLE}"
-
-# ccc-sessions CLI を release ビルドし src-tauri/binaries/ccc-sessions-<triple> へ配置
-# (tauri.conf.json の bundle.externalBin 用。アプリ内「CLIインストール」で symlink される)
-prepare-cli:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd src-tauri
-    TRIPLE=$(rustc -vV | sed -n 's/host: //p')
-    cargo build -p ccc-sessions -p ccc-ssh --release
-    mkdir -p binaries
-    cp -f "target/release/ccc-sessions" "binaries/ccc-sessions-${TRIPLE}"
-    cp -f "target/release/ccc-ssh" "binaries/ccc-ssh-${TRIPLE}"
-    echo "cli: binaries/ccc-sessions-${TRIPLE}, binaries/ccc-ssh-${TRIPLE}"
-
-# リモート配信バイナリ（hook / gpg relay）をホスト用にビルドし
-# src-tauri/binaries/<crate>/<platform>/<crate> へ配置。
-prepare-remote-bin CRATE:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd src-tauri
-    case "$(uname -sm)" in
-      "Darwin arm64")  PLATFORM=darwin-arm64 ;;
-      "Linux x86_64")  PLATFORM=linux-amd64 ;;
-      "Linux aarch64") PLATFORM=linux-arm64 ;;
-      "Linux arm64")   PLATFORM=linux-arm64 ;;
-      *) echo "unsupported host: $(uname -sm)" >&2; exit 1 ;;
-    esac
-    cargo build -p {{CRATE}} --release
-    mkdir -p "binaries/{{CRATE}}/${PLATFORM}"
-    cp -f "target/release/{{CRATE}}" "binaries/{{CRATE}}/${PLATFORM}/{{CRATE}}"
-    echo "remote bin: binaries/{{CRATE}}/${PLATFORM}/{{CRATE}}"
-
-# 全プラットフォーム (darwin-arm64, linux-amd64, linux-arm64) 用に配置。
-# Linux 向けは musl による静的リンクで、リモート側の glibc バージョンに依存しない。
-# 事前に `just setup-cross` を一度実行してツールチェーンを揃えておくこと。
-prepare-remote-bin-all CRATE: (prepare-remote-bin CRATE)
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd src-tauri
-    for entry in \
-        "aarch64-unknown-linux-musl:linux-arm64" \
-        "x86_64-unknown-linux-musl:linux-amd64"; do
-        triple="${entry%:*}"
-        platform="${entry#*:}"
-        cargo zigbuild -p {{CRATE}} --release --target "$triple"
-        mkdir -p "binaries/{{CRATE}}/${platform}"
-        cp -f "target/${triple}/release/{{CRATE}}" \
-              "binaries/{{CRATE}}/${platform}/{{CRATE}}"
-        echo "remote bin: binaries/{{CRATE}}/${platform}/{{CRATE}}"
-    done
-
-# ホスト用の配信バイナリを揃える（dev 用）
-prepare-hook: (prepare-remote-bin "ccc-claude-code-hook") (prepare-remote-bin "ccc-gpg-relay")
-
-# 全プラットフォーム分の配信バイナリを揃える（配布用）
-prepare-hook-all: (prepare-remote-bin-all "ccc-claude-code-hook") (prepare-remote-bin-all "ccc-gpg-relay")
-
-# クロスコンパイル用ツールチェーンを揃える（ホスト = macOS arm64 想定、初回のみ実行）。
-# 必須: zig, cargo-zigbuild がローカルにインストール済みであること。
-#   brew install zig
-#   cargo install cargo-zigbuild
-setup-cross:
-    rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
-    @command -v zig >/dev/null || (echo "zig が未インストール: brew install zig" >&2; exit 1)
-    @command -v cargo-zigbuild >/dev/null || (echo "cargo-zigbuild が未インストール: cargo install cargo-zigbuild" >&2; exit 1)
-    @echo "OK: クロスコンパイル環境が揃いました"
-
-# --- チェック・テスト ---
-
-# フロント + Rust の両方をチェック
-check: check-front check-rust
-
-# TypeScript 型チェック
-check-front:
-    npx tsc --noEmit
-
-# Rust コンパイルチェック（ビルドより高速）
-check-rust:
-    cd src-tauri && cargo check --workspace
-
-# Rust ユニットテスト実行
 test:
-    cd src-tauri && cargo test --workspace
+    {{zig}} cargo test --locked --workspace --exclude herdr-core --exclude ghostty-vt
 
-# --- フォーマット・Lint ---
+lint:
+    {{zig}} cargo clippy --locked -p ccc2 -p ccc2-board -p ccc2-mcp -p ccc2-rt -p ccc2-stack -p ccc2-secrets -- -D warnings
 
-# Rust コードフォーマット
 fmt:
-    cd src-tauri && cargo fmt --all
+    cargo fmt -p ccc2 -p ccc2-board -p ccc2-mcp -p ccc2-rt -p ccc2-stack -p ccc2-secrets -p ccc2-runtime
 
-# Rust コードフォーマットチェック（CI 用）
-fmt-check:
-    cd src-tauri && cargo fmt --all -- --check
+# --- 配布 ---
 
-# Rust Lint
-clippy:
-    cd src-tauri && cargo clippy --workspace -- -D warnings
+# リリースビルド
+build:
+    {{zig}} cargo build --locked --release -p ccc2 -p ccc2-mcp -p ccc2-runtime
 
-# --- クリーン ---
+# アイコンを SVG から作り直す（distribution/icon/*.svg → ccc2.icns とメニューバー用の PNG）。
+# rsvg-convert（`brew install librsvg`）と macOS 標準の iconutil を使う。作ったものはリポジトリに入れる
+icon:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    set_dir="$tmp/ccc2.iconset"
+    mkdir -p "$set_dir"
+    png() { rsvg-convert -w "$2" -h "$2" "$1" -o "$3"; }
+    for s in 16 32 128 256 512; do
+        png distribution/icon/ccc2.svg "$s" "$set_dir/icon_${s}x${s}.png"
+        png distribution/icon/ccc2.svg "$((s * 2))" "$set_dir/icon_${s}x${s}@2x.png"
+    done
+    iconutil -c icns "$set_dir" -o distribution/icon/ccc2.icns
+    # メニューバー用（18pt を 2 倍の 36px で。透明度だけで形を表すテンプレート画像）
+    png distribution/icon/menubar.svg 36 crates/ccc2/assets/menubar.png
+    rm -rf "$tmp"
+    echo "distribution/icon/ccc2.icns と crates/ccc2/assets/menubar.png を作りました"
 
-# ビルド成果物を削除
-clean:
-    rm -rf dist
-    cd src-tauri && cargo clean
+# dist/ccc2.app を作る（ad-hoc 署名）
+app: build
+    rm -rf dist/ccc2.app
+    mkdir -p dist/ccc2.app/Contents/MacOS dist/ccc2.app/Contents/Resources
+    cp target/release/ccc2 target/release/ccc2-mcp target/release/ccc2-runtime dist/ccc2.app/Contents/MacOS/
+    cp distribution/icon/ccc2.icns dist/ccc2.app/Contents/Resources/
+    sed "s/@VERSION@/$(cargo metadata --offline --no-deps --format-version 1 | python3 -c 'import json,sys; print([p for p in json.load(sys.stdin)["packages"] if p["name"]=="ccc2"][0]["version"])')/" distribution/Info.plist > dist/ccc2.app/Contents/Info.plist
+    codesign --force --deep -s - dist/ccc2.app
+    @echo "dist/ccc2.app を作りました"
 
-# node_modules も含めて全削除
-clean-all: clean
-    rm -rf node_modules
+# 実行基盤を止める（エージェントもすべて終わる）。ACCOUNT はアカウント名
+runtime-stop ACCOUNT:
+    HC_SESSION="ccc2-{{ACCOUNT}}" HC_SOCKET="${CCC2_HOME:-$HOME/.ccc2}/accounts/{{ACCOUNT}}/rt/core.sock" XDG_STATE_HOME="${CCC2_HOME:-$HOME/.ccc2}/accounts/{{ACCOUNT}}/rt/state" XDG_CONFIG_HOME="${CCC2_HOME:-$HOME/.ccc2}/accounts/{{ACCOUNT}}/rt/config" ./target/release/ccc2-runtime server stop

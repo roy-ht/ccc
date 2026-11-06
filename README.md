@@ -1,102 +1,60 @@
-# ccc (Claude Code Conductor)
+# ccc2
 
-コーディングエージェントを単一マシン上から監視・管理するデスクトップアプリケーション。
+Claude Code を何体も並行して動かし、**人間は司令塔役の Main session と Task Board だけを見て仕事を進める**ための
+macOS デスクトップアプリです（旧 ccc を Agent Orchestration 中心に作り直したもの）。
 
-## 前提条件
+- **Main session**: 人間が話しかける相手。依頼をタスクに分け、Task Agent に任せ、結果をまとめて伝えます
+- **Task Board**: タスクと報告・連絡・相談が集まるメイン画面。要素をクリックして「質問（→ Main session）」
+  「指示（→ 担当の Task Agent）」ができます。権限の確認もここで許可・拒否します
+- **変更スタック**: タスクの成果（Change）をリポジトリごとに積み、PR の単位（Bundle）とは切り離して管理します。
+  統合ツリーで全部を合わせた状態を確かめ、Main session が提案した Bundle を人間が承認すると PR 用ブランチができます
+- **実行基盤**: エージェントは常駐プロセスの中で動き続けます。アプリを閉じても止まりません
+- **アカウントの分離**: Claude のアカウント設定ごとに、Task Board・実行基盤・作業場所を分け、別ウィンドウで開きます
 
-| ツール | バージョン | 備考 |
-|--------|-----------|------|
-| [mise](https://mise.jdx.dev/) | - | Node.js / pnpm のバージョン管理 |
-| Node.js | 24.x | `mise install` で自動インストール |
-| pnpm | 10.x | 同上 |
-| Rust | stable | [rustup](https://rustup.rs/) でインストール |
+エージェントは `claude -p` ではなく、Claude Code を TUI のまま起動して外側から操作します。
+状態は Claude Code 自身が OSC 7501 で報告するものを使います。
+
+## 必要なもの
+
+| もの | 版 | 備考 |
+|---|---|---|
+| macOS | 14 以降 | |
+| Rust | 1.99.1 | `rust-toolchain.toml` で固定 |
+| Zig | 0.16.0 | ghostty のビルドに使う。`mise install zig@0.16.0` |
 | [just](https://github.com/casey/just) | 1.x | タスクランナー |
+| Claude Code | OSC 7501 に対応した版（2.1.318 で確認） | `claude` が PATH にあること |
 
-Tauri 2.0 のシステム依存については [公式ガイド](https://v2.tauri.app/start/prerequisites/) を参照してください。
-
-## セットアップ
-
-```sh
-# ランタイムをインストール（mise 利用時）
-mise install
-
-# 依存パッケージをインストール
-just setup
-```
-
-## 開発
+## ビルドと起動
 
 ```sh
-# Tauri 開発サーバー起動（フロント HMR + Rust ホットリロード）
-just dev
-
-# フロントエンドのみ起動（Vite dev server, ポート 1420）
-just dev-front
+just setup        # ghostty のソースと Zig の依存を取得（初回のみ、ネットワークを使う）
+just deps-fetch   # crate を取得（初回と依存を変えたときだけ、ネットワークを使う）
+just app          # dist/ccc2.app を作る
+open dist/ccc2.app
 ```
 
-## ビルド
+開発中は `just dev`（保存先 `~/.ccc2-dev`）で起動できます。詳しくは [docs/ccc2-build.md](docs/ccc2-build.md)、
+使い方は [docs/ccc2-guide.md](docs/ccc2-guide.md) を参照してください。
 
-```sh
-# プロダクションビルド（アプリバンドル生成）
-just build
+## 構成
 
-# フロントエンドのみ
-just build-front
+| crate | 役割 |
+|---|---|
+| `crates/ccc2` | GUI（GPUI）とオーケストレーター |
+| `crates/ccc2-board` | Task Board の保存（SQLite） |
+| `crates/ccc2-mcp` | エージェント向けの MCP サーバー（Task Board への窓口） |
+| `crates/ccc2-rt` | 実行基盤とのやり取り（JSON-RPC） |
+| `crates/ccc2-stack` | 変更スタック（git の標準機能だけで実装） |
+| `crates/ccc2-runtime` | 実行基盤の常駐プロセス |
+| `crates/herdr-core`, `crates/ghostty-vt` | 取り込んだ [herdr-core](https://github.com/herdrdev/herdr-core)（変更点は `crates/herdr-core/CCC2-CHANGES.md`） |
+| `crates/ccc-sshkit` ほか | 旧 ccc から流用予定の ssh・gpg relay・認証まわり（まだビルド対象外） |
 
-# Rust バックエンドのみ
-just build-rust
-```
+仕様は [specs/ccc2/](specs/ccc2/) にあります。
 
-## チェック・テスト
+## ライセンス
 
-```sh
-# フロント + Rust の両方をチェック
-just check
+Apache-2.0。同梱・取り込みしているもの:
 
-# TypeScript 型チェックのみ
-just check-front
-
-# Rust コンパイルチェックのみ
-just check-rust
-
-# Rust ユニットテスト
-just test
-```
-
-## フォーマット・Lint
-
-```sh
-# Rust コードフォーマット
-just fmt
-
-# Rust Lint (clippy)
-just clippy
-```
-
-## クリーン
-
-```sh
-# ビルド成果物を削除
-just clean
-
-# node_modules も含めて全削除
-just clean-all
-```
-
-## 全レシピ一覧
-
-```sh
-just
-```
-
-## プロジェクト構成
-
-```
-src/                  フロントエンド (React + TypeScript + xterm.js)
-src-tauri/            バックエンド (Rust + Tauri 2.0)
-docs/                 ドキュメント
-```
-
-機能一覧は [`docs/features.md`](docs/features.md) を参照してください。
-同梱 CLI については [`docs/ccc-sessions-quickstart.md`](docs/ccc-sessions-quickstart.md)
-（アーカイブ操作）と [`docs/ccc-ssh.md`](docs/ccc-ssh.md)（ssh ラッパー）を参照。
+- herdr-core（Apache-2.0）: `crates/herdr-core`, `crates/ghostty-vt`
+- GPUI / gpui-pre（Apache-2.0）: `vendor/gpui`
+- Ghostty（MIT）: `third_party/ghostty`（submodule）

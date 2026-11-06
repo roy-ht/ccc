@@ -1,0 +1,5 @@
+# supply chain 対策: 通常のビルドは常にオフラインで行う。
+# crate の中身は Cargo.lock の checksum で照合される。依存を増やす・取得し直すときだけ
+# `just deps-fetch`（ネットワークを明示的に許可）を使い、`just deps-check` で取得元を確かめる。
+[net]
+offline = true

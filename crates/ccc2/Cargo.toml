@@ -1,0 +1,27 @@
+[package]
+name = "ccc2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ccc2"
+path = "src/main.rs"
+
+[dependencies]
+ccc2-board = { path = "../ccc2-board" }
+ccc2-rt = { path = "../ccc2-rt" }
+ccc2-stack = { path = "../ccc2-stack" }
+ccc2-secrets = { path = "../ccc2-secrets" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+gpui = { package = "gpui-pre", version = "=0.3.8", features = ["render-to-image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.8", features = ["font-kit", "runtime_shaders"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_macos = { package = "gpui-pre-macos", version = "=0.3.8", features = ["render-to-image"] }
+# メニューバーのアイコン（NSStatusItem）。gpui-pre-macos と同じ版
+objc = "0.2.7"

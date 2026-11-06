@@ -1,0 +1,282 @@
+//! アプリ全体の状態: 開いているアカウントのウィンドウ、アカウントを選ぶ画面、設定画面。
+//!
+//! - アプリは 1 つのプロセスで、アカウントごとにウィンドウを持つ
+//! - アカウントごとに、実行基盤・Task Board・claude の設定・保存場所・オーケストレーターを分ける
+//! - 同じアカウントを別の ccc2 で二重に開けない（アカウントの印 `lock`）。このプロセスで開いていれば前に出す
+//! - ccc2 は常駐する。ウィンドウを閉じても、そのアカウントのオーケストレーターとエージェントは動き続ける
+//!   （開き直すと、動いているものにつながる）。ccc2 を終了すると、すべてのアカウントのエージェントを止める（`stop_all`）
+
+use super::app::BoardApp;
+use super::chooser::Chooser;
+use super::settings::Settings;
+use crate::config::{self, Account, Config, Paths};
+use crate::orchestrator::{Cmd, Orchestrator, Shared, SharedRef};
+use gpui::{
+    AnyWindowHandle, App, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, prelude::*, px, size,
+};
+use std::collections::HashMap;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+/// ccc2 の中で動いているアカウント（ウィンドウは閉じていてもよい）。
+pub struct OpenAccount {
+    pub account: Account,
+    pub paths: Paths,
+    pub shared: SharedRef,
+    pub tx: Sender<Cmd>,
+    /// 開いているウィンドウ（閉じていれば None）
+    pub window: Option<WindowHandle<BoardApp>>,
+    /// 二重に開かないための印（ccc2 が終わるまで持つ）
+    _lock: std::fs::File,
+}
+
+#[derive(Default)]
+pub struct Workspace {
+    pub open: HashMap<String, OpenAccount>,
+    pub chooser: Option<WindowHandle<Chooser>>,
+    pub settings: Option<WindowHandle<Settings>>,
+    /// 最後に開いたアカウント（開発用の命令の宛先）
+    pub last: Option<String>,
+}
+
+impl Global for Workspace {}
+
+pub fn init(cx: &mut App) {
+    cx.set_global(Workspace::default());
+    // ウィンドウを閉じても、そのアカウントのオーケストレーターは止めない（ccc2 は常駐する）
+    cx.on_window_closed(|cx, id| {
+        let ws = cx.global_mut::<Workspace>();
+        for o in ws.open.values_mut() {
+            if o.window
+                .is_some_and(|w| AnyWindowHandle::from(w).window_id() == id)
+            {
+                o.window = None;
+            }
+        }
+        if ws
+            .chooser
+            .is_some_and(|h| AnyWindowHandle::from(h).window_id() == id)
+        {
+            ws.chooser = None;
+        }
+        if ws
+            .settings
+            .is_some_and(|h| AnyWindowHandle::from(h).window_id() == id)
+        {
+            ws.settings = None;
+        }
+    })
+    .detach();
+}
+
+pub fn is_open(cx: &App, id: &str) -> bool {
+    cx.global::<Workspace>().open.contains_key(id)
+}
+
+/// アカウントのウィンドウを開く（開いていれば前に出す）。
+pub fn open_account(id: &str, cx: &mut App) -> Result<(), String> {
+    if let Some(o) = cx.global::<Workspace>().open.get(id) {
+        let (w, account, paths, shared, tx) = (
+            o.window,
+            o.account.clone(),
+            o.paths.clone(),
+            o.shared.clone(),
+            o.tx.clone(),
+        );
+        cx.global_mut::<Workspace>().last = Some(id.to_string());
+        if let Some(w) = w
+            && w.update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return Ok(());
+        }
+        // ウィンドウだけ閉じていた。動いているオーケストレーターにつなぎ直す
+        let window = open_board_window(&account, paths, shared, tx, cx)?;
+        if let Some(o) = cx.global_mut::<Workspace>().open.get_mut(id) {
+            o.window = Some(window);
+        }
+        cx.activate(true);
+        return Ok(());
+    }
+    let config = Config::load()?;
+    let mut account = config
+        .accounts
+        .iter()
+        .find(|a| a.id == id)
+        .cloned()
+        .ok_or_else(|| format!("アカウント {id} が設定にありません"))?;
+    // レベルは ccc2 の起動時に固定したものを使う
+    if let Some(l) = crate::levels::level_of(&account.id) {
+        account.level = l;
+    }
+    let paths = Paths::for_account(&account.id);
+    std::fs::create_dir_all(&paths.dir).map_err(|e| format!("{}: {e}", paths.dir.display()))?;
+    // 同じアカウントを別の ccc2 で開くと、エージェントの起動や送信が二重になる
+    let lock = config::lock_account(&paths)?;
+    let rt_bin = ccc2_rt::find_runtime_bin().ok_or_else(|| {
+        "実行基盤（ccc2-runtime）が見つかりません。ccc2 と同じ場所に置くか CCC2_RUNTIME_BIN で指定してください"
+            .to_string()
+    })?;
+    let runtime = ccc2_rt::Runtime::new(rt_bin, paths.runtime(), &config::sanitize(&account.id));
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let (orch, tx) = Orchestrator::new(account.clone(), paths.clone(), runtime, shared.clone());
+    std::thread::Builder::new()
+        .name(format!("ccc2-orchestrator-{}", account.id))
+        .spawn(move || orch.run())
+        .map_err(|e| e.to_string())?;
+
+    let window = open_board_window(&account, paths.clone(), shared.clone(), tx.clone(), cx)
+        .inspect_err(|_| {
+            let _ = tx.send(Cmd::Shutdown);
+        })?;
+    let ws = cx.global_mut::<Workspace>();
+    ws.open.insert(
+        account.id.clone(),
+        OpenAccount {
+            account: account.clone(),
+            paths,
+            shared,
+            tx,
+            window: Some(window),
+            _lock: lock,
+        },
+    );
+    ws.last = Some(account.id.clone());
+    cx.activate(true);
+    Ok(())
+}
+
+/// アカウントのウィンドウを作る（オーケストレーターは呼ぶ側が用意する）。
+fn open_board_window(
+    account: &Account,
+    paths: Paths,
+    shared: SharedRef,
+    tx: Sender<Cmd>,
+    cx: &mut App,
+) -> Result<WindowHandle<BoardApp>, String> {
+    let bounds = Bounds::centered(None, size(px(1480.), px(940.)), cx);
+    let title = format!(
+        "ccc2 — {}（レベル {}）",
+        account.label(),
+        account.level.label()
+    );
+    let acc2 = account.clone();
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        move |_, cx| cx.new(|cx| BoardApp::new(acc2, paths, shared, tx, cx)),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// ccc2 を終えるときに呼ぶ。動いているオーケストレーターを止め、設定にあるすべてのアカウントの
+/// 実行基盤（Main session と Task Agent）を止める。
+pub fn stop_all(cx: &mut App) {
+    for o in cx.global::<Workspace>().open.values() {
+        let _ = o.tx.send(Cmd::Shutdown);
+    }
+    let Some(bin) = ccc2_rt::find_runtime_bin() else {
+        return;
+    };
+    let ids: Vec<String> = Config::load()
+        .map(|c| c.accounts.into_iter().map(|a| a.id).collect())
+        .unwrap_or_default();
+    // 並べて止める（1 つずつだと終了に時間がかかる）
+    let handles: Vec<_> = ids
+        .into_iter()
+        .map(|id| {
+            let bin = bin.clone();
+            std::thread::spawn(move || {
+                let paths = Paths::for_account(&id);
+                if paths.runtime().exists() {
+                    let rt = ccc2_rt::Runtime::new(bin, paths.runtime(), &config::sanitize(&id));
+                    let _ = rt.stop();
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
+/// メニューバーに並べるアカウント。
+pub fn tray_accounts(cx: &App) -> Vec<crate::tray::TrayAccount> {
+    let ws = cx.global::<Workspace>();
+    Config::load()
+        .map(|c| c.accounts)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| {
+            let level = crate::levels::level_of(&a.id).unwrap_or(a.level);
+            crate::tray::TrayAccount {
+                running: ws.open.contains_key(&a.id),
+                label: format!("{}（レベル {}）", a.label(), level.label()),
+                id: a.id,
+            }
+        })
+        .collect()
+}
+
+/// アカウントを選ぶ画面を開く（開いていれば前に出す）。
+pub fn open_chooser(cx: &mut App) {
+    if let Some(h) = cx.global::<Workspace>().chooser
+        && h.update(cx, |_, w, _| w.activate_window()).is_ok()
+    {
+        return;
+    }
+    let bounds = Bounds::centered(None, size(px(620.), px(520.)), cx);
+    let h = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("ccc2 — アカウントを選ぶ".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            |_, cx| cx.new(Chooser::new),
+        )
+        .ok();
+    cx.global_mut::<Workspace>().chooser = h;
+    cx.activate(true);
+}
+
+/// 設定画面を開く（開いていれば前に出す）。`focus` のアカウントのタブを選ぶ。
+pub fn open_settings(focus: Option<String>, cx: &mut App) {
+    if let Some(h) = cx.global::<Workspace>().settings
+        && h.update(cx, |v, w, cx| {
+            if let Some(f) = &focus {
+                v.select(f.clone(), cx);
+            }
+            w.activate_window()
+        })
+        .is_ok()
+    {
+        return;
+    }
+    let bounds = Bounds::centered(None, size(px(800.), px(860.)), cx);
+    let h = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("ccc2 の設定".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|cx| Settings::new(focus, cx)),
+        )
+        .ok();
+    cx.global_mut::<Workspace>().settings = h;
+    cx.activate(true);
+}

@@ -39,3 +39,14 @@ CLAUDE_CONDUCT.md
 *handoff*
 *hand-off*
 plan-v*.md
+
+# 調査用に置いた外部リポジトリ
+temp/
+
+# ccc2 のビルド成果物
+/target/
+# 旧 Tauri 版の残り（ビルド成果物と未追跡ファイル。ccc2 では使わない）
+/src-tauri/
+
+# 取り込んだ gpui のサンプル用の画像（ビルドには使わない・大きい）
+vendor/gpui/gpui-pre/examples/image/*.gif

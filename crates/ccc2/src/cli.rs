@@ -1,0 +1,252 @@
+//! 画面を開かずに使うコマンド。
+//!
+//! - `ccc2 exec --secret 環境変数=名前 … -- コマンド …`:
+//!   Keychain から secret を読んで環境変数に入れ、コマンドに置き換わる（エージェントの起動に使う）
+//! - `ccc2 secret list` / `ccc2 secret set <名前>`（値は標準入力から）/ `ccc2 secret rm <名前>`
+//! - `ccc2 statusline`: claude の statusLine から呼ばれ、状態を ccc2 に渡す
+//! - `ccc2 --help-migration`: 初めて使うときの設定の用意の手順（エージェントに読ませる）
+
+use ccc2_secrets::{Store, valid_env_name};
+use std::io::{IsTerminal, Read};
+
+/// 該当するコマンドなら実行して終了コードを返す。画面を開く場合は None。
+pub fn dispatch(args: &[String]) -> Option<i32> {
+    match args.get(1).map(String::as_str) {
+        Some("exec") => Some(exec(&args[2..])),
+        Some("secret") => Some(secret(&args[2..])),
+        Some("statusline") => Some(crate::statusline::command()),
+        Some("--help-migration") => {
+            print!("{}", migration_guide());
+            Some(0)
+        }
+        _ => None,
+    }
+}
+
+fn exec(args: &[String]) -> i32 {
+    let Some(sep) = args.iter().position(|a| a == "--") else {
+        eprintln!("ccc2 exec: `--` の後に実行するコマンドを書いてください");
+        return 2;
+    };
+    let (opts, cmd) = (&args[..sep], &args[sep + 1..]);
+    if cmd.is_empty() {
+        eprintln!("ccc2 exec: 実行するコマンドがありません");
+        return 2;
+    }
+    let mut pairs = vec![];
+    let mut it = opts.iter();
+    while let Some(o) = it.next() {
+        match (o.as_str(), it.next()) {
+            ("--secret", Some(v)) => match v.split_once('=') {
+                Some((env, name)) if valid_env_name(env) => pairs.push((env, name)),
+                _ => {
+                    eprintln!(
+                        "ccc2 exec: --secret は 環境変数=secret の名前 の形で書いてください: {v}"
+                    );
+                    return 2;
+                }
+            },
+            _ => {
+                eprintln!("ccc2 exec: 分からない指定です: {o}");
+                return 2;
+            }
+        }
+    }
+    let store = Store::default();
+    let mut command = std::process::Command::new(&cmd[0]);
+    command.args(&cmd[1..]);
+    for (env, name) in pairs {
+        match store.get(name) {
+            Ok(Some(v)) => {
+                command.env(env, v);
+            }
+            Ok(None) => {
+                eprintln!(
+                    "[ccc2] secret「{name}」（環境変数 {env}）が Keychain にありません。ccc2 の 設定 → secret で登録してください"
+                );
+                return 3;
+            }
+            Err(e) => {
+                eprintln!("[ccc2] secret「{name}」を読めません: {e}");
+                return 3;
+            }
+        }
+    }
+    exec_replace(command)
+}
+
+#[cfg(unix)]
+fn exec_replace(mut command: std::process::Command) -> i32 {
+    use std::os::unix::process::CommandExt;
+    // 成功すれば戻らない（このプロセスがコマンドに置き換わる。端末・状態報告はそのまま）
+    let e = command.exec();
+    eprintln!("ccc2 exec: 起動できません: {e}");
+    127
+}
+
+#[cfg(not(unix))]
+fn exec_replace(mut command: std::process::Command) -> i32 {
+    match command.status() {
+        Ok(s) => s.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("ccc2 exec: 起動できません: {e}");
+            127
+        }
+    }
+}
+
+fn secret(args: &[String]) -> i32 {
+    let store = Store::default();
+    let r = match (args.first().map(String::as_str), args.get(1)) {
+        (Some("list"), _) => store.list().map(|names| {
+            for n in names {
+                println!("{n}");
+            }
+        }),
+        (Some("set"), Some(name)) => match read_value() {
+            Ok(v) if !v.is_empty() => store.set(name, &v).map(|()| {
+                eprintln!("secret「{name}」を保存しました");
+            }),
+            Ok(_) => {
+                eprintln!("値が空です");
+                return 2;
+            }
+            Err(e) => {
+                eprintln!("値を読めません: {e}");
+                return 2;
+            }
+        },
+        (Some("rm"), Some(name)) => store.delete(name).map(|()| {
+            eprintln!("secret「{name}」を消しました");
+        }),
+        _ => {
+            eprintln!(
+                "使い方: ccc2 secret list | ccc2 secret set <名前>（値は標準入力から） | ccc2 secret rm <名前>"
+            );
+            return 2;
+        }
+    };
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// 値を標準入力から読む。端末なら入力を画面に出さない。末尾の改行は除く。
+fn read_value() -> std::io::Result<String> {
+    let stdin = std::io::stdin();
+    let tty = stdin.is_terminal();
+    let mut s = String::new();
+    if tty {
+        eprint!("値を入力して Enter: ");
+        let _ = std::process::Command::new("stty").arg("-echo").status();
+        let r = stdin.read_line(&mut s);
+        let _ = std::process::Command::new("stty").arg("echo").status();
+        eprintln!();
+        r?;
+    } else {
+        stdin.lock().read_to_string(&mut s)?;
+    }
+    Ok(s.trim_end_matches(['\n', '\r']).to_string())
+}
+
+/// 初めて使うときの設定の用意の手順。人が読んでも、手持ちのエージェントに渡してもよいように書く。
+pub fn migration_guide() -> String {
+    let root = crate::config::root();
+    MIGRATION
+        .replace("{ROOT}", &root.display().to_string())
+        .replace("{FORBIDDEN}", &crate::profile::FORBIDDEN_ENV.join(", "))
+}
+
+const MIGRATION: &str = r#"# ccc2 の設定の用意（移行の手順）
+
+ccc2 は設定ファイル {ROOT}/config.json が無いと起動しません。
+この手順は、人が読んでも、手持ちの Claude Code などのエージェントに渡して作業してもらってもかまいません。
+（エージェントに渡すときは「この手順に沿って ccc2 の設定を用意して」と頼んでください）
+
+## 1. アカウントを決める
+
+Claude のアカウント設定ごとに、ccc2 のアカウントを 1 つ作ります。
+
+- id: 英小文字・数字・_・- で 32 文字まで。**作ったら変えない**（保存場所と認証情報の鍵になる）
+- name: 画面に出す名前（いつでも変えてよい）
+
+## 2. {ROOT}/config.json を書く
+
+```json
+{
+  "default_account": "max_plan",
+  "accounts": [
+    {
+      "id": "max_plan",
+      "name": "Claude Max（個人）",
+      "level": "B",
+      "color": 3978891,
+      "main_cwd": "/Users/you/src",
+      "auth": "auto"
+    },
+    {
+      "id": "proxy",
+      "name": "社内 proxy",
+      "auth": "external",
+      "secrets": { "ANTHROPIC_AUTH_TOKEN": "proxy-token" }
+    }
+  ]
+}
+```
+
+主な項目（省略すると既定値）:
+
+| 項目 | 意味 |
+|---|---|
+| level | 扱ってよい情報のレベル B / A / S（既定 B） |
+| color | ウィンドウの色（0xRRGGBB を 10 進で） |
+| main_cwd | Main session の作業ディレクトリ（既定はホーム） |
+| main_model / worker_model | Main session / Task Agent のモデル |
+| worker_permission_mode | Task Agent の権限モード |
+| auth | auto（既定）/ login / external（token や proxy で、ログインしない） |
+| login_args | claude auth login に足す引数（例: ["--sso"]） |
+| env | エージェントに渡す環境変数（secret ではないもの） |
+| secrets | エージェントに渡す secret（環境変数の名前 → secret の名前） |
+
+## 3. claude の設定を {ROOT}/accounts/<id>/profile/ に置く
+
+ccc2 はここを正として、エージェント用の CLAUDE_CONFIG_DIR（{ROOT}/accounts/<id>/claude/）へ配ります。
+既存の CLAUDE_CONFIG_DIR（例: ~/.claude）から**コピー**します（共有しない。リンクにしない）。
+
+コピーするもの（あれば）:
+
+- settings.json
+- CLAUDE.md
+- rules/ skills/ agents/ commands/ output-styles/
+- mcp.json: 既存の .claude.json の "mcpServers" だけを {"mcpServers": {...}} の形で書き出したもの
+
+コピーしないもの: projects/ history.jsonl sessions/ file-history/ cache/ backups/ plugins/ .claude.json そのもの、
+.credentials.json（認証は ccc2 で改めてログインする）。過去の会話は引き継がない。
+
+settings.json について:
+
+- env に次の値を書かない（書いてあると ccc2 はエージェントを起動しない）。消して、4 の secret で渡す:
+  {FORBIDDEN}
+- statusLine は ccc2 が置き換える（ccc2 が状態を受け取るのに使う）。残してあっても使われない
+- hooks は ccc2 のエージェントでも動く。旧 ccc など、ほかの道具のための hooks は消しておく
+- MCP サーバーの設定（mcp.json）に token を書かない。必要なら環境変数を参照する形にして secret で渡す
+
+## 4. secret を Keychain に入れる
+
+token などの値は、**人が**次のコマンドで入れます（エージェントは値を読んだり表示したりしない）:
+
+    ccc2 secret set <secret の名前>      # 値を聞かれるので貼り付けて Enter（画面には出ない）
+    ccc2 secret list                     # 名前の一覧（値は出ない）
+
+入れた secret を、config.json の "secrets" で環境変数に割り当てます。ccc2 の画面の「設定」からも登録・割り当てができます。
+
+## 5. 起動する
+
+    open ccc2.app            # または ccc2 --account <id>
+
+claude.ai などのログインが要るアカウントは、起動するとブラウザでログインの画面が開きます。
+"#;

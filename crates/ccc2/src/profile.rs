@@ -1,0 +1,436 @@
+//! claude の設定の管理（specs/ccc2/accounts.md 4 章）。
+//!
+//! - 正は `accounts/<ID>/profile/`。エージェントを起動する前に `accounts/<ID>/claude/`（CLAUDE_CONFIG_DIR）へ配る
+//! - `settings.json` は ccc2 が手を加えて書く（statusLine を ccc2 に向ける、設定への Edit / Write を禁じる）
+//! - 前回配った内容（`managed.json` に記録）から変わっていたら「書き換えられた」とみなし、
+//!   書き換えられた内容を `logs/tampered/` に残してから正に戻す
+//! - `.claude.json` は初回の案内を済んだことにし、作業ディレクトリを信頼済みにする
+
+use crate::config::Paths;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// profile から配るファイルとディレクトリ（settings.json は別に作る）。
+const FILES: &[&str] = &["CLAUDE.md"];
+const DIRS: &[&str] = &["rules", "skills", "agents", "commands", "output-styles"];
+
+/// settings.json の env に書いてはいけない値（secret で渡す）。
+pub const FORBIDDEN_ENV: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+];
+
+/// 配った結果。
+#[derive(Debug, Default)]
+pub struct Synced {
+    /// 書き換えられていたので戻したもの（claude/ からの相対パス）
+    pub restored: Vec<String>,
+    /// 書き換えられた内容を残した場所
+    pub saved_to: Option<PathBuf>,
+}
+
+fn manifest_path(paths: &Paths) -> PathBuf {
+    paths.dir.join("managed.json")
+}
+
+fn hash(b: &[u8]) -> String {
+    format!("{:016x}", crate::config::fnv(b))
+}
+
+/// claude/ にあるべき設定の中身（相対パス → 内容）。
+pub fn expected(paths: &Paths, exe: &str) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let profile = paths.profile();
+    let mut out = BTreeMap::new();
+    out.insert("settings.json".to_string(), settings_json(paths, exe)?);
+    for f in FILES {
+        if let Ok(b) = std::fs::read(profile.join(f)) {
+            out.insert(f.to_string(), b);
+        }
+    }
+    for d in DIRS {
+        collect(&profile, &profile.join(d), &mut out);
+    }
+    Ok(out)
+}
+
+fn collect(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect(root, &p, out);
+        } else if let (Ok(rel), Ok(b)) = (p.strip_prefix(root), std::fs::read(&p)) {
+            out.insert(rel.to_string_lossy().into_owned(), b);
+        }
+    }
+}
+
+/// profile/settings.json に ccc2 の手を加えたもの。
+pub fn settings_json(paths: &Paths, exe: &str) -> Result<Vec<u8>, String> {
+    let src = paths.profile().join("settings.json");
+    let mut v: Value = match std::fs::read_to_string(&src) {
+        Ok(s) => {
+            serde_json::from_str(&s).map_err(|e| format!("{} を読めません: {e}", src.display()))?
+        }
+        Err(_) => json!({}),
+    };
+    let Some(obj) = v.as_object_mut() else {
+        return Err(format!(
+            "{} が JSON のオブジェクトではありません",
+            src.display()
+        ));
+    };
+    if let Some(env) = obj.get("env").and_then(Value::as_object) {
+        let bad: Vec<&str> = env
+            .keys()
+            .filter(|k| FORBIDDEN_ENV.contains(&k.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !bad.is_empty() {
+            return Err(format!(
+                "{} の env に {} があります。認証に関わる値は settings.json に書かず、ccc2 の secret で渡してください",
+                src.display(),
+                bad.join(", ")
+            ));
+        }
+    }
+    // 状態は statusLine の仕組みで ccc2 が受け取る（画面には何も出さない）
+    obj.insert(
+        "statusLine".into(),
+        json!({"type": "command", "command": format!("'{exe}' statusline"), "padding": 0}),
+    );
+    // 設定への書き込みを禁じる（うっかりを防ぐ。すり抜けたものは照合で戻す）
+    let perms = obj
+        .entry("permissions")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !perms.is_object() {
+        *perms = Value::Object(Map::new());
+    }
+    let deny = perms
+        .as_object_mut()
+        .unwrap()
+        .entry("deny")
+        .or_insert_with(|| Value::Array(vec![]));
+    if !deny.is_array() {
+        *deny = Value::Array(vec![]);
+    }
+    let deny = deny.as_array_mut().unwrap();
+    for rule in protect_rules(paths) {
+        let r = Value::String(rule);
+        if !deny.contains(&r) {
+            deny.push(r);
+        }
+    }
+    let mut b = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+    b.push(b'\n');
+    Ok(b)
+}
+
+/// 設定を守る権限ルール（絶対パスは `//` で始める）。
+fn protect_rules(paths: &Paths) -> Vec<String> {
+    let mut targets = vec![
+        format!("{}/**", paths.profile().display()),
+        format!("{}/settings.json", paths.claude_dir().display()),
+        format!("{}/.claude.json", paths.claude_dir().display()),
+    ];
+    for f in FILES {
+        targets.push(format!("{}/{f}", paths.claude_dir().display()));
+    }
+    for d in DIRS {
+        targets.push(format!("{}/{d}/**", paths.claude_dir().display()));
+    }
+    // アカウントのレベルと連携の台帳（ccc2 だけが書く）
+    let root = crate::config::root();
+    targets.push(format!("{}/config.json", root.display()));
+    targets.push(format!("{}/levels.json", root.display()));
+    targets.push(format!("{}/exchange.db*", root.display()));
+    // ほかのアカウントの保存場所は書かない。上のレベル（読めない相手）のものは読みもしない
+    let mut no_read = vec![];
+    let me = paths
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let level =
+        |id: &str, fallback: crate::config::Level| crate::levels::level_of(id).unwrap_or(fallback);
+    if let Ok(c) = crate::config::Config::load() {
+        let my_level = c
+            .accounts
+            .iter()
+            .find(|a| a.id == me)
+            .map(|a| level(&a.id, a.level));
+        for a in c.accounts.iter().filter(|a| a.id != me) {
+            let dir = crate::config::Paths::for_account(&a.id).dir;
+            targets.push(format!("{}/**", dir.display()));
+            let readable = my_level.is_some_and(|m| {
+                ccc2_board::exchange::can_read(m.label(), level(&a.id, a.level).label())
+            });
+            if !readable {
+                no_read.push(format!("{}/**", dir.display()));
+            }
+        }
+    }
+    let mut rules = vec![];
+    for t in targets {
+        let t = format!("/{t}"); // 絶対パス → `//…`
+        rules.push(format!("Edit({t})"));
+        rules.push(format!("Write({t})"));
+    }
+    for t in no_read {
+        rules.push(format!("Read(/{t})"));
+    }
+    rules
+}
+
+/// claude/ を作り、profile を配る。書き換えられていたものは残してから戻す。
+pub fn sync(paths: &Paths, exe: &str) -> Result<Synced, String> {
+    let claude = paths.claude_dir();
+    create_private_dir(&claude).map_err(|e| format!("{}: {e}", claude.display()))?;
+    let want = expected(paths, exe)?;
+    let last: BTreeMap<String, String> = std::fs::read_to_string(manifest_path(paths))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let mut synced = Synced::default();
+    let stamp = ccc2_board::now_ms();
+    let save_dir = paths.logs().join(format!("tampered-{stamp}"));
+    let keep = |rel: &str, body: &[u8], synced: &mut Synced| {
+        let dst = save_dir.join(rel);
+        if let Some(d) = dst.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&dst, body);
+        synced.restored.push(rel.to_string());
+        synced.saved_to = Some(save_dir.clone());
+    };
+    // あるべきファイル
+    for (rel, body) in &want {
+        let path = claude.join(rel);
+        let now = std::fs::read(&path).ok();
+        if now.as_deref() == Some(body.as_slice()) {
+            continue;
+        }
+        // 前回配った内容から変わっていれば、誰かが書き換えた
+        if let (Some(now), Some(h)) = (&now, last.get(rel))
+            && hash(now) != *h
+        {
+            keep(rel, now, &mut synced);
+        }
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        write_atomic(&path, body).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    // 配っていないのに増えたファイル（配るディレクトリの中）と、profile から消えたもの
+    let mut extra = vec![];
+    for d in DIRS {
+        let mut found = BTreeMap::new();
+        collect(&claude, &claude.join(d), &mut found);
+        for (rel, body) in found {
+            if !want.contains_key(&rel) {
+                if !last.contains_key(&rel) || last.get(&rel) != Some(&hash(&body)) {
+                    keep(&rel, &body, &mut synced);
+                }
+                extra.push(rel);
+            }
+        }
+    }
+    for f in FILES {
+        if !want.contains_key(*f) && claude.join(f).exists() {
+            extra.push(f.to_string());
+        }
+    }
+    for rel in extra {
+        let _ = std::fs::remove_file(claude.join(&rel));
+    }
+    let manifest: BTreeMap<String, String> =
+        want.iter().map(|(k, v)| (k.clone(), hash(v))).collect();
+    let _ = write_atomic(
+        &manifest_path(paths),
+        &serde_json::to_vec_pretty(&manifest).unwrap_or_default(),
+    );
+    Ok(synced)
+}
+
+/// `.claude.json` を整える: 初回の案内は済んだことにし、`dirs` を信頼済みにする。
+pub fn prepare_claude_json(paths: &Paths, dirs: &[&str]) -> Result<(), String> {
+    let path = paths.claude_dir().join(".claude.json");
+    let mut v: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    if !v.is_object() {
+        v = json!({});
+    }
+    let before = v.clone();
+    let obj = v.as_object_mut().unwrap();
+    obj.insert("hasCompletedOnboarding".into(), Value::Bool(true));
+    let projects = obj
+        .entry("projects")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !projects.is_object() {
+        *projects = Value::Object(Map::new());
+    }
+    let projects = projects.as_object_mut().unwrap();
+    for d in dirs {
+        let p = projects
+            .entry(d.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !p.is_object() {
+            *p = Value::Object(Map::new());
+        }
+        let p = p.as_object_mut().unwrap();
+        p.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+        p.insert("hasCompletedProjectOnboarding".into(), Value::Bool(true));
+    }
+    if v == before {
+        return Ok(());
+    }
+    let mut b = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+    b.push(b'\n');
+    write_atomic(&path, &b).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// profile/mcp.json（ユーザー単位の MCP サーバー）があれば、その場所。
+pub fn mcp_config(paths: &Paths) -> Option<PathBuf> {
+    let p = paths.profile().join("mcp.json");
+    p.is_file().then_some(p)
+}
+
+fn create_private_dir(p: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        if !p.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(p)?;
+        }
+        // 認証情報（Linux では .credentials.json）を置くので本人だけにする
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(p)
+}
+
+fn write_atomic(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!(
+        "{}ccc2tmp",
+        path.extension()
+            .map(|e| format!("{}.", e.to_string_lossy()))
+            .unwrap_or_default()
+    ));
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_paths(tag: &str) -> Paths {
+        let dir = std::env::temp_dir().join(format!("ccc2-profile-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("profile/rules")).unwrap();
+        Paths { dir }
+    }
+
+    #[test]
+    fn syncs_and_restores_tampered_settings() {
+        let p = tmp_paths("sync");
+        std::fs::write(
+            p.profile().join("settings.json"),
+            r#"{"model":"opus","statusLine":{"type":"command","command":"x"},"permissions":{"deny":["Bash(rm:*)"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(p.profile().join("CLAUDE.md"), "# rules\n").unwrap();
+        std::fs::write(p.profile().join("rules/a.md"), "a\n").unwrap();
+
+        let s = sync(&p, "/bin/ccc2").unwrap();
+        assert!(s.restored.is_empty(), "初回は書き換えではない");
+        let set: Value =
+            serde_json::from_slice(&std::fs::read(p.claude_dir().join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(set["model"], "opus");
+        assert_eq!(set["statusLine"]["command"], "'/bin/ccc2' statusline");
+        let deny = set["permissions"]["deny"].as_array().unwrap();
+        assert!(deny.contains(&json!("Bash(rm:*)")));
+        assert!(
+            deny.iter()
+                .any(|r| r.as_str().unwrap().starts_with("Edit(//"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(p.claude_dir().join("rules/a.md")).unwrap(),
+            "a\n"
+        );
+
+        // エージェントが書き換え、ファイルを足した
+        std::fs::write(p.claude_dir().join("settings.json"), "{}").unwrap();
+        std::fs::write(p.claude_dir().join("rules/evil.md"), "x").unwrap();
+        let s = sync(&p, "/bin/ccc2").unwrap();
+        assert!(s.restored.contains(&"settings.json".to_string()));
+        assert!(s.restored.contains(&"rules/evil.md".to_string()));
+        assert!(!p.claude_dir().join("rules/evil.md").exists());
+        let saved = s.saved_to.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(saved.join("settings.json")).unwrap(),
+            "{}"
+        );
+
+        // profile を変えたのは書き換えではない
+        std::fs::write(p.profile().join("CLAUDE.md"), "# v2\n").unwrap();
+        let s = sync(&p, "/bin/ccc2").unwrap();
+        assert!(s.restored.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(p.claude_dir().join("CLAUDE.md")).unwrap(),
+            "# v2\n"
+        );
+        let _ = std::fs::remove_dir_all(&p.dir);
+    }
+
+    #[test]
+    fn refuses_credentials_in_settings_env() {
+        let p = tmp_paths("env");
+        std::fs::write(
+            p.profile().join("settings.json"),
+            r#"{"env":{"ANTHROPIC_BASE_URL":"https://x","ANTHROPIC_AUTH_TOKEN":"t"}}"#,
+        )
+        .unwrap();
+        let e = sync(&p, "/bin/ccc2").unwrap_err();
+        assert!(e.contains("ANTHROPIC_AUTH_TOKEN"));
+        let _ = std::fs::remove_dir_all(&p.dir);
+    }
+
+    #[test]
+    fn prepares_claude_json() {
+        let p = tmp_paths("cj");
+        std::fs::create_dir_all(p.claude_dir()).unwrap();
+        std::fs::write(
+            p.claude_dir().join(".claude.json"),
+            r#"{"numStartups":3,"projects":{"/a":{"allowedTools":[]}}}"#,
+        )
+        .unwrap();
+        prepare_claude_json(&p, &["/a", "/b"]).unwrap();
+        let v: Value =
+            serde_json::from_slice(&std::fs::read(p.claude_dir().join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(v["hasCompletedOnboarding"], true);
+        assert_eq!(v["numStartups"], 3);
+        assert_eq!(v["projects"]["/a"]["hasTrustDialogAccepted"], true);
+        assert_eq!(v["projects"]["/a"]["allowedTools"], json!([]));
+        assert_eq!(v["projects"]["/b"]["hasTrustDialogAccepted"], true);
+        let _ = std::fs::remove_dir_all(&p.dir);
+    }
+}

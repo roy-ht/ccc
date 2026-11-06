@@ -1,0 +1,14 @@
+[package]
+name = "ccc2-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# 取り込んだ herdr-core を動かす常駐プロセス（core / holder）。ccc2 本体の隣に置く。
+[[bin]]
+name = "ccc2-runtime"
+path = "src/main.rs"
+
+[dependencies]
+herdr-core = { path = "../herdr-core" }

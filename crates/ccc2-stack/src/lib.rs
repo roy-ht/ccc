@@ -1,0 +1,475 @@
+//! 変更スタック（specs/ccc2/change-stack.md）を git の標準機能だけで扱う。
+//!
+//! - タスクの作業場所は `git worktree` で作り、ブランチは `ccc/<board-id>/task-<id>`
+//! - 統合ツリーと PR 用ブランチは、作業ディレクトリを使わずに
+//!   `git merge-tree --write-tree` と `git commit-tree` だけで作る（ユーザーの作業を汚さない）
+//! - 統合ツリーは `refs/ccc/<board-id>/integration` に置く（`integration_ref`）
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// 統合ツリーの参照名（Task Board ごと）。
+pub fn integration_ref(board_id: &str) -> String {
+    format!("refs/ccc/{board_id}/integration")
+}
+pub const TRAILER: &str = "Ccc-Change";
+
+#[derive(Debug, Clone)]
+pub struct GitError(pub String);
+
+impl std::fmt::Display for GitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for GitError {}
+
+pub type Result<T> = std::result::Result<T, GitError>;
+
+/// 1 つのリポジトリに対する git 操作。
+#[derive(Debug, Clone)]
+pub struct Repo {
+    pub root: PathBuf,
+}
+
+/// git を実行した結果（終了コードを含む）。
+struct Out {
+    ok: bool,
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Repo {
+    /// `dir` を含むリポジトリ（worktree の場合はその worktree の最上位）。
+    pub fn discover(dir: &Path) -> Result<Repo> {
+        let out = raw(dir, &["rev-parse", "--show-toplevel"], &[])?;
+        if !out.ok {
+            return Err(GitError(format!(
+                "{} は git リポジトリではありません",
+                dir.display()
+            )));
+        }
+        Ok(Repo {
+            root: PathBuf::from(out.stdout.trim()),
+        })
+    }
+
+    /// worktree から見ても同じになる、本体リポジトリの場所。
+    pub fn main_root(&self) -> Result<PathBuf> {
+        let common = self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let p = PathBuf::from(common.trim());
+        Ok(if p.file_name().is_some_and(|n| n == ".git") {
+            p.parent().unwrap().to_path_buf()
+        } else {
+            p
+        })
+    }
+
+    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Out> {
+        raw(&self.root, args, env)
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String> {
+        let out = self.run(args, &[])?;
+        if !out.ok {
+            return Err(GitError(format!(
+                "git {}: {}",
+                args.join(" "),
+                out.stderr.trim()
+            )));
+        }
+        Ok(out.stdout)
+    }
+
+    pub fn rev(&self, rev: &str) -> Result<String> {
+        Ok(self
+            .git(&["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?
+            .trim()
+            .to_string())
+    }
+
+    pub fn try_rev(&self, rev: &str) -> Option<String> {
+        self.rev(rev).ok()
+    }
+
+    pub fn current_branch(&self) -> Option<String> {
+        self.git(&["symbolic-ref", "--short", "-q", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn is_dirty(&self) -> Result<bool> {
+        Ok(!self.git(&["status", "--porcelain"])?.trim().is_empty())
+    }
+
+    // ---- タスクの作業場所 ------------------------------------------------
+
+    /// タスク用の worktree を作る。既にあればそれを返す。
+    pub fn create_worktree(&self, path: &Path, branch: &str, base: &str) -> Result<Worktree> {
+        let base_rev = self.rev(base)?;
+        if path.join(".git").exists() {
+            return Ok(Worktree {
+                path: path.to_path_buf(),
+                branch: branch.to_string(),
+                base_rev,
+            });
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| GitError(e.to_string()))?;
+        }
+        let p = path.display().to_string();
+        let exists = self.try_rev(&format!("refs/heads/{branch}")).is_some();
+        if exists {
+            self.git(&["worktree", "add", &p, branch])?;
+        } else {
+            self.git(&["worktree", "add", "-b", branch, &p, &base_rev])?;
+        }
+        Ok(Worktree {
+            path: path.to_path_buf(),
+            branch: branch.to_string(),
+            base_rev,
+        })
+    }
+
+    pub fn remove_worktree(&self, path: &Path) -> Result<()> {
+        self.git(&["worktree", "remove", "--force", &path.display().to_string()])
+            .map(|_| ())
+    }
+
+    /// worktree に未コミットの変更があれば、タスクの成果としてコミットする。
+    /// コミットしたら true。
+    pub fn commit_all(&self, message: &str) -> Result<bool> {
+        if !self.is_dirty()? {
+            return Ok(false);
+        }
+        self.git(&["add", "-A"])?;
+        let out = self.run(
+            &[
+                "-c",
+                "user.name=ccc2",
+                "-c",
+                "user.email=ccc2@localhost",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+            &[],
+        )?;
+        if !out.ok {
+            // ユーザー設定の名前で再試行する（設定がある場合はそちらが優先される）
+            return Err(GitError(format!("commit: {}", out.stderr.trim())));
+        }
+        Ok(true)
+    }
+
+    /// `base..head` のコミット（古い順）。
+    pub fn commits(&self, base: &str, head: &str) -> Result<Vec<Commit>> {
+        let out = self.git(&[
+            "log",
+            "--reverse",
+            "--format=%H%x1f%s",
+            &format!("{base}..{head}"),
+        ])?;
+        Ok(out
+            .lines()
+            .filter_map(|l| l.split_once('\x1f'))
+            .map(|(h, s)| Commit {
+                rev: h.to_string(),
+                subject: s.to_string(),
+            })
+            .collect())
+    }
+
+    pub fn diff_stat(&self, base: &str, head: &str) -> Result<String> {
+        self.git(&["diff", "--stat", &format!("{base}...{head}")])
+    }
+
+    pub fn diff(&self, base: &str, head: &str) -> Result<String> {
+        self.git(&["diff", &format!("{base}...{head}")])
+    }
+
+    // ---- 合わせる（作業ディレクトリを使わない） --------------------------
+
+    /// `ours` に、`merge_base` からの `theirs` の変更を合わせた tree。
+    pub fn merge_tree(&self, merge_base: &str, ours: &str, theirs: &str) -> Result<Merged> {
+        let out = self.run(
+            &[
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                "--merge-base",
+                merge_base,
+                ours,
+                theirs,
+            ],
+            &[],
+        )?;
+        let mut lines = out.stdout.lines();
+        let tree = lines.next().unwrap_or("").trim().to_string();
+        match out.code {
+            0 => Ok(Merged::Clean(tree)),
+            1 => Ok(Merged::Conflict(
+                lines
+                    .map(str::to_string)
+                    .filter(|l| !l.is_empty())
+                    .collect(),
+            )),
+            _ => Err(GitError(format!("merge-tree: {}", out.stderr.trim()))),
+        }
+    }
+
+    fn commit_tree(
+        &self,
+        tree: &str,
+        parents: &[&str],
+        message: &str,
+        author: Option<&Author>,
+    ) -> Result<String> {
+        let mut args = vec!["commit-tree", tree];
+        for p in parents {
+            args.push("-p");
+            args.push(p);
+        }
+        args.push("-m");
+        args.push(message);
+        let mut env: Vec<(&str, &str)> = vec![];
+        if let Some(a) = author {
+            env.extend([
+                ("GIT_AUTHOR_NAME", a.name.as_str()),
+                ("GIT_AUTHOR_EMAIL", a.email.as_str()),
+                ("GIT_AUTHOR_DATE", a.date.as_str()),
+            ]);
+        }
+        // コミッターが未設定の環境でも動くようにする（設定があればそちらを使う）
+        let has_name = self.run(&["config", "user.name"], &[])?.ok;
+        if !has_name {
+            env.extend([
+                ("GIT_COMMITTER_NAME", "ccc2"),
+                ("GIT_COMMITTER_EMAIL", "ccc2@localhost"),
+            ]);
+            if author.is_none() {
+                env.extend([
+                    ("GIT_AUTHOR_NAME", "ccc2"),
+                    ("GIT_AUTHOR_EMAIL", "ccc2@localhost"),
+                ]);
+            }
+        }
+        let out = self.run(&args, &env)?;
+        if !out.ok {
+            return Err(GitError(format!("commit-tree: {}", out.stderr.trim())));
+        }
+        Ok(out.stdout.trim().to_string())
+    }
+
+    fn tree_of(&self, rev: &str) -> Result<String> {
+        Ok(self
+            .git(&["rev-parse", &format!("{rev}^{{tree}}")])?
+            .trim()
+            .to_string())
+    }
+
+    fn author_of(&self, rev: &str) -> Result<(Author, String)> {
+        let out = self.git(&["log", "-1", "--format=%an%x1f%ae%x1f%aI%x1f%B", rev])?;
+        let mut p = out.splitn(4, '\x1f');
+        let a = Author {
+            name: p.next().unwrap_or("").to_string(),
+            email: p.next().unwrap_or("").to_string(),
+            date: p.next().unwrap_or("").to_string(),
+        };
+        Ok((a, p.next().unwrap_or("").trim_end().to_string()))
+    }
+
+    pub fn update_ref(&self, name: &str, rev: &str) -> Result<()> {
+        self.git(&["update-ref", name, rev]).map(|_| ())
+    }
+
+    /// Stack の Change を順に `base` に合わせ、統合ツリーを作る。
+    /// 合わせられない Change は飛ばして、衝突したファイルを返す。
+    pub fn build_integration(
+        &self,
+        base: &str,
+        changes: &[StackItem],
+        ref_name: &str,
+    ) -> Result<Integration> {
+        let base_rev = self.rev(base)?;
+        let mut acc = base_rev.clone();
+        let mut results = Vec::new();
+        for c in changes {
+            let head = match self.try_rev(&c.head_rev) {
+                Some(h) => h,
+                None => {
+                    results.push((c.id, Err(vec![format!("{} が見つかりません", c.head_rev)])));
+                    continue;
+                }
+            };
+            let mb = self
+                .try_rev(&c.base_rev)
+                .unwrap_or_else(|| base_rev.clone());
+            match self.merge_tree(&mb, &acc, &head)? {
+                Merged::Clean(tree) => {
+                    acc = self.commit_tree(
+                        &tree,
+                        &[&acc, &head],
+                        &format!("ccc2 統合: {}", c.title),
+                        None,
+                    )?;
+                    results.push((c.id, Ok(())));
+                }
+                Merged::Conflict(files) => results.push((c.id, Err(files))),
+            }
+        }
+        self.update_ref(ref_name, &acc)?;
+        Ok(Integration {
+            base_rev,
+            head: acc,
+            results,
+        })
+    }
+
+    /// 選んだ Change を `base` の上に 1 コミットずつ積み直し、PR 用のブランチを作る。
+    /// 各コミットには `Ccc-Change` trailer を付ける。
+    pub fn build_bundle_branch(
+        &self,
+        base: &str,
+        branch: &str,
+        changes: &[StackItem],
+    ) -> Result<String> {
+        let mut acc = self.rev(base)?;
+        for c in changes {
+            let mb = self.rev(&c.base_rev)?;
+            for commit in self.commits(&mb, &c.head_rev)? {
+                let parent = self.rev(&format!("{}^", commit.rev))?;
+                let tree = match self.merge_tree(&parent, &acc, &commit.rev)? {
+                    Merged::Clean(t) => t,
+                    Merged::Conflict(files) => {
+                        return Err(GitError(format!(
+                            "「{}」の {} を積み直せません（衝突: {}）",
+                            c.title,
+                            &commit.rev[..8],
+                            files.join(", ")
+                        )));
+                    }
+                };
+                if tree == self.tree_of(&acc)? {
+                    continue; // 既に入っている変更
+                }
+                let (author, body) = self.author_of(&commit.rev)?;
+                let msg = with_trailer(&body, &c.change_id);
+                acc = self.commit_tree(&tree, &[&acc], &msg, Some(&author))?;
+            }
+        }
+        self.update_ref(&format!("refs/heads/{branch}"), &acc)?;
+        Ok(acc)
+    }
+
+    /// Change の内容がすでに `base` に入っているか（squash merge でも判定できる）。
+    pub fn is_merged_into(&self, base: &str, change: &StackItem) -> Result<bool> {
+        let base_rev = self.rev(base)?;
+        let Some(head) = self.try_rev(&change.head_rev) else {
+            return Ok(false);
+        };
+        // trailer で探す
+        let grep = self.git(&[
+            "log",
+            "--format=%H",
+            &format!("--grep={TRAILER}: {}", change.change_id),
+            &base_rev,
+        ])?;
+        if !grep.trim().is_empty() {
+            return Ok(true);
+        }
+        let mb = self
+            .try_rev(&change.base_rev)
+            .unwrap_or_else(|| base_rev.clone());
+        if self.commits(&mb, &head)?.is_empty() {
+            return Ok(false); // 中身の無い Change
+        }
+        // 合わせても base が変わらない = 中身はもう入っている
+        match self.merge_tree(&mb, &base_rev, &head)? {
+            Merged::Clean(tree) => Ok(tree == self.tree_of(&base_rev)?),
+            Merged::Conflict(_) => Ok(false),
+        }
+    }
+}
+
+fn with_trailer(body: &str, change_id: &str) -> String {
+    let line = format!("{TRAILER}: {change_id}");
+    if body.contains(&line) {
+        return body.to_string();
+    }
+    let sep = if body.lines().last().is_some_and(|l| l.contains(": ")) {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    format!("{body}{sep}{line}\n")
+}
+
+fn raw(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Out> {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .envs(env.iter().copied())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| GitError(format!("git を実行できません: {e}")))?;
+    Ok(Out {
+        ok: out.status.success(),
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub branch: String,
+    pub base_rev: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Commit {
+    pub rev: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Merged {
+    Clean(String),
+    Conflict(Vec<String>),
+}
+
+struct Author {
+    name: String,
+    email: String,
+    date: String,
+}
+
+/// 統合ツリーや PR ブランチの材料になる Change。
+#[derive(Debug, Clone)]
+pub struct StackItem {
+    pub id: i64,
+    pub change_id: String,
+    pub title: String,
+    pub base_rev: String,
+    pub head_rev: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Integration {
+    pub base_rev: String,
+    pub head: String,
+    /// Change ごとの結果。Err は衝突したファイル。
+    pub results: Vec<(i64, std::result::Result<(), Vec<String>>)>,
+}
+
+#[cfg(test)]
+mod tests;

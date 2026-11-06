@@ -1,0 +1,48 @@
+//! エージェントが起動する MCP サーバー。
+//! 使い方: ccc2-mcp --db <board.db> --role main|worker [--task <番号>] [--account <ID> --root <~/.ccc2>]
+use ccc2_board::Board;
+use ccc2_mcp::{Role, Server};
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let get = |k: &str| {
+        args.iter()
+            .position(|a| a == k)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let Some(db) = get("--db") else {
+        eprintln!("usage: ccc2-mcp --db <board.db> --role main|worker [--task <id>]");
+        std::process::exit(2);
+    };
+    let role = match get("--role").as_deref() {
+        Some("worker") => match get("--task").and_then(|t| t.parse().ok()) {
+            Some(task_id) => Role::Worker { task_id },
+            None => {
+                eprintln!("--task is required for worker");
+                std::process::exit(2);
+            }
+        },
+        _ => Role::Main,
+    };
+    let board = match Board::open(std::path::Path::new(&db)) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("ccc2-mcp: {e}");
+            std::process::exit(1);
+        }
+    };
+    // アカウントをまたぐ連携（--account と --root があるときだけ）
+    let peers = match (get("--account"), get("--root")) {
+        (Some(me), Some(root)) => Some(ccc2_mcp::Peers {
+            me,
+            root: std::path::PathBuf::from(root),
+        }),
+        _ => None,
+    };
+    let server = Server { board, role, peers };
+    let stdin = std::io::stdin();
+    if let Err(e) = server.serve(stdin.lock(), std::io::stdout()) {
+        eprintln!("ccc2-mcp: {e}");
+    }
+}

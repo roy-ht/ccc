@@ -1,0 +1,44 @@
+# ccc2 workspace
+[workspace]
+resolver = "3"
+members = [
+    "crates/ccc2",
+    "crates/ccc2-board",
+    "crates/ccc2-mcp",
+    "crates/ccc2-rt",
+    "crates/ccc2-runtime",
+    "crates/ccc2-secrets",
+    "crates/ccc2-stack",
+    "crates/herdr-core",
+    "crates/ghostty-vt",
+]
+# 旧 ccc から流用する予定の crate。ccc2 から使うときにビルド対象へ加える（依存の取り込みを明示的に行うため）
+exclude = ["crates/ccc-sshkit", "crates/ccc-gpg-relay", "crates/ccc-claude-auth", "temp", "vendor", "third_party"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# GPUI は herdr-app と同じく vendor したソースで差し替える（取得元を crates.io + 手元に限定）
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui/gpui-pre" }
+gpui-pre-macos = { path = "vendor/gpui/gpui-pre-macos" }
+gpui-pre-apple = { path = "vendor/gpui/gpui-pre-apple" }
+gpui-pre-wgpu = { path = "vendor/gpui/gpui-pre-wgpu" }
+taffy = { path = "vendor/gpui/taffy" }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# 取り込んだ herdr-core と同じ lint 設定
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+redundant_clone = "warn"

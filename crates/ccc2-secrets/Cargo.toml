@@ -1,0 +1,11 @@
+[package]
+name = "ccc2-secrets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Keychain は Security.framework を直接呼ぶ。依存は GPUI と同じ版の core-foundation だけにする
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"

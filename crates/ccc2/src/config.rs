@@ -1,0 +1,378 @@
+//! 設定（`~/.ccc2/config.json`）とアカウントごとの保存場所。
+//!
+//! アカウントごとに Task Board・実行基盤・worktree を完全に分ける（specs/ccc2/overview.md 5 章）。
+//! 1 つのプロセスは 1 つのアカウントだけを扱い、別のアカウントは別のプロセス・別のウィンドウで開く。
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Level {
+    B,
+    A,
+    S,
+}
+
+impl Level {
+    pub fn label(self) -> &'static str {
+        match self {
+            Level::B => "B",
+            Level::A => "A",
+            Level::S => "S",
+        }
+    }
+}
+
+/// 認証の扱い。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMode {
+    /// claude の認証状態から決める（claude.ai などのログインなら ccc2 がログインを管理する）
+    #[default]
+    Auto,
+    /// ccc2 が `claude auth login` でログインを管理する
+    Login,
+    /// token や proxy など、ログインの要らない構成（ccc2 はログインしない）
+    External,
+}
+
+impl AuthMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            AuthMode::Auto => "自動",
+            AuthMode::Login => "ログイン",
+            AuthMode::External => "外部の認証",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Account {
+    /// 変わらない ID（保存場所と claude の認証情報の鍵になる。作ったら変えない）。
+    pub id: String,
+    /// 表示名（空なら ID）。
+    #[serde(default)]
+    pub name: String,
+    /// 扱ってよい情報のセキュリティレベル。
+    #[serde(default = "default_level")]
+    pub level: Level,
+    /// ウィンドウの見分け用の色（0xRRGGBB）。
+    #[serde(default = "default_color")]
+    pub color: u32,
+    /// Main session の作業ディレクトリ。None ならホームディレクトリ。
+    #[serde(default)]
+    pub main_cwd: Option<String>,
+    /// Main session に使うモデル（None なら claude の既定）。
+    #[serde(default)]
+    pub main_model: Option<String>,
+    /// Task Agent に使うモデル（None なら claude の既定）。
+    #[serde(default)]
+    pub worker_model: Option<String>,
+    /// Task Agent の権限モードの既定値（None なら claude の設定どおり）。
+    #[serde(default)]
+    pub worker_permission_mode: Option<String>,
+    /// 終わった Task Agent を止めるまでの秒数。
+    #[serde(default = "default_linger")]
+    pub finished_agent_grace_secs: u64,
+    /// 同時に動かす Task Agent の上限。
+    #[serde(default = "default_max_workers")]
+    pub max_workers: usize,
+    /// エージェントに渡す環境変数（secret ではないもの）。
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// エージェントに渡す secret: 環境変数の名前 → secret の名前（値は Keychain にあり、ここには書かない）。
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+    /// 認証の扱い。
+    #[serde(default)]
+    pub auth: AuthMode,
+    /// `claude auth login` に足す引数（例: `["--sso"]`）。
+    #[serde(default)]
+    pub login_args: Vec<String>,
+}
+
+fn default_level() -> Level {
+    Level::B
+}
+fn default_color() -> u32 {
+    0x4c8bf5
+}
+fn default_linger() -> u64 {
+    120
+}
+fn default_max_workers() -> usize {
+    4
+}
+
+impl Account {
+    /// 試験用: 既定値のアカウント。
+    #[cfg(test)]
+    pub fn new(id: &str, _idx: usize) -> Self {
+        Account {
+            id: id.into(),
+            name: String::new(),
+            level: Level::B,
+            color: default_color(),
+            main_cwd: None,
+            main_model: None,
+            worker_model: None,
+            worker_permission_mode: None,
+            finished_agent_grace_secs: default_linger(),
+            max_workers: default_max_workers(),
+            env: BTreeMap::new(),
+            secrets: BTreeMap::new(),
+            auth: AuthMode::Auto,
+            login_args: vec![],
+        }
+    }
+
+    /// 画面に出す名前。
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+
+    /// claude の認証に関わる環境変数を、ccc2 の設定（env / secret）で渡しているか。
+    /// 渡していれば「外部の認証」とみなす（ログインしても直らない）。
+    pub fn has_external_credentials(&self) -> bool {
+        const KEYS: &[&str] = &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+        ];
+        KEYS.iter()
+            .any(|k| self.env.contains_key(*k) || self.secrets.contains_key(*k))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Config {
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+    #[serde(default)]
+    pub default_account: Option<String>,
+}
+
+pub fn root() -> PathBuf {
+    if let Some(p) = std::env::var_os("CCC2_HOME") {
+        return PathBuf::from(p);
+    }
+    home().join(".ccc2")
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        root().join("config.json")
+    }
+
+    /// 読み込む。無い・壊れている・アカウントが無いときは Err（移行の手順は `ccc2 --help-migration`）。
+    pub fn load() -> Result<Config, String> {
+        let path = Self::path();
+        let s = std::fs::read_to_string(&path).map_err(|e| {
+            format!(
+                "設定 {} を読めません（{e}）。初めて使うときは `ccc2 --help-migration` の手順で用意してください",
+                path.display()
+            )
+        })?;
+        let c: Config = serde_json::from_str(&s)
+            .map_err(|e| format!("設定 {} を読めません: {e}", path.display()))?;
+        if c.accounts.is_empty() {
+            return Err(format!("設定 {} にアカウントがありません", path.display()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for a in &c.accounts {
+            if !valid_id(&a.id) {
+                return Err(format!(
+                    "アカウントの ID「{}」は使えません（英小文字・数字・_・- で 32 文字まで）",
+                    a.id
+                ));
+            }
+            if !seen.insert(a.id.as_str()) {
+                return Err(format!("アカウントの ID「{}」が重複しています", a.id));
+            }
+        }
+        Ok(c)
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap())?;
+        std::fs::rename(tmp, path)
+    }
+
+    /// 設定ファイルを読み直し、1 つのアカウントを書き換えて保存する（ほかのアカウントの変更を消さないため）。
+    pub fn update_account(id: &str, f: impl FnOnce(&mut Account)) -> std::io::Result<Account> {
+        let mut c = Config::load().map_err(std::io::Error::other)?;
+        let Some(a) = c.accounts.iter_mut().find(|a| a.id == id) else {
+            return Err(std::io::Error::other(format!(
+                "アカウント {id} がありません"
+            )));
+        };
+        f(a);
+        a.id = id.to_string(); // ID は変えさせない
+        let a = a.clone();
+        c.save()?;
+        Ok(a)
+    }
+}
+
+/// アカウントの ID に使えるか。
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// アカウントごとの保存場所。
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub dir: PathBuf,
+}
+
+impl Paths {
+    pub fn for_account(id: &str) -> Paths {
+        Paths {
+            dir: root().join("accounts").join(sanitize(id)),
+        }
+    }
+    /// claude の設定の正（ccc2 が管理する）。
+    pub fn profile(&self) -> PathBuf {
+        self.dir.join("profile")
+    }
+    /// エージェントの CLAUDE_CONFIG_DIR（profile を配ったもの＋claude が書く状態）。
+    pub fn claude_dir(&self) -> PathBuf {
+        self.dir.join("claude")
+    }
+    /// エージェントごとの状態（statusLine から受け取る）。
+    pub fn status(&self) -> PathBuf {
+        self.dir.join("status")
+    }
+    pub fn board_db(&self) -> PathBuf {
+        self.dir.join("board.db")
+    }
+    /// 実行基盤の状態と socket（パスは短く保つ）。
+    pub fn runtime(&self) -> PathBuf {
+        self.dir.join("rt")
+    }
+    pub fn worktrees(&self) -> PathBuf {
+        self.dir.join("worktrees")
+    }
+    pub fn mcp_dir(&self) -> PathBuf {
+        self.dir.join("mcp")
+    }
+    pub fn logs(&self) -> PathBuf {
+        self.dir.join("logs")
+    }
+    /// 同じアカウントを 2 つのプロセスで開かないための印。
+    pub fn lock(&self) -> PathBuf {
+        self.dir.join("lock")
+    }
+    pub fn worktree_for(&self, repo_root: &Path, task_id: i64) -> PathBuf {
+        let name = repo_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("repo");
+        let h = fnv(repo_root.display().to_string().as_bytes());
+        self.worktrees()
+            .join(format!("{}-{:06x}", sanitize(name), h & 0xffffff))
+            .join(format!("task-{task_id}"))
+    }
+}
+
+/// アカウントの印を取る（プロセスが終わるまで持ち続ける）。既に誰かが持っていれば Err。
+pub fn lock_account(paths: &Paths) -> Result<std::fs::File, String> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths.lock())
+        .map_err(|e| format!("{}: {e}", paths.lock().display()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "このアカウントは別の ccc2 で開いています（{}）",
+            paths.dir.display()
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", paths.lock().display())),
+    }
+}
+
+/// そのアカウントを別の ccc2 が開いているか。
+pub fn account_in_use(id: &str) -> bool {
+    let p = Paths::for_account(id);
+    if !p.lock().exists() {
+        return false;
+    }
+    lock_account(&p).is_err()
+}
+
+pub fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn fnv(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf29ce484222325u64, |h, x| {
+        (h ^ *x as u64).wrapping_mul(0x100000001b3)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worktree_paths_are_stable_and_separate() {
+        let p = Paths {
+            dir: PathBuf::from("/x"),
+        };
+        let a = p.worktree_for(Path::new("/src/app"), 3);
+        assert_eq!(a, p.worktree_for(Path::new("/src/app"), 3));
+        assert_ne!(a, p.worktree_for(Path::new("/other/app"), 3));
+        assert!(a.ends_with("task-3"));
+        assert_eq!(sanitize("a/b c"), "a_b_c");
+    }
+
+    #[test]
+    fn account_config_is_backward_compatible() {
+        // 省略した項目は既定値になる
+        let a: Account = serde_json::from_str(r#"{"id":"x"}"#).unwrap();
+        assert_eq!(a.auth, AuthMode::Auto);
+        assert_eq!(a.label(), "x");
+        assert!(a.secrets.is_empty() && !a.has_external_credentials());
+        let a: Account = serde_json::from_str(
+            r#"{"id":"y","name":"社内 proxy","auth":"external","secrets":{"ANTHROPIC_AUTH_TOKEN":"kiban"}}"#,
+        )
+        .unwrap();
+        assert_eq!(a.auth, AuthMode::External);
+        assert!(a.has_external_credentials());
+        assert_eq!(a.label(), "社内 proxy");
+        assert!(valid_id("max_plan") && valid_id("llm-kiban2"));
+        assert!(!valid_id("Max") && !valid_id("") && !valid_id("a/b"));
+    }
+}

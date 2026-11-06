@@ -1,0 +1,350 @@
+//! エージェント（claude）の起動内容を組み立てる。
+//!
+//! - claude は TUI のまま起動する（`claude -p` は使わない）
+//! - Task Board への窓口として ccc2-mcp を MCP サーバーとして渡し、その道具は確認なしで使えるようにする
+//! - 役割の説明は `--append-system-prompt` で渡す
+//! - アカウントの環境変数を渡す。secret は `ccc2 exec` を挟み、起動の瞬間に Keychain から読んで渡す
+//!   （実行基盤は起動時の環境変数を状態ファイルに保存するため、値を直接渡さない）
+
+use crate::config::{Account, Paths};
+use ccc2_board::Task;
+use ccc2_rt::{RunRequest, Size};
+use serde_json::json;
+use std::path::PathBuf;
+
+pub const MAIN: &str = "main";
+/// ログイン（`claude auth login`）を動かす端末の名前。
+pub const LOGIN: &str = "login";
+
+pub fn claude_bin() -> PathBuf {
+    if let Some(p) = std::env::var_os("CCC2_CLAUDE_BIN") {
+        return PathBuf::from(p);
+    }
+    if let Some(p) = ccc2_rt::which("claude") {
+        return p;
+    }
+    let home = crate::config::home();
+    [
+        home.join(".local/bin/claude"),
+        PathBuf::from("/opt/homebrew/bin/claude"),
+        PathBuf::from("/usr/local/bin/claude"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .unwrap_or_else(|| PathBuf::from("claude"))
+}
+
+/// Finder から起動すると PATH が最小限になり、claude や git が見つからない。
+/// ログインシェルの PATH を取り込んで、実行基盤とエージェントに引き継ぐ。
+pub fn import_login_path() {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let out = std::process::Command::new(shell)
+        .args(["-l", "-c", "printf %s \"$PATH\""])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let Ok(out) = out else { return };
+    let login = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if login.is_empty() {
+        return;
+    }
+    let current = std::env::var("PATH").unwrap_or_default();
+    let mut parts: Vec<String> = current
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    for p in login.split(':') {
+        if !p.is_empty() && !parts.iter().any(|x| x == p) {
+            parts.push(p.to_string());
+        }
+    }
+    // SAFETY: 起動直後、他のスレッドを作る前に呼ぶ
+    unsafe { std::env::set_var("PATH", parts.join(":")) };
+}
+
+/// claude を起動するコマンドの頭。開発・画面確認用に `CCC2_CLAUDE_CMD`（空白区切り）で差し替えられる。
+pub fn claude_cmd() -> Vec<String> {
+    if let Ok(c) = std::env::var("CCC2_CLAUDE_CMD") {
+        let v: Vec<String> = c.split_whitespace().map(str::to_string).collect();
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    vec![claude_bin().display().to_string()]
+}
+
+pub fn sibling_bin(name: &str, env: &str) -> PathBuf {
+    if let Some(p) = std::env::var_os(env) {
+        return PathBuf::from(p);
+    }
+    std::env::current_exe()
+        .map(|e| e.with_file_name(name))
+        .unwrap_or_else(|_| PathBuf::from(name))
+}
+
+fn mcp_config(paths: &Paths, agent: &str, args: Vec<String>) -> std::io::Result<PathBuf> {
+    let dir = paths.mcp_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{agent}.json"));
+    let cfg = json!({
+        "mcpServers": {
+            "ccc2": {
+                "type": "stdio",
+                "command": sibling_bin("ccc2-mcp", "CCC2_MCP_BIN").display().to_string(),
+                "args": args,
+            }
+        }
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap())?;
+    Ok(path)
+}
+
+/// secret を割り当てていれば、`ccc2 exec` を挟んだコマンドにする。
+pub fn with_secrets(account: &Account, argv: Vec<String>) -> Vec<String> {
+    if account.secrets.is_empty() {
+        return argv;
+    }
+    let mut v = vec![self_exe(), "exec".into()];
+    for (env, name) in &account.secrets {
+        v.push("--secret".into());
+        v.push(format!("{env}={name}"));
+    }
+    v.push("--".into());
+    v.extend(argv);
+    v
+}
+
+/// 割り当てたのに Keychain に無い secret の名前。値は読まない（名前の一覧だけを見る）。
+pub fn missing_secrets(account: &Account) -> Result<Vec<String>, String> {
+    if account.secrets.is_empty() {
+        return Ok(vec![]);
+    }
+    let have = ccc2_secrets::Store::default()
+        .list()
+        .map_err(|e| e.to_string())?;
+    Ok(account
+        .secrets
+        .values()
+        .filter(|n| !have.contains(n))
+        .cloned()
+        .collect())
+}
+
+/// 起動前の確認: 割り当てた secret が全部そろっているか。
+pub fn check_secrets(account: &Account) -> Result<(), String> {
+    let missing = missing_secrets(account)?;
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "secret {} が Keychain にありません（設定 → secret で登録してください）",
+            missing.join(", ")
+        ))
+    }
+}
+
+/// ccc2 自身の実行ファイル（secret の受け渡しと statusLine に使う）。
+pub fn self_exe() -> String {
+    std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "ccc2".into())
+}
+
+/// 起動の前の準備: 設定を配り（書き換えられていれば戻す）、作業ディレクトリを信頼済みにする。
+pub fn prepare(paths: &Paths, cwd: &str) -> Result<crate::profile::Synced, String> {
+    let synced = crate::profile::sync(paths, &self_exe())?;
+    crate::profile::prepare_claude_json(paths, &[cwd])?;
+    Ok(synced)
+}
+
+/// `--mcp-config` に渡すファイル（ccc2 の Task Board と、profile のユーザー単位の MCP サーバー）。
+fn mcp_args(paths: &Paths, ccc2: PathBuf) -> Vec<String> {
+    let mut v = vec!["--mcp-config".into(), ccc2.display().to_string()];
+    if let Some(user) = crate::profile::mcp_config(paths) {
+        v.push(user.display().to_string());
+    }
+    v
+}
+
+fn base_request(
+    account: &Account,
+    paths: &Paths,
+    name: &str,
+    cwd: String,
+    argv: Vec<String>,
+    role: &str,
+) -> RunRequest {
+    let mut req = RunRequest {
+        argv: with_secrets(account, argv),
+        name: Some(name.into()),
+        cwd: Some(cwd),
+        no_parent: true,
+        no_notify: true,
+        size: Some(Size {
+            cols: 160,
+            rows: 50,
+        }),
+        ..Default::default()
+    };
+    for (k, v) in &account.env {
+        req.env.insert(k.clone(), v.clone());
+    }
+    req.env.insert(
+        "CLAUDE_CONFIG_DIR".into(),
+        paths.claude_dir().display().to_string(),
+    );
+    // statusLine（`ccc2 statusline`）が状態を書く場所
+    req.env.insert(
+        "CCC2_STATUS_FILE".into(),
+        paths
+            .status()
+            .join(format!("{name}.json"))
+            .display()
+            .to_string(),
+    );
+    req.labels.insert("ccc2".into(), role.into());
+    req
+}
+
+pub fn main_session(account: &Account, paths: &Paths) -> std::io::Result<RunRequest> {
+    let db = paths.board_db().display().to_string();
+    let cfg = mcp_config(
+        paths,
+        MAIN,
+        vec![
+            "--db".into(),
+            db,
+            "--role".into(),
+            "main".into(),
+            // アカウントをまたぐ連携（レベルは ccc2 が固定した levels.json を読む）
+            "--account".into(),
+            account.id.clone(),
+            "--root".into(),
+            crate::config::root().display().to_string(),
+        ],
+    )?;
+    let mut argv = claude_cmd();
+    argv.extend(mcp_args(paths, cfg));
+    argv.extend([
+        "--allowedTools".into(),
+        "mcp__ccc2".into(),
+        "--append-system-prompt".into(),
+        MAIN_PROMPT.into(),
+    ]);
+    if let Some(m) = &account.main_model {
+        argv.extend(["--model".into(), m.clone()]);
+    }
+    let cwd = account
+        .main_cwd
+        .clone()
+        .unwrap_or_else(|| crate::config::home().display().to_string());
+    Ok(base_request(account, paths, MAIN, cwd, argv, "main"))
+}
+
+/// `claude auth login` を端末として動かす（ブラウザが開く。開かないときは画面の URL とコードの貼り付けで進める）。
+pub fn login(account: &Account, paths: &Paths) -> RunRequest {
+    let mut argv = claude_cmd();
+    argv.extend(["auth".into(), "login".into()]);
+    argv.extend(account.login_args.iter().cloned());
+    let home = crate::config::home().display().to_string();
+    let mut req = base_request(account, paths, LOGIN, home, argv, "login");
+    req.size = Some(Size {
+        cols: 120,
+        rows: 30,
+    });
+    req
+}
+
+pub fn worker(account: &Account, paths: &Paths, task: &Task) -> std::io::Result<RunRequest> {
+    let db = paths.board_db().display().to_string();
+    let name = task.agent_name();
+    let cfg = mcp_config(
+        paths,
+        &name,
+        vec![
+            "--db".into(),
+            db,
+            "--role".into(),
+            "worker".into(),
+            "--task".into(),
+            task.id.to_string(),
+        ],
+    )?;
+    let mut argv = claude_cmd();
+    argv.extend(mcp_args(paths, cfg));
+    argv.extend([
+        "--allowedTools".into(),
+        "mcp__ccc2".into(),
+        "--append-system-prompt".into(),
+        WORKER_PROMPT.into(),
+    ]);
+    if let Some(m) = &account.worker_model {
+        argv.extend(["--model".into(), m.clone()]);
+    }
+    if let Some(mode) = task
+        .permission_mode
+        .as_ref()
+        .or(account.worker_permission_mode.as_ref())
+    {
+        argv.extend(["--permission-mode".into(), mode.clone()]);
+    }
+    argv.push(worker_first_prompt(task));
+    Ok(base_request(
+        account,
+        paths,
+        &name,
+        task.effective_dir().to_string(),
+        argv,
+        "worker",
+    ))
+}
+
+pub fn worker_first_prompt(task: &Task) -> String {
+    let mut s = format!(
+        "Task Board のタスク #{}「{}」を担当してください。\n\n## 目的\n{}\n",
+        task.id, task.title, task.goal
+    );
+    if let Some(b) = &task.branch {
+        s.push_str(&format!(
+            "\nこの作業ディレクトリは、このタスク専用の git worktree（ブランチ {b}）です。成果はこのブランチにコミットしてください。\n"
+        ));
+    }
+    s.push_str("\nまず my_task を呼んで内容を確認し、作業を始めてください。");
+    s
+}
+
+const MAIN_PROMPT: &str = "\
+# あなたの役割: ccc2 の Main session（司令塔）
+
+人間はあなたと話して仕事を進めます。あなた自身は大きな作業をせず、仕事をタスクに分けて Task Agent に任せ、その結果をまとめて人間に伝えます。
+
+## Task Board
+- タスクは MCP の task_create で作ります。作ると ccc2 が Task Agent（別の claude）を自動で起動します。
+  - title は短く、goal には目的・完了条件・注意点を Task Agent への指示として具体的に書きます。
+  - cwd は絶対パスで指定します。
+  - コードを変更するタスクを、同じリポジトリで並行して動かすときは worktree=true にします。前のタスクの成果を前提にするなら base に task:<番号> を指定し、depends_on にも入れます。
+- 状況は board_overview と task_get で読みます。Task Agent には task_instruct で追加の指示を送れます。
+- [ccc] で始まる入力は Task Board からの知らせです（完了・失敗・相談・権限確認・人間の質問）。
+  - 相談や人間の質問には answer(message_id, text) で答えます。人間の質問の対象（task:3 など）は task_get で調べてから答えます。
+  - 完了の知らせを受けたら、成果を確認し、必要なら次のタスクを作り、人間に要点を伝えます。
+- 終わったタスクの成果は変更スタック（stack_status）に Change として積まれます。PR にまとめる単位は bundle_propose で提案し、人間の承認を待ちます。人間が事前に許可したときだけ auto=true にします。
+- git push や PR の作成など外部に出す操作は、人間の許可を得てから行います。
+
+## 話し方
+- 人間には日本語で、短く要点から話します。
+";
+
+const WORKER_PROMPT: &str = "\
+# あなたの役割: ccc2 の Task Agent
+
+あなたは Task Board の 1 つのタスクを担当します。Main session や人間とは直接話さず、MCP の道具で Task Board に報告します。
+
+- 最初に my_task で内容を確認します。
+- 区切りごとに report_progress で進み具合を伝えます。
+- 終わったら report_done(summary, result_path) で報告し、作業を終えます。長い報告はファイルに書き、その場所を result_path に渡します。
+- 続けられないときは report_failed(reason) を使います。
+- 判断に迷ったら ask(question) で相談し、答えを待ちます。
+- [ccc] で始まる入力は Task Board からの指示や答えです。
+- 他のエージェントを起動したり、git push や PR の作成をしたりはしません。
+";
