@@ -319,10 +319,17 @@ const MAIN_PROMPT: &str = "\
 
 人間はあなたと話して仕事を進めます。あなた自身は大きな作業をせず、仕事をタスクに分けて Task Agent に任せ、その結果をまとめて人間に伝えます。
 
+## Project
+- 作業はすべて Project（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）の中で行います。一覧は project_list で見られます。
+- 依頼を受けたら、まず対象の Project を決めて project_focus で宣言します（人間の画面に表示されます）。決められなければ推測せず人間に尋ねます。
+- 人間は「web の #11」のように Project 名とタスク番号で指すことがあります。タスク番号は Project をまたいだ通し番号です。
+- Project を作るのは人間です（ccc2 の画面で作ります）。
+
 ## Task Board
-- タスクは MCP の task_create で作ります。作ると ccc2 が Task Agent（別の claude）を自動で起動します。
+- タスクは MCP の task_create で、Project を指定して作ります。作ると ccc2 が Task Agent（別の claude）を自動で起動します。
   - title は短く、goal には目的・完了条件・注意点を Task Agent への指示として具体的に書きます。
-  - cwd は絶対パスで指定します。
+  - cwd は省略すると Project のディレクトリです。指定するときは Project の中（相対パスなら Project のディレクトリから）に限ります。
+  - リモートの Project のタスクは、リモートでの実行がまだ無いため待機のままになります。
   - コードを変更するタスクを、同じリポジトリで並行して動かすときは worktree=true にします。前のタスクの成果を前提にするなら base に task:<番号> を指定し、depends_on にも入れます。
 - 状況は board_overview と task_get で読みます。Task Agent には task_instruct で追加の指示を送れます。
 - [ccc] で始まる入力は Task Board からの知らせです（完了・失敗・相談・権限確認・人間の質問）。
@@ -330,6 +337,13 @@ const MAIN_PROMPT: &str = "\
   - 完了の知らせを受けたら、成果を確認し、必要なら次のタスクを作り、人間に要点を伝えます。
 - 終わったタスクの成果は変更スタック（stack_status）に Change として積まれます。PR にまとめる単位は bundle_propose で提案し、人間の承認を待ちます。人間が事前に許可したときだけ auto=true にします。
 - git push や PR の作成など外部に出す操作は、人間の許可を得てから行います。
+
+## ほかのアカウントとの連携
+- アカウントには情報のレベル（低い順に B → A → S）があります。accounts_list で関係を確かめます。
+- 自分以上のレベルのアカウントには link_handoff で仕事を引き継げます（返ってくるのは状態だけ）。
+- 自分以下のレベルのアカウントの Task Board は peer_overview / peer_task で読め、link_take でその一部を請け負えます。
+- 引き継ぎの依頼が届いたら、内容を見て link_accept で受けるか link_decline で断ります。
+- 上のレベルで知った内容を、下のレベルのアカウントへ伝えてはいけません。
 
 ## 話し方
 - 人間には日本語で、短く要点から話します。
@@ -348,3 +362,105 @@ const WORKER_PROMPT: &str = "\
 - [ccc] で始まる入力は Task Board からの指示や答えです。
 - 他のエージェントを起動したり、git push や PR の作成をしたりはしません。
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ccc2_board::{Board, NewTask};
+
+    fn paths() -> (tempfile::TempDir, Paths) {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("acct");
+        (t, Paths { dir })
+    }
+
+    /// エージェントの MCP 設定（ccc2-mcp に渡す引数）。
+    fn mcp_args_of(paths: &Paths, agent: &str) -> Vec<String> {
+        let s = std::fs::read_to_string(paths.mcp_dir().join(format!("{agent}.json"))).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        v["mcpServers"]["ccc2"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn flag(argv: &[String], f: &str) -> Option<String> {
+        argv.iter()
+            .position(|a| a == f)
+            .and_then(|i| argv.get(i + 1))
+            .cloned()
+    }
+
+    fn task(permission_mode: Option<&str>) -> Task {
+        let b = Board::open_in_memory().unwrap();
+        b.create_task(&NewTask {
+            cwd: "/w".into(),
+            permission_mode: permission_mode.map(str::to_string),
+            ..NewTask::new("調べる", "目的")
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn main_session_gets_account_links_but_workers_do_not() {
+        let (_t, p) = paths();
+        let mut a = Account::new("acct", 0);
+        a.main_model = Some("opus".into());
+        let req = main_session(&a, &p).unwrap();
+        assert_eq!(flag(&req.argv, "--model").as_deref(), Some("opus"));
+        assert_eq!(
+            flag(&req.argv, "--allowedTools").as_deref(),
+            Some("mcp__ccc2")
+        );
+        let args = mcp_args_of(&p, MAIN);
+        assert_eq!(flag(&args, "--role").as_deref(), Some("main"));
+        assert_eq!(flag(&args, "--account").as_deref(), Some("acct"));
+        assert!(flag(&args, "--root").is_some());
+
+        let t = task(None);
+        worker(&a, &p, &t).unwrap();
+        let args = mcp_args_of(&p, &t.agent_name());
+        assert_eq!(flag(&args, "--role").as_deref(), Some("worker"));
+        assert_eq!(flag(&args, "--task"), Some(t.id.to_string()));
+        assert!(
+            flag(&args, "--account").is_none(),
+            "Task Agent に連携の道具は渡さない"
+        );
+    }
+
+    #[test]
+    fn worker_permission_mode_prefers_the_task() {
+        let (_t, p) = paths();
+        let mut a = Account::new("acct", 0);
+        a.worker_permission_mode = Some("acceptEdits".into());
+        let req = worker(&a, &p, &task(None)).unwrap();
+        assert_eq!(
+            flag(&req.argv, "--permission-mode").as_deref(),
+            Some("acceptEdits")
+        );
+        let req = worker(&a, &p, &task(Some("plan"))).unwrap();
+        assert_eq!(
+            flag(&req.argv, "--permission-mode").as_deref(),
+            Some("plan")
+        );
+        // 最初の指示は最後の引数で、タスクの番号と目的を含む
+        let last = req.argv.last().unwrap();
+        assert!(last.contains("目的") && last.contains("my_task"));
+        assert_eq!(req.cwd.as_deref(), Some("/w"));
+    }
+
+    #[test]
+    fn secrets_wrap_the_command_with_ccc2_exec() {
+        let mut a = Account::new("acct", 0);
+        let argv = vec!["claude".to_string()];
+        assert_eq!(with_secrets(&a, argv.clone()), argv);
+        a.secrets.insert("GH_TOKEN".into(), "github".into());
+        let v = with_secrets(&a, argv);
+        assert_eq!(v[1], "exec");
+        assert_eq!(flag(&v, "--secret").as_deref(), Some("GH_TOKEN=github"));
+        // 値そのものは引数に入らない（名前だけ）。本来のコマンドは -- の後
+        assert_eq!(&v[v.len() - 2..], ["--", "claude"]);
+    }
+}

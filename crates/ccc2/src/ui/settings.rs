@@ -9,7 +9,7 @@
 //! ```
 //! secret の値は画面に出さない（入力は伏せ字、一覧は名前だけ）。
 
-use super::app::{button, chip, section_title};
+use super::components::{button, chip, section_title};
 use super::text_input::{Submitted, TextInput};
 use super::theme;
 use crate::auth::AuthState;

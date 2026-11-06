@@ -1,0 +1,423 @@
+//! Project の一覧（ボードの左端）・見出し・作成と編集の欄。
+
+use super::*;
+
+impl BoardApp {
+    pub(super) fn open_project_form(&mut self, editing: Option<i64>, cx: &mut Context<Self>) {
+        self.menu = None;
+        let p = editing.and_then(|id| self.project(id).cloned());
+        let (name, host, dir) = match &p {
+            Some(p) => (
+                p.name.clone(),
+                p.host.clone().unwrap_or_default(),
+                p.dir.clone(),
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+        self.pf_name.update(cx, |i, cx| i.set_text(&name, cx));
+        self.pf_host.update(cx, |i, cx| i.set_text(&host, cx));
+        self.pf_dir.update(cx, |i, cx| i.set_text(&dir, cx));
+        self.project_form = Some(ProjectForm {
+            editing,
+            error: None,
+            confirm_delete: false,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn save_project(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.project_form.as_mut() else {
+            return;
+        };
+        let host = self.pf_host.read(cx).text().trim().to_string();
+        let np = NewProject {
+            name: self.pf_name.read(cx).text().trim().to_string(),
+            host: (!host.is_empty()).then_some(host),
+            dir: self.pf_dir.read(cx).text().trim().to_string(),
+        };
+        if np.host.is_none() && !np.dir.is_empty() && !std::path::Path::new(&np.dir).is_dir() {
+            form.error = Some(format!("ディレクトリがありません: {}", np.dir));
+            cx.notify();
+            return;
+        }
+        let res = match form.editing {
+            Some(id) => self.board.update_project(id, &np),
+            None => self.board.create_project(&np),
+        };
+        match res {
+            Ok(p) => {
+                let created = form.editing.is_none();
+                self.project_form = None;
+                self.flash(if created {
+                    format!("Project「{}」を作りました", p.name)
+                } else {
+                    format!("Project「{}」を保存しました", p.name)
+                });
+                self.reload();
+                self.scope = Scope::Project(p.id);
+            }
+            Err(e) => form.error = Some(e.to_string().trim_start_matches("invalid: ").to_string()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn delete_project(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.project_form.as_mut() else {
+            return;
+        };
+        let Some(id) = form.editing else { return };
+        if !form.confirm_delete {
+            form.confirm_delete = true;
+            cx.notify();
+            return;
+        }
+        match self.board.delete_project(id) {
+            Ok(()) => {
+                self.project_form = None;
+                self.flash("Project を消しました（終わったタスクは「Project なし」に移ります）");
+                self.scope = Scope::Summary;
+                self.reload();
+            }
+            Err(e) => {
+                form.error = Some(e.to_string().trim_start_matches("invalid: ").to_string());
+                form.confirm_delete = false;
+            }
+        }
+        cx.notify();
+    }
+
+    /// ディレクトリを選ぶダイアログを開き、選んだものを欄に入れる。
+    pub(super) fn pick_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Project のディレクトリ".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(p) = paths.first()
+            {
+                let p = p.display().to_string();
+                let _ = this.update(cx, |v, cx| {
+                    v.pf_dir.update(cx, |i, cx| i.set_text(&p, cx));
+                    if v.pf_name.read(cx).text().trim().is_empty()
+                        && let Some(n) = std::path::Path::new(&p).file_name()
+                    {
+                        let n = n.to_string_lossy().to_string();
+                        v.pf_name.update(cx, |i, cx| i.set_text(&n, cx));
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// ボードの上の、今の Project の見出し。
+    pub(super) fn scope_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Scope::Project(id) = self.scope else {
+            return None;
+        };
+        let p = self.project(id)?.clone();
+        let pid = p.id;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .pt_3()
+                .child(div().w(px(4.)).h(px(18.)).rounded_sm().bg(rgb(p.color)))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(15.))
+                        .child(p.name.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .truncate()
+                        .child(if p.is_remote() {
+                            p.location()
+                        } else {
+                            short_path(&p.dir)
+                        }),
+                )
+                .when(p.is_remote(), |d| {
+                    d.child(chip("リモート（実行は未対応）", theme::warn()))
+                })
+                .child(div().flex_1())
+                .child(button(
+                    "project-ask",
+                    "この Project について質問",
+                    theme::violet(),
+                    cx.listener(move |this, _, window, cx| {
+                        this.ask_about(Sel::Project(pid), window, cx)
+                    }),
+                ))
+                .child(button(
+                    "project-edit",
+                    "編集",
+                    theme::dim(),
+                    cx.listener(move |this, _, _, cx| this.open_project_form(Some(pid), cx)),
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// ボードの左端の Project の一覧。
+    pub(super) fn project_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = |pid: Option<i64>, st: TaskState| {
+            self.tasks
+                .iter()
+                .filter(|t| t.project_id == pid && t.state == st)
+                .count()
+        };
+        let focus = self.focus.as_ref().map(|(p, _)| p.id);
+        let item = |id: SharedString, active: bool| {
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px_2()
+                .py(px(6.))
+                .rounded_md()
+                .cursor_pointer()
+                .when(active, |d| d.bg(theme::card_selected()))
+                .hover(|d| d.bg(theme::card_hover()))
+        };
+        let counts_line = |run: usize, dec: usize, wait: usize| {
+            let mut parts = vec![];
+            if dec > 0 {
+                parts.push(chip(&format!("要判断 {dec}"), theme::warn()).into_any_element());
+            }
+            if run > 0 {
+                parts.push(chip(&format!("実行 {run}"), theme::accent()).into_any_element());
+            }
+            if wait > 0 {
+                parts.push(chip(&format!("待機 {wait}"), theme::dim()).into_any_element());
+            }
+            div().flex().flex_wrap().gap_1().children(parts)
+        };
+        let active_all = self.tasks.iter().filter(|t| !t.state.is_finished()).count();
+        let mut col = div()
+            .id("project-list")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(px(190.))
+            .flex_shrink_0()
+            .h_full()
+            .p_2()
+            .border_r_1()
+            .border_color(theme::border())
+            .overflow_y_scroll()
+            .child(
+                item("scope-summary".into(), self.scope == Scope::Summary)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("サマリー"))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::dim())
+                                    .child(active_all.to_string()),
+                            ),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.set_scope(Scope::Summary, cx))),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .px_2()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("Project"),
+            );
+        for p in &self.projects {
+            let pid = p.id;
+            let active = self.scope == Scope::Project(pid);
+            col = col.child(
+                item(format!("scope-{pid}").into(), active)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(8.))
+                                    .h(px(8.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(rgb(p.color)),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
+                            .when(focus == Some(pid), |d| {
+                                d.child(div().text_size(px(12.)).child("💬"))
+                            }),
+                    )
+                    .when_some(p.host.clone(), |d, h| {
+                        d.child(
+                            div()
+                                .pl(px(16.))
+                                .text_xs()
+                                .text_color(theme::muted())
+                                .truncate()
+                                .child(format!("接続先 {h}")),
+                        )
+                    })
+                    .child(div().pl(px(14.)).child(counts_line(
+                        count(Some(pid), TaskState::Running),
+                        count(Some(pid), TaskState::NeedsDecision),
+                        count(Some(pid), TaskState::Pending),
+                    )))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.set_scope(Scope::Project(pid), cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.open_menu(Sel::Project(pid), e.position, cx)
+                        }),
+                    ),
+            );
+        }
+        if self.projects.is_empty() {
+            col = col.child(
+                div()
+                    .px_2()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("まだありません"),
+            );
+        }
+        if self.tasks.iter().any(|t| t.project_id.is_none()) {
+            col = col.child(
+                item("scope-none".into(), self.scope == Scope::Unassigned)
+                    .child(div().text_color(theme::dim()).child("Project なし"))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_scope(Scope::Unassigned, cx))),
+            );
+        }
+        col.child(
+            div()
+                .id("project-new")
+                .mt_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(theme::accent())
+                .hover(|d| d.bg(theme::card_hover()))
+                .child("＋ Project")
+                .on_click(cx.listener(|this, _, _, cx| this.open_project_form(None, cx))),
+        )
+    }
+
+    /// Project を作る・編集する欄。
+    pub(super) fn project_form_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let f = self.project_form.as_ref()?;
+        let editing = f.editing;
+        let field = |label: &str, input: Entity<TextInput>| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(100.))
+                        .flex_shrink_0()
+                        .text_color(theme::dim())
+                        .child(label.to_string()),
+                )
+                .child(div().flex_1().flex().child(input))
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .m_4()
+                .p_4()
+                .max_w(px(640.))
+                .rounded_lg()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::panel())
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(15.))
+                        .child(if editing.is_some() {
+                            "Project を編集"
+                        } else {
+                            "Project を作る"
+                        }),
+                )
+                .child(div().text_xs().text_color(theme::dim()).child(
+                    "ローカルならディレクトリだけ、リモートなら接続先とディレクトリを決めます。リモートでのタスクの実行はまだ対応していません（登録だけできます）。",
+                ))
+                .child(field("名前", self.pf_name.clone()))
+                .child(field("接続先", self.pf_host.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(field("ディレクトリ", self.pf_dir.clone())))
+                        .child(button(
+                            "pf-pick",
+                            "選ぶ…",
+                            theme::dim(),
+                            cx.listener(|this, _, _, cx| this.pick_dir(cx)),
+                        )),
+                )
+                .when_some(f.error.clone(), |d, e| {
+                    d.child(div().text_color(theme::danger()).child(e))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(button(
+                            "pf-save",
+                            if editing.is_some() { "保存" } else { "作る" },
+                            theme::accent(),
+                            cx.listener(|this, _, _, cx| this.save_project(cx)),
+                        ))
+                        .child(button(
+                            "pf-cancel",
+                            "やめる",
+                            theme::dim(),
+                            cx.listener(|this, _, _, cx| {
+                                this.project_form = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().flex_1())
+                        .when(editing.is_some(), |d| {
+                            d.child(button(
+                                "pf-delete",
+                                if f.confirm_delete {
+                                    "もう一度押すと消します"
+                                } else {
+                                    "この Project を消す"
+                                },
+                                theme::danger(),
+                                cx.listener(|this, _, _, cx| this.delete_project(cx)),
+                            ))
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+}

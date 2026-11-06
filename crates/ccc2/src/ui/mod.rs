@@ -1,5 +1,6 @@
 pub mod app;
 pub mod chooser;
+mod components;
 pub mod explorer;
 pub mod settings;
 pub mod text_input;

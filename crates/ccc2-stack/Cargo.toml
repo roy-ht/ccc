@@ -6,3 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+
+[dev-dependencies]
+# テストの一時ディレクトリ（失敗しても片付く・名前が重ならない）
+tempfile = "3.27.0"

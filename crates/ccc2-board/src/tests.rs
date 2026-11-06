@@ -2,16 +2,8 @@ use super::*;
 
 fn task(title: &str) -> NewTask {
     NewTask {
-        title: title.into(),
-        goal: "goal".into(),
-        machine: None,
         cwd: "/tmp".into(),
-        worktree: false,
-        base: None,
-        depends_on: vec![],
-        permission_mode: None,
-        created_by: "main".into(),
-        project_id: None,
+        ..NewTask::new(title, "goal")
     }
 }
 
@@ -152,14 +144,13 @@ fn bundles_require_same_repo() {
 
 #[test]
 fn data_version_changes_on_other_connection_write() {
-    let dir = std::env::temp_dir().join(format!("ccc2-board-test-{}", now_ms()));
-    let path = dir.join("board.db");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
     let a = Board::open(&path).unwrap();
     let b = Board::open(&path).unwrap();
     let v0 = a.data_version().unwrap();
     b.create_task(&task("x")).unwrap();
     assert_ne!(a.data_version().unwrap(), v0);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -207,10 +198,8 @@ fn projects_and_focus() {
 
 #[test]
 fn migrates_v1_database() {
-    let dir = std::env::temp_dir().join(format!("ccc2-board-mig-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("board.db");
-    let _ = std::fs::remove_file(&path);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
     {
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(schema::V1_FOR_TEST).unwrap();
@@ -231,5 +220,4 @@ fn migrates_v1_database() {
         dir: "/p".into(),
     })
     .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }

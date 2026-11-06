@@ -1,6 +1,15 @@
 use super::*;
 use crate::Peers;
-use ccc2_board::{Board, MessageKind, NewProject, NewTask, TaskState, now_ms};
+use ccc2_board::{Board, MessageKind, NewProject, NewTask, TaskState};
+
+/// 連携の無いサーバー。
+fn server(board: Board, role: Role) -> Server {
+    Server {
+        board,
+        role,
+        peers: None,
+    }
+}
 
 fn call(s: &Server, name: &str, args: Value) -> (bool, String) {
     let r = s
@@ -15,11 +24,7 @@ fn call(s: &Server, name: &str, args: Value) -> (bool, String) {
 
 #[test]
 fn initialize_and_list_tools() {
-    let s = Server {
-        board: Board::open_in_memory().unwrap(),
-        role: Role::Main,
-        peers: None,
-    };
+    let s = server(Board::open_in_memory().unwrap(), Role::Main);
     let r = s.handle(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})).unwrap();
     assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
     assert!(
@@ -41,12 +46,9 @@ fn initialize_and_list_tools() {
 
 #[test]
 fn main_creates_worker_reports_main_is_notified() {
-    let path = std::env::temp_dir().join(format!("ccc2-mcp-test-{}.db", now_ms()));
-    let main = Server {
-        board: Board::open(&path).unwrap(),
-        role: Role::Main,
-        peers: None,
-    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let main = server(Board::open(&path).unwrap(), Role::Main);
     main.board
         .create_project(&NewProject {
             name: "tmp".into(),
@@ -61,11 +63,7 @@ fn main_creates_worker_reports_main_is_notified() {
     );
     assert!(!err, "{text}");
     let id = main.board.list_tasks().unwrap()[0].id;
-    let worker = Server {
-        board: Board::open(&path).unwrap(),
-        role: Role::Worker { task_id: id },
-        peers: None,
-    };
+    let worker = server(Board::open(&path).unwrap(), Role::Worker { task_id: id });
     let (err, _) = call(
         &worker,
         "task_create",
@@ -79,7 +77,6 @@ fn main_creates_worker_reports_main_is_notified() {
     let pending = main.board.pending_main_notifications().unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].kind, MessageKind::Report);
-    std::fs::remove_file(path).ok();
 }
 
 #[test]
@@ -87,24 +84,12 @@ fn ask_and_answer_round_trip() {
     let board = Board::open_in_memory().unwrap();
     let t = board
         .create_task(&NewTask {
-            title: "t".into(),
-            goal: "g".into(),
-            machine: None,
             cwd: "/tmp".into(),
-            worktree: false,
-            base: None,
-            depends_on: vec![],
-            permission_mode: None,
-            created_by: "main".into(),
-            project_id: None,
+            ..NewTask::new("t", "g")
         })
         .unwrap();
     board.set_task_state(t.id, TaskState::Running).unwrap();
-    let w = Server {
-        board,
-        role: Role::Worker { task_id: t.id },
-        peers: None,
-    };
+    let w = server(board, Role::Worker { task_id: t.id });
     let (_, text) = call(&w, "ask", json!({"question":"A と B どちら?"}));
     assert!(text.contains("相談 #"));
     assert_eq!(
@@ -112,11 +97,7 @@ fn ask_and_answer_round_trip() {
         TaskState::NeedsDecision
     );
     let q = w.board.pending_main_notifications().unwrap()[0].id;
-    let m = Server {
-        board: w.board,
-        role: Role::Main,
-        peers: None,
-    };
+    let m = server(w.board, Role::Main);
     let (err, _) = call(&m, "answer", json!({"message_id": q, "text": "A"}));
     assert!(!err);
     assert_eq!(m.board.get_task(t.id).unwrap().state, TaskState::Running);
@@ -141,11 +122,7 @@ fn with_projects() -> Server {
             dir: "~/infra".into(),
         })
         .unwrap();
-    Server {
-        board,
-        role: Role::Main,
-        peers: None,
-    }
+    server(board, Role::Main)
 }
 
 #[test]
@@ -207,11 +184,7 @@ fn focus_and_list_projects() {
 
 #[test]
 fn relative_cwd_is_rejected() {
-    let s = Server {
-        board: Board::open_in_memory().unwrap(),
-        role: Role::Main,
-        peers: None,
-    };
+    let s = server(Board::open_in_memory().unwrap(), Role::Main);
     let (err, text) = call(
         &s,
         "task_create",
@@ -221,16 +194,9 @@ fn relative_cwd_is_rejected() {
 }
 
 /// 一時的な ~/.ccc2 に、レベルの違うアカウントを 3 つ用意する（b1, b2: B / a1: A）。
-fn peer_root() -> std::path::PathBuf {
-    // 並列に走るテストで重ならないように連番を付ける
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let root = std::env::temp_dir().join(format!(
-        "ccc2-peers-{}-{}-{n}",
-        std::process::id(),
-        now_ms()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+fn peer_root() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
     std::fs::write(
         root.join("config.json"),
         r#"{"accounts":[{"id":"b1","name":"個人"},{"id":"b2"},{"id":"a1","name":"会社","level":"A"}]}"#,
@@ -250,7 +216,7 @@ fn peer_root() -> std::path::PathBuf {
         })
         .unwrap();
     }
-    root
+    dir
 }
 
 fn main_of(root: &std::path::Path, id: &str) -> Server {
@@ -266,7 +232,8 @@ fn main_of(root: &std::path::Path, id: &str) -> Server {
 
 #[test]
 fn handoff_up_returns_only_state() {
-    let root = peer_root();
+    let dir = peer_root();
+    let root = dir.path();
     let b = main_of(&root, "b1");
     let a = main_of(&root, "a1");
     let (err, text) = call(
@@ -320,12 +287,12 @@ fn handoff_up_returns_only_state() {
         json!({"account":"b1","title":"x","goal":"y"}),
     );
     assert!(err);
-    std::fs::remove_dir_all(root).ok();
 }
 
 #[test]
 fn take_from_lower_and_same_level() {
-    let root = peer_root();
+    let dir = peer_root();
+    let root = dir.path();
     let b = main_of(&root, "b1");
     let b2 = main_of(&root, "b2");
     let a = main_of(&root, "a1");
@@ -367,5 +334,4 @@ fn take_from_lower_and_same_level() {
         json!({"account":"b1","task_id":btask,"project":"p","title":"b2 側","goal":"g"}),
     );
     assert!(!err, "{text}");
-    std::fs::remove_dir_all(root).ok();
 }

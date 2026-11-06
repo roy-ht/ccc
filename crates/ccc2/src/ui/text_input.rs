@@ -11,7 +11,6 @@ use gpui::{
     fill, point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
-use unicode_segmentation::*;
 
 actions!(
     text_input,
@@ -139,55 +138,20 @@ impl TextInput {
         self.content.to_string()
     }
 
-    /// 画面に出す文字列（伏せ字なら改行以外の 1 文字を MASK 1 つにする）。
     fn display_text(&self) -> String {
-        if self.masked {
-            self.content
-                .chars()
-                .map(|c| if c == '\n' { '\n' } else { MASK })
-                .collect()
-        } else {
-            self.content.to_string()
-        }
+        edit::display_text(&self.content, self.masked)
     }
 
-    fn display_len(c: char) -> usize {
-        if c == '\n' { 1 } else { MASK.len_utf8() }
-    }
-
-    /// 表示上の位置（伏せ字なら 1 文字が MASK 1 つ）。
     fn to_display(&self, offset: usize) -> usize {
-        if self.masked {
-            self.content[..offset.min(self.content.len())]
-                .chars()
-                .map(Self::display_len)
-                .sum()
-        } else {
-            offset
-        }
+        edit::to_display(&self.content, self.masked, offset)
     }
 
     fn content_offset(&self, idx: usize) -> usize {
-        if !self.masked {
-            return idx;
-        }
-        let mut d = 0;
-        for (i, c) in self.content.char_indices() {
-            if d >= idx {
-                return i;
-            }
-            d += Self::display_len(c);
-        }
-        self.content.len()
+        edit::content_offset(&self.content, self.masked, idx)
     }
 
-    /// 欄の高さに使う行数。
     fn rows(&self) -> usize {
-        if self.multiline {
-            (self.content.matches('\n').count() + 1).min(MAX_ROWS)
-        } else {
-            1
-        }
+        edit::rows(&self.content, self.multiline)
     }
 
     /// 中身を置き換える（編集の欄に今の値を入れるときなど）。
@@ -264,31 +228,17 @@ impl TextInput {
         self.select_to(self.vertical_target(1), cx);
     }
 
-    /// カーソルのある行の先頭と末尾（複数行でなければ全体の先頭と末尾）。
     fn line_bounds(&self) -> (usize, usize) {
-        let cur = self.cursor_offset();
-        if !self.multiline {
-            return (0, self.content.len());
-        }
-        let start = self.content[..cur].rfind('\n').map_or(0, |i| i + 1);
-        let end = self.content[cur..]
-            .find('\n')
-            .map_or(self.content.len(), |i| cur + i);
-        (start, end)
+        edit::line_bounds(&self.content, self.cursor_offset(), self.multiline)
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range.is_some() {
             return; // 変換中
         }
-        let text = if self.masked {
-            self.content.to_string()
-        } else {
-            self.content.trim().to_string()
-        };
-        if text.is_empty() {
+        let Some(text) = edit::submitted(&self.content, self.masked) else {
             return;
-        }
+        };
         cx.emit(Submitted(text));
         self.clear(cx);
     }
@@ -385,12 +335,7 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            let text = if self.multiline {
-                text
-            } else {
-                text.replace('\n', " ")
-            };
+            let text = edit::pasted(&text, self.multiline);
             self.replace_text_in_range(None, &text, window, cx);
         }
     }
@@ -458,29 +403,11 @@ impl TextInput {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-        for ch in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-        utf8_offset
+        edit::offset_from_utf16(&self.content, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        let mut utf16_offset = 0;
-        let mut utf8_count = 0;
-        for ch in self.content.chars() {
-            if utf8_count >= offset {
-                break;
-            }
-            utf8_count += ch.len_utf8();
-            utf16_offset += ch.len_utf16();
-        }
-        utf16_offset
+        edit::offset_to_utf16(&self.content, offset)
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -492,18 +419,11 @@ impl TextInput {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(idx, _)| (idx < offset).then_some(idx))
-            .unwrap_or(0)
+        edit::previous_boundary(&self.content, offset)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .find_map(|(idx, _)| (idx > offset).then_some(idx))
-            .unwrap_or(self.content.len())
+        edit::next_boundary(&self.content, offset)
     }
 }
 
@@ -935,5 +855,186 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// 入力欄の編集の計算（描画に依存しない部分。テストできるように分けてある）。
+/// 位置はすべて `content` の中のバイト位置。表示上の位置は、伏せ字なら 1 文字が MASK 1 つ（改行はそのまま）。
+mod edit {
+    use super::{MASK, MAX_ROWS};
+    use unicode_segmentation::UnicodeSegmentation;
+
+    fn display_len(c: char) -> usize {
+        if c == '\n' { 1 } else { MASK.len_utf8() }
+    }
+
+    /// 画面に出す文字列（伏せ字なら改行以外の 1 文字を MASK 1 つにする）。
+    pub fn display_text(content: &str, masked: bool) -> String {
+        if masked {
+            content
+                .chars()
+                .map(|c| if c == '\n' { '\n' } else { MASK })
+                .collect()
+        } else {
+            content.to_string()
+        }
+    }
+
+    /// 中身の位置 → 表示上の位置。
+    pub fn to_display(content: &str, masked: bool, offset: usize) -> usize {
+        if masked {
+            content[..offset.min(content.len())]
+                .chars()
+                .map(display_len)
+                .sum()
+        } else {
+            offset
+        }
+    }
+
+    /// 表示上の位置 → 中身の位置。
+    pub fn content_offset(content: &str, masked: bool, idx: usize) -> usize {
+        if !masked {
+            return idx;
+        }
+        let mut d = 0;
+        for (i, c) in content.char_indices() {
+            if d >= idx {
+                return i;
+            }
+            d += display_len(c);
+        }
+        content.len()
+    }
+
+    /// 欄の高さに使う行数（複数行なら最大 MAX_ROWS）。
+    pub fn rows(content: &str, multiline: bool) -> usize {
+        if multiline {
+            (content.matches('\n').count() + 1).min(MAX_ROWS)
+        } else {
+            1
+        }
+    }
+
+    /// カーソルのある行の先頭と末尾（複数行でなければ全体の先頭と末尾）。
+    pub fn line_bounds(content: &str, cur: usize, multiline: bool) -> (usize, usize) {
+        if !multiline {
+            return (0, content.len());
+        }
+        let start = content[..cur].rfind('\n').map_or(0, |i| i + 1);
+        let end = content[cur..].find('\n').map_or(content.len(), |i| cur + i);
+        (start, end)
+    }
+
+    /// 貼り付ける文字列（改行は LF にそろえる。1 行の欄では空白にする）。
+    pub fn pasted(text: &str, multiline: bool) -> String {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if multiline {
+            text
+        } else {
+            text.replace('\n', " ")
+        }
+    }
+
+    /// Enter で確定する文字列。伏せ字（secret の値）は前後の空白も含めてそのまま。空なら None。
+    pub fn submitted(content: &str, masked: bool) -> Option<String> {
+        let text = if masked { content } else { content.trim() };
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    pub fn offset_from_utf16(content: &str, offset: usize) -> usize {
+        let mut utf8 = 0;
+        let mut utf16 = 0;
+        for ch in content.chars() {
+            if utf16 >= offset {
+                break;
+            }
+            utf16 += ch.len_utf16();
+            utf8 += ch.len_utf8();
+        }
+        utf8
+    }
+
+    pub fn offset_to_utf16(content: &str, offset: usize) -> usize {
+        let mut utf16 = 0;
+        let mut utf8 = 0;
+        for ch in content.chars() {
+            if utf8 >= offset {
+                break;
+            }
+            utf8 += ch.len_utf8();
+            utf16 += ch.len_utf16();
+        }
+        utf16
+    }
+
+    /// ひとつ前・ひとつ後の文字の区切り（絵文字の結合なども 1 文字として扱う）。
+    pub fn previous_boundary(content: &str, offset: usize) -> usize {
+        content
+            .grapheme_indices(true)
+            .rev()
+            .find_map(|(idx, _)| (idx < offset).then_some(idx))
+            .unwrap_or(0)
+    }
+
+    pub fn next_boundary(content: &str, offset: usize) -> usize {
+        content
+            .grapheme_indices(true)
+            .find_map(|(idx, _)| (idx > offset).then_some(idx))
+            .unwrap_or(content.len())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn masked_positions_round_trip() {
+            let s = "aあ\nb";
+            assert_eq!(display_text(s, true), "••\n•");
+            assert_eq!(display_text(s, false), s);
+            // 中身の各位置 → 表示 → 中身で元に戻る
+            for (i, _) in s.char_indices().chain([(s.len(), ' ')]) {
+                let d = to_display(s, true, i);
+                assert_eq!(content_offset(s, true, d), i, "{i}");
+            }
+            assert_eq!(to_display(s, true, s.len()), display_text(s, true).len());
+            assert_eq!(to_display(s, false, 3), 3);
+        }
+
+        #[test]
+        fn lines_and_rows() {
+            let s = "ab\ncd\nef";
+            assert_eq!(line_bounds(s, 4, true), (3, 5));
+            assert_eq!(line_bounds(s, 0, true), (0, 2));
+            assert_eq!(line_bounds(s, s.len(), true), (6, 8));
+            assert_eq!(line_bounds(s, 4, false), (0, s.len()));
+            assert_eq!(rows(s, true), 3);
+            assert_eq!(rows(s, false), 1);
+            assert_eq!(rows(&"\n".repeat(20), true), MAX_ROWS);
+        }
+
+        #[test]
+        fn paste_and_submit() {
+            assert_eq!(pasted("a\r\nb\rc", true), "a\nb\nc");
+            assert_eq!(pasted("a\r\nb", false), "a b");
+            assert_eq!(submitted("  x \n", false).as_deref(), Some("x"));
+            assert_eq!(submitted("  x \n", true).as_deref(), Some("  x \n"));
+            assert_eq!(submitted("   ", false), None);
+            assert_eq!(submitted("", true), None);
+        }
+
+        #[test]
+        fn utf16_and_boundaries() {
+            // 「👍🏽」は 2 つの code point（UTF-16 で 4）だが 1 文字
+            let s = "a👍🏽b";
+            let after = 1 + "👍🏽".len();
+            assert_eq!(offset_to_utf16(s, after), 5);
+            assert_eq!(offset_from_utf16(s, 5), after);
+            assert_eq!(next_boundary(s, 1), after);
+            assert_eq!(previous_boundary(s, after), 1);
+            assert_eq!(previous_boundary(s, 0), 0);
+            assert_eq!(next_boundary(s, s.len()), s.len());
+        }
     }
 }

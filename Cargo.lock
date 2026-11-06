@@ -806,6 +806,7 @@ dependencies = [
  "objc",
  "serde",
  "serde_json",
+ "tempfile",
  "unicode-segmentation",
 ]
 
@@ -816,6 +817,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -825,6 +827,7 @@ dependencies = [
  "ccc2-board",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -853,6 +856,9 @@ dependencies = [
 [[package]]
 name = "ccc2-stack"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "cexpr"

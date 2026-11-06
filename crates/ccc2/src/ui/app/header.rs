@@ -1,0 +1,429 @@
+//! ヘッダー・帯（認証と claude の設定）・左端のアイコンの列・右クリックのメニュー。
+
+use super::*;
+
+impl BoardApp {
+    pub(super) fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let acct = &self.account;
+        let (rt_label, rt_color) = match &self.runtime {
+            RtState::Starting => ("実行基盤: 起動中".to_string(), theme::warn()),
+            RtState::Ready => ("実行基盤: 接続中".to_string(), theme::ok()),
+            RtState::Error(e) => (
+                format!("実行基盤: {}", ccc2_board::text::first_line(e, 60)),
+                theme::danger(),
+            ),
+        };
+        let counts = |s: TaskState| self.tasks.iter().filter(|t| t.state == s).count();
+        let decide = counts(TaskState::NeedsDecision);
+        let tab = |label: String, v: View, cx: &mut Context<Self>| {
+            let active = self.view == v;
+            div()
+                .id(SharedString::from(format!("tab-{label}")))
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(if active { theme::text() } else { theme::dim() })
+                .when(active, |d| d.bg(theme::card()))
+                .hover(|d| d.bg(theme::card_hover()))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.view = v;
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .h(px(46.))
+            .px_4()
+            .border_b_1()
+            .border_color(theme::border())
+            .bg(theme::panel())
+            .child(div().w(px(6.)).h(px(26.)).rounded_sm().bg(rgb(acct.color)))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(15.))
+                    .child("ccc2"),
+            )
+            .child(
+                div()
+                    .id("account")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .child(acct.label().to_string())
+                    .child(chip(
+                        &format!("レベル {}", acct.level.label()),
+                        rgb(acct.color),
+                    ))
+                    .child(div().text_color(theme::dim()).child("▾"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.accounts_open = !this.accounts_open;
+                        cx.notify();
+                    })),
+            )
+            .child(chip(&rt_label, rt_color))
+            .child(
+                div()
+                    .id("auth-chip")
+                    .cursor_pointer()
+                    .child(chip(&self.auth.label(), auth_color(&self.auth)))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+            )
+            .child(div().flex_1())
+            .child(tab(
+                format!(
+                    "ボード{}",
+                    if decide > 0 {
+                        format!("（要判断 {decide}）")
+                    } else {
+                        String::new()
+                    }
+                ),
+                View::Board,
+                cx,
+            ))
+            .child(tab(format!("履歴 {}", self.tasks.len()), View::History, cx))
+            .child(tab(
+                format!(
+                    "変更スタック {}",
+                    self.stacks
+                        .iter()
+                        .map(|s| s
+                            .changes
+                            .iter()
+                            .filter(|c| c.state != ChangeState::Merged)
+                            .count())
+                        .sum::<usize>()
+                ),
+                View::Stack,
+                cx,
+            ))
+            .child(
+                div()
+                    .id("config")
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(theme::dim())
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .child("設定")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+            )
+    }
+
+    pub(super) fn accounts_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut menu = div()
+            .absolute()
+            .top(px(44.))
+            .left(px(60.))
+            .w(px(300.))
+            .p_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::panel())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("別のアカウントは別のウィンドウで開きます（Task Board は共有しません）"),
+            );
+        for a in self.accounts.iter().filter(|a| a.id != self.account.id) {
+            let name = a.id.clone();
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("acct-{}", a.id)))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .child(div().w(px(4.)).h(px(16.)).rounded_sm().bg(rgb(a.color)))
+                    .child(a.label().to_string())
+                    .child(
+                        div()
+                            .text_color(theme::dim())
+                            .text_xs()
+                            .child(format!("レベル {}", a.level.label())),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_account(name.clone(), cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        menu.into_any_element()
+    }
+
+    /// 認証が切れているときの帯。ログイン中はログインの画面とコードの入力欄を出す。
+    /// claude の設定に問題があってエージェントを起動できないときの帯。
+    pub(super) fn profile_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let e = self.profile_error.clone()?;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .mx_4()
+                .mt_2()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme::danger())
+                .bg(theme::panel())
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("claude の設定に問題があります"),
+                )
+                .child(div().flex_1().min_w_0().text_xs().child(e))
+                .child(button(
+                    "profile-open",
+                    "設定を開く",
+                    theme::accent(),
+                    cx.listener(|this, _, _, cx| this.open_settings(cx)),
+                ))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn auth_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let stalled = if self.auth_stalled.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "止まっているエージェント: {}（認証が戻ったら続きを促します）",
+                self.auth_stalled.join(", ")
+            ))
+        };
+        let frame = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .mx_4()
+                .mt_2()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme::warn())
+                .bg(theme::panel())
+        };
+        let el = match &self.auth {
+            AuthState::Expired { reason, can_login } => frame()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(if *can_login {
+                                    "認証が切れています"
+                                } else {
+                                    "認証エラー（ログインでは直りません）"
+                                }),
+                        )
+                        .child(div().flex_1().min_w_0().text_xs().child(reason.clone()))
+                        .when(*can_login, |d| {
+                            d.child(button(
+                                "banner-login",
+                                "ログイン",
+                                theme::accent(),
+                                cx.listener(|this, _, _, _| {
+                                    let _ = this.tx.send(Cmd::Login);
+                                }),
+                            ))
+                        })
+                        .when(!*can_login, |d| {
+                            d.child(button(
+                                "banner-settings",
+                                "設定を開く",
+                                theme::accent(),
+                                cx.listener(|this, _, _, cx| this.open_settings(cx)),
+                            ))
+                        })
+                        .child(button(
+                            "banner-check",
+                            "確かめ直す",
+                            theme::dim(),
+                            cx.listener(|this, _, _, _| {
+                                let _ = this.tx.send(Cmd::CheckAuth);
+                            }),
+                        )),
+                )
+                .child(div().text_xs().text_color(theme::dim()).child(
+                    "認証が戻るまで、新しいエージェントの起動と送信を止めています（送信は溜めておきます）",
+                ))
+                .when_some(stalled, |d, s| d.child(div().text_xs().text_color(theme::warn()).child(s))),
+            AuthState::LoggingIn => {
+                let screen = self
+                    .agents
+                    .get(launch::LOGIN)
+                    .and_then(|a| a.screen.clone())
+                    .unwrap_or_default();
+                frame()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("ログイン中"))
+                            .child(div().flex_1().text_xs().child(
+                                "ブラウザでログインしてください。ブラウザが開かないときは、下の画面の URL を開いてください",
+                            ))
+                            .child(button(
+                                "banner-cancel-login",
+                                "やめる",
+                                theme::dim(),
+                                cx.listener(|this, _, _, _| {
+                                    let _ = this.tx.send(Cmd::Interrupt {
+                                        agent: launch::LOGIN.into(),
+                                    });
+                                }),
+                            )),
+                    )
+                    .child(div().h(px(150.)).child(screen_box(&screen, 9)))
+                    .child(div().flex().child(self.login_input.clone()))
+                    .when_some(stalled, |d, s| {
+                        d.child(div().text_xs().text_color(theme::warn()).child(s))
+                    })
+            }
+            _ => return None,
+        };
+        Some(el.into_any_element())
+    }
+
+    /// 左端のアイコンの列。押すと左のパネルの中身が切り替わる。
+    pub(super) fn activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let item = |icon: &str, label: &str, side: Side, cx: &mut Context<Self>| {
+            let active = self.side == side;
+            div()
+                .id(SharedString::from(format!("side-{label}")))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.))
+                .w_full()
+                .py_2()
+                .cursor_pointer()
+                .border_l_2()
+                .border_color(if active {
+                    theme::accent()
+                } else {
+                    theme::panel()
+                })
+                .text_color(if active { theme::text() } else { theme::dim() })
+                .hover(|d| d.text_color(theme::text()))
+                .child(div().text_size(px(18.)).child(icon.to_string()))
+                .child(div().text_size(px(10.)).child(label.to_string()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.side = side;
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w(px(52.))
+            .flex_shrink_0()
+            .pt_1()
+            .border_r_1()
+            .border_color(theme::border())
+            .bg(theme::panel())
+            .child(item("💬", "Main", Side::Main, cx))
+            .child(item("📋", "動き", Side::Activity, cx))
+            .child(item("🧾", "記録", Side::Log, cx))
+            .child(item("🔗", "連携", Side::Links, cx))
+    }
+
+    /// 右クリックのメニュー。
+    pub(super) fn context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (sel, at) = self.menu?;
+        let entry = |id: &str, label: String| {
+            div()
+                .id(SharedString::from(id.to_string()))
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|d| d.bg(theme::card_hover()))
+                .child(label)
+        };
+        Some(
+            div()
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .w(px(320.))
+                .p_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::panel())
+                .shadow_lg()
+                .occlude()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(self.sel_label(sel)),
+                )
+                .child(
+                    entry("menu-ask", "この要素について Main session に質問".into()).on_click(
+                        cx.listener(move |this, _, window, cx| this.ask_about(sel, window, cx)),
+                    ),
+                )
+                .map(|d| match sel {
+                    Sel::Project(pid) => d
+                        .child(
+                            entry("menu-open", "ボードを開く".into()).on_click(cx.listener(
+                                move |this, _, _, cx| this.set_scope(Scope::Project(pid), cx),
+                            )),
+                        )
+                        .child(entry("menu-edit", "編集".into()).on_click(cx.listener(
+                            move |this, _, _, cx| this.open_project_form(Some(pid), cx),
+                        ))),
+                    _ => d.child(
+                        entry("menu-open", "詳細を開く".into()).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.menu = None;
+                                this.select(sel, cx);
+                            },
+                        )),
+                    ),
+                })
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+}

@@ -1,0 +1,299 @@
+//! 左のパネル: Main session との会話・最近の動き・ccc2 の記録。
+
+use super::*;
+
+impl BoardApp {
+    /// 左のパネル: 最近の動き（Task Board のメッセージ）。
+    pub(super) fn activity_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut d = div().flex().flex_col().gap_2();
+        if self.recent.is_empty() {
+            d = d.child(div().text_color(theme::dim()).child("まだありません"));
+        }
+        for m in self.recent.iter().take(60) {
+            let label = m.task_id.map(|t| format!("#{t}")).unwrap_or_default();
+            let task = m.task_id;
+            d = d.child(
+                div()
+                    .id(("recent", m.id as u64))
+                    .flex()
+                    .gap_2()
+                    .p_1()
+                    .rounded_md()
+                    .when(task.is_some(), |d| {
+                        d.cursor_pointer().hover(|d| d.bg(theme::card_hover()))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(t) = task {
+                            this.select(Sel::Task(t), cx)
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(label),
+                    )
+                    .child(chip(m.kind.label(), kind_color(m.kind)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .line_clamp(3)
+                            .child(m.body.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(ago(m.created_at)),
+                    ),
+            );
+        }
+        side_frame("最近の動き", d.into_any_element())
+    }
+
+    /// 左のパネル: ccc2 自身の記録（エージェントの起動・送信など）。
+    pub(super) fn log_panel(&self) -> AnyElement {
+        let mut d = div().flex().flex_col().gap_1();
+        if self.log.is_empty() {
+            d = d.child(div().text_color(theme::dim()).child("まだありません"));
+        }
+        for (t, s) in &self.log {
+            d = d.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .flex_shrink_0()
+                            .text_color(theme::muted())
+                            .child(ago(*t)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(theme::dim())
+                            .child(s.clone()),
+                    ),
+            );
+        }
+        side_frame("ccc2 の記録", d.into_any_element())
+    }
+
+    pub(super) fn main_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let main = self.agents.get(launch::MAIN).cloned();
+        let (label, color) = match &main {
+            Some(a) if a.live => match a.status.as_ref().map(|s| s.state.as_str()) {
+                Some("working") => ("作業中", theme::accent()),
+                Some("blocked") => ("確認待ち", theme::warn()),
+                Some("idle") | Some("done") => ("待機中", theme::ok()),
+                Some("error") => ("エラー", theme::danger()),
+                _ => ("起動中", theme::dim()),
+            },
+            Some(_) => ("停止", theme::danger()),
+            None => ("未起動", theme::dim()),
+        };
+        let screen = main
+            .as_ref()
+            .and_then(|a| a.screen.clone())
+            .unwrap_or_default();
+        let blocked = main
+            .as_ref()
+            .and_then(|a| a.status.as_ref())
+            .filter(|s| s.state == "blocked")
+            .cloned();
+        let pending_out = self.main_outbox;
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Main session"),
+                    )
+                    .child(chip(label, color))
+                    .child(focus_chip(self.focus.as_ref()))
+                    .when(pending_out > 0, |d| {
+                        d.child(chip(&format!("送信待ち {pending_out}"), theme::warn()))
+                    })
+                    .child(div().flex_1())
+                    .child(button(
+                        "main-esc",
+                        "中断（Esc）",
+                        theme::dim(),
+                        cx.listener(|this, _, _, _| {
+                            let _ = this.tx.send(Cmd::Interrupt {
+                                agent: launch::MAIN.into(),
+                            });
+                        }),
+                    ))
+                    .child(button(
+                        "main-restart",
+                        "再起動",
+                        theme::dim(),
+                        cx.listener(|this, _, _, _| {
+                            let _ = this.tx.send(Cmd::RestartMain);
+                        }),
+                    )),
+            )
+            .when_some(main.as_ref().and_then(|a| a.info.clone()), |d, i| {
+                d.child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(main_info_line(&i)),
+                )
+            })
+            .when_some(blocked, |d, s| {
+                let msg = s.msg.clone().unwrap_or_else(|| "確認".into());
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .mx_3()
+                        .mb_2()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme::warn())
+                        .child(div().flex_1().text_xs().child(format!("確認待ち: {msg}")))
+                        .child(button(
+                            "main-allow",
+                            "許可",
+                            theme::ok(),
+                            cx.listener(|this, _, _, _| this.keys(launch::MAIN, &["enter"])),
+                        ))
+                        .child(button(
+                            "main-deny",
+                            "拒否",
+                            theme::danger(),
+                            cx.listener(|this, _, _, _| this.keys(launch::MAIN, &["escape"])),
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .mx_3()
+                    .pl(px(3.))
+                    .rounded_md()
+                    .bg(self
+                        .focus
+                        .as_ref()
+                        .map_or(theme::border(), |(p, _)| rgb(p.color)))
+                    .child(screen_box(&screen, 80)),
+            )
+            .child(div().px_3().pt_2().child(key_row(launch::MAIN, "main", cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .when_some(self.ask, |d, target| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(chip(
+                                    &format!("質問の対象: {}", self.sel_label(target)),
+                                    theme::violet(),
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(theme::dim())
+                                        .child("答えはその要素の「やり取り」にも残ります"),
+                                )
+                                .child(button(
+                                    "ask-clear",
+                                    "対象を外す",
+                                    theme::dim(),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.ask = None;
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                    })
+                    .child(div().flex().child(self.main_input.clone())),
+            )
+    }
+}
+
+/// Main session が今どの Project について動いているかの印。
+pub(super) fn focus_chip(focus: Option<&(Project, i64)>) -> AnyElement {
+    match focus {
+        Some((p, at)) => {
+            let c = rgb(p.color);
+            let mut bg = c;
+            bg.a = 0.18;
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .px(px(6.))
+                .py(px(1.))
+                .rounded_md()
+                .text_xs()
+                .bg(bg)
+                .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(c))
+                .child(div().text_color(c).child(format!("対象: {}", p.name)))
+                .child(div().text_color(theme::muted()).child(ago(*at)))
+                .into_any_element()
+        }
+        None => chip("対象: 未宣言", theme::dim()).into_any_element(),
+    }
+}
+
+/// 左のパネル（最近の動き・ccc2 の記録）の枠。
+pub(super) fn side_frame(title: &str, body: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .child(
+            div()
+                .px_3()
+                .py_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("side-body-{title}")))
+                .flex_1()
+                .min_h_0()
+                .px_3()
+                .pb_3()
+                .overflow_y_scroll()
+                .child(body),
+        )
+        .into_any_element()
+}

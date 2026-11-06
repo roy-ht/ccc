@@ -352,8 +352,8 @@ mod tests {
 
     #[test]
     fn task_lifecycle_through_stack() {
-        let tmp = std::env::temp_dir().join(format!("ccc2-app-stack-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let t = tempfile::tempdir().unwrap();
+        let tmp = t.path().to_path_buf();
         let repo_dir = tmp.join("repo");
         std::fs::create_dir_all(&repo_dir).unwrap();
         git(&repo_dir, &["init", "-q", "-b", "main"]);
@@ -367,16 +367,9 @@ mod tests {
         };
         let t = board
             .create_task(&NewTask {
-                title: "追記".into(),
-                goal: "g".into(),
-                machine: None,
                 cwd: repo_dir.display().to_string(),
                 worktree: true,
-                base: None,
-                depends_on: vec![],
-                permission_mode: None,
-                created_by: "main".into(),
-                project_id: None,
+                ..NewTask::new("追記", "g")
             })
             .unwrap();
         let wt = prepare_worktree(&board, &paths, &t).unwrap();
@@ -419,6 +412,5 @@ mod tests {
         let msgs = refresh_merged(&board).unwrap();
         assert_eq!(msgs.len(), 1);
         assert_eq!(board.list_changes().unwrap()[0].state, ChangeState::Merged);
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

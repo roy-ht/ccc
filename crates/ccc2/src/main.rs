@@ -11,6 +11,7 @@ mod cli;
 mod config;
 mod launch;
 mod levels;
+mod links;
 mod orchestrator;
 mod profile;
 mod stack;

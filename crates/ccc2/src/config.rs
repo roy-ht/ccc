@@ -1,28 +1,14 @@
 //! 設定（`~/.ccc2/config.json`）とアカウントごとの保存場所。
 //!
 //! アカウントごとに Task Board・実行基盤・worktree を完全に分ける（specs/ccc2/overview.md 5 章）。
-//! 1 つのプロセスは 1 つのアカウントだけを扱い、別のアカウントは別のプロセス・別のウィンドウで開く。
+//! アプリは 1 つのプロセスで、アカウントごとにウィンドウとオーケストレーターを持つ（ui/workspace.rs）。
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Level {
-    B,
-    A,
-    S,
-}
-
-impl Level {
-    pub fn label(self) -> &'static str {
-        match self {
-            Level::B => "B",
-            Level::A => "A",
-            Level::S => "S",
-        }
-    }
-}
+/// アカウントの情報のレベル（ccc2-board と共有する）。
+pub use ccc2_board::Level;
 
 /// 認証の扱い。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -159,6 +145,14 @@ pub struct Config {
     pub default_account: Option<String>,
 }
 
+/// ファイルを丸ごと置き換える（ccc2-board と共有する）。
+pub use ccc2_board::files::write_atomic;
+
+/// アカウントをまたぐ連携の台帳（`~/.ccc2/exchange.db`）。
+pub fn exchange_path() -> PathBuf {
+    ccc2_board::files::exchange_path(&root())
+}
+
 pub fn root() -> PathBuf {
     if let Some(p) = std::env::var_os("CCC2_HOME") {
         return PathBuf::from(p);
@@ -211,9 +205,7 @@ impl Config {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap())?;
-        std::fs::rename(tmp, path)
+        write_atomic(&path, &serde_json::to_string_pretty(self).unwrap())
     }
 
     /// 設定ファイルを読み直し、1 つのアカウントを書き換えて保存する（ほかのアカウントの変更を消さないため）。
@@ -344,6 +336,7 @@ pub fn fnv(b: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]

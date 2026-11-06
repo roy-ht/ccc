@@ -107,10 +107,7 @@ pub fn command() -> i32 {
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, s).is_ok() {
-        let _ = std::fs::rename(tmp, path);
-    }
+    let _ = crate::config::write_atomic(&path, &s);
     0
 }
 

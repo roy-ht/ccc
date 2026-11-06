@@ -47,10 +47,38 @@ fn hash(b: &[u8]) -> String {
 }
 
 /// claude/ にあるべき設定の中身（相対パス → 内容）。
-pub fn expected(paths: &Paths, exe: &str) -> Result<BTreeMap<String, Vec<u8>>, String> {
+/// 権限ルールを組むのに使う、ccc2 全体の情報（保存場所の根と、アカウントとそのレベル）。
+pub struct Peers {
+    pub root: PathBuf,
+    pub accounts: Vec<(String, crate::config::Level)>,
+}
+
+impl Peers {
+    /// 今の設定から作る。レベルは起動時に固定したもの（固定前なら設定の値）。
+    /// 設定を読めないときは Err（他のアカウントを守る規則を落としたまま配らないため）。
+    pub fn current() -> Result<Peers, String> {
+        let c = crate::config::Config::load()?;
+        Ok(Peers {
+            root: crate::config::root(),
+            accounts: c
+                .accounts
+                .into_iter()
+                .map(|a| {
+                    let l = crate::levels::level_of(&a.id).unwrap_or(a.level);
+                    (a.id, l)
+                })
+                .collect(),
+        })
+    }
+}
+
+fn expected(paths: &Paths, exe: &str, peers: &Peers) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let profile = paths.profile();
     let mut out = BTreeMap::new();
-    out.insert("settings.json".to_string(), settings_json(paths, exe)?);
+    out.insert(
+        "settings.json".to_string(),
+        settings_json(paths, exe, peers)?,
+    );
     for f in FILES {
         if let Ok(b) = std::fs::read(profile.join(f)) {
             out.insert(f.to_string(), b);
@@ -77,7 +105,7 @@ fn collect(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
 }
 
 /// profile/settings.json に ccc2 の手を加えたもの。
-pub fn settings_json(paths: &Paths, exe: &str) -> Result<Vec<u8>, String> {
+pub fn settings_json(paths: &Paths, exe: &str, peers: &Peers) -> Result<Vec<u8>, String> {
     let src = paths.profile().join("settings.json");
     let mut v: Value = match std::fs::read_to_string(&src) {
         Ok(s) => {
@@ -126,7 +154,7 @@ pub fn settings_json(paths: &Paths, exe: &str) -> Result<Vec<u8>, String> {
         *deny = Value::Array(vec![]);
     }
     let deny = deny.as_array_mut().unwrap();
-    for rule in protect_rules(paths) {
+    for rule in protect_rules(paths, peers) {
         let r = Value::String(rule);
         if !deny.contains(&r) {
             deny.push(r);
@@ -138,7 +166,10 @@ pub fn settings_json(paths: &Paths, exe: &str) -> Result<Vec<u8>, String> {
 }
 
 /// 設定を守る権限ルール（絶対パスは `//` で始める）。
-fn protect_rules(paths: &Paths) -> Vec<String> {
+/// - このアカウントの claude の設定（profile と claude/ の設定ファイル）を書かない
+/// - アカウントのレベル（config.json・levels.json）と連携の台帳（exchange.db）を書かない
+/// - ほかのアカウントの保存場所を書かない。上のレベル（読めない相手）のものは読みもしない
+fn protect_rules(paths: &Paths, peers: &Peers) -> Vec<String> {
     let mut targets = vec![
         format!("{}/**", paths.profile().display()),
         format!("{}/settings.json", paths.claude_dir().display()),
@@ -150,35 +181,30 @@ fn protect_rules(paths: &Paths) -> Vec<String> {
     for d in DIRS {
         targets.push(format!("{}/{d}/**", paths.claude_dir().display()));
     }
-    // アカウントのレベルと連携の台帳（ccc2 だけが書く）
-    let root = crate::config::root();
-    targets.push(format!("{}/config.json", root.display()));
-    targets.push(format!("{}/levels.json", root.display()));
-    targets.push(format!("{}/exchange.db*", root.display()));
-    // ほかのアカウントの保存場所は書かない。上のレベル（読めない相手）のものは読みもしない
-    let mut no_read = vec![];
+    let root = peers.root.display();
+    targets.push(format!("{root}/config.json"));
+    targets.push(format!("{root}/levels.json"));
+    targets.push(format!("{root}/exchange.db*"));
     let me = paths
         .dir
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let level =
-        |id: &str, fallback: crate::config::Level| crate::levels::level_of(id).unwrap_or(fallback);
-    if let Ok(c) = crate::config::Config::load() {
-        let my_level = c
-            .accounts
-            .iter()
-            .find(|a| a.id == me)
-            .map(|a| level(&a.id, a.level));
-        for a in c.accounts.iter().filter(|a| a.id != me) {
-            let dir = crate::config::Paths::for_account(&a.id).dir;
-            targets.push(format!("{}/**", dir.display()));
-            let readable = my_level.is_some_and(|m| {
-                ccc2_board::exchange::can_read(m.label(), level(&a.id, a.level).label())
-            });
-            if !readable {
-                no_read.push(format!("{}/**", dir.display()));
-            }
+    let my_level = peers
+        .accounts
+        .iter()
+        .find(|(id, _)| *id == me)
+        .map(|(_, l)| *l);
+    let mut no_read = vec![];
+    for (id, level) in peers.accounts.iter().filter(|(id, _)| *id != me) {
+        let dir = peers
+            .root
+            .join("accounts")
+            .join(crate::config::sanitize(id));
+        targets.push(format!("{}/**", dir.display()));
+        // 自分のレベルが分からなければ、どの相手も読めないものとして扱う
+        if !my_level.is_some_and(|m| m.can_read(*level)) {
+            no_read.push(format!("{}/**", dir.display()));
         }
     }
     let mut rules = vec![];
@@ -195,9 +221,13 @@ fn protect_rules(paths: &Paths) -> Vec<String> {
 
 /// claude/ を作り、profile を配る。書き換えられていたものは残してから戻す。
 pub fn sync(paths: &Paths, exe: &str) -> Result<Synced, String> {
+    sync_with(paths, exe, &Peers::current()?)
+}
+
+fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> {
     let claude = paths.claude_dir();
     create_private_dir(&claude).map_err(|e| format!("{}: {e}", claude.display()))?;
-    let want = expected(paths, exe)?;
+    let want = expected(paths, exe, peers)?;
     let last: BTreeMap<String, String> = std::fs::read_to_string(manifest_path(paths))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -340,16 +370,66 @@ fn write_atomic(path: &Path, body: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn tmp_paths(tag: &str) -> Paths {
-        let dir = std::env::temp_dir().join(format!("ccc2-profile-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    /// 一時的なアカウントの保存場所（TempDir を持っている間だけある）。
+    fn tmp_paths() -> (tempfile::TempDir, Paths) {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("acct");
         std::fs::create_dir_all(dir.join("profile/rules")).unwrap();
-        Paths { dir }
+        (t, Paths { dir })
+    }
+
+    /// ほかのアカウントの無い ccc2（テストで手元の設定を読まないため）。
+    fn no_peers() -> Peers {
+        Peers {
+            root: PathBuf::from("/nonexistent/ccc2-root"),
+            accounts: vec![],
+        }
+    }
+
+    #[test]
+    fn protect_rules_guard_levels_and_other_accounts() {
+        use crate::config::Level;
+        let root = PathBuf::from("/r");
+        let peers = Peers {
+            root: root.clone(),
+            accounts: vec![
+                ("b".into(), Level::B),
+                ("a".into(), Level::A),
+                ("a2".into(), Level::A),
+                ("s".into(), Level::S),
+            ],
+        };
+        let me = Paths {
+            dir: root.join("accounts/a"),
+        };
+        let rules = protect_rules(&me, &peers);
+        let has = |r: &str| rules.iter().any(|x| x == r);
+        // 自分の設定・レベル・連携の台帳は書けない
+        assert!(has("Write(//r/accounts/a/profile/**)"));
+        assert!(has("Edit(//r/config.json)") && has("Write(//r/levels.json)"));
+        assert!(has("Write(//r/exchange.db*)"));
+        // ほかのアカウントは書けない。読めないのは上のレベルだけ
+        for other in ["b", "a2", "s"] {
+            assert!(has(&format!("Write(//r/accounts/{other}/**)")), "{other}");
+        }
+        assert!(
+            !has("Write(//r/accounts/a/**)"),
+            "自分の保存場所全体は禁じない"
+        );
+        assert!(has("Read(//r/accounts/s/**)"));
+        assert!(!has("Read(//r/accounts/b/**)") && !has("Read(//r/accounts/a2/**)"));
+
+        // 自分のレベルが分からなければ、ほかのどのアカウントも読めないものとして扱う
+        let stranger = Paths {
+            dir: root.join("accounts/x"),
+        };
+        let rules = protect_rules(&stranger, &peers);
+        assert!(rules.iter().any(|r| r == "Read(//r/accounts/b/**)"));
     }
 
     #[test]
     fn syncs_and_restores_tampered_settings() {
-        let p = tmp_paths("sync");
+        let (_t, p) = tmp_paths();
         std::fs::write(
             p.profile().join("settings.json"),
             r#"{"model":"opus","statusLine":{"type":"command","command":"x"},"permissions":{"deny":["Bash(rm:*)"]}}"#,
@@ -358,7 +438,7 @@ mod tests {
         std::fs::write(p.profile().join("CLAUDE.md"), "# rules\n").unwrap();
         std::fs::write(p.profile().join("rules/a.md"), "a\n").unwrap();
 
-        let s = sync(&p, "/bin/ccc2").unwrap();
+        let s = sync_with(&p, "/bin/ccc2", &no_peers()).unwrap();
         assert!(s.restored.is_empty(), "初回は書き換えではない");
         let set: Value =
             serde_json::from_slice(&std::fs::read(p.claude_dir().join("settings.json")).unwrap())
@@ -379,7 +459,7 @@ mod tests {
         // エージェントが書き換え、ファイルを足した
         std::fs::write(p.claude_dir().join("settings.json"), "{}").unwrap();
         std::fs::write(p.claude_dir().join("rules/evil.md"), "x").unwrap();
-        let s = sync(&p, "/bin/ccc2").unwrap();
+        let s = sync_with(&p, "/bin/ccc2", &no_peers()).unwrap();
         assert!(s.restored.contains(&"settings.json".to_string()));
         assert!(s.restored.contains(&"rules/evil.md".to_string()));
         assert!(!p.claude_dir().join("rules/evil.md").exists());
@@ -391,31 +471,29 @@ mod tests {
 
         // profile を変えたのは書き換えではない
         std::fs::write(p.profile().join("CLAUDE.md"), "# v2\n").unwrap();
-        let s = sync(&p, "/bin/ccc2").unwrap();
+        let s = sync_with(&p, "/bin/ccc2", &no_peers()).unwrap();
         assert!(s.restored.is_empty());
         assert_eq!(
             std::fs::read_to_string(p.claude_dir().join("CLAUDE.md")).unwrap(),
             "# v2\n"
         );
-        let _ = std::fs::remove_dir_all(&p.dir);
     }
 
     #[test]
     fn refuses_credentials_in_settings_env() {
-        let p = tmp_paths("env");
+        let (_t, p) = tmp_paths();
         std::fs::write(
             p.profile().join("settings.json"),
             r#"{"env":{"ANTHROPIC_BASE_URL":"https://x","ANTHROPIC_AUTH_TOKEN":"t"}}"#,
         )
         .unwrap();
-        let e = sync(&p, "/bin/ccc2").unwrap_err();
+        let e = sync_with(&p, "/bin/ccc2", &no_peers()).unwrap_err();
         assert!(e.contains("ANTHROPIC_AUTH_TOKEN"));
-        let _ = std::fs::remove_dir_all(&p.dir);
     }
 
     #[test]
     fn prepares_claude_json() {
-        let p = tmp_paths("cj");
+        let (_t, p) = tmp_paths();
         std::fs::create_dir_all(p.claude_dir()).unwrap();
         std::fs::write(
             p.claude_dir().join(".claude.json"),
@@ -431,6 +509,5 @@ mod tests {
         assert_eq!(v["projects"]["/a"]["hasTrustDialogAccepted"], true);
         assert_eq!(v["projects"]["/a"]["allowedTools"], json!([]));
         assert_eq!(v["projects"]["/b"]["hasTrustDialogAccepted"], true);
-        let _ = std::fs::remove_dir_all(&p.dir);
     }
 }

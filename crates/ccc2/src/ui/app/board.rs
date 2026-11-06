@@ -1,0 +1,444 @@
+//! Task Board のボード（Project ごとの 4 列）・サマリー（Project ごとの動いているタスク）・履歴。
+
+use super::*;
+
+impl BoardApp {
+    pub(super) fn board_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let day = 24 * 3600 * 1000;
+        let now = now_ms();
+        let col =
+            |title: &str, color: Rgba, mut tasks: Vec<&Task>, id: &str, cx: &mut Context<Self>| {
+                tasks.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+                let count = tasks.len();
+                let cards: Vec<AnyElement> = tasks
+                    .into_iter()
+                    .map(|t| self.card(t, cx).into_any_element())
+                    .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(210.))
+                    .gap_2()
+                    .p_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_1()
+                            .whitespace_nowrap()
+                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(color))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title.to_string()),
+                            )
+                            .child(div().text_color(theme::dim()).child(count.to_string())),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("col-{id}")))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .children(cards),
+                    )
+            };
+        let by = |s: TaskState| {
+            self.tasks
+                .iter()
+                .filter(move |t| t.state == s && self.in_scope(t))
+                .collect::<Vec<_>>()
+        };
+        let finished: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                self.in_scope(t)
+                    && t.state.is_finished()
+                    && t.finished_at.unwrap_or(t.updated_at) > now - day
+            })
+            .collect();
+        let empty = !self.tasks.iter().any(|t| self.in_scope(t));
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(self.scope_header(cx))
+            .when(empty, |d| {
+                d.child(
+                    div()
+                        .m_4()
+                        .p_4()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme::border())
+                        .text_color(theme::dim())
+                        .child(match self.scope.project_name(self) {
+                            Some(n) => format!("{n} のタスクはまだありません。左の Main session に「{n} の〇〇を直して」のように話しかけてください。Main session がタスクに分けて Task Agent に任せ、ここに並びます。"),
+                            None => "タスクはありません。".to_string(),
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .id("board-columns")
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_x_scroll()
+                    .child(col("待機", theme::dim(), by(TaskState::Pending), "pending", cx))
+                    .child(col("実行中", theme::accent(), by(TaskState::Running), "running", cx))
+                    .child(col("要判断", theme::warn(), by(TaskState::NeedsDecision), "decide", cx))
+                    .child(col("終わったもの（24 時間）", theme::ok(), finished, "finished", cx)),
+            )
+    }
+
+    pub(super) fn card(&self, t: &Task, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = t.id;
+        let selected = self.sel == Sel::Task(id);
+        let agent = self.agents.get(&t.agent_name());
+        let activity = agent_activity(agent, t);
+        let open_q = self
+            .thread_counts(id)
+            .filter(|n| *n > 0)
+            .map(|n| chip(&format!("質問 {n}"), theme::violet()).into_any_element());
+        div()
+            .id(("task", id as u64))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(if selected {
+                theme::accent()
+            } else {
+                theme::border()
+            })
+            .bg(if selected {
+                theme::card_selected()
+            } else {
+                theme::card()
+            })
+            .hover(|d| d.bg(theme::card_hover()))
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Task(id), cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.open_menu(Sel::Task(id), e.position, cx)
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(theme::dim())
+                            .text_xs()
+                            .child(format!("#{id}")),
+                    )
+                    .child(chip(t.state.label(), state_color(t.state)))
+                    .when(t.branch.is_some(), |d| {
+                        d.child(chip("worktree", theme::dim()))
+                    })
+                    .children(open_q)
+                    .children(self.links_for_task(id).first().map(|l| {
+                        let other = if l.worker_account == self.account.id {
+                            &l.source_account
+                        } else {
+                            &l.worker_account
+                        };
+                        chip(
+                            &format!("⇄ {} {}", self.account_label(other), l.state_label()),
+                            theme::violet(),
+                        )
+                        .into_any_element()
+                    }))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_color(theme::dim())
+                            .text_xs()
+                            .child(ago(t.updated_at)),
+                    ),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_clamp(2)
+                    .child(t.title.clone()),
+            )
+            .when_some(activity, |d, a| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .line_clamp(2)
+                        .child(a),
+                )
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .truncate()
+                    .child(short_path(&t.cwd)),
+            )
+    }
+
+    pub(super) fn thread_counts(&self, task_id: i64) -> Option<usize> {
+        // 人間の質問のうち、まだ答えが無いもの
+        let qs: Vec<&Message> = self
+            .recent
+            .iter()
+            .filter(|m| m.task_id == Some(task_id) && m.kind == MessageKind::Question)
+            .collect();
+        if qs.is_empty() {
+            return None;
+        }
+        let answered = |q: &Message| {
+            self.recent.iter().any(|m| {
+                m.kind == MessageKind::Answer
+                    && m.reference.as_deref() == Some(&format!("msg:{}", q.id))
+            })
+        };
+        Some(qs.into_iter().filter(|q| !answered(q)).count())
+    }
+
+    /// サマリー: Project ごとに、終わっていないタスクを並べる。
+    pub(super) fn summary_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div()
+            .id("summary")
+            .flex()
+            .flex_col()
+            .size_full()
+            .p_3()
+            .gap_4()
+            .overflow_y_scroll();
+        if self.projects.is_empty() {
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme::border())
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("まず Project を作ってください"))
+                    .child(div().text_color(theme::dim()).child(
+                        "Project は作業の対象です（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）。Main session はタスクを Project の中に作ります。",
+                    ))
+                    .child(div().flex().child(button(
+                        "summary-new",
+                        "＋ Project を作る",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.open_project_form(None, cx)),
+                    ))),
+            );
+        }
+        let focus = self.focus.as_ref().map(|(p, _)| p.id);
+        let mut groups: Vec<(Option<&Project>, Vec<&Task>)> = self
+            .projects
+            .iter()
+            .map(|p| {
+                (
+                    Some(p),
+                    self.tasks
+                        .iter()
+                        .filter(|t| t.project_id == Some(p.id) && !t.state.is_finished())
+                        .collect(),
+                )
+            })
+            .collect();
+        let loose: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| t.project_id.is_none() && !t.state.is_finished())
+            .collect();
+        if !loose.is_empty() {
+            groups.push((None, loose));
+        }
+        for (p, mut tasks) in groups {
+            tasks.sort_by_key(|t| {
+                (
+                    match t.state {
+                        TaskState::NeedsDecision => 0,
+                        TaskState::Running => 1,
+                        _ => 2,
+                    },
+                    std::cmp::Reverse(t.updated_at),
+                )
+            });
+            let scope = p.map_or(Scope::Unassigned, |p| Scope::Project(p.id));
+            let gid = p.map_or(0, |p| p.id);
+            let head = div()
+                .id(("summary-head", gid as u64))
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .w(px(4.))
+                        .h(px(18.))
+                        .rounded_sm()
+                        .bg(p.map_or(theme::dim(), |p| rgb(p.color))),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(p.map_or("Project なし".to_string(), |p| p.name.clone())),
+                )
+                .when_some(p, |d, p| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .truncate()
+                            .child(p.location()),
+                    )
+                })
+                .when(p.is_some_and(|p| focus == Some(p.id)), |d| {
+                    d.child(chip("💬 Main session の対象", theme::violet()))
+                })
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme::accent())
+                        .child("ボードを開く →"),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope, cx)));
+            let body = if tasks.is_empty() {
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("動いているタスクはありません")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(
+                        tasks
+                            .into_iter()
+                            .map(|t| div().w(px(280.)).child(self.card(t, cx)).into_any_element()),
+                    )
+                    .into_any_element()
+            };
+            root = root.child(div().flex().flex_col().gap_2().child(head).child(body));
+        }
+        root
+    }
+
+    pub(super) fn history_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows: Vec<AnyElement> = self
+            .tasks
+            .iter()
+            .filter(|t| self.in_scope(t))
+            .map(|t| {
+                let id = t.id;
+                let selected = self.sel == Sel::Task(id);
+                let pname = self
+                    .task_project(t)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                div()
+                    .id(("hist", id as u64))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(theme::card_selected()))
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Task(id), cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.open_menu(Sel::Task(id), e.position, cx)
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(44.))
+                            .text_color(theme::dim())
+                            .child(format!("#{id}")),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .child(chip(t.state.label(), state_color(t.state))),
+                    )
+                    .when(self.scope == Scope::Summary, |d| {
+                        d.child(
+                            div()
+                                .w(px(90.))
+                                .truncate()
+                                .text_color(theme::dim())
+                                .child(pname),
+                        )
+                    })
+                    .child(div().w(px(260.)).truncate().child(t.title.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme::dim())
+                            .child(
+                                t.summary
+                                    .clone()
+                                    .unwrap_or_default()
+                                    .lines()
+                                    .next()
+                                    .unwrap_or("")
+                                    .to_string(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(ago(t.updated_at)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .id("history")
+            .flex()
+            .flex_col()
+            .size_full()
+            .p_2()
+            .gap_1()
+            .overflow_y_scroll()
+            .when(rows.is_empty(), |d| {
+                d.child(
+                    div()
+                        .p_4()
+                        .text_color(theme::dim())
+                        .child("履歴はまだありません"),
+                )
+            })
+            .children(rows)
+    }
+}

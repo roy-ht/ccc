@@ -38,6 +38,17 @@ just app          # target/release をまとめて dist/ccc2.app を作る（ad-
 
 3 つの実行ファイルは同じ場所に置く必要がある（ccc2 は自分と同じ場所の `ccc2-mcp` と `ccc2-runtime` を使う）。
 
+アイコンは `distribution/icon/*.svg` が元。直したら `just icon`（`rsvg-convert` が要る: `brew install librsvg`）で
+`distribution/icon/ccc2.icns` とメニューバー用の `crates/ccc2/assets/menubar.png` を作り直し、両方をコミットする。
+
+### テストの書き方
+
+- 一時ディレクトリは `tempfile::tempdir()` を使う（名前が重ならず、失敗しても片付く）。手元の `~/.ccc2` を読まないこと
+  （設定に頼る処理は、アカウントの一覧などを引数で渡せる形にしてテストする。例: `profile::Peers`）
+- Task Board と連携の台帳は `Board::open_in_memory()` / `Exchange::open_in_memory()` で足りることが多い
+- GPUI の画面そのものはテストしない（テスト用の仕組みがオフラインで使えないため）。判定や計算は描画から切り離した関数にして
+  テストする（例: `ui/text_input.rs` の `edit`、`ui/app/links.rs` の `LinkView`）。見た目は `CCC2_SNAPSHOT` で確かめる
+
 ## 4. 保存場所
 
 | 場所 | 中身 |

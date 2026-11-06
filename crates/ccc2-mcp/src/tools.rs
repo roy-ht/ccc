@@ -223,13 +223,7 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
             task_detail(board, id)
         }
         (Role::Main, "task_create") => {
-            let p = find_project(board, arg_str(args, "project")?)?;
-            let cwd = resolve_cwd(&p, args["cwd"].as_str().unwrap_or(""))?;
             let new = NewTask {
-                title: arg_str(args, "title")?.into(),
-                goal: arg_str(args, "goal")?.into(),
-                machine: p.host.clone(),
-                cwd,
                 worktree: args["worktree"].as_bool().unwrap_or(false),
                 base: args["base"]
                     .as_str()
@@ -244,10 +238,14 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                     .filter(|s| !s.is_empty())
                     .map(str::to_string),
                 created_by: author,
-                project_id: Some(p.id),
+                ..NewTask::new(arg_str(args, "title")?, arg_str(args, "goal")?)
             };
-            let t = board.create_task(&new).map_err(e)?;
-            let _ = board.set_main_focus(p.id);
+            let (t, p) = create_in_project(
+                board,
+                arg_str(args, "project")?,
+                args["cwd"].as_str().unwrap_or(""),
+                new,
+            )?;
             Ok(if p.is_remote() {
                 format!(
                     "{} のタスク #{} を作成しました。リモートでの実行はまだ対応していないため、Task Agent は起動せず待機のままになります。",
@@ -459,6 +457,27 @@ pub(crate) fn find_project(board: &Board, name: &str) -> Result<Project, String>
     })
 }
 
+/// Project の中にタスクを作り、その Project を Main session の対象にする。
+/// 接続先・作業ディレクトリ（`cwd` は Project の中の相対・絶対パス。空なら Project のディレクトリ）・
+/// Project は、ここで Project から決める。
+pub(crate) fn create_in_project(
+    board: &Board,
+    project: &str,
+    cwd: &str,
+    new: NewTask,
+) -> Result<(Task, Project), String> {
+    let p = find_project(board, project)?;
+    let new = NewTask {
+        machine: p.host.clone(),
+        cwd: resolve_cwd(&p, cwd)?,
+        project_id: Some(p.id),
+        ..new
+    };
+    let t = board.create_task(&new).map_err(e)?;
+    let _ = board.set_main_focus(p.id);
+    Ok((t, p))
+}
+
 /// タスクの作業ディレクトリを Project のディレクトリから決める。
 pub(crate) fn resolve_cwd(p: &Project, cwd: &str) -> Result<String, String> {
     let cwd = cwd.trim();
@@ -586,7 +605,7 @@ pub(crate) fn overview(board: &Board) -> Result<String, String> {
                 "- msg #{} [{}]{task}: {}\n",
                 m.id,
                 m.kind.label(),
-                one_line(&m.body)
+                ccc2_board::text::first_line(&m.body, 80)
             ));
         }
     }
@@ -673,13 +692,4 @@ fn stack(board: &Board) -> Result<String, String> {
         ));
     }
     Ok(out)
-}
-
-fn one_line(s: &str) -> String {
-    let l = s.lines().next().unwrap_or("");
-    if l.chars().count() > 80 {
-        format!("{}…", l.chars().take(80).collect::<String>())
-    } else {
-        l.to_string()
-    }
 }

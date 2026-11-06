@@ -97,6 +97,24 @@ fn default_creator() -> String {
     "main".into()
 }
 
+impl NewTask {
+    /// タイトルと目的だけを決めたタスク（ほかは既定。作るのは Main session）。
+    pub fn new(title: impl Into<String>, goal: impl Into<String>) -> NewTask {
+        NewTask {
+            title: title.into(),
+            goal: goal.into(),
+            machine: None,
+            cwd: String::new(),
+            worktree: false,
+            base: None,
+            depends_on: vec![],
+            permission_mode: None,
+            created_by: default_creator(),
+            project_id: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Task {
     pub id: i64,

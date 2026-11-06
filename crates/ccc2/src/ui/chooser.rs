@@ -4,7 +4,7 @@
 //! - 設定画面へのリンク
 //! - 設定ファイルが無い・読めないときは、移行の手順（`ccc2 --help-migration`）を案内する
 
-use super::app::{button, chip, section_title};
+use super::components::{button, chip, section_title};
 use super::theme;
 use super::workspace;
 use crate::config::{Account, Config};

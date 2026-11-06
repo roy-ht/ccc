@@ -5,9 +5,12 @@
 //! - 引き継ぎ・請け負いは `exchange.db` に記録し、相手の Task Board には書かない
 //!   （相手への知らせと状態の反映は、それぞれのアカウントの ccc2 が行う）
 
-use crate::tools::{arg_i64, arg_str, e, find_project, overview, resolve_cwd, task_detail, tool};
-use ccc2_board::exchange::{can_read, can_write};
-use ccc2_board::{Board, Exchange, Link, LinkOrigin, MessageKind, NewMessage, NewTask, Task};
+use crate::tools::{arg_i64, arg_str, create_in_project, e, overview, task_detail, tool};
+use ccc2_board::files::{exchange_path, read_levels};
+use ccc2_board::text::flatten;
+use ccc2_board::{
+    Board, Exchange, Level, Link, LinkOrigin, MessageKind, NewMessage, NewTask, Task,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,29 +24,13 @@ pub struct Peers {
 pub struct PeerAccount {
     pub id: String,
     pub name: String,
-    pub level: String,
+    pub level: Level,
 }
 
 impl Peers {
-    fn levels(&self) -> Result<BTreeMap<String, String>, String> {
-        let p = self.root.join("levels.json");
-        let s = std::fs::read_to_string(&p).map_err(|_| {
-            "アカウントのレベルを読めません（ccc2 を起動し直してください）".to_string()
-        })?;
-        let v: Value = serde_json::from_str(&s).map_err(|err| err.to_string())?;
-        Ok(v["accounts"]
-            .as_object()
-            .map(|m| {
-                m.iter()
-                    .filter_map(|(k, l)| Some((k.clone(), l.as_str()?.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default())
-    }
-
     /// 連携できるアカウント（レベルが固定されているもの）。
     pub fn accounts(&self) -> Result<Vec<PeerAccount>, String> {
-        let levels = self.levels()?;
+        let levels = read_levels(&self.root)?;
         let names: BTreeMap<String, String> =
             std::fs::read_to_string(self.root.join("config.json"))
                 .ok()
@@ -83,12 +70,12 @@ impl Peers {
             })
     }
 
-    fn my_level(&self) -> Result<String, String> {
+    fn my_level(&self) -> Result<Level, String> {
         Ok(self.account(&self.me)?.level)
     }
 
     fn exchange(&self) -> Result<Exchange, String> {
-        Exchange::open(&self.root.join("exchange.db")).map_err(e)
+        Exchange::open(&exchange_path(&self.root)).map_err(e)
     }
 
     /// 読める相手の Task Board を読み取り専用で開く。
@@ -98,10 +85,12 @@ impl Peers {
             return Err("自分のアカウントは board_overview / task_get で読んでください".into());
         }
         let mine = self.my_level()?;
-        if !can_read(&mine, &other.level) {
+        if !mine.can_read(other.level) {
             return Err(format!(
-                "レベル {mine} からレベル {} のアカウント「{}」の内容は読めません",
-                other.level, other.name
+                "レベル {} からレベル {} のアカウント「{}」の内容は読めません",
+                mine.label(),
+                other.level.label(),
+                other.name
             ));
         }
         let path = self.root.join("accounts").join(&other.id).join("board.db");
@@ -117,7 +106,7 @@ impl Peers {
 }
 
 fn label(a: &PeerAccount) -> String {
-    format!("「{}」（{}・レベル {}）", a.name, a.id, a.level)
+    format!("「{}」（{}・レベル {}）", a.name, a.id, a.level.label())
 }
 
 pub fn instructions() -> &'static str {
@@ -220,24 +209,7 @@ fn create_local(
     goal: &str,
     cwd: Option<&str>,
 ) -> Result<Task, String> {
-    let p = find_project(board, project)?;
-    let cwd = resolve_cwd(&p, cwd.unwrap_or(""))?;
-    let t = board
-        .create_task(&NewTask {
-            title: title.into(),
-            goal: goal.into(),
-            machine: p.host.clone(),
-            cwd,
-            worktree: false,
-            base: None,
-            depends_on: vec![],
-            permission_mode: None,
-            created_by: "main".into(),
-            project_id: Some(p.id),
-        })
-        .map_err(e)?;
-    let _ = board.set_main_focus(p.id);
-    Ok(t)
+    create_in_project(board, project, cwd.unwrap_or(""), NewTask::new(title, goal)).map(|(t, _)| t)
 }
 
 /// 連携の 1 行（自分から見える範囲）。
@@ -253,7 +225,7 @@ fn describe(p: &Peers, l: &Link, names: &BTreeMap<String, String>) -> String {
             .map(|t| format!(" → 自分の #{t}"))
             .unwrap_or_default();
         let content = if l.origin == LinkOrigin::Handoff {
-            format!("「{}」: {}", l.title, one_line(&l.body))
+            format!("「{}」: {}", l.title, flatten(&l.body, 200))
         } else {
             String::new()
         };
@@ -287,27 +259,18 @@ fn describe(p: &Peers, l: &Link, names: &BTreeMap<String, String>) -> String {
     }
 }
 
-fn one_line(s: &str) -> String {
-    let s = s.replace('\n', " ");
-    if s.chars().count() > 200 {
-        format!("{}…", s.chars().take(200).collect::<String>())
-    } else {
-        s
-    }
-}
-
 /// 連携の道具を処理する。連携の道具でなければ None。
 pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result<String, String>> {
     let r = match name {
         "accounts_list" => (|| {
             let mine = p.my_level()?;
-            let mut out = format!("自分: {}（レベル {mine}）\n", p.me);
+            let mut out = format!("自分: {}（レベル {}）\n", p.me, mine.label());
             for a in p.accounts()? {
                 if a.id == p.me {
                     continue;
                 }
-                let read = can_read(&mine, &a.level);
-                let write = can_write(&mine, &a.level);
+                let read = mine.can_read(a.level);
+                let write = mine.can_write(a.level);
                 let rel = match (read, write) {
                     (true, true) => "同じレベル: 読める・引き継げる・請け負える",
                     (true, false) => "下のレベル: 読める・請け負える（引き継げない）",
@@ -345,10 +308,10 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                 .exchange()?
                 .request_handoff(
                     &p.me,
-                    &mine,
+                    mine,
                     task,
                     &other.id,
-                    &other.level,
+                    other.level,
                     arg_str(args, "title")?,
                     arg_str(args, "goal")?,
                 )
@@ -394,10 +357,10 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                 .exchange()?
                 .record_take(
                     &other.id,
-                    &other.level,
+                    other.level,
                     src_task.id,
                     &p.me,
-                    &mine,
+                    mine,
                     t.id,
                     t.state.as_str(),
                 )

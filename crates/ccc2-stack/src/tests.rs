@@ -1,11 +1,12 @@
 use super::*;
 use std::fs;
 
-struct Tmp(PathBuf);
+/// テストの一時ディレクトリ（終われば片付く）。
+struct Tmp(tempfile::TempDir);
 
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+impl Tmp {
+    fn path(&self) -> &Path {
+        self.0.path()
     }
 }
 
@@ -21,21 +22,20 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(st.success(), "git {args:?}");
 }
 
-fn setup(name: &str) -> (Tmp, Repo) {
-    let dir = std::env::temp_dir().join(format!("ccc2-stack-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+fn setup(_name: &str) -> (Tmp, Repo) {
+    let tmp = Tmp(tempfile::tempdir().unwrap());
+    let dir = tmp.path().to_path_buf();
     git(&dir, &["init", "-q", "-b", "main"]);
     fs::write(dir.join("a.txt"), "1\n2\n3\n").unwrap();
     fs::write(dir.join("b.txt"), "x\n").unwrap();
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "base"]);
     let repo = Repo::discover(&dir).unwrap();
-    (Tmp(dir), repo)
+    (tmp, repo)
 }
 
 fn task_change(repo: &Repo, tmp: &Tmp, id: i64, file: &str, content: &str) -> StackItem {
-    let wt = tmp.0.join(format!("wt-{id}"));
+    let wt = tmp.path().join(format!("wt-{id}"));
     let w = repo
         .create_worktree(&wt, &format!("ccc/task-{id}"), "main")
         .unwrap();
@@ -91,7 +91,7 @@ fn bundle_branch_replays_selected_changes_with_trailer() {
     assert!(msg.contains("Ccc-Change: c2"), "{msg}");
     // 取り込まれたかの判定: main を PR ブランチまで進める
     assert!(!repo.is_merged_into("main", &a).unwrap());
-    git(&tmp.0, &["merge", "-q", "--ff-only", "ccc/pr/1"]);
+    git(tmp.path(), &["merge", "-q", "--ff-only", "ccc/pr/1"]);
     assert!(repo.is_merged_into("main", &a).unwrap());
 }
 
@@ -100,8 +100,8 @@ fn squash_merged_change_is_detected() {
     let (tmp, repo) = setup("squash");
     let a = task_change(&repo, &tmp, 1, "a.txt", "1\n2\n3\nsquash\n");
     assert!(!repo.is_merged_into("main", &a).unwrap());
-    git(&tmp.0, &["merge", "-q", "--squash", "ccc/task-1"]);
-    git(&tmp.0, &["commit", "-q", "-m", "squashed"]);
+    git(tmp.path(), &["merge", "-q", "--squash", "ccc/task-1"]);
+    git(tmp.path(), &["commit", "-q", "-m", "squashed"]);
     assert!(repo.is_merged_into("main", &a).unwrap());
 }
 
@@ -120,11 +120,11 @@ fn trailer_is_appended_once() {
 fn main_root_from_worktree() {
     let (tmp, repo) = setup("root");
     let w = repo
-        .create_worktree(&tmp.0.join("wt"), "ccc/task-9", "main")
+        .create_worktree(&tmp.path().join("wt"), "ccc/task-9", "main")
         .unwrap();
     let r = Repo::discover(&w.path).unwrap();
     assert_eq!(
         r.main_root().unwrap().canonicalize().unwrap(),
-        tmp.0.canonicalize().unwrap()
+        tmp.path().canonicalize().unwrap()
     );
 }

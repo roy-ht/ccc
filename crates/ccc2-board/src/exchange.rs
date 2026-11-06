@@ -4,35 +4,14 @@
 //! 1 件の連携は「元のアカウントのタスク（source）」の仕事の一部を「受けるアカウント（worker）」が
 //! 自分の Task Board のタスクとして行う、という結び付き。
 //!
-//! 情報の流れの決まり（レベルは低い順に B → A → S）:
-//! - 内容を読めるのは、相手のレベルが自分以下のとき（同じレベル同士は読める）
-//! - 内容を書けるのは、相手のレベルが自分以上のとき（同じレベル同士は書ける）
-//! - したがって受ける側は、必ず元と同じか上のレベル
+//! 情報の流れの決まりは `Level::can_read` / `Level::can_write`（level.rs）。
+//! - 受ける側は、必ず元と同じか上のレベル（引き継ぎは元が書けること、請け負いは受ける側が読めることが条件）
 //! - 受ける側から元へは、状態（受付・実行中・完了など）だけを返す。依頼の本文は元が書いたものだけを持つ
 
-use crate::{Error, Result, now_ms};
+use crate::{Error, Level, Result, now_ms};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-
-/// レベルの順位（B=1, A=2, S=3）。知らない値は最も低いものとして扱う。
-pub fn level_rank(level: &str) -> u8 {
-    match level.trim().to_ascii_uppercase().as_str() {
-        "S" => 3,
-        "A" => 2,
-        _ => 1,
-    }
-}
-
-/// `me` のレベルから `other` の内容を読めるか。
-pub fn can_read(me: &str, other: &str) -> bool {
-    level_rank(other) <= level_rank(me)
-}
-
-/// `me` のレベルから `other` へ内容を書けるか（引き継ぎを頼めるか）。
-pub fn can_write(me: &str, other: &str) -> bool {
-    level_rank(other) >= level_rank(me)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -228,19 +207,21 @@ impl Exchange {
     pub fn request_handoff(
         &self,
         source_account: &str,
-        source_level: &str,
+        source_level: Level,
         source_task_id: Option<i64>,
         worker_account: &str,
-        worker_level: &str,
+        worker_level: Level,
         title: &str,
         body: &str,
     ) -> Result<Link> {
         if source_account == worker_account {
             return Err(Error::Invalid("自分のアカウントには引き継げません".into()));
         }
-        if !can_write(source_level, worker_level) {
+        if !source_level.can_write(worker_level) {
             return Err(Error::Invalid(format!(
-                "レベル {source_level} からレベル {worker_level} へは引き継げません（内容を下のレベルへ渡すことになるため）"
+                "レベル {} からレベル {} へは引き継げません（内容を下のレベルへ渡すことになるため）",
+                source_level.label(),
+                worker_level.label()
             )));
         }
         if title.trim().is_empty() {
@@ -267,10 +248,10 @@ impl Exchange {
     pub fn record_take(
         &self,
         source_account: &str,
-        source_level: &str,
+        source_level: Level,
         source_task_id: i64,
         worker_account: &str,
-        worker_level: &str,
+        worker_level: Level,
         worker_task_id: i64,
         state: &str,
     ) -> Result<Link> {
@@ -279,9 +260,11 @@ impl Exchange {
                 "自分のアカウントのタスクは請け負えません".into(),
             ));
         }
-        if !can_read(worker_level, source_level) {
+        if !worker_level.can_read(source_level) {
             return Err(Error::Invalid(format!(
-                "レベル {worker_level} からレベル {source_level} のタスクは読めないため、請け負えません"
+                "レベル {} からレベル {} のタスクは読めないため、請け負えません",
+                worker_level.label(),
+                source_level.label()
             )));
         }
         self.insert(&Link {
@@ -417,32 +400,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn levels() {
-        assert!(can_read("S", "B") && can_read("A", "A") && !can_read("B", "A"));
-        assert!(can_write("B", "S") && can_write("A", "A") && !can_write("S", "A"));
-        assert_eq!(level_rank("x"), 1);
-    }
-
-    #[test]
     fn handoff_flow() {
         let x = Exchange::open_in_memory().unwrap();
         // 下へは頼めない・自分へは頼めない
         assert!(
-            x.request_handoff("a1", "A", Some(1), "b1", "B", "t", "b")
+            x.request_handoff("a1", Level::A, Some(1), "b1", Level::B, "t", "b")
                 .is_err()
         );
         assert!(
-            x.request_handoff("b1", "B", Some(1), "b1", "B", "t", "b")
+            x.request_handoff("b1", Level::B, Some(1), "b1", Level::B, "t", "b")
                 .is_err()
         );
         // 同じレベルへは頼める
         assert!(
-            x.request_handoff("b1", "B", None, "b2", "B", "t", "b")
+            x.request_handoff("b1", Level::B, None, "b2", Level::B, "t", "b")
                 .is_ok()
         );
 
         let l = x
-            .request_handoff("b1", "B", Some(7), "a1", "A", "調査", "本文")
+            .request_handoff("b1", Level::B, Some(7), "a1", Level::A, "調査", "本文")
             .unwrap();
         assert_eq!(x.unnotified_requests("a1").unwrap().len(), 1);
         x.mark_worker_notified(l.id).unwrap();
@@ -470,11 +446,11 @@ mod tests {
     fn take_needs_read_access() {
         let x = Exchange::open_in_memory().unwrap();
         assert!(
-            x.record_take("a1", "A", 1, "b1", "B", 2, "pending")
+            x.record_take("a1", Level::A, 1, "b1", Level::B, 2, "pending")
                 .is_err()
         );
         let l = x
-            .record_take("b1", "B", 1, "s1", "S", 2, "pending")
+            .record_take("b1", Level::B, 1, "s1", Level::S, 2, "pending")
             .unwrap();
         assert_eq!(l.origin, LinkOrigin::Take);
         assert!(l.body.is_empty());

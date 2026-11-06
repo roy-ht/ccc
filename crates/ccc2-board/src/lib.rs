@@ -5,10 +5,14 @@
 //! `data_version` の変化で気づく（`Board::data_version`）。
 
 pub mod exchange;
+pub mod files;
+mod level;
 mod model;
 mod schema;
+pub mod text;
 
 pub use exchange::{Exchange, Link, LinkOrigin};
+pub use level::Level;
 pub use model::*;
 
 use rusqlite::{Connection, OptionalExtension, params};

@@ -47,7 +47,7 @@ pub enum Cmd {
     CheckAuth,
     /// 設定が変わった（secret の割り当て・認証の扱いなど。次に起動するエージェントから反映）
     AccountUpdated(Box<Account>),
-    /// ウィンドウを閉じた（オーケストレーターを止める。エージェントは実行基盤の中で動き続ける）
+    /// オーケストレーターを止める（ccc2 の終了時など。ウィンドウを閉じただけでは送らない）
     Shutdown,
     Rt(Box<Event>),
     RtDisconnected(String),
@@ -185,6 +185,17 @@ impl Orchestrator {
             branches: HashMap::new(),
         };
         (o, tx)
+    }
+
+    /// Task Board への書き込みの失敗を記録に残す（処理は続ける）。
+    fn check<T, E: std::fmt::Display>(&self, r: Result<T, E>) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.log(format!("Task Board に書けません: {e}"));
+                None
+            }
+        }
     }
 
     fn log(&self, s: impl Into<String>) {
@@ -472,19 +483,19 @@ impl Orchestrator {
                         .and_then(|s| s.kind.clone())
                         .unwrap_or_else(|| "確認".into())
                 });
-                let _ = self.board.set_task_state(task_id, TaskState::NeedsDecision);
-                let _ = self.board.add_message(&NewMessage {
+                self.check(self.board.set_task_state(task_id, TaskState::NeedsDecision));
+                self.check(self.board.add_message(&NewMessage {
                     task_id: Some(task_id),
                     kind: MessageKind::Decision,
                     author: "ccc".into(),
                     body: format!("権限の確認で止まっています: {what}"),
                     reference: None,
                     notify_main: false,
-                });
+                }));
                 self.blocked_tasks.insert(task_id);
             }
         } else if self.blocked_tasks.remove(&task_id) && task.state == TaskState::NeedsDecision {
-            let _ = self.board.set_task_state(task_id, TaskState::Running);
+            self.check(self.board.set_task_state(task_id, TaskState::Running));
         }
     }
 
@@ -516,10 +527,7 @@ impl Orchestrator {
         self.sync_links();
     }
 
-    /// アカウントをまたぐ連携の台帳を見て、知らせと状態の反映を行う。
-    /// - 自分あての新しい依頼 → Main session に知らせる（依頼の本文は元のレベル以下なので書いてよい）
-    /// - 自分が受けた・請け負った連携 → 自分のタスクの状態を台帳に映す（状態だけ）
-    /// - 自分が元の連携の状態が変わった → 自分の Task Board に記録し、区切りでは Main session に知らせる（状態だけ）
+    /// アカウントをまたぐ連携の台帳を見て、知らせと状態の反映を行う（3 秒ごと。中身は links.rs）。
     fn sync_links(&mut self) {
         if self
             .last_link_sync
@@ -528,96 +536,14 @@ impl Orchestrator {
             return;
         }
         self.last_link_sync = Some(Instant::now());
-        let Ok(x) = ccc2_board::Exchange::open(&crate::config::root().join("exchange.db")) else {
-            return;
+        let x = match ccc2_board::Exchange::open(&crate::config::exchange_path()) {
+            Ok(x) => x,
+            Err(e) => return self.log(format!("連携の台帳を開けません: {e}")),
         };
-        let me = self.account.id.clone();
-        let names: HashMap<String, String> = crate::config::Config::load()
-            .map(|c| {
-                c.accounts
-                    .into_iter()
-                    .map(|a| {
-                        let level = crate::levels::level_of(&a.id)
-                            .map(|l| l.label())
-                            .unwrap_or("?");
-                        let label = format!("「{}」（レベル {level}）", a.label());
-                        (a.id, label)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_string());
-
-        if let Ok(reqs) = x.unnotified_requests(&me) {
-            for l in reqs {
-                let src = l
-                    .source_task_id
-                    .map(|t| format!(" の #{t}"))
-                    .unwrap_or_default();
-                let _ = self.board.add_message(&NewMessage {
-                    task_id: None,
-                    kind: MessageKind::System,
-                    author: "ccc".into(),
-                    body: format!(
-                        "アカウント {}{src} から引き継ぎの依頼 link #{}「{}」: {} → 自分の Project を決めて link_accept({}, project) で受けるか、link_decline({}) で断ってください",
-                        name(&l.source_account),
-                        l.id,
-                        l.title,
-                        l.body,
-                        l.id,
-                        l.id
-                    ),
-                    reference: Some(format!("link:{}", l.id)),
-                    notify_main: true,
-                });
-                let _ = x.mark_worker_notified(l.id);
-            }
-        }
-        if let Ok(links) = x.for_account(&me) {
-            for l in links
-                .iter()
-                .filter(|l| l.worker_account == me && !l.is_closed())
-            {
-                if let Some(t) = l.worker_task_id.and_then(|t| self.board.get_task(t).ok()) {
-                    let _ = x.set_state(l.id, t.state.as_str());
-                }
-            }
-        }
-        if let Ok(changed) = x.unseen_by_source(&me) {
-            for l in changed {
-                // 頼んだ直後の「受付待ち」は、頼んだときの記録と重なるので残さない
-                if l.state == "requested" {
-                    let _ = x.mark_source_seen(l.id, &l.state);
-                    continue;
-                }
-                let what = match l.origin {
-                    ccc2_board::LinkOrigin::Handoff => {
-                        format!("{} への引き継ぎ「{}」", name(&l.worker_account), l.title)
-                    }
-                    ccc2_board::LinkOrigin::Take => {
-                        format!("{} による請け負い", name(&l.worker_account))
-                    }
-                };
-                // 区切り（受けた・断られた・終わった）だけ Main session に知らせる
-                let notify = matches!(
-                    l.state.as_str(),
-                    "declined" | "done" | "failed" | "cancelled" | "needs_decision"
-                ) || matches!(l.source_seen.as_deref(), None | Some("requested"));
-                let task_id = l.source_task_id.filter(|t| self.board.get_task(*t).is_ok());
-                let _ = self.board.add_message(&NewMessage {
-                    task_id,
-                    kind: MessageKind::System,
-                    author: "ccc".into(),
-                    body: format!(
-                        "link #{}: {what}が「{}」になりました（相手の作業の内容は見えません）",
-                        l.id,
-                        l.state_label()
-                    ),
-                    reference: Some(format!("link:{}", l.id)),
-                    notify_main: notify && l.state != "requested",
-                });
-                let _ = x.mark_source_seen(l.id, &l.state);
-            }
+        let names = crate::links::account_names();
+        let name = |id: &str| crate::links::quoted_label(&names, id);
+        for e in crate::links::sync(&self.board, &x, &self.account.id, &name) {
+            self.log(format!("連携: {e}"));
         }
     }
 
@@ -724,14 +650,14 @@ impl Orchestrator {
             synced.restored.join(", ")
         );
         self.log(body.clone());
-        let _ = self.board.add_message(&NewMessage {
+        self.check(self.board.add_message(&NewMessage {
             task_id,
             kind: MessageKind::System,
             author: "ccc".into(),
             body,
             reference: None,
             notify_main: false,
-        });
+        }));
     }
 
     /// statusLine が書いた状態ファイルを読む（変わったものだけ）。
@@ -904,7 +830,7 @@ impl Orchestrator {
                 .strip_prefix("task-")
                 .and_then(|s| s.parse::<i64>().ok())
             {
-                let _ = self.board.add_message(&NewMessage {
+                self.check(self.board.add_message(&NewMessage {
                     task_id: Some(task_id),
                     kind: MessageKind::System,
                     author: "ccc".into(),
@@ -914,7 +840,7 @@ impl Orchestrator {
                     ),
                     reference: None,
                     notify_main: false,
-                });
+                }));
             }
             if self.auth.blocks() {
                 self.set_auth(self.auth.clone()); // 止まっている一覧を画面に伝える
@@ -949,7 +875,7 @@ impl Orchestrator {
         let names: Vec<String> = self.auth_stalled.drain().collect();
         for name in &names {
             if self.agent(name).is_some_and(|a| a.live) {
-                let _ = self.board.enqueue(name, auth::RESUME);
+                self.check(self.board.enqueue(name, auth::RESUME));
                 self.resumed_at.insert(name.clone(), Instant::now());
                 self.awaiting_work.insert(name.clone());
                 self.auth_scan.remove(name);
@@ -1058,8 +984,8 @@ impl Orchestrator {
             if let Some(host) = task.machine.clone() {
                 let key = format!("remote_wait:{}", task.id);
                 if self.board.get_meta(&key).ok().flatten().is_none() {
-                    let _ = self.board.set_meta(&key, "1");
-                    let _ = self.board.add_message(&NewMessage {
+                    self.check(self.board.set_meta(&key, "1"));
+                    self.check(self.board.add_message(&NewMessage {
                         task_id: Some(task.id),
                         kind: MessageKind::System,
                         author: "ccc".into(),
@@ -1068,7 +994,7 @@ impl Orchestrator {
                         ),
                         reference: None,
                         notify_main: false,
-                    });
+                    }));
                 }
                 continue;
             }
@@ -1078,15 +1004,15 @@ impl Orchestrator {
             match self.start_task(c, task.clone()) {
                 Ok(()) => slots -= 1,
                 Err(e) => {
-                    let _ = self.board.set_task_state(task.id, TaskState::Failed);
-                    let _ = self.board.add_message(&NewMessage {
+                    self.check(self.board.set_task_state(task.id, TaskState::Failed));
+                    self.check(self.board.add_message(&NewMessage {
                         task_id: Some(task.id),
                         kind: MessageKind::Failure,
                         author: "ccc".into(),
                         body: format!("Task Agent を起動できませんでした: {e}"),
                         reference: None,
                         notify_main: true,
-                    });
+                    }));
                 }
             }
         }
@@ -1163,16 +1089,16 @@ impl Orchestrator {
             match t.state {
                 TaskState::Running | TaskState::NeedsDecision => {
                     if !live && agent.is_some() {
-                        let _ = self.board.set_task_state(t.id, TaskState::Failed);
-                        let _ = self.board.add_message(&NewMessage {
+                        self.check(self.board.set_task_state(t.id, TaskState::Failed));
+                        self.check(self.board.add_message(&NewMessage {
                             task_id: Some(t.id),
                             kind: MessageKind::Failure,
                             author: "ccc".into(),
                             body: "Task Agent が報告をせずに終了しました。".into(),
                             reference: None,
                             notify_main: true,
-                        });
-                        let _ = self.board.outbox_drop_target(&name);
+                        }));
+                        self.check(self.board.outbox_drop_target(&name));
                     }
                 }
                 TaskState::Cancelled => {
@@ -1184,7 +1110,7 @@ impl Orchestrator {
                             t.id
                         ));
                     }
-                    let _ = self.board.outbox_drop_target(&name);
+                    self.check(self.board.outbox_drop_target(&name));
                 }
                 TaskState::Done | TaskState::Failed => {
                     if t.state == TaskState::Done {
@@ -1227,7 +1153,7 @@ impl Orchestrator {
         if t.branch.is_none() || self.board.get_meta(&key).ok().flatten().as_deref() == Some("1") {
             return;
         }
-        let _ = self.board.set_meta(&key, "1");
+        self.check(self.board.set_meta(&key, "1"));
         match stack::register_change(&self.board, t) {
             Ok(Some(msg)) => {
                 self.log(msg);
@@ -1235,14 +1161,14 @@ impl Orchestrator {
             }
             Ok(None) => {}
             Err(e) => {
-                let _ = self.board.add_message(&NewMessage {
+                self.check(self.board.add_message(&NewMessage {
                     task_id: Some(t.id),
                     kind: MessageKind::Decision,
                     author: "ccc".into(),
                     body: format!("成果を変更スタックに積めませんでした: {e}"),
                     reference: None,
                     notify_main: true,
-                });
+                }));
             }
         }
     }
@@ -1273,12 +1199,12 @@ impl Orchestrator {
             }
             match c.send(&item.target, &item.text) {
                 Ok(_) => {
-                    let _ = self.board.outbox_sent(item.id);
+                    self.check(self.board.outbox_sent(item.id));
                 }
                 Err(e) => {
                     busy.insert(item.target.clone());
                     if e.kind != "blocked" {
-                        let _ = self.board.outbox_failed(item.id, &e.to_string());
+                        self.check(self.board.outbox_failed(item.id, &e.to_string()));
                     }
                     if e.kind == "io" {
                         self.drop_client(&e.to_string());
@@ -1314,7 +1240,7 @@ impl Orchestrator {
         match c.send(launch::MAIN, &text) {
             Ok(_) => {
                 let ids: Vec<i64> = pending.iter().map(|m| m.id).collect();
-                let _ = self.board.mark_main_notified(&ids);
+                self.check(self.board.mark_main_notified(&ids));
             }
             Err(e) => {
                 if e.kind == "io" {
@@ -1355,7 +1281,7 @@ impl Orchestrator {
             let _ = self
                 .board
                 .set_bundle_state(b.id, state, branch.as_deref(), Some(&body));
-            let _ = self.board.add_message(&NewMessage {
+            self.check(self.board.add_message(&NewMessage {
                 task_id: None,
                 kind: if state == BundleState::Created {
                     MessageKind::Report
@@ -1366,7 +1292,7 @@ impl Orchestrator {
                 body,
                 reference: Some(format!("bundle:{}", b.id)),
                 notify_main: true,
-            });
+            }));
             self.shared.lock().unwrap().stack_rev += 1;
         }
     }
@@ -1419,7 +1345,7 @@ pub fn compose_notification(board: &Board, msgs: &[Message]) -> String {
                 format!("{p}タスク #{}「{}」", t.id, t.title)
             })
             .unwrap_or_default();
-        let body = short(&m.body, 300);
+        let body = ccc2_board::text::flatten(&m.body, 300);
         let line = match m.kind {
             MessageKind::Report if task.is_some() => format!("- {tl}が完了: {body}"),
             MessageKind::Failure if task.is_some() => format!("- {tl}が失敗: {body}"),
@@ -1461,15 +1387,6 @@ fn reference_label(board: &Board, r: Option<&str>) -> String {
     r.to_string()
 }
 
-fn short(s: &str, n: usize) -> String {
-    let s = s.replace('\n', " ");
-    if s.chars().count() > n {
-        format!("{}…", s.chars().take(n).collect::<String>())
-    } else {
-        s
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1479,16 +1396,8 @@ mod tests {
         let b = Board::open_in_memory().unwrap();
         let t = b
             .create_task(&NewTask {
-                title: "調査".into(),
-                goal: "g".into(),
-                machine: None,
                 cwd: "/tmp".into(),
-                worktree: false,
-                base: None,
-                depends_on: vec![],
-                permission_mode: None,
-                created_by: "main".into(),
-                project_id: None,
+                ..NewTask::new("調査", "g")
             })
             .unwrap();
         let mk = |kind, body: &str, r: Option<&str>| {
@@ -1508,6 +1417,52 @@ mod tests {
         assert!(text.starts_with("[ccc] Task Board からの知らせ（2 件）"));
         assert!(text.contains("タスク #1「調査」が完了: できた"));
         assert!(text.contains(&format!("answer({}", q.id)));
+    }
+
+    #[test]
+    fn notification_names_the_project_and_the_question_target() {
+        let b = Board::open_in_memory().unwrap();
+        let p = b
+            .create_project(&NewProject {
+                name: "web".into(),
+                host: None,
+                dir: "/w".into(),
+            })
+            .unwrap();
+        let t = b
+            .create_task(&NewTask {
+                project_id: Some(p.id),
+                ..NewTask::new("直す", "g")
+            })
+            .unwrap();
+        let mk = |kind, body: &str, r: Option<String>| {
+            b.add_message(&NewMessage {
+                task_id: Some(t.id),
+                kind,
+                author: "x".into(),
+                body: body.into(),
+                reference: r,
+                notify_main: true,
+            })
+            .unwrap()
+        };
+        let done = mk(MessageKind::Report, "長い\n報告", None);
+        let q1 = mk(MessageKind::Question, "?", Some(format!("task:{}", t.id)));
+        let q2 = mk(
+            MessageKind::Question,
+            "?",
+            Some(format!("project:{}", p.id)),
+        );
+        let text = compose_notification(&b, &[done, q1, q2]);
+        assert!(
+            text.contains("web のタスク #1「直す」が完了: 長い 報告"),
+            "{text}"
+        );
+        assert!(text.contains("対象 web の task:1"), "{text}");
+        assert!(text.contains("対象 Project web（/w）"), "{text}");
+        // 知らない対象はそのまま、対象なしは「全体」
+        assert_eq!(reference_label(&b, Some("bundle:9")), "bundle:9");
+        assert_eq!(reference_label(&b, None), "全体");
     }
 
     #[test]

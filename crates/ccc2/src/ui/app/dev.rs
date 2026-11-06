@@ -1,0 +1,90 @@
+//! 開発・画面確認用の操作（`CCC2_DEV_CMD` のファイルに書かれた命令）。
+
+use super::*;
+
+impl BoardApp {
+    /// 開発・画面確認用の操作（`CCC2_DEV_CMD` のファイルに書かれた命令）。
+    pub fn dev_command(&mut self, line: &str, cx: &mut Context<Self>) {
+        let mut it = line.splitn(3, ' ');
+        let (a, b, c) = (
+            it.next().unwrap_or(""),
+            it.next().unwrap_or(""),
+            it.next().unwrap_or(""),
+        );
+        match (a, b) {
+            ("view", "board") => self.view = View::Board,
+            ("view", "history") => self.view = View::History,
+            ("view", "stack") => self.view = View::Stack,
+            ("select", "none") => self.select(Sel::None, cx),
+            ("select", "task") => self.select(Sel::Task(c.parse().unwrap_or(0)), cx),
+            ("select", "change") => self.select(Sel::Change(c.parse().unwrap_or(0)), cx),
+            ("select", "bundle") => self.select(Sel::Bundle(c.parse().unwrap_or(0)), cx),
+            ("screen", _) => self.show_screen = !self.show_screen,
+            ("scope", "summary") => self.set_scope(Scope::Summary, cx),
+            ("scope", "none") => self.set_scope(Scope::Unassigned, cx),
+            ("scope", name) => {
+                if let Some(id) = self.projects.iter().find(|p| p.name == name).map(|p| p.id) {
+                    self.set_scope(Scope::Project(id), cx)
+                }
+            }
+            ("project-form", _) => {
+                let id = self.projects.iter().find(|p| p.name == b).map(|p| p.id);
+                self.open_project_form(id, cx)
+            }
+            ("side", "main") => self.side = Side::Main,
+            ("side", "activity") => self.side = Side::Activity,
+            ("side", "log") => self.side = Side::Log,
+            ("side", "links") => self.side = Side::Links,
+            // 右クリックのメニューを固定の位置に出す（画面確認用）
+            ("menu", _) => {
+                let sel = match (b, c.parse().unwrap_or(0)) {
+                    ("task", n) => Sel::Task(n),
+                    ("project", n) => Sel::Project(n),
+                    ("change", n) => Sel::Change(n),
+                    ("bundle", n) => Sel::Bundle(n),
+                    _ => Sel::None,
+                };
+                self.menu = (sel != Sel::None).then(|| (sel, gpui::point(px(700.), px(160.))));
+            }
+            // 選んでいる要素を質問の対象にする（`ask` だけ）か、対象にして質問を送る
+            ("ask", _) => {
+                if self.sel != Sel::None {
+                    self.ask = Some(self.sel);
+                    self.side = Side::Main;
+                }
+                let text = format!("{b} {c}").trim().to_string();
+                if !text.is_empty() {
+                    self.submit_main(text, cx);
+                }
+            }
+            ("instruct", _) => self.submit_instruction(format!("{b} {c}").trim().to_string(), cx),
+            ("main", _) => self.submit_main(format!("{b} {c}").trim().to_string(), cx),
+            ("accounts", _) => self.accounts_open = !self.accounts_open,
+            ("key", _) => self.keys(b, &[c]),
+            ("approve", _) => self.decide_bundle(b.parse().unwrap_or(0), true, cx),
+            ("retry", _) => self.retry_task(b.parse().unwrap_or(0), cx),
+            ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),
+            ("settings", _) => self.open_settings(cx),
+            (cmd, _) if cmd.starts_with("settings-") => {
+                if let Some(h) = cx.global::<workspace::Workspace>().settings {
+                    let sub = cmd.trim_start_matches("settings-").to_string();
+                    let _ = h.update(cx, |v, _, cx| v.dev_command(&sub, b, cx));
+                }
+            }
+            ("restart-main", _) => {
+                let _ = self.tx.send(Cmd::RestartMain);
+            }
+            ("login", _) => {
+                let _ = self.tx.send(Cmd::Login);
+            }
+            ("login-code", _) => {
+                let _ = self.tx.send(Cmd::Send {
+                    agent: launch::LOGIN.into(),
+                    text: format!("{b} {c}").trim().to_string(),
+                });
+            }
+            _ => eprintln!("ccc2: unknown dev command: {line}"),
+        }
+        self.tick(cx);
+    }
+}

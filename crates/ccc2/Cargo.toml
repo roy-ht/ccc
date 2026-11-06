@@ -25,3 +25,7 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.8", features = 
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.8", features = ["render-to-image"] }
 # メニューバーのアイコン（NSStatusItem）。gpui-pre-macos と同じ版
 objc = "0.2.7"
+
+[dev-dependencies]
+# テストの一時ディレクトリ（失敗しても片付く・名前が重ならない）
+tempfile = "3.27.0"
