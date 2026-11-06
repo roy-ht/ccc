@@ -1,4 +1,4 @@
-//! アカウントをまたぐ連携の表示（タスクの詳細・カード・左のパネル）。自分から見える範囲だけを出す。
+//! アカウントをまたぐ連携の表示（Epic の詳細・カード・左のパネル）。自分から見える範囲だけを出す。
 
 use super::*;
 
@@ -16,14 +16,14 @@ impl BoardApp {
         format!("{name}（{level}）")
     }
 
-    /// このタスクに結び付いた連携（受けた側・頼んだ側のどちらでも）。
-    pub(super) fn links_for_task(&self, task_id: i64) -> Vec<&Link> {
+    /// この Epic に結び付いた連携（受けた側・頼んだ側のどちらでも）。
+    pub(super) fn links_for_epic(&self, epic_id: i64) -> Vec<&Link> {
         let me = &self.account.id;
         self.links
             .iter()
             .filter(|l| {
-                (l.worker_account == *me && l.worker_task_id == Some(task_id))
-                    || (l.source_account == *me && l.source_task_id == Some(task_id))
+                (l.worker_account == *me && l.worker_epic_id == Some(epic_id))
+                    || (l.source_account == *me && l.source_epic_id == Some(epic_id))
             })
             .collect()
     }
@@ -32,7 +32,7 @@ impl BoardApp {
     pub(super) fn link_row(&self, l: &Link) -> AnyElement {
         let v = LinkView::of(l, &self.account.id);
         let incoming = v.incoming;
-        let (dir, other, tasks, title) = (v.dir, v.other, v.tasks, v.title);
+        let (dir, other, epics, title) = (v.dir, v.other, v.epics, v.title);
         let color = match l.state.as_str() {
             "requested" | "needs_decision" => theme::warn(),
             "running" | "pending" => theme::accent(),
@@ -64,8 +64,8 @@ impl BoardApp {
                     .child(div().text_color(theme::muted()).child(ago(l.updated_at))),
             )
             .when_some(title, |d, t| d.child(div().child(t)))
-            .when(!tasks.is_empty(), |d| {
-                d.child(div().text_xs().text_color(theme::dim()).child(tasks))
+            .when(!epics.is_empty(), |d| {
+                d.child(div().text_xs().text_color(theme::dim()).child(epics))
             })
             .when(!incoming, |d| {
                 d.child(
@@ -85,7 +85,7 @@ impl BoardApp {
             .unwrap_or(self.account.level)
             .label();
         d = d.child(div().text_xs().text_color(theme::dim()).child(format!(
-            "このアカウントはレベル {my_level}。自分以下のレベルの Task Board は Main session が読めます。自分以上のレベルへは引き継げます（返ってくるのは状態だけ）。頼むときは Main session に「このタスクを〇〇のアカウントに引き継いで」と話しかけてください。"
+            "このアカウントはレベル {my_level}。自分以下のレベルの Task Board は Main session が読めます。自分以上のレベルへは引き継げます（返ってくるのは状態だけ）。頼むときは Main session に「この Epic を〇〇のアカウントに引き継いで」と話しかけてください。"
         )));
         if self.links.is_empty() {
             d = d.child(div().text_color(theme::dim()).child("まだありません"));
@@ -105,8 +105,8 @@ pub(super) struct LinkView {
     pub dir: &'static str,
     /// 相手のアカウント
     pub other: String,
-    /// 関係するタスクの番号
-    pub tasks: String,
+    /// 関係する Epic の番号
+    pub epics: String,
     /// 依頼のタイトル（頼んだ側が書いたもの。請け負いには無い）
     pub title: Option<String>,
 }
@@ -125,19 +125,19 @@ impl LinkView {
         } else {
             l.worker_account.clone()
         };
-        let tasks = if incoming {
+        let epics = if incoming {
             format!(
                 "{}{}",
-                l.source_task_id
+                l.source_epic_id
                     .map(|t| format!("相手の #{t}"))
                     .unwrap_or_default(),
-                l.worker_task_id
+                l.worker_epic_id
                     .map(|t| format!(" → 自分の #{t}"))
                     .unwrap_or_default()
             )
         } else {
-            // 頼んだ側は相手のタスクの番号を出さない（相手の Task Board の情報なので）
-            l.source_task_id
+            // 頼んだ側は相手の Epic の番号を出さない（相手の Task Board の情報なので）
+            l.source_epic_id
                 .map(|t| format!("自分の #{t}"))
                 .unwrap_or_default()
         };
@@ -145,7 +145,7 @@ impl LinkView {
             incoming,
             dir,
             other,
-            tasks,
+            epics,
             title: (l.origin == LinkOrigin::Handoff).then(|| l.title.clone()),
         }
     }
@@ -165,10 +165,10 @@ mod tests {
         let l = x.accept(l.id, "up", 7, "pending").unwrap();
         let up = LinkView::of(&l, "up");
         assert!(up.incoming && up.other == "lo" && up.dir.contains("受けた"));
-        assert_eq!(up.tasks, "相手の #3 → 自分の #7");
+        assert_eq!(up.epics, "相手の #3 → 自分の #7");
         let lo = LinkView::of(&l, "lo");
         assert!(!lo.incoming && lo.other == "up" && lo.dir.contains("頼んだ"));
-        assert_eq!(lo.tasks, "自分の #3", "相手のタスクの番号は出さない");
+        assert_eq!(lo.epics, "自分の #3", "相手の Epic の番号は出さない");
         assert_eq!(lo.title.as_deref(), Some("依頼"));
 
         let t = x

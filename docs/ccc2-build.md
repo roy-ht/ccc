@@ -62,9 +62,9 @@ just app          # target/release をまとめて dist/ccc2.app を作る（ad-
 | `~/.ccc2/accounts/<ID>/managed.json` | 前回配った設定の印（書き換えの検知に使う） |
 | `~/.ccc2/accounts/<ID>/board.db` | Task Board |
 | `~/.ccc2/accounts/<ID>/rt/` | 実行基盤の状態と socket |
-| `~/.ccc2/accounts/<ID>/worktrees/` | タスク用の git worktree |
+| `~/.ccc2/accounts/<ID>/worktrees/` | Epic 用の git worktree |
 | `~/.ccc2/accounts/<ID>/mcp/` | エージェントに渡す MCP の設定 |
-| `~/.ccc2/accounts/<ID>/logs/` | 片付けた Task Agent の最後の画面、書き換えられた設定（`tampered-*`） |
+| `~/.ccc2/accounts/<ID>/logs/` | 片付けた Epic Agent の最後の画面、書き換えられた設定（`tampered-*`） |
 | macOS の Keychain（サービス名 `ccc2 secret`） | secret の値 |
 
 `CCC2_HOME` で `~/.ccc2` の場所を変えられる（`just dev` は `~/.ccc2-dev`。こちらにも config.json と profile を用意する）。
@@ -77,14 +77,14 @@ just app          # target/release をまとめて dist/ccc2.app を作る（ad-
 | `CCC2_RUNTIME_BIN` / `CCC2_MCP_BIN` / `CCC2_CLAUDE_BIN` | 各実行ファイルの場所 |
 | `CCC2_CLAUDE_CMD` | claude の起動コマンドの頭を差し替える（空白区切り。擬似 claude で画面を確かめるとき） |
 | `CCC2_SNAPSHOT=<png>` | 全ウィンドウの描画を定期的に PNG に書き出す（画面収録の権限が無くても使える） |
-| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select task 3` / `side activity|links` / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu task 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key task-3 enter` など）を実行する |
+| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select epic 3` / `side activity|links` / `talk 3` / `talk 3.2`（Epic Agent に直接話す欄を出す） / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu epic 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key epic-3 enter` など）を実行する |
 
 ## 6. 実行基盤を止める
 
 ccc2 は常駐する。ウィンドウを閉じても、アカウントのオーケストレーターとエージェントは動き続け、
 メニューバーのアイコンから開き直せる。
 
-**ccc2 を終了すると、設定にあるすべてのアカウントの実行基盤（Main session と Task Agent）を止める。**
+**ccc2 を終了すると、設定にあるすべてのアカウントの実行基盤（Main session と Epic Agent）を止める。**
 終了のしかたは、メニューバーのアイコンの「ccc2 を終了」・Dock のアイコンの右クリックの「終了」・⌘Q のどれでもよい。
 
 ccc2 が落ちたなどで実行基盤だけが残ったときは、アカウントごとに止める:

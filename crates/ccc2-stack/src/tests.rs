@@ -41,7 +41,7 @@ fn task_change(repo: &Repo, tmp: &Tmp, id: i64, file: &str, content: &str) -> St
         .unwrap();
     fs::write(wt.join(file), content).unwrap();
     let r = Repo::discover(&wt).unwrap();
-    assert!(r.commit_all(&format!("task {id}")).unwrap());
+    assert!(r.commit_all(&format!("task {id}"), &[]).unwrap());
     StackItem {
         id,
         change_id: format!("c{id}"),

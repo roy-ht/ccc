@@ -23,21 +23,36 @@ macro_rules! text_enum {
     };
 }
 
-text_enum!(TaskState {
+text_enum!(EpicState {
     Pending => "pending", "待機";
     Running => "running", "実行中";
     NeedsDecision => "needs_decision", "要判断";
+    Reported => "reported", "確認待ち";
     Done => "done", "完了";
     Failed => "failed", "失敗";
     Cancelled => "cancelled", "中止";
 });
 
-impl TaskState {
+impl EpicState {
     pub fn is_finished(self) -> bool {
         matches!(
             self,
-            TaskState::Done | TaskState::Failed | TaskState::Cancelled
+            EpicState::Done | EpicState::Failed | EpicState::Cancelled
         )
+    }
+}
+
+// Epic の中の作業（Task）の状態。Epic Agent が更新する。
+text_enum!(TaskState {
+    Todo => "todo", "未着手";
+    Doing => "doing", "作業中";
+    Done => "done", "完了";
+    Dropped => "dropped", "取りやめ";
+});
+
+impl TaskState {
+    pub fn is_closed(self) -> bool {
+        matches!(self, TaskState::Done | TaskState::Dropped)
     }
 }
 
@@ -69,7 +84,7 @@ text_enum!(BundleState {
 });
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewTask {
+pub struct NewEpic {
     pub title: String,
     #[serde(default)]
     pub goal: String,
@@ -79,7 +94,7 @@ pub struct NewTask {
     pub cwd: String,
     #[serde(default)]
     pub worktree: bool,
-    /// worktree の起点。`None` = 作業ディレクトリの HEAD、`task:<id>` = そのタスクのブランチ、それ以外 = git の rev。
+    /// worktree の起点。`None` = 作業ディレクトリの HEAD、`epic:<id>` = その Epic のブランチ、それ以外 = git の rev。
     #[serde(default)]
     pub base: Option<String>,
     #[serde(default)]
@@ -97,10 +112,10 @@ fn default_creator() -> String {
     "main".into()
 }
 
-impl NewTask {
-    /// タイトルと目的だけを決めたタスク（ほかは既定。作るのは Main session）。
-    pub fn new(title: impl Into<String>, goal: impl Into<String>) -> NewTask {
-        NewTask {
+impl NewEpic {
+    /// タイトルと目的だけを決めた Epic （ほかは既定。作るのは Main session）。
+    pub fn new(title: impl Into<String>, goal: impl Into<String>) -> NewEpic {
+        NewEpic {
             title: title.into(),
             goal: goal.into(),
             machine: None,
@@ -116,11 +131,11 @@ impl NewTask {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Task {
+pub struct Epic {
     pub id: i64,
     pub title: String,
     pub goal: String,
-    pub state: TaskState,
+    pub state: EpicState,
     pub agent: Option<String>,
     pub machine: Option<String>,
     pub cwd: String,
@@ -138,21 +153,25 @@ pub struct Task {
     pub updated_at: i64,
     pub finished_at: Option<i64>,
     pub project_id: Option<i64>,
+    /// 作業を再開するのに必要十分な情報（Epic Agent が書き残す）
+    pub handoff: String,
+    /// Epic Agent の claude の会話の ID（起こし直すときに続ける）
+    pub session_id: Option<String>,
 }
 
-impl Task {
+impl Epic {
     pub(crate) const COLUMNS: &'static str = "id, title, goal, state, agent, machine, cwd, worktree, base, depends_on,
         permission_mode, workdir, branch, base_rev, summary, result_path, created_by, created_at, updated_at, finished_at,
-        project_id";
+        project_id, handoff, session_id";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(3)?;
         let deps: String = r.get(9)?;
-        Ok(Task {
+        Ok(Epic {
             id: r.get(0)?,
             title: r.get(1)?,
             goal: r.get(2)?,
-            state: TaskState::parse(&state).unwrap_or(TaskState::Pending),
+            state: EpicState::parse(&state).unwrap_or(EpicState::Pending),
             agent: r.get(4)?,
             machine: r.get(5)?,
             cwd: r.get(6)?,
@@ -170,6 +189,8 @@ impl Task {
             updated_at: r.get(18)?,
             finished_at: r.get(19)?,
             project_id: r.get(20)?,
+            handoff: r.get(21)?,
+            session_id: r.get(22)?,
         })
     }
 
@@ -180,17 +201,17 @@ impl Task {
 
     /// 実行基盤上のエージェント名。
     pub fn agent_name(&self) -> String {
-        format!("task-{}", self.id)
+        format!("epic-{}", self.id)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewMessage {
-    pub task_id: Option<i64>,
+    pub epic_id: Option<i64>,
     pub kind: MessageKind,
     pub author: String,
     pub body: String,
-    /// 対象の要素（`task:3` / `msg:12` / `change:5` / `bundle:2`）。
+    /// 対象の要素（`epic:3` / `msg:12` / `change:5` / `bundle:2`）。
     pub reference: Option<String>,
     pub notify_main: bool,
 }
@@ -198,7 +219,7 @@ pub struct NewMessage {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Message {
     pub id: i64,
-    pub task_id: Option<i64>,
+    pub epic_id: Option<i64>,
     pub kind: MessageKind,
     pub author: String,
     pub body: String,
@@ -210,13 +231,13 @@ pub struct Message {
 
 impl Message {
     pub(crate) const COLUMNS: &'static str =
-        "id, task_id, kind, author, body, reference, notify_main, created_at";
+        "id, epic_id, kind, author, body, reference, notify_main, created_at";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let kind: String = r.get(2)?;
         Ok(Message {
             id: r.get(0)?,
-            task_id: r.get(1)?,
+            epic_id: r.get(1)?,
             kind: MessageKind::parse(&kind).unwrap_or(MessageKind::System),
             author: r.get(3)?,
             body: r.get(4)?,
@@ -242,7 +263,7 @@ pub struct Agent {
     pub name: String,
     /// `main` / `worker`
     pub role: String,
-    pub task_id: Option<i64>,
+    pub epic_id: Option<i64>,
     pub live: bool,
     pub status: Option<String>,
     pub status_kind: Option<String>,
@@ -253,7 +274,7 @@ pub struct Agent {
 
 #[derive(Debug, Clone)]
 pub struct NewChange {
-    pub task_id: Option<i64>,
+    pub epic_id: Option<i64>,
     pub repo: String,
     pub branch: String,
     pub base_rev: String,
@@ -265,7 +286,7 @@ pub struct NewChange {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Change {
     pub id: i64,
-    pub task_id: Option<i64>,
+    pub epic_id: Option<i64>,
     pub repo: String,
     pub branch: String,
     pub base_rev: String,
@@ -279,13 +300,13 @@ pub struct Change {
 }
 
 impl Change {
-    pub(crate) const COLUMNS: &'static str = "id, task_id, repo, branch, base_rev, head_rev, change_id, title, state, conflict, created_at, updated_at";
+    pub(crate) const COLUMNS: &'static str = "id, epic_id, repo, branch, base_rev, head_rev, change_id, title, state, conflict, created_at, updated_at";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(8)?;
         Ok(Change {
             id: r.get(0)?,
-            task_id: r.get(1)?,
+            epic_id: r.get(1)?,
             repo: r.get(2)?,
             branch: r.get(3)?,
             base_rev: r.get(4)?,
@@ -365,6 +386,12 @@ pub struct NewProject {
     #[serde(default)]
     pub host: Option<String>,
     pub dir: String,
+    /// 共有するディレクトリ（Project のディレクトリからの相対パス）
+    #[serde(default)]
+    pub shared: Vec<String>,
+    /// 複製するファイル・ディレクトリ（同上）
+    #[serde(default)]
+    pub copied: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -376,10 +403,15 @@ pub struct Project {
     pub color: u32,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 共有するディレクトリ。worktree にはシンボリックリンクを置き、生成物を本来の場所に出す
+    pub shared: Vec<String>,
+    /// 複製するファイル・ディレクトリ。worktree を作るときに複製する（.env など）
+    pub copied: Vec<String>,
 }
 
 impl Project {
-    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at";
+    pub(crate) const COLUMNS: &'static str =
+        "id, name, host, dir, color, created_at, updated_at, shared, copied";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Project {
@@ -390,6 +422,8 @@ impl Project {
             color: r.get::<_, i64>(4)? as u32,
             created_at: r.get(5)?,
             updated_at: r.get(6)?,
+            shared: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
+            copied: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
         })
     }
 
@@ -404,4 +438,55 @@ impl Project {
     pub fn is_remote(&self) -> bool {
         self.host.is_some()
     }
+}
+
+/// Epic の中の作業。番号は Epic ごとの連番（`seq`）で、「#11.3」のように呼ぶ。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Task {
+    pub id: i64,
+    pub epic_id: i64,
+    pub seq: i64,
+    pub title: String,
+    pub detail: String,
+    pub state: TaskState,
+    /// 作業を再開するのに必要十分な情報
+    pub handoff: String,
+    pub created_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl Task {
+    pub(crate) const COLUMNS: &'static str =
+        "id, epic_id, seq, title, detail, state, handoff, created_by, created_at, updated_at";
+
+    pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
+        let state: String = r.get(5)?;
+        Ok(Task {
+            id: r.get(0)?,
+            epic_id: r.get(1)?,
+            seq: r.get(2)?,
+            title: r.get(3)?,
+            detail: r.get(4)?,
+            state: TaskState::parse(&state).unwrap_or(TaskState::Todo),
+            handoff: r.get(6)?,
+            created_by: r.get(7)?,
+            created_at: r.get(8)?,
+            updated_at: r.get(9)?,
+        })
+    }
+
+    /// 「#11.3」
+    pub fn label(&self) -> String {
+        format!("#{}.{}", self.epic_id, self.seq)
+    }
+}
+
+/// Task の更新（None の項目は変えない）。
+#[derive(Debug, Clone, Default)]
+pub struct TaskUpdate {
+    pub state: Option<TaskState>,
+    pub title: Option<String>,
+    pub detail: Option<String>,
+    pub handoff: Option<String>,
 }

@@ -1,8 +1,8 @@
 //! アカウントをまたぐ連携の台帳（`~/.ccc2/exchange.db`）。
 //!
 //! アカウントの Task Board は互いに分けたまま、引き継ぎと請け負いだけをここに記録する。
-//! 1 件の連携は「元のアカウントのタスク（source）」の仕事の一部を「受けるアカウント（worker）」が
-//! 自分の Task Board のタスクとして行う、という結び付き。
+//! 1 件の連携は「元のアカウントの Epic （source）」の仕事の一部を「受けるアカウント（worker）」が
+//! 自分の Task Board の Epic として行う、という結び付き。
 //!
 //! 情報の流れの決まりは `Level::can_read` / `Level::can_write`（level.rs）。
 //! - 受ける側は、必ず元と同じか上のレベル（引き継ぎは元が書けること、請け負いは受ける側が読めることが条件）
@@ -44,7 +44,7 @@ impl LinkOrigin {
     }
 }
 
-/// 連携の状態。受けた後は、受ける側のタスクの状態をそのまま映す。
+/// 連携の状態。受けた後は、受ける側の Epic の状態をそのまま映す。
 pub const LINK_STATES: &[(&str, &str)] = &[
     ("requested", "受付待ち"),
     ("declined", "断られた"),
@@ -78,9 +78,9 @@ pub struct Link {
     pub id: i64,
     pub origin: LinkOrigin,
     pub source_account: String,
-    pub source_task_id: Option<i64>,
+    pub source_epic_id: Option<i64>,
     pub worker_account: String,
-    pub worker_task_id: Option<i64>,
+    pub worker_epic_id: Option<i64>,
     /// 依頼のタイトルと本文（元のアカウントが書いたもの。請け負いでは空）
     pub title: String,
     pub body: String,
@@ -93,7 +93,7 @@ pub struct Link {
 
 impl Link {
     const COLUMNS: &'static str =
-        "id, origin, source_account, source_task_id, worker_account, worker_task_id,
+        "id, origin, source_account, source_epic_id, worker_account, worker_epic_id,
         title, body, state, created_at, updated_at, source_seen";
 
     fn from_row(r: &Row) -> rusqlite::Result<Self> {
@@ -102,9 +102,9 @@ impl Link {
             id: r.get(0)?,
             origin: LinkOrigin::parse(&origin),
             source_account: r.get(2)?,
-            source_task_id: r.get(3)?,
+            source_epic_id: r.get(3)?,
             worker_account: r.get(4)?,
-            worker_task_id: r.get(5)?,
+            worker_epic_id: r.get(5)?,
             title: r.get(6)?,
             body: r.get(7)?,
             state: r.get(8)?,
@@ -128,9 +128,9 @@ CREATE TABLE links (
     id              INTEGER PRIMARY KEY,
     origin          TEXT NOT NULL,
     source_account  TEXT NOT NULL,
-    source_task_id  INTEGER,
+    source_epic_id  INTEGER,
     worker_account  TEXT NOT NULL,
-    worker_task_id  INTEGER,
+    worker_epic_id  INTEGER,
     title           TEXT NOT NULL DEFAULT '',
     body            TEXT NOT NULL DEFAULT '',
     state           TEXT NOT NULL,
@@ -155,6 +155,8 @@ impl Exchange {
             std::fs::create_dir_all(dir)
                 .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
         }
+        // Task を単位にしていた版（1）の台帳は退避して作り直す
+        crate::set_aside_old(path, 2, "v1")?;
         Self::init(Connection::open(path)?)
     }
 
@@ -166,10 +168,10 @@ impl Exchange {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if v < 1 {
+        if v < 2 {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(SCHEMA)?;
-            tx.pragma_update(None, "user_version", 1)?;
+            tx.pragma_update(None, "user_version", 2)?;
             tx.commit()?;
         }
         Ok(Exchange { conn })
@@ -184,15 +186,15 @@ impl Exchange {
     fn insert(&self, l: &Link) -> Result<Link> {
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO links (origin, source_account, source_task_id, worker_account, worker_task_id,
+            "INSERT INTO links (origin, source_account, source_epic_id, worker_account, worker_epic_id,
                                 title, body, state, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
             params![
                 l.origin.as_str(),
                 l.source_account,
-                l.source_task_id,
+                l.source_epic_id,
                 l.worker_account,
-                l.worker_task_id,
+                l.worker_epic_id,
                 l.title,
                 l.body,
                 l.state,
@@ -208,7 +210,7 @@ impl Exchange {
         &self,
         source_account: &str,
         source_level: Level,
-        source_task_id: Option<i64>,
+        source_epic_id: Option<i64>,
         worker_account: &str,
         worker_level: Level,
         title: &str,
@@ -231,9 +233,9 @@ impl Exchange {
             id: 0,
             origin: LinkOrigin::Handoff,
             source_account: source_account.into(),
-            source_task_id,
+            source_epic_id,
             worker_account: worker_account.into(),
-            worker_task_id: None,
+            worker_epic_id: None,
             title: title.trim().into(),
             body: body.into(),
             state: "requested".into(),
@@ -249,20 +251,20 @@ impl Exchange {
         &self,
         source_account: &str,
         source_level: Level,
-        source_task_id: i64,
+        source_epic_id: i64,
         worker_account: &str,
         worker_level: Level,
-        worker_task_id: i64,
+        worker_epic_id: i64,
         state: &str,
     ) -> Result<Link> {
         if source_account == worker_account {
             return Err(Error::Invalid(
-                "自分のアカウントのタスクは請け負えません".into(),
+                "自分のアカウントの Epic は請け負えません".into(),
             ));
         }
         if !worker_level.can_read(source_level) {
             return Err(Error::Invalid(format!(
-                "レベル {} からレベル {} のタスクは読めないため、請け負えません",
+                "レベル {} からレベル {} の Epic は読めないため、請け負えません",
                 worker_level.label(),
                 source_level.label()
             )));
@@ -271,9 +273,9 @@ impl Exchange {
             id: 0,
             origin: LinkOrigin::Take,
             source_account: source_account.into(),
-            source_task_id: Some(source_task_id),
+            source_epic_id: Some(source_epic_id),
             worker_account: worker_account.into(),
-            worker_task_id: Some(worker_task_id),
+            worker_epic_id: Some(worker_epic_id),
             title: String::new(),
             body: String::new(),
             state: state.into(),
@@ -304,12 +306,12 @@ impl Exchange {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// 受ける側が依頼を受けた（自分のタスクを作った）。
+    /// 受ける側が依頼を受けた（自分の Epic を作った）。
     pub fn accept(
         &self,
         id: i64,
         worker_account: &str,
-        worker_task_id: i64,
+        worker_epic_id: i64,
         state: &str,
     ) -> Result<Link> {
         let l = self.get(id)?;
@@ -325,8 +327,8 @@ impl Exchange {
             )));
         }
         self.conn.execute(
-            "UPDATE links SET worker_task_id = ?2, state = ?3, updated_at = ?4 WHERE id = ?1",
-            params![id, worker_task_id, state, now_ms()],
+            "UPDATE links SET worker_epic_id = ?2, state = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, worker_epic_id, state, now_ms()],
         )?;
         self.get(id)
     }
@@ -351,7 +353,7 @@ impl Exchange {
         self.set_state(id, "withdrawn")
     }
 
-    /// 状態を変える（受ける側のタスクの状態を映すときなど）。変わらなければ何もしない。
+    /// 状態を変える（受ける側の Epic の状態を映すときなど）。変わらなければ何もしない。
     pub fn set_state(&self, id: i64, state: &str) -> Result<Link> {
         self.conn.execute(
             "UPDATE links SET state = ?2, updated_at = ?3 WHERE id = ?1 AND state != ?2",
@@ -426,7 +428,7 @@ mod tests {
         // 他のアカウントは受けられない
         assert!(x.accept(l.id, "s1", 3, "pending").is_err());
         let l = x.accept(l.id, "a1", 3, "pending").unwrap();
-        assert_eq!(l.worker_task_id, Some(3));
+        assert_eq!(l.worker_epic_id, Some(3));
         // 受けた後は取り下げも断りもできない
         assert!(x.withdraw(l.id, "b1").is_err());
         assert!(x.decline(l.id, "a1").is_err());

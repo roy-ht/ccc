@@ -41,7 +41,7 @@ impl BoardApp {
                     .border_1()
                     .border_color(theme::border())
                     .text_color(theme::dim())
-                    .child("変更スタックは空です。worktree を使ったタスクが完了すると、その成果が Change としてここに積まれます。Main session が PR の単位（Bundle）を提案したら、ここで承認します。"),
+                    .child("変更スタックは空です。worktree を使った Epic が完了すると、その成果が Change としてここに積まれます。Main session が PR の単位（Bundle）を提案したら、ここで承認します。"),
             );
         }
         for rs in &self.stacks {
@@ -89,12 +89,12 @@ impl BoardApp {
                         )
                         .child(chip(c.state.label(), color))
                         .child(div().flex_1().truncate().child(c.title.clone()))
-                        .when_some(c.task_id, |d, t| {
+                        .when_some(c.epic_id, |d, t| {
                             d.child(
                                 div()
                                     .text_xs()
                                     .text_color(theme::dim())
-                                    .child(format!("タスク #{t}")),
+                                    .child(format!("Epic #{t}")),
                             )
                         })
                         .when(c.conflict.is_some(), |d| {
@@ -182,7 +182,7 @@ impl BoardApp {
                                 stack::integration_ref(&self.board)
                             ))),
                     )
-                    .child(section_title("Change（タスクの成果）"))
+                    .child(section_title("Change（Epic の成果）"))
                     .child(changes)
                     .child(section_title("Bundle（PR の単位）"))
                     .child(if rs.bundles.is_empty() {
@@ -204,7 +204,7 @@ impl BoardApp {
     pub(super) fn change_detail(&self, c: &Change, cx: &mut Context<Self>) -> AnyElement {
         let stat = self.diff_stats.get(&c.id).cloned().unwrap_or_default();
         let repo = c.repo.clone();
-        let task = c.task_id;
+        let epic = c.epic_id;
         div()
             .flex()
             .flex_col()
@@ -227,12 +227,12 @@ impl BoardApp {
                         theme::dim(),
                         cx.listener(move |this, _, _, cx| this.open_explorer(repo.clone(), cx)),
                     ))
-                    .when_some(task, |d, t| {
+                    .when_some(epic, |d, t| {
                         d.child(button(
-                            "goto-task",
-                            &format!("タスク #{t}"),
+                            "goto-epic",
+                            &format!("Epic #{t}"),
                             theme::accent(),
-                            cx.listener(move |this, _, _, cx| this.select(Sel::Task(t), cx)),
+                            cx.listener(move |this, _, _, cx| this.select(Sel::Epic(t), cx)),
                         ))
                     }),
             )

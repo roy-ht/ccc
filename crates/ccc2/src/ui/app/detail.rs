@@ -1,4 +1,4 @@
-//! 右側の、選んだ要素の詳細（タスク）と、やり取りのタイムライン。
+//! 右側の、選んだ要素の詳細（Epic）と、やり取りのタイムライン。
 
 use super::*;
 
@@ -7,7 +7,7 @@ impl BoardApp {
     pub(super) fn detail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         match self.sel {
             Sel::None | Sel::Project(_) => None,
-            Sel::Task(id) => self.task(id).map(|t| self.task_detail(t, cx)),
+            Sel::Epic(id) | Sel::Task(id, _) => self.epic(id).map(|t| self.epic_detail(t, cx)),
             Sel::Change(id) => self
                 .board
                 .get_change(id)
@@ -21,7 +21,7 @@ impl BoardApp {
         }
     }
 
-    pub(super) fn task_detail(&self, t: &Task, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn epic_detail(&self, t: &Epic, cx: &mut Context<Self>) -> AnyElement {
         let id = t.id;
         let agent_name = t.agent_name();
         let agent = self.agents.get(&agent_name).cloned();
@@ -41,11 +41,7 @@ impl BoardApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_color(theme::dim())
-                            .child(format!("タスク #{id}")),
-                    )
+                    .child(div().text_color(theme::dim()).child(format!("Epic #{id}")))
                     .child(chip(t.state.label(), state_color(t.state)))
                     .child(div().flex_1())
                     .child(button(
@@ -59,17 +55,17 @@ impl BoardApp {
                             "cancel",
                             "中止",
                             theme::danger(),
-                            cx.listener(move |this, _, _, cx| this.cancel_task(id, cx)),
+                            cx.listener(move |this, _, _, cx| this.cancel_epic(id, cx)),
                         ))
                     })
                     .when(
-                        matches!(t.state, TaskState::Failed | TaskState::Cancelled),
+                        matches!(t.state, EpicState::Failed | EpicState::Cancelled),
                         |d| {
                             d.child(button(
                                 "retry",
                                 "やり直す",
                                 theme::accent(),
-                                cx.listener(move |this, _, _, cx| this.retry_task(id, cx)),
+                                cx.listener(move |this, _, _, cx| this.retry_epic(id, cx)),
                             ))
                         },
                     ),
@@ -82,7 +78,7 @@ impl BoardApp {
             )
             .child(meta_row(
                 "Project",
-                self.task_project(t)
+                self.epic_project(t)
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| "なし".into()),
             ))
@@ -94,7 +90,30 @@ impl BoardApp {
                 },
             ))
             .when_some(t.workdir.clone(), |d, w| {
-                d.child(meta_row("worktree", short_path(&w)))
+                let exists = std::path::Path::new(&w).is_dir();
+                let finished = t.state.is_finished();
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(meta_row(
+                            "worktree",
+                            if exists {
+                                short_path(&w)
+                            } else {
+                                format!("{}（片付け済み）", short_path(&w))
+                            },
+                        )))
+                        .when(exists && finished, |d| {
+                            d.child(button(
+                                "worktree-cleanup",
+                                "worktree を片付ける",
+                                theme::dim(),
+                                cx.listener(move |this, _, _, cx| this.cleanup_worktree(id, cx)),
+                            ))
+                        }),
+                )
             })
             .when_some(t.branch.clone(), |d, b| d.child(meta_row("ブランチ", b)))
             .when(!t.depends_on.is_empty(), |d| {
@@ -171,11 +190,10 @@ impl BoardApp {
                             ))
                             .child(button(
                                 "peek",
-                                "画面を見る",
+                                "画面を見る（直接話す）",
                                 theme::dim(),
-                                cx.listener(|this, _, _, cx| {
-                                    this.show_screen = true;
-                                    cx.notify();
+                                cx.listener(move |this, _, window, cx| {
+                                    this.talk_to_agent(id, None, window, cx)
                                 }),
                             )),
                     ),
@@ -191,7 +209,20 @@ impl BoardApp {
                 d = d.child(meta_row("詳細", short_path(p)));
             }
         }
-        let links = self.links_for_task(id);
+        d = d.child(self.tasks_section(t, cx));
+        if !t.handoff.is_empty() {
+            d = d
+                .child(section_title(
+                    "再開のための情報（Epic Agent が書き残したもの）",
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(t.handoff.clone()),
+                );
+        }
+        let links = self.links_for_epic(id);
         if !links.is_empty() {
             d = d.child(section_title("アカウント連携"));
             for l in links {
@@ -201,41 +232,91 @@ impl BoardApp {
         d = d.child(section_title("やり取り")).child(self.timeline());
         if !t.state.is_finished() {
             d = d
-                .child(section_title("担当の Task Agent に指示"))
+                .child(section_title("担当の Epic Agent に指示"))
                 .child(div().flex().child(self.instr_input.clone()));
         }
 
-        // エージェントの画面
+        // Epic Agent に直接話す（左のパネルがその Epic Agent の画面になる）
         if live || agent.as_ref().is_some_and(|a| a.screen.is_some()) {
-            let open = self.show_screen;
-            let an = agent_name.clone();
-            let mut sc = div().flex().flex_col().gap_2().child(
+            d = d.child(div().flex().child(button(
+                "talk-agent",
+                "Epic Agent に直接言う（画面を左に出す）",
+                theme::accent(),
+                cx.listener(move |this, _, window, cx| this.talk_to_agent(id, None, window, cx)),
+            )));
+        }
+        d.into_any_element()
+    }
+
+    /// Epic の中の Task の一覧。右クリックで、その Task について質問・Epic Agent に直接言う。
+    fn tasks_section(&self, e: &Epic, cx: &mut Context<Self>) -> AnyElement {
+        let tasks = self.subtasks.get(&e.id).cloned().unwrap_or_default();
+        let closed = tasks.iter().filter(|t| t.state.is_closed()).count();
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_title(&format!("Task（{closed}/{}）", tasks.len())));
+        if tasks.is_empty() {
+            d = d.child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(section_title("Task Agent の画面"))
-                    .child(div().flex_1())
-                    .child(button(
-                        "toggle-screen",
-                        if open { "閉じる" } else { "開く" },
-                        theme::dim(),
-                        cx.listener(|this, _, _, cx| {
-                            this.show_screen = !this.show_screen;
-                            cx.notify();
-                        }),
-                    )),
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("まだありません（Epic Agent が作業を分けると並びます）"),
             );
-            if open {
-                let screen = agent
-                    .as_ref()
-                    .and_then(|a| a.screen.clone())
-                    .unwrap_or_default();
-                sc = sc
-                    .child(screen_box(&screen, 36))
-                    .child(key_row(&an, "task", cx));
-            }
-            d = d.child(sc);
+        }
+        for t in tasks {
+            let (e_id, n) = (t.epic_id, t.seq);
+            let color = match t.state {
+                TaskState::Todo => theme::dim(),
+                TaskState::Doing => theme::accent(),
+                TaskState::Done => theme::ok(),
+                TaskState::Dropped => theme::dim(),
+            };
+            d = d.child(
+                div()
+                    .id(SharedString::from(format!("task-{e_id}-{n}")))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme::card())
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.open_menu(Sel::Task(e_id, n), ev.position, cx)
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_xs().text_color(theme::dim()).child(t.label()))
+                            .child(chip(t.state.label(), color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(t.state == TaskState::Dropped, |d| {
+                                        d.text_color(theme::dim())
+                                    })
+                                    .child(t.title.clone()),
+                            ),
+                    )
+                    .when(!t.handoff.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::muted())
+                                .child(format!("再開の情報: {}", t.handoff)),
+                        )
+                    }),
+            );
         }
         d.into_any_element()
     }

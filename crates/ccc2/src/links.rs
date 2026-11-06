@@ -36,7 +36,7 @@ pub fn quoted_label(names: &AccountNames, id: &str) -> String {
 
 /// 台帳と自分の Task Board を突き合わせる。うまくいかなかったことを返す（呼ぶ側が記録に残す）。
 /// - 自分あての新しい依頼 → Main session に知らせる（依頼の本文は元のレベル以下なので書いてよい）
-/// - 自分が受けた・請け負った連携 → 自分のタスクの状態を台帳に映す（状態だけ）
+/// - 自分が受けた・請け負った連携 → 自分の Epic の状態を台帳に映す（状態だけ）
 /// - 自分が元の連携の状態が変わった → 自分の Task Board に記録し、区切りでは Main session に知らせる（状態だけ）
 ///
 /// 知らせを書けなかったものは「知らせた」にしない（次の回にやり直す）。
@@ -46,11 +46,11 @@ pub fn sync(board: &Board, x: &Exchange, me: &str, name: &dyn Fn(&str) -> String
         Ok(reqs) => {
             for l in reqs {
                 let src = l
-                    .source_task_id
+                    .source_epic_id
                     .map(|t| format!(" の #{t}"))
                     .unwrap_or_default();
                 let posted = board.add_message(&NewMessage {
-                    task_id: None,
+                    epic_id: None,
                     kind: MessageKind::System,
                     author: "ccc".into(),
                     body: format!(
@@ -83,7 +83,7 @@ pub fn sync(board: &Board, x: &Exchange, me: &str, name: &dyn Fn(&str) -> String
                 .iter()
                 .filter(|l| l.worker_account == me && !l.is_closed())
             {
-                if let Some(t) = l.worker_task_id.and_then(|t| board.get_task(t).ok())
+                if let Some(t) = l.worker_epic_id.and_then(|t| board.get_epic(t).ok())
                     && let Err(e) = x.set_state(l.id, t.state.as_str())
                 {
                     errors.push(format!("link #{} の状態を映せません: {e}", l.id));
@@ -108,9 +108,9 @@ pub fn sync(board: &Board, x: &Exchange, me: &str, name: &dyn Fn(&str) -> String
                         l.state.as_str(),
                         "declined" | "done" | "failed" | "cancelled" | "needs_decision"
                     ) || matches!(l.source_seen.as_deref(), None | Some("requested"));
-                    let task_id = l.source_task_id.filter(|t| board.get_task(*t).is_ok());
+                    let epic_id = l.source_epic_id.filter(|t| board.get_epic(*t).is_ok());
                     let posted = board.add_message(&NewMessage {
-                        task_id,
+                        epic_id,
                         kind: MessageKind::System,
                         author: "ccc".into(),
                         body: format!(
@@ -139,22 +139,24 @@ pub fn sync(board: &Board, x: &Exchange, me: &str, name: &dyn Fn(&str) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ccc2_board::{Level, NewProject, NewTask, TaskState};
+    use ccc2_board::{EpicState, Level, NewEpic, NewProject};
 
-    fn board_with_task() -> (Board, i64) {
+    fn board_with_epic() -> (Board, i64) {
         let b = Board::open_in_memory().unwrap();
         let p = b
             .create_project(&NewProject {
                 name: "p".into(),
                 host: None,
                 dir: "/tmp".into(),
+                shared: vec![],
+                copied: vec![],
             })
             .unwrap();
         let t = b
-            .create_task(&NewTask {
+            .create_epic(&NewEpic {
                 cwd: "/tmp".into(),
                 project_id: Some(p.id),
-                ..NewTask::new("t", "g")
+                ..NewEpic::new("t", "g")
             })
             .unwrap();
         (b, t.id)
@@ -182,8 +184,8 @@ mod tests {
     #[test]
     fn handoff_round_trip_carries_only_state_back() {
         let x = Exchange::open_in_memory().unwrap();
-        let (lower, ltask) = board_with_task();
-        let (upper, utask) = board_with_task();
+        let (lower, ltask) = board_with_epic();
+        let (upper, utask) = board_with_epic();
         let l = x
             .request_handoff("lo", Level::B, Some(ltask), "up", Level::A, "依頼", "本文")
             .unwrap();
@@ -199,10 +201,10 @@ mod tests {
         sync(&lower, &x, "lo", &name);
         assert!(link_msgs(&lower).is_empty());
 
-        // 受けて、受ける側のタスクの状態が台帳に映る
+        // 受けて、受ける側の Epic の状態が台帳に映る
         x.accept(l.id, "up", utask, "pending").unwrap();
-        upper.set_task_state(utask, TaskState::Running).unwrap();
-        upper.set_task_result(utask, "上の成果", None).unwrap();
+        upper.set_epic_state(utask, EpicState::Running).unwrap();
+        upper.set_epic_result(utask, "上の成果", None).unwrap();
         sync(&upper, &x, "up", &name);
         assert_eq!(x.get(l.id).unwrap().state, "running");
 
@@ -213,17 +215,17 @@ mod tests {
         assert!(got[0].0 && got[0].1.contains("実行中") && !got[0].1.contains("上の成果"));
 
         // 完了は知らせる。同じ状態ではもう書かない
-        upper.set_task_state(utask, TaskState::Done).unwrap();
+        upper.set_epic_state(utask, EpicState::Done).unwrap();
         sync(&upper, &x, "up", &name);
         sync(&lower, &x, "lo", &name);
         sync(&lower, &x, "lo", &name);
         let got = link_msgs(&lower);
         assert_eq!(got.len(), 2);
         assert!(got[1].0 && got[1].1.contains("完了"));
-        // 頼んだ側の記録はそのタスクに付く
+        // 頼んだ側の記録はその Epic に付く
         assert!(
             lower
-                .messages_for_task(ltask)
+                .messages_for_epic(ltask)
                 .unwrap()
                 .iter()
                 .any(|m| m.body.contains("完了"))
@@ -233,7 +235,7 @@ mod tests {
     #[test]
     fn running_after_running_is_recorded_but_not_notified() {
         let x = Exchange::open_in_memory().unwrap();
-        let (lower, ltask) = board_with_task();
+        let (lower, ltask) = board_with_epic();
         let l = x
             .record_take("lo", Level::B, ltask, "up", Level::A, 9, "pending")
             .unwrap();

@@ -5,7 +5,7 @@
 
 use crate::config::Paths;
 use ccc2_board::*;
-use ccc2_stack::{Repo, StackItem, Worktree};
+use ccc2_stack::{Repo, StackItem};
 use std::path::{Path, PathBuf};
 
 fn base_key(repo: &str) -> String {
@@ -28,38 +28,289 @@ pub fn base_of(board: &Board, repo: &Repo) -> Result<String, String> {
     Ok(b)
 }
 
-pub fn prepare_worktree(board: &Board, paths: &Paths, task: &Task) -> Result<Worktree, String> {
-    let repo = Repo::discover(Path::new(&task.cwd)).map_err(|e| e.to_string())?;
+/// Epic の作業場所（worktree）を用意した結果。
+pub struct Workplace {
+    /// エージェントが作業するディレクトリ（worktree の中で、Epic の作業ディレクトリにあたる場所）
+    pub workdir: PathBuf,
+    pub branch: String,
+    pub base_rev: String,
+    /// 共有・複製で置いたもの（リポジトリの根からの相対パス。成果のコミットと取り残しの確認から除く）
+    pub extras: Vec<String>,
+    /// 知らせること（共有できなかったもの・競合の解消の準備の結果など）
+    pub notes: Vec<String>,
+}
+
+/// 競合の解消の Epic の base（`resolve:<Change の番号>`）。
+pub fn resolves_change(epic: &Epic) -> Option<i64> {
+    epic.base.as_deref()?.strip_prefix("resolve:")?.parse().ok()
+}
+
+/// Epic の worktree を用意する（既にあれば使う。消してあればブランチから作り直す）。
+/// - 作業ディレクトリは、Project のディレクトリがリポジトリの中のサブディレクトリなら、worktree の中の同じ場所
+/// - Project の「共有するディレクトリ」は本来の場所へのシンボリックリンクを、「複製するファイル」は複製を置く
+/// - 競合の解消の Epic は、統合ツリーから始めて、元の Change を合わせる途中まで進める
+pub fn prepare_worktree(
+    board: &Board,
+    paths: &Paths,
+    epic: &Epic,
+    project: Option<&Project>,
+) -> Result<Workplace, String> {
+    let cwd = canonical(Path::new(&epic.cwd));
+    let repo = Repo::discover(&cwd).map_err(|e| e.to_string())?;
     let main = Repo {
         root: repo.main_root().map_err(|e| e.to_string())?,
     };
-    let base = match task.base.as_deref() {
+    let resolve = resolves_change(epic)
+        .map(|id| board.get_change(id).map_err(|e| e.to_string()))
+        .transpose()?;
+    let base = match epic.base.as_deref() {
+        _ if resolve.is_some() => integration_ref(board),
         None | Some("") => "HEAD".to_string(),
-        Some(b) if b.starts_with("task:") => {
+        Some(b) if b.starts_with("epic:") => {
             let id: i64 = b[5..]
                 .parse()
                 .map_err(|_| format!("base の指定が不正です: {b}"))?;
-            let t = board.get_task(id).map_err(|e| e.to_string())?;
+            let t = board.get_epic(id).map_err(|e| e.to_string())?;
             t.branch
-                .ok_or_else(|| format!("タスク #{id} には worktree のブランチがありません"))?
+                .ok_or_else(|| format!("Epic #{id} には worktree のブランチがありません"))?
         }
         Some(b) => b.to_string(),
     };
-    // 基準のブランチを先に決めておく（最初のタスクを作った時点のブランチ）
-    base_of(board, &main)?;
-    let path = paths.worktree_for(&main.root, task.id);
+    // 基準のブランチを先に決めておく（最初の Epic を作った時点のブランチ）
+    let base_branch = base_of(board, &main)?;
     let start = if base == "HEAD" {
         repo_head(&repo)
+    } else if resolve.is_some() && main.try_rev(&base).is_none() {
+        // 統合ツリーがまだ無い（Change を合わせたことが無い）
+        base_branch
     } else {
         base
     };
-    main.create_worktree(&path, &task_branch(board, task.id)?, &start)
-        .map_err(|e| e.to_string())
+    let path = paths.worktree_for(&main.root, epic.id);
+    let fresh = !path.join(".git").exists();
+    let wt = main
+        .create_worktree(&path, &epic_branch(board, epic.id)?, &start)
+        .map_err(|e| e.to_string())?;
+    let rel_cwd = cwd.strip_prefix(&repo.root).unwrap_or(Path::new(""));
+    let mut place = Workplace {
+        workdir: if rel_cwd.as_os_str().is_empty() {
+            wt.path.clone()
+        } else {
+            wt.path.join(rel_cwd)
+        },
+        branch: wt.branch.clone(),
+        base_rev: wt.base_rev.clone(),
+        extras: vec![],
+        notes: vec![],
+    };
+    if let Some(p) = project {
+        place_extras(&repo.root, &wt.path, p, &mut place);
+    }
+    if let (Some(c), true) = (resolve, fresh) {
+        let wrepo = Repo {
+            root: wt.path.clone(),
+        };
+        match wrepo.start_merge(&c.head_rev) {
+            Ok(files) if files.is_empty() => place.notes.push(format!(
+                "Change #{} の変更は衝突なく合わさりました（まだコミットしていません）",
+                c.id
+            )),
+            Ok(files) => place.notes.push(format!(
+                "Change #{} の変更を合わせる途中です。衝突しているファイル: {}",
+                c.id,
+                files.join(", ")
+            )),
+            Err(e) => place
+                .notes
+                .push(format!("Change #{} を合わせられません: {e}", c.id)),
+        }
+    }
+    Ok(place)
 }
 
-pub fn task_branch(board: &Board, task_id: i64) -> Result<String, String> {
+/// worktree を用意して Epic に記録する。成果の起点は最初に作ったときのものを保つ（作り直しても変えない）。
+/// 知らせること（共有できなかったものなど）を返す。
+pub fn assign_worktree(
+    board: &Board,
+    paths: &Paths,
+    epic: &Epic,
+    project: Option<&Project>,
+) -> Result<Vec<String>, String> {
+    let place = prepare_worktree(board, paths, epic, project)?;
+    let base_rev = epic.base_rev.clone().unwrap_or(place.base_rev.clone());
+    board
+        .set_epic_workdir(
+            epic.id,
+            &place.workdir.display().to_string(),
+            Some(&place.branch),
+            Some(&base_rev),
+        )
+        .map_err(|e| e.to_string())?;
+    board
+        .set_meta(
+            &extras_key(epic.id),
+            &serde_json::to_string(&place.extras).unwrap(),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(place.notes)
+}
+
+/// シンボリックリンクなどをたどった実際のパス（無ければそのまま）。
+fn canonical(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// `..` と `.` をたどってパスを整える（ファイルシステムは見ない）。
+pub fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Project の「共有するディレクトリ」「複製するファイル」を worktree に置く。
+fn place_extras(repo_root: &Path, wt_root: &Path, p: &Project, place: &mut Workplace) {
+    let pdir = canonical(Path::new(&p.dir));
+    let Ok(rel) = pdir.strip_prefix(repo_root) else {
+        if !p.shared.is_empty() || !p.copied.is_empty() {
+            place.notes.push(format!(
+                "Project のディレクトリ {} がリポジトリ {} の中に無いため、共有・複製はしません",
+                p.dir,
+                repo_root.display()
+            ));
+        }
+        return;
+    };
+    let wt_pdir = wt_root.join(rel);
+    // worktree の中の場所なら、リポジトリの根からの相対パス（コミットと取り残しの確認から除く）
+    let mut extra = |at: &Path| {
+        if let Ok(r) = at.strip_prefix(wt_root) {
+            place.extras.push(r.display().to_string());
+        }
+    };
+    let mut notes = vec![];
+    for e in &p.shared {
+        let target = normalize(&pdir.join(e));
+        let link = normalize(&wt_pdir.join(e));
+        if link.symlink_metadata().is_ok() {
+            if std::fs::read_link(&link).ok().as_deref() != Some(target.as_path()) {
+                notes.push(format!(
+                    "共有するディレクトリ {e} は worktree に既にあるため、共有しません"
+                ));
+            } else {
+                extra(&link);
+            }
+            continue;
+        }
+        let made = std::fs::create_dir_all(&target)
+            .and_then(|_| std::fs::create_dir_all(link.parent().unwrap_or(wt_root)))
+            .and_then(|_| std::os::unix::fs::symlink(&target, &link));
+        match made {
+            Ok(()) => extra(&link),
+            Err(err) => notes.push(format!("共有するディレクトリ {e} を置けません: {err}")),
+        }
+    }
+    for e in &p.copied {
+        let src = normalize(&pdir.join(e));
+        let dst = normalize(&wt_pdir.join(e));
+        if dst.symlink_metadata().is_ok() {
+            extra(&dst);
+            continue;
+        }
+        if !src.exists() {
+            notes.push(format!(
+                "複製するファイル {e} が {} にありません",
+                pdir.display()
+            ));
+            continue;
+        }
+        let _ = std::fs::create_dir_all(dst.parent().unwrap_or(wt_root));
+        // APFS なら複製（clonefile）。容量をほとんど使わず、書き換えても元は変わらない
+        let ok = ["-cR", "-R"].iter().any(|flag| {
+            std::process::Command::new("cp")
+                .arg(flag)
+                .arg(&src)
+                .arg(&dst)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        });
+        if ok {
+            extra(&dst);
+        } else {
+            notes.push(format!("複製するファイル {e} を複製できません"));
+        }
+    }
+    place.notes.extend(notes);
+}
+
+/// worktree の片付けを頼んだ印（Main session の worktree_cleanup・画面のボタン）。
+pub fn cleanup_key(epic_id: i64) -> String {
+    format!("worktree_cleanup:{epic_id}")
+}
+
+/// worktree に置いた共有・複製のもの（Epic の meta に覚えておく）。
+pub fn extras_key(epic_id: i64) -> String {
+    format!("worktree_extras:{epic_id}")
+}
+
+fn extras_of(board: &Board, epic_id: i64) -> Vec<String> {
+    board
+        .get_meta(&extras_key(epic_id))
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// 終わった Epic の worktree の後始末。
+/// - 共有・複製以外に、コミットされていないファイル（生成物など）が残っていれば片付けず、それを返す
+/// - 何も残っていなければ worktree を消す（ブランチと Change は残る）。`force` なら残っていても消す
+pub fn finish_worktree(board: &Board, epic: &Epic, force: bool) -> Result<Finished, String> {
+    let Some(wd) = &epic.workdir else {
+        return Ok(Finished::NoWorktree);
+    };
+    let wd = Path::new(wd);
+    if !wd.exists() {
+        return Ok(Finished::Removed);
+    }
+    let wt = Repo::discover(wd).map_err(|e| e.to_string())?;
+    let main = Repo {
+        root: wt.main_root().map_err(|e| e.to_string())?,
+    };
+    if main.root == wt.root {
+        return Ok(Finished::NoWorktree); // worktree ではない（念のため本体は消さない）
+    }
+    if !force {
+        let stray = wt
+            .stray_files(&extras_of(board, epic.id))
+            .map_err(|e| e.to_string())?;
+        if !stray.is_empty() {
+            return Ok(Finished::Kept(stray));
+        }
+    }
+    main.remove_worktree(&wt.root).map_err(|e| e.to_string())?;
+    Ok(Finished::Removed)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Finished {
+    NoWorktree,
+    Removed,
+    /// 取り残されたファイルがあるので残した
+    Kept(Vec<String>),
+}
+
+pub fn epic_branch(board: &Board, epic_id: i64) -> Result<String, String> {
     Ok(format!(
-        "ccc/{}/task-{task_id}",
+        "ccc/{}/epic-{epic_id}",
         board.board_id().map_err(|e| e.to_string())?
     ))
 }
@@ -72,29 +323,35 @@ fn repo_head(repo: &Repo) -> String {
     repo.rev("HEAD").unwrap_or_else(|_| "HEAD".into())
 }
 
-pub fn change_id_for(task: &Task) -> String {
+pub fn change_id_for(epic: &Epic) -> String {
     format!(
         "{:016x}",
-        crate::config::fnv(format!("{}:{}:{}", task.id, task.cwd, task.created_at).as_bytes())
+        crate::config::fnv(format!("{}:{}:{}", epic.id, epic.cwd, epic.created_at).as_bytes())
     )
 }
 
-/// 完了したタスクの成果を Change として積む。積んだらその説明を返す。
-pub fn register_change(board: &Board, task: &Task) -> Result<Option<String>, String> {
+/// 完了した Epic の成果を Change として積む。積んだらその説明を返す。
+pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, String> {
     let (Some(workdir), Some(branch), Some(base_rev)) =
-        (&task.workdir, &task.branch, &task.base_rev)
+        (&epic.workdir, &epic.branch, &epic.base_rev)
     else {
         return Ok(None);
     };
-    let cid = change_id_for(task);
+    // 競合の解消の Epic なら、元の Change を更新する（同じ change_id で積み直す）
+    let resolved = resolves_change(epic).and_then(|id| board.get_change(id).ok());
+    let cid = resolved
+        .as_ref()
+        .map(|c| c.change_id.clone())
+        .unwrap_or_else(|| change_id_for(epic));
     let wt = Repo::discover(Path::new(workdir)).map_err(|e| e.to_string())?;
     let msg = format!(
-        "ccc2: タスク #{} {}\n\n{}: {cid}\n",
-        task.id,
-        task.title,
+        "ccc2: Epic #{} {}\n\n{}: {cid}\n",
+        epic.id,
+        epic.title,
         ccc2_stack::TRAILER
     );
-    wt.commit_all(&msg).map_err(|e| e.to_string())?;
+    wt.commit_all(&msg, &extras_of(board, epic.id))
+        .map_err(|e| e.to_string())?;
     let main = Repo {
         root: wt.main_root().map_err(|e| e.to_string())?,
     };
@@ -102,7 +359,7 @@ pub fn register_change(board: &Board, task: &Task) -> Result<Option<String>, Str
     if commits.is_empty() {
         board
             .add_message(&NewMessage {
-                task_id: Some(task.id),
+                epic_id: Some(epic.id),
                 kind: MessageKind::System,
                 author: "ccc".into(),
                 body: "変更はありませんでした（Change は作りません）。".into(),
@@ -115,24 +372,31 @@ pub fn register_change(board: &Board, task: &Task) -> Result<Option<String>, Str
     let head = main.rev(branch).map_err(|e| e.to_string())?;
     let c = board
         .add_change(&NewChange {
-            task_id: Some(task.id),
+            epic_id: Some(epic.id),
             repo: main.root.display().to_string(),
             branch: branch.clone(),
             base_rev: base_rev.clone(),
             head_rev: head,
             change_id: cid,
-            title: task.title.clone(),
+            title: epic.title.clone(),
         })
         .map_err(|e| e.to_string())?;
-    let text = format!(
-        "タスク #{} の成果を Change #{}（{} コミット）として変更スタックに積みました",
-        task.id,
-        c.id,
-        commits.len()
-    );
+    let text = if resolved.is_some() {
+        format!(
+            "Epic #{} で競合を解消した内容で、Change #{} を更新しました",
+            epic.id, c.id
+        )
+    } else {
+        format!(
+            "Epic #{} の成果を Change #{}（{} コミット）として変更スタックに積みました",
+            epic.id,
+            c.id,
+            commits.len()
+        )
+    };
     board
         .add_message(&NewMessage {
-            task_id: Some(task.id),
+            epic_id: Some(epic.id),
             kind: MessageKind::System,
             author: "ccc".into(),
             body: text.clone(),
@@ -141,6 +405,67 @@ pub fn register_change(board: &Board, task: &Task) -> Result<Option<String>, Str
         })
         .map_err(|e| e.to_string())?;
     Ok(Some(text))
+}
+
+/// Epic Agent が頼んだ区切りの Change を積む（`change_checkpoint`）。
+/// それまでの成果を別の Change の ID で積み、Epic の成果の起点をそこまで進める
+/// （Epic を閉じたときの Change は、区切りより後の分だけになる）。
+pub fn checkpoint_change(board: &Board, epic: &Epic, title: &str) -> Result<String, String> {
+    let (Some(workdir), Some(branch), Some(base_rev)) =
+        (&epic.workdir, &epic.branch, &epic.base_rev)
+    else {
+        return Err("worktree が無いため、区切りの Change を作れません".into());
+    };
+    let key = format!("checkpoints:{}", epic.id);
+    let n: i64 = board
+        .get_meta(&key)
+        .map_err(|e| e.to_string())?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+        + 1;
+    let cid = format!("{}-{n}", change_id_for(epic));
+    let wt = Repo::discover(Path::new(workdir)).map_err(|e| e.to_string())?;
+    let msg = format!(
+        "ccc2: Epic #{} {}（区切り {n}: {title}）\n\n{}: {cid}\n",
+        epic.id,
+        epic.title,
+        ccc2_stack::TRAILER
+    );
+    wt.commit_all(&msg, &extras_of(board, epic.id))
+        .map_err(|e| e.to_string())?;
+    let main = Repo {
+        root: wt.main_root().map_err(|e| e.to_string())?,
+    };
+    if main
+        .commits(base_rev, branch)
+        .map_err(|e| e.to_string())?
+        .is_empty()
+    {
+        return Err("前の区切りから変更がありません".into());
+    }
+    let head = main.rev(branch).map_err(|e| e.to_string())?;
+    let c = board
+        .add_change(&NewChange {
+            epic_id: Some(epic.id),
+            repo: main.root.display().to_string(),
+            branch: branch.clone(),
+            base_rev: base_rev.clone(),
+            head_rev: head.clone(),
+            change_id: cid,
+            title: format!("{}（{title}）", epic.title),
+        })
+        .map_err(|e| e.to_string())?;
+    board
+        .set_epic_workdir(epic.id, workdir, Some(branch), Some(&head))
+        .map_err(|e| e.to_string())?;
+    board
+        .set_meta(&key, &n.to_string())
+        .map_err(|e| e.to_string())?;
+    rebuild_repo(board, &main.root)?;
+    Ok(format!(
+        "区切りの成果を Change #{}「{}」として変更スタックに積みました",
+        c.id, c.title
+    ))
 }
 
 fn items(changes: &[&Change]) -> Vec<StackItem> {
@@ -156,8 +481,8 @@ fn items(changes: &[&Change]) -> Vec<StackItem> {
         .collect()
 }
 
-pub fn rebuild_for_task(board: &Board, task: &Task) -> Result<(), String> {
-    let Some(wd) = &task.workdir else {
+pub fn rebuild_for_epic(board: &Board, epic: &Epic) -> Result<(), String> {
+    let Some(wd) = &epic.workdir else {
         return Ok(());
     };
     let wt = Repo::discover(Path::new(wd)).map_err(|e| e.to_string())?;
@@ -195,12 +520,12 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
                 let c = board.get_change(id).map_err(|e| e.to_string())?;
                 board
                     .add_message(&NewMessage {
-                        task_id: c.task_id,
+                        epic_id: c.epic_id,
                         kind: MessageKind::Decision,
                         author: "ccc".into(),
                         body: format!(
-                            "Change #{}「{}」は、先に積まれた変更と衝突するため統合ツリーに入れられませんでした（{files}）。解消するタスクを作ってください。",
-                            c.id, c.title
+                            "Change #{}「{}」は、先に積まれた変更と衝突するため統合ツリーに入れられませんでした（{files}）。change_resolve({}) で解消の Epic を作ってください。",
+                            c.id, c.title, c.id
                         ),
                         reference: Some(format!("change:{id}")),
                         notify_main: true,
@@ -274,7 +599,7 @@ pub fn refresh_merged(board: &Board) -> Result<Vec<String>, String> {
             );
             board
                 .add_message(&NewMessage {
-                    task_id: c.task_id,
+                    epic_id: c.epic_id,
                     kind: MessageKind::System,
                     author: "ccc".into(),
                     body: text.clone(),
@@ -337,55 +662,64 @@ mod tests {
     use super::*;
     use std::process::Command;
 
-    fn git(dir: &Path, args: &[&str]) {
-        assert!(
-            Command::new("git")
-                .current_dir(dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    #[test]
-    fn task_lifecycle_through_stack() {
+    /// テスト用のリポジトリ（a.txt と sub/x.txt。sub/build/ は ignore）と、アカウントの保存場所。
+    fn setup() -> (tempfile::TempDir, PathBuf, Board, Paths) {
         let t = tempfile::tempdir().unwrap();
-        let tmp = t.path().to_path_buf();
-        let repo_dir = tmp.join("repo");
-        std::fs::create_dir_all(&repo_dir).unwrap();
-        git(&repo_dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(repo_dir.join("a.txt"), "1\n").unwrap();
-        git(&repo_dir, &["add", "-A"]);
-        git(&repo_dir, &["commit", "-q", "-m", "base"]);
-
-        let board = Board::open_in_memory().unwrap();
+        let tmp = canonical(t.path());
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+        std::fs::write(repo.join("sub/x.txt"), "x\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), "build/\n.env\ndata/\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
         let paths = Paths {
             dir: tmp.join("acct"),
         };
-        let t = board
-            .create_task(&NewTask {
-                cwd: repo_dir.display().to_string(),
-                worktree: true,
-                ..NewTask::new("追記", "g")
-            })
-            .unwrap();
-        let wt = prepare_worktree(&board, &paths, &t).unwrap();
-        board
-            .set_task_workdir(
-                t.id,
-                &wt.path.display().to_string(),
-                Some(&wt.branch),
-                Some(&wt.base_rev),
-            )
-            .unwrap();
-        std::fs::write(wt.path.join("a.txt"), "1\n2\n").unwrap();
-        board.set_task_state(t.id, TaskState::Done).unwrap();
-        let t = board.get_task(t.id).unwrap();
-        assert!(register_change(&board, &t).unwrap().is_some());
-        rebuild_for_task(&board, &t).unwrap();
+        (t, repo, Board::open_in_memory().unwrap(), paths)
+    }
+
+    /// worktree を用意して始め、`edit` で手を入れて完了させ、Change を積む。
+    fn run_epic(
+        board: &Board,
+        paths: &Paths,
+        new: NewEpic,
+        project: Option<&Project>,
+        edit: impl FnOnce(&Path),
+    ) -> Epic {
+        let t = board.create_epic(&new).unwrap();
+        assign_worktree(board, paths, &t, project).unwrap();
+        let t = board.get_epic(t.id).unwrap();
+        edit(Path::new(t.workdir.as_deref().unwrap()));
+        board.set_epic_state(t.id, EpicState::Done).unwrap();
+        let t = board.get_epic(t.id).unwrap();
+        register_change(board, &t).unwrap();
+        rebuild_for_epic(board, &t).unwrap();
+        t
+    }
+
+    #[test]
+    fn epic_lifecycle_through_stack() {
+        let (_t, repo, board, paths) = setup();
+        let new = NewEpic {
+            cwd: repo.display().to_string(),
+            ..NewEpic::new("追記", "g")
+        };
+        run_epic(&board, &paths, new, None, |wd| {
+            std::fs::write(wd.join("a.txt"), "1\n2\n").unwrap()
+        });
         let changes = board.list_changes().unwrap();
         assert_eq!(changes.len(), 1);
         assert!(changes[0].conflict.is_none());
@@ -408,9 +742,174 @@ mod tests {
             format!("ccc/{}/pr-{}", board.board_id().unwrap(), b.id)
         );
         // PR が取り込まれたことにする
-        git(&repo_dir, &["merge", "-q", "--ff-only", &branch]);
+        git(&repo, &["merge", "-q", "--ff-only", &branch]);
         let msgs = refresh_merged(&board).unwrap();
         assert_eq!(msgs.len(), 1);
         assert_eq!(board.list_changes().unwrap()[0].state, ChangeState::Merged);
+    }
+
+    #[test]
+    fn worktree_shares_outputs_and_keeps_strays() {
+        let (_t, repo, board, paths) = setup();
+        let pdir = repo.join("sub");
+        std::fs::write(pdir.join(".env"), "SECRET=1\n").unwrap();
+        let project = board
+            .create_project(&NewProject {
+                name: "p".into(),
+                host: None,
+                dir: pdir.display().to_string(),
+                // data は ignore 済み、../out はリポジトリの中で ignore されていない
+                shared: vec!["data".into(), "../out".into()],
+                copied: vec![".env".into(), "missing.txt".into()],
+            })
+            .unwrap();
+        let new = NewEpic {
+            cwd: pdir.display().to_string(),
+            project_id: Some(project.id),
+            ..NewEpic::new("生成", "g")
+        };
+        let t = run_epic(&board, &paths, new, Some(&project), |wd| {
+            // 作業場所は worktree の中の sub
+            assert!(wd.ends_with("sub"), "{}", wd.display());
+            // 相対パスで出した生成物が本来の場所に出る
+            std::fs::write(wd.join("data/out.csv"), "1,2\n").unwrap();
+            std::fs::write(wd.join("../out/report.txt"), "r\n").unwrap();
+            // 複製したものを書き換えても元は変わらない
+            std::fs::write(wd.join(".env"), "SECRET=changed\n").unwrap();
+            // コードの変更と、ignore された場所に残した生成物
+            std::fs::write(wd.join("x.txt"), "x\ny\n").unwrap();
+            std::fs::create_dir_all(wd.join("build")).unwrap();
+            std::fs::write(wd.join("build/tmp.bin"), "b").unwrap();
+        });
+        assert!(pdir.join("data/out.csv").exists());
+        assert!(repo.join("out/report.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(pdir.join(".env")).unwrap(),
+            "SECRET=1\n"
+        );
+        // Change にはコードの変更だけが入り、共有のリンクは入らない
+        let files = git(
+            &repo,
+            &[
+                "diff",
+                "--name-only",
+                t.base_rev.as_deref().unwrap(),
+                t.branch.as_deref().unwrap(),
+            ],
+        );
+        assert_eq!(files.trim(), "sub/x.txt", "{files}");
+
+        // 取り残し（build/）があるので worktree は残し、頼まれたら消す
+        match finish_worktree(&board, &t, false).unwrap() {
+            Finished::Kept(f) => assert_eq!(f, vec!["sub/build/".to_string()]),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            finish_worktree(&board, &t, true).unwrap(),
+            Finished::Removed
+        );
+        assert!(!Path::new(t.workdir.as_deref().unwrap()).exists());
+        // 本来の場所の生成物は消えない。ブランチも残る
+        assert!(pdir.join("data/out.csv").exists());
+        git(
+            &repo,
+            &["rev-parse", "--verify", t.branch.as_deref().unwrap()],
+        );
+
+        // やり直すと、同じブランチ・同じ起点で worktree を作り直す
+        let base = t.base_rev.clone();
+        assign_worktree(&board, &paths, &t, Some(&project)).unwrap();
+        let again = board.get_epic(t.id).unwrap();
+        assert!(
+            Path::new(again.workdir.as_deref().unwrap())
+                .join("x.txt")
+                .exists()
+        );
+        assert_eq!(again.base_rev, base);
+    }
+
+    #[test]
+    fn conflict_is_resolved_into_the_same_change() {
+        let (_t, repo, board, paths) = setup();
+        let mk = |title: &str, base: Option<String>| NewEpic {
+            cwd: repo.display().to_string(),
+            base,
+            ..NewEpic::new(title, "g")
+        };
+        run_epic(&board, &paths, mk("一", None), None, |wd| {
+            std::fs::write(wd.join("a.txt"), "one\n").unwrap()
+        });
+        run_epic(&board, &paths, mk("二", None), None, |wd| {
+            std::fs::write(wd.join("a.txt"), "two\n").unwrap()
+        });
+        let second = board.list_changes().unwrap()[1].clone();
+        assert!(
+            second.conflict.is_some(),
+            "a.txt の同じ行を変えたので衝突する"
+        );
+
+        // 解消の Epic: 統合ツリーの上で Change を合わせる途中の worktree ができる
+        let t = board
+            .create_epic(&mk("解消", Some(format!("resolve:{}", second.id))))
+            .unwrap();
+        let notes = assign_worktree(&board, &paths, &t, None).unwrap();
+        assert!(notes.iter().any(|n| n.contains("a.txt")), "{notes:?}");
+        let t = board.get_epic(t.id).unwrap();
+        let wd = PathBuf::from(t.workdir.as_deref().unwrap());
+        assert!(
+            std::fs::read_to_string(wd.join("a.txt"))
+                .unwrap()
+                .contains("<<<<<<<")
+        );
+        // Epic Agent が直す（コミットは ccc2 が完了時にする）
+        std::fs::write(wd.join("a.txt"), "one\ntwo\n").unwrap();
+        board.set_epic_state(t.id, EpicState::Done).unwrap();
+        let t = board.get_epic(t.id).unwrap();
+        let msg = register_change(&board, &t).unwrap().unwrap();
+        assert!(msg.contains("更新しました"), "{msg}");
+        rebuild_for_epic(&board, &t).unwrap();
+
+        // Change は増えず、元の Change が新しいブランチで衝突なしになる
+        let changes = board.list_changes().unwrap();
+        assert_eq!(changes.len(), 2);
+        let updated = changes.iter().find(|c| c.id == second.id).unwrap();
+        assert!(updated.conflict.is_none(), "{:?}", updated.conflict);
+        assert_eq!(updated.branch, t.branch.clone().unwrap());
+        assert_eq!(
+            updated.epic_id, second.epic_id,
+            "元の Epic の Change のまま"
+        );
+    }
+
+    #[test]
+    fn checkpoint_splits_the_epic_into_changes() {
+        let (_t, repo, board, paths) = setup();
+        let e = board
+            .create_epic(&NewEpic {
+                cwd: repo.display().to_string(),
+                ..NewEpic::new("長い Epic", "g")
+            })
+            .unwrap();
+        assign_worktree(&board, &paths, &e, None).unwrap();
+        let e = board.get_epic(e.id).unwrap();
+        let wd = PathBuf::from(e.workdir.as_deref().unwrap());
+        std::fs::write(wd.join("a.txt"), "1\nfirst\n").unwrap();
+        let msg = checkpoint_change(&board, &e, "前半").unwrap();
+        assert!(msg.contains("前半"), "{msg}");
+        // 変更が無ければ区切れない
+        let e = board.get_epic(e.id).unwrap();
+        assert!(checkpoint_change(&board, &e, "空").is_err());
+
+        std::fs::write(wd.join("sub/x.txt"), "x\nsecond\n").unwrap();
+        board.set_epic_state(e.id, EpicState::Done).unwrap();
+        let e = board.get_epic(e.id).unwrap();
+        register_change(&board, &e).unwrap().unwrap();
+        let changes = board.list_changes().unwrap();
+        assert_eq!(changes.len(), 2);
+        // 区切りの Change は前半だけ、閉じたときの Change は残りだけ
+        let files = |c: &Change| git(&repo, &["diff", "--name-only", &c.base_rev, &c.head_rev]);
+        assert_eq!(files(&changes[0]).trim(), "a.txt");
+        assert_eq!(files(&changes[1]).trim(), "sub/x.txt");
+        assert_ne!(changes[0].change_id, changes[1].change_id);
     }
 }

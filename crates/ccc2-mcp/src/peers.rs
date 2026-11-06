@@ -5,11 +5,11 @@
 //! - 引き継ぎ・請け負いは `exchange.db` に記録し、相手の Task Board には書かない
 //!   （相手への知らせと状態の反映は、それぞれのアカウントの ccc2 が行う）
 
-use crate::tools::{arg_i64, arg_str, create_in_project, e, overview, task_detail, tool};
+use crate::tools::{arg_i64, arg_str, create_in_project, e, epic_detail, overview, tool};
 use ccc2_board::files::{exchange_path, read_levels};
 use ccc2_board::text::flatten;
 use ccc2_board::{
-    Board, Exchange, Level, Link, LinkOrigin, MessageKind, NewMessage, NewTask, Task,
+    Board, Epic, Exchange, Level, Link, LinkOrigin, MessageKind, NewEpic, NewMessage,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -82,7 +82,7 @@ impl Peers {
     fn readable_board(&self, id: &str) -> Result<(PeerAccount, Board), String> {
         let other = self.account(id)?;
         if other.id == self.me {
-            return Err("自分のアカウントは board_overview / task_get で読んでください".into());
+            return Err("自分のアカウントは board_overview / epic_get で読んでください".into());
         }
         let mine = self.my_level()?;
         if !mine.can_read(other.level) {
@@ -111,9 +111,9 @@ fn label(a: &PeerAccount) -> String {
 
 pub fn instructions() -> &'static str {
     "ほかのアカウント（Claude のアカウント設定）とも連携できます。レベルは低い順に B → A → S です。\
-     自分以下のレベルのアカウントの Task Board は peer_overview / peer_task で読めます（書けません）。\
+     自分以下のレベルのアカウントの Task Board は peer_overview / peer_epic で読めます（書けません）。\
      自分以上のレベルのアカウントには link_handoff で仕事を引き継げます（上のレベルの成果の内容は見えず、状態だけが返ります）。\
-     下か同じレベルのアカウントのタスクの一部を、link_take で自分の Task Board のタスクとして請け負えます。\
+     下か同じレベルのアカウントの Epic の一部を、link_take で自分の Task Board の Epic として請け負えます。\
      引き継ぎの依頼が届いたら、内容を見て link_accept で受けるか link_decline で断ってください。\
      上のレベルで知った内容を、下のレベルのアカウントへ伝えようとしてはいけません。"
 }
@@ -135,38 +135,38 @@ pub fn list() -> Vec<Value> {
             &["account"],
         ),
         tool(
-            "peer_task",
-            "自分以下のレベルのアカウントのタスクの詳細を読む（読むだけ）。",
-            json!({"account": s("アカウントの ID"), "task_id": int("相手のタスク番号")}),
-            &["account", "task_id"],
+            "peer_epic",
+            "自分以下のレベルのアカウントの Epic の詳細を読む（読むだけ）。",
+            json!({"account": s("アカウントの ID"), "epic_id": int("相手の Epic 番号")}),
+            &["account", "epic_id"],
         ),
         tool(
             "link_handoff",
-            "自分以上のレベルのアカウントに仕事を引き継ぐ。相手の Main session に依頼が届き、相手が自分の Project でタスクにする。返ってくるのは状態だけ。",
+            "自分以上のレベルのアカウントに仕事を引き継ぐ。相手の Main session に依頼が届き、相手が自分の Project で Epic にする。返ってくるのは状態だけ。",
             json!({
                 "account": s("引き継ぐ先のアカウントの ID"),
-                "task_id": int("自分のタスクのうち、この依頼が関係するもの（任意）"),
+                "epic_id": int("自分の Epic のうち、この依頼が関係するもの（任意）"),
                 "title": s("依頼のタイトル"),
-                "goal": s("依頼の内容（相手の Task Agent への指示の元になる）"),
+                "goal": s("依頼の内容（相手の Epic Agent への指示の元になる）"),
             }),
             &["account", "title", "goal"],
         ),
         tool(
             "link_take",
-            "自分以下のレベルのアカウントのタスクの一部を、自分の Project のタスクとして請け負う。相手には「請け負った」ことと状態だけが伝わる。",
+            "自分以下のレベルのアカウントの Epic の一部を、自分の Project の Epic として請け負う。相手には「請け負った」ことと状態だけが伝わる。",
             json!({
                 "account": s("相手のアカウントの ID"),
-                "task_id": int("相手のタスク番号"),
+                "epic_id": int("相手の Epic 番号"),
                 "project": s("自分の Project の名前"),
-                "title": s("自分のタスクのタイトル"),
-                "goal": s("自分のタスクの目的"),
+                "title": s("自分の Epic のタイトル"),
+                "goal": s("自分の Epic の目的"),
                 "cwd": s("作業ディレクトリ（省略時は Project のディレクトリ）"),
             }),
-            &["account", "task_id", "project", "title", "goal"],
+            &["account", "epic_id", "project", "title", "goal"],
         ),
         tool(
             "link_accept",
-            "届いた引き継ぎの依頼を受け、自分の Project のタスクにする。",
+            "届いた引き継ぎの依頼を受け、自分の Project の Epic にする。",
             json!({
                 "link_id": int("依頼の番号（link #）"),
                 "project": s("自分の Project の名前"),
@@ -201,15 +201,15 @@ fn opt_str<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
     args[k].as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// 自分の Project にタスクを作る。
+/// 自分の Project に Epic を作る。
 fn create_local(
     board: &Board,
     project: &str,
     title: &str,
     goal: &str,
     cwd: Option<&str>,
-) -> Result<Task, String> {
-    create_in_project(board, project, cwd.unwrap_or(""), NewTask::new(title, goal)).map(|(t, _)| t)
+) -> Result<Epic, String> {
+    create_in_project(board, project, cwd.unwrap_or(""), NewEpic::new(title, goal)).map(|(t, _)| t)
 }
 
 /// 連携の 1 行（自分から見える範囲）。
@@ -217,11 +217,11 @@ fn describe(p: &Peers, l: &Link, names: &BTreeMap<String, String>) -> String {
     let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_string());
     if l.worker_account == p.me {
         let src = l
-            .source_task_id
+            .source_epic_id
             .map(|t| format!(" の #{t}"))
             .unwrap_or_default();
         let mine = l
-            .worker_task_id
+            .worker_epic_id
             .map(|t| format!(" → 自分の #{t}"))
             .unwrap_or_default();
         let content = if l.origin == LinkOrigin::Handoff {
@@ -238,7 +238,7 @@ fn describe(p: &Peers, l: &Link, names: &BTreeMap<String, String>) -> String {
         )
     } else {
         let mine = l
-            .source_task_id
+            .source_epic_id
             .map(|t| format!("自分の #{t} について、"))
             .unwrap_or_default();
         match l.origin {
@@ -289,27 +289,27 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                 overview(&b)?
             ))
         })(),
-        "peer_task" => (|| {
+        "peer_epic" => (|| {
             let (a, b) = p.readable_board(arg_str(args, "account")?)?;
             Ok(format!(
-                "（アカウント {} のタスク。読むだけ）\n{}",
+                "（アカウント {} の Epic。読むだけ）\n{}",
                 label(&a),
-                task_detail(&b, arg_i64(args, "task_id")?)?
+                epic_detail(&b, arg_i64(args, "epic_id")?)?
             ))
         })(),
         "link_handoff" => (|| {
             let other = p.account(arg_str(args, "account")?)?;
             let mine = p.my_level()?;
-            let task = args["task_id"].as_i64();
-            if let Some(t) = task {
-                board.get_task(t).map_err(e)?;
+            let epic = args["epic_id"].as_i64();
+            if let Some(t) = epic {
+                board.get_epic(t).map_err(e)?;
             }
             let l = p
                 .exchange()?
                 .request_handoff(
                     &p.me,
                     mine,
-                    task,
+                    epic,
                     &other.id,
                     other.level,
                     arg_str(args, "title")?,
@@ -317,7 +317,7 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                 )
                 .map_err(e)?;
             let _ = board.add_message(&NewMessage {
-                task_id: task,
+                epic_id: epic,
                 kind: MessageKind::System,
                 author: "main".into(),
                 body: format!(
@@ -337,14 +337,14 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
         })(),
         "link_take" => (|| {
             let (other, b) = p.readable_board(arg_str(args, "account")?)?;
-            let src_task = b.get_task(arg_i64(args, "task_id")?).map_err(e)?;
+            let src_epic = b.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
             let mine = p.my_level()?;
             let goal = format!(
                 "{}\n\n（アカウント {} の #{}「{}」の一部を請け負ったもの）",
                 arg_str(args, "goal")?,
                 label(&other),
-                src_task.id,
-                src_task.title
+                src_epic.id,
+                src_epic.title
             );
             let t = create_local(
                 board,
@@ -358,7 +358,7 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                 .record_take(
                     &other.id,
                     other.level,
-                    src_task.id,
+                    src_epic.id,
                     &p.me,
                     mine,
                     t.id,
@@ -366,9 +366,9 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                 )
                 .map_err(e)?;
             Ok(format!(
-                "{} の #{} の一部を、自分のタスク #{} として請け負いました（link #{}）。相手には状態だけが伝わります。",
+                "{} の #{} の一部を、自分の Epic #{} として請け負いました（link #{}）。相手には状態だけが伝わります。",
                 label(&other),
-                src_task.id,
+                src_epic.id,
                 t.id,
                 l.id
             ))
@@ -388,7 +388,7 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                 "{}\n\n（アカウント {}{} からの引き継ぎ・link #{}）",
                 opt_str(args, "goal").unwrap_or(&l.body),
                 label(&src),
-                l.source_task_id
+                l.source_epic_id
                     .map(|t| format!(" の #{t}"))
                     .unwrap_or_default(),
                 l.id
@@ -402,7 +402,7 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
             )?;
             x.accept(l.id, &p.me, t.id, t.state.as_str()).map_err(e)?;
             Ok(format!(
-                "link #{} を受け、タスク #{} にしました。相手には状態だけが伝わります。",
+                "link #{} を受け、Epic #{} にしました。相手には状態だけが伝わります。",
                 l.id, t.id
             ))
         })(),

@@ -24,6 +24,8 @@ pub struct AgentInfo {
     /// 利用上限（5 時間・7 日）の使用率
     pub limit_5h_pct: Option<f64>,
     pub limit_7d_pct: Option<f64>,
+    /// claude の会話の ID（`--resume` で続けるため）
+    pub session_id: Option<String>,
 }
 
 impl AgentInfo {
@@ -82,6 +84,7 @@ pub fn parse(s: &str) -> Option<AgentInfo> {
         _ => None,
     };
     Some(AgentInfo {
+        session_id: str_at(&["session_id"]),
         model: str_at(&["model", "display_name"]).or_else(|| str_at(&["model", "id"])),
         cwd: str_at(&["workspace", "current_dir"]).or_else(|| str_at(&["cwd"])),
         repo,

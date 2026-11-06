@@ -1,6 +1,6 @@
 //! エージェント向けの MCP サーバー（stdio、1 行 1 メッセージの JSON-RPC）。
 //!
-//! Main session と Task Agent に、それぞれの役割に合った道具を渡す。
+//! Main session と Epic Agent に、それぞれの役割に合った道具を渡す。
 //! 道具は Task Board（SQLite）に直接書き込む。ccc2 本体がそれを読んで、
 //! Main session への知らせやエージェントへの指示の配送を行う。
 

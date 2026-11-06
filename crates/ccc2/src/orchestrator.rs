@@ -1,9 +1,9 @@
 //! Task Board と実行基盤をつなぐ常駐処理（GUI とは別スレッド）。
 //!
-//! - 待機中のタスクに Task Agent を起動し、状態報告（OSC 7501）をタスクの状態に反映する
+//! - 待機中の Epic に Epic Agent を起動し、状態報告（OSC 7501）を Epic の状態に反映する
 //! - 送信待ち（outbox）を、届けられるようになった時点で届ける（切断中は溜めておく）
 //! - Task Board に入った報告・相談・質問を、まとめて Main session に知らせる
-//! - 終わったタスクの成果を変更スタックに積み、承認された Bundle から PR 用ブランチを作る
+//! - 終わった Epic の成果を変更スタックに積み、承認された Bundle から PR 用ブランチを作る
 //! - 認証を確かめ、認証切れならログインして、止まっていたエージェントに続きを促す（auth.rs）
 
 use crate::auth::{self, AuthState};
@@ -112,16 +112,17 @@ pub struct Orchestrator {
     rx: Receiver<Cmd>,
     /// address → 名前
     names: HashMap<String, String>,
-    /// 権限確認で要判断にしたタスク
-    blocked_tasks: HashSet<i64>,
+    /// 権限確認で要判断にした Epic
+    blocked_epics: HashSet<i64>,
     /// 状態報告の無いエージェントの画面を最後に確かめた時刻
     trust_checked: HashMap<String, Instant>,
-    /// 終わったタスクのエージェントを止める予定時刻
+    /// 終わった Epic のエージェントを止める予定時刻
     stop_at: HashMap<i64, Instant>,
     main_started_at: Option<Instant>,
     last_main_notify: Option<Instant>,
     last_merge_check: Option<Instant>,
     last_link_sync: Option<Instant>,
+    last_tidy: Option<Instant>,
     last_connect_try: Option<Instant>,
     auth: AuthState,
     auth_checked_at: Option<Instant>,
@@ -163,13 +164,14 @@ impl Orchestrator {
             tx: tx.clone(),
             rx,
             names: HashMap::new(),
-            blocked_tasks: HashSet::new(),
+            blocked_epics: HashSet::new(),
             trust_checked: HashMap::new(),
             stop_at: HashMap::new(),
             main_started_at: None,
             last_main_notify: None,
             last_merge_check: None,
             last_link_sync: None,
+            last_tidy: None,
             last_connect_try: None,
             auth: AuthState::Unknown,
             auth_checked_at: None,
@@ -458,7 +460,7 @@ impl Orchestrator {
         }
     }
 
-    /// 状態報告をタスクに反映する。
+    /// 状態報告を Epic に反映する。
     fn on_status(&mut self, name: &str, status: Option<&Status>) {
         // 手が止まったら、認証エラーで止まっていないか画面を確かめる
         if status.is_some_and(|s| s.state == "working") {
@@ -466,36 +468,36 @@ impl Orchestrator {
         } else if name != launch::LOGIN && status.is_some() && !self.awaiting_work.contains(name) {
             self.auth_scan.insert(name.to_string());
         }
-        let Some(task_id) = name
-            .strip_prefix("task-")
+        let Some(epic_id) = name
+            .strip_prefix("epic-")
             .and_then(|s| s.parse::<i64>().ok())
         else {
             return;
         };
-        let Ok(task) = self.board.get_task(task_id) else {
+        let Ok(epic) = self.board.get_epic(epic_id) else {
             return;
         };
         let state = status.map(|s| s.state.as_str()).unwrap_or("");
         if state == "blocked" {
-            if task.state == TaskState::Running {
+            if epic.state == EpicState::Running {
                 let what = status.and_then(|s| s.msg.clone()).unwrap_or_else(|| {
                     status
                         .and_then(|s| s.kind.clone())
                         .unwrap_or_else(|| "確認".into())
                 });
-                self.check(self.board.set_task_state(task_id, TaskState::NeedsDecision));
+                self.check(self.board.set_epic_state(epic_id, EpicState::NeedsDecision));
                 self.check(self.board.add_message(&NewMessage {
-                    task_id: Some(task_id),
+                    epic_id: Some(epic_id),
                     kind: MessageKind::Decision,
                     author: "ccc".into(),
                     body: format!("権限の確認で止まっています: {what}"),
                     reference: None,
                     notify_main: false,
                 }));
-                self.blocked_tasks.insert(task_id);
+                self.blocked_epics.insert(epic_id);
             }
-        } else if self.blocked_tasks.remove(&task_id) && task.state == TaskState::NeedsDecision {
-            self.check(self.board.set_task_state(task_id, TaskState::Running));
+        } else if self.blocked_epics.remove(&epic_id) && epic.state == EpicState::NeedsDecision {
+            self.check(self.board.set_epic_state(epic_id, EpicState::Running));
         }
     }
 
@@ -515,9 +517,9 @@ impl Orchestrator {
         }
         self.handle_trust(&c);
         if !blocked {
-            self.start_ready_tasks(&c);
+            self.start_ready_epics(&c);
         }
-        self.watch_tasks(&c);
+        self.watch_epics(&c);
         if !blocked {
             self.deliver_outbox(&c);
             self.notify_main(&c);
@@ -525,6 +527,102 @@ impl Orchestrator {
         self.process_bundles();
         self.check_merged(false);
         self.sync_links();
+        self.tidy_worktrees();
+    }
+
+    /// 終わった Epic の worktree の後始末（5 秒ごと）。
+    /// - 完了した Epic: エージェントが止まったら、取り残されたファイルが無ければ worktree を消す。
+    ///   残っていれば消さずに知らせる（生成物が意図しない場所に出ていることがあるため）
+    /// - 片付けを頼まれた Epic （Main session の worktree_cleanup・画面のボタン）: 残っていても消す
+    fn tidy_worktrees(&mut self) {
+        if self
+            .last_tidy
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        self.last_tidy = Some(Instant::now());
+        let Ok(epics) = self.board.list_epics() else {
+            return;
+        };
+        // Epic Agent が頼んだ区切りの Change
+        for t in epics.iter().filter(|t| !t.state.is_finished()) {
+            let key = format!("checkpoint:{}", t.id);
+            let Some(title) = self
+                .board
+                .get_meta(&key)
+                .ok()
+                .flatten()
+                .filter(|v| !v.is_empty())
+            else {
+                continue;
+            };
+            self.check(self.board.set_meta(&key, ""));
+            let body = match stack::checkpoint_change(&self.board, t, &title) {
+                Ok(m) => {
+                    self.shared.lock().unwrap().stack_rev += 1;
+                    m
+                }
+                Err(e) => format!("区切りの Change を積めませんでした: {e}"),
+            };
+            self.log(format!("Epic #{}: {body}", t.id));
+            self.check(self.board.add_message(&NewMessage {
+                epic_id: Some(t.id),
+                kind: MessageKind::System,
+                author: "ccc".into(),
+                body,
+                reference: None,
+                notify_main: false,
+            }));
+        }
+        for t in epics
+            .iter()
+            .filter(|t| t.state.is_finished() && t.workdir.is_some())
+        {
+            let done_key = format!("worktree_finished:{}", t.id);
+            let ask_key = stack::cleanup_key(t.id);
+            let asked = self.board.get_meta(&ask_key).ok().flatten().as_deref() == Some("1");
+            let done = self.board.get_meta(&done_key).ok().flatten().as_deref() == Some("1");
+            let live = self.agent(&t.agent_name()).is_some_and(|a| a.live);
+            if live || (!asked && (done || t.state != EpicState::Done)) {
+                continue;
+            }
+            if asked {
+                self.check(self.board.set_meta(&ask_key, ""));
+            }
+            let body = match stack::finish_worktree(&self.board, t, asked) {
+                Ok(stack::Finished::NoWorktree) => None,
+                Ok(stack::Finished::Removed) => Some((
+                    false,
+                    format!(
+                        "worktree を片付けました（ブランチ {} と Change は残っています）",
+                        t.branch.as_deref().unwrap_or("-")
+                    ),
+                )),
+                Ok(stack::Finished::Kept(files)) => Some((
+                    true,
+                    format!(
+                        "worktree に、コミットされていないファイルが {} 件残っています: {}。生成物なら本来の場所へ移すか、Project の「共有するディレクトリ」に加えてください。片付けてよければ worktree_cleanup({}) を使ってください（worktree: {}）",
+                        files.len(),
+                        files_summary(&files),
+                        t.id,
+                        t.workdir.as_deref().unwrap_or("")
+                    ),
+                )),
+                Err(e) => Some((false, format!("worktree を片付けられません: {e}"))),
+            };
+            self.check(self.board.set_meta(&done_key, "1"));
+            if let Some((notify, body)) = body {
+                self.check(self.board.add_message(&NewMessage {
+                    epic_id: Some(t.id),
+                    kind: MessageKind::System,
+                    author: "ccc".into(),
+                    body,
+                    reference: None,
+                    notify_main: notify,
+                }));
+            }
+        }
     }
 
     /// アカウントをまたぐ連携の台帳を見て、知らせと状態の反映を行う（3 秒ごと。中身は links.rs）。
@@ -582,12 +680,12 @@ impl Orchestrator {
     }
 
     /// 起動の前の準備（設定を配る・作業ディレクトリを信頼済みにする）。書き換えを見つけたら記録する。
-    fn prepare(&mut self, cwd: &str, task_id: Option<i64>) -> Result<(), String> {
+    fn prepare(&mut self, cwd: &str, epic_id: Option<i64>) -> Result<(), String> {
         self.last_profile_check = Some(Instant::now());
         match launch::prepare(&self.paths, cwd) {
             Ok(synced) => {
                 self.shared.lock().unwrap().profile_error = None;
-                self.report_restored(&synced, task_id);
+                self.report_restored(&synced, epic_id);
                 Ok(())
             }
             Err(e) => {
@@ -636,7 +734,7 @@ impl Orchestrator {
         }
     }
 
-    fn report_restored(&mut self, synced: &crate::profile::Synced, task_id: Option<i64>) {
+    fn report_restored(&mut self, synced: &crate::profile::Synced, epic_id: Option<i64>) {
         if synced.restored.is_empty() {
             return;
         }
@@ -651,7 +749,7 @@ impl Orchestrator {
         );
         self.log(body.clone());
         self.check(self.board.add_message(&NewMessage {
-            task_id,
+            epic_id,
             kind: MessageKind::System,
             author: "ccc".into(),
             body,
@@ -695,6 +793,14 @@ impl Orchestrator {
                         b
                     }
                 };
+            }
+            // Epic Agent の会話の ID を覚える（起こし直すときに続けるため）
+            if let (Some(id), Some(sid)) = (
+                name.strip_prefix("epic-")
+                    .and_then(|n| n.parse::<i64>().ok()),
+                info.session_id.as_deref(),
+            ) {
+                self.check(self.board.set_epic_session(id, sid));
             }
             if let Some(a) = self.shared.lock().unwrap().agents.get_mut(&name) {
                 a.info = Some(info);
@@ -826,12 +932,12 @@ impl Orchestrator {
                 continue; // 既に止まっている扱い
             }
             self.log(format!("{name}: 認証エラー「{}」", err.line));
-            if let Some(task_id) = name
-                .strip_prefix("task-")
+            if let Some(epic_id) = name
+                .strip_prefix("epic-")
                 .and_then(|s| s.parse::<i64>().ok())
             {
                 self.check(self.board.add_message(&NewMessage {
-                    task_id: Some(task_id),
+                    epic_id: Some(epic_id),
                     kind: MessageKind::System,
                     author: "ccc".into(),
                     body: format!(
@@ -962,8 +1068,8 @@ impl Orchestrator {
         }
     }
 
-    fn start_ready_tasks(&mut self, c: &Client) {
-        let Ok(ready) = self.board.ready_tasks() else {
+    fn start_ready_epics(&mut self, c: &Client) {
+        let Ok(ready) = self.board.ready_epics() else {
             return;
         };
         if ready.is_empty() {
@@ -971,22 +1077,22 @@ impl Orchestrator {
         }
         let running = self
             .board
-            .list_tasks()
+            .list_epics()
             .map(|ts| {
                 ts.iter()
-                    .filter(|t| matches!(t.state, TaskState::Running | TaskState::NeedsDecision))
+                    .filter(|t| matches!(t.state, EpicState::Running | EpicState::NeedsDecision))
                     .count()
             })
             .unwrap_or(0);
         let mut slots = self.account.max_workers.saturating_sub(running);
-        for task in ready {
-            // リモートの Project のタスクは、リモートでの実行を作るまで待機のままにする（知らせは 1 回だけ）
-            if let Some(host) = task.machine.clone() {
-                let key = format!("remote_wait:{}", task.id);
+        for epic in ready {
+            // リモートの Project の Epic は、リモートでの実行を作るまで待機のままにする（知らせは 1 回だけ）
+            if let Some(host) = epic.machine.clone() {
+                let key = format!("remote_wait:{}", epic.id);
                 if self.board.get_meta(&key).ok().flatten().is_none() {
                     self.check(self.board.set_meta(&key, "1"));
                     self.check(self.board.add_message(&NewMessage {
-                        task_id: Some(task.id),
+                        epic_id: Some(epic.id),
                         kind: MessageKind::System,
                         author: "ccc".into(),
                         body: format!(
@@ -1001,15 +1107,15 @@ impl Orchestrator {
             if slots == 0 {
                 break;
             }
-            match self.start_task(c, task.clone()) {
+            match self.start_epic(c, epic.clone()) {
                 Ok(()) => slots -= 1,
                 Err(e) => {
-                    self.check(self.board.set_task_state(task.id, TaskState::Failed));
+                    self.check(self.board.set_epic_state(epic.id, EpicState::Failed));
                     self.check(self.board.add_message(&NewMessage {
-                        task_id: Some(task.id),
+                        epic_id: Some(epic.id),
                         kind: MessageKind::Failure,
                         author: "ccc".into(),
-                        body: format!("Task Agent を起動できませんでした: {e}"),
+                        body: format!("Epic Agent を起動できませんでした: {e}"),
                         reference: None,
                         notify_main: true,
                     }));
@@ -1018,53 +1124,78 @@ impl Orchestrator {
         }
     }
 
-    fn start_task(&mut self, c: &Client, mut task: Task) -> Result<(), String> {
-        if task.worktree && task.workdir.is_none() {
-            let wt = stack::prepare_worktree(&self.board, &self.paths, &task)?;
-            self.board
-                .set_task_workdir(
-                    task.id,
-                    &wt.path.display().to_string(),
-                    Some(&wt.branch),
-                    Some(&wt.base_rev),
-                )
-                .map_err(|e| e.to_string())?;
-            task = self.board.get_task(task.id).map_err(|e| e.to_string())?;
+    fn start_epic(&mut self, c: &Client, mut epic: Epic) -> Result<(), String> {
+        // Epic は常に worktree で動かす（片付けた後のやり直しなら作り直す）。git でなければその場で
+        let missing = epic
+            .workdir
+            .as_deref()
+            .is_none_or(|w| !std::path::Path::new(w).is_dir());
+        if missing {
+            if ccc2_stack::Repo::discover(std::path::Path::new(&epic.cwd)).is_ok() {
+                let project = epic.project_id.and_then(|p| self.board.get_project(p).ok());
+                let notes =
+                    stack::assign_worktree(&self.board, &self.paths, &epic, project.as_ref())?;
+                if !notes.is_empty() {
+                    self.check(self.board.add_message(&NewMessage {
+                        epic_id: Some(epic.id),
+                        kind: MessageKind::System,
+                        author: "ccc".into(),
+                        body: format!("worktree を用意しました。{}", notes.join("。")),
+                        reference: None,
+                        notify_main: false,
+                    }));
+                }
+                epic = self.board.get_epic(epic.id).map_err(|e| e.to_string())?;
+            } else if epic.workdir.is_none() {
+                self.check(self.board.add_message(&NewMessage {
+                    epic_id: Some(epic.id),
+                    kind: MessageKind::System,
+                    author: "ccc".into(),
+                    body: format!(
+                        "{} は git で管理されていないため、worktree を作らずにその場で作業します（同じ場所の他の Epic と干渉しうる）",
+                        epic.cwd
+                    ),
+                    reference: None,
+                    notify_main: false,
+                }));
+            }
         }
-        if !std::path::Path::new(task.effective_dir()).is_dir() {
+        if !std::path::Path::new(epic.effective_dir()).is_dir() {
             return Err(format!(
                 "作業ディレクトリがありません: {}",
-                task.effective_dir()
+                epic.effective_dir()
             ));
         }
         launch::check_secrets(&self.account)?;
-        self.prepare(task.effective_dir(), Some(task.id))?;
-        let name = task.agent_name();
+        self.prepare(epic.effective_dir(), Some(epic.id))?;
+        let name = epic.agent_name();
         let _ = c.rm(&name);
-        let req = launch::worker(&self.account, &self.paths, &task).map_err(|e| e.to_string())?;
+        let project = epic.project_id.and_then(|p| self.board.get_project(p).ok());
+        let req = launch::worker(&self.account, &self.paths, &epic, project.as_ref())
+            .map_err(|e| e.to_string())?;
         let info = c.run(&req).map_err(|e| e.to_string())?;
         self.names.insert(info.address.clone(), name.clone());
         {
             let mut s = self.shared.lock().unwrap();
             apply_info(s.agents.entry(name.clone()).or_default(), &info);
-            s.log(format!("タスク #{} の Task Agent を起動しました", task.id));
+            s.log(format!("Epic #{} の Epic Agent を起動しました", epic.id));
         }
         self.board
-            .set_task_agent(task.id, Some(&name))
+            .set_epic_agent(epic.id, Some(&name))
             .map_err(|e| e.to_string())?;
         self.board
-            .set_task_state(task.id, TaskState::Running)
+            .set_epic_state(epic.id, EpicState::Running)
             .map_err(|e| e.to_string())?;
         let mut body = format!(
-            "Task Agent（{name}）を起動しました。作業ディレクトリ: {}",
-            task.effective_dir()
+            "Epic Agent（{name}）を起動しました。作業ディレクトリ: {}",
+            epic.effective_dir()
         );
-        if let Some(b) = &task.branch {
+        if let Some(b) = &epic.branch {
             body.push_str(&format!("（ブランチ {b}）"));
         }
         self.board
             .add_message(&NewMessage {
-                task_id: Some(task.id),
+                epic_id: Some(epic.id),
                 kind: MessageKind::System,
                 author: "ccc".into(),
                 body,
@@ -1075,45 +1206,43 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// 動いているタスクの見張り: 異常終了、中止、終わった後の片付け、成果の積み上げ。
-    fn watch_tasks(&mut self, c: &Client) {
-        let Ok(tasks) = self.board.list_tasks() else {
+    /// 動いている Epic の見張り: 異常終了、中止、終わった後の片付け、成果の積み上げ。
+    fn watch_epics(&mut self, c: &Client) {
+        let Ok(epics) = self.board.list_epics() else {
             return;
         };
-        for t in tasks {
+        for t in epics {
             let Some(name) = t.agent.clone() else {
                 continue;
             };
             let agent = self.agent(&name);
             let live = agent.as_ref().is_some_and(|a| a.live);
             match t.state {
-                TaskState::Running | TaskState::NeedsDecision => {
+                // 確認待ち（完了を報告した）の Epic も、Main session が閉じるまでエージェントを動かしておく
+                EpicState::Running | EpicState::NeedsDecision | EpicState::Reported => {
                     if !live && agent.is_some() {
-                        self.check(self.board.set_task_state(t.id, TaskState::Failed));
+                        self.check(self.board.set_epic_state(t.id, EpicState::Failed));
                         self.check(self.board.add_message(&NewMessage {
-                            task_id: Some(t.id),
+                            epic_id: Some(t.id),
                             kind: MessageKind::Failure,
                             author: "ccc".into(),
-                            body: "Task Agent が報告をせずに終了しました。".into(),
+                            body: "Epic Agent が報告をせずに終了しました。".into(),
                             reference: None,
                             notify_main: true,
                         }));
                         self.check(self.board.outbox_drop_target(&name));
                     }
                 }
-                TaskState::Cancelled => {
+                EpicState::Cancelled => {
                     if live {
                         self.save_screen(c, &t);
                         let _ = c.kill(&name);
-                        self.log(format!(
-                            "タスク #{} の Task Agent を止めました（中止）",
-                            t.id
-                        ));
+                        self.log(format!("Epic #{} の Epic Agent を止めました（中止）", t.id));
                     }
                     self.check(self.board.outbox_drop_target(&name));
                 }
-                TaskState::Done | TaskState::Failed => {
-                    if t.state == TaskState::Done {
+                EpicState::Done | EpicState::Failed => {
+                    if t.state == EpicState::Done {
                         self.register_change(&t);
                     }
                     if live {
@@ -1130,25 +1259,25 @@ impl Orchestrator {
                             self.save_screen(c, &t);
                             let _ = c.kill(&name);
                             self.stop_at.remove(&t.id);
-                            self.log(format!("タスク #{} の Task Agent を片付けました", t.id));
+                            self.log(format!("Epic #{} の Epic Agent を片付けました", t.id));
                         }
                     }
                 }
-                TaskState::Pending => {}
+                EpicState::Pending => {}
             }
         }
     }
 
-    fn save_screen(&self, c: &Client, t: &Task) {
+    fn save_screen(&self, c: &Client, t: &Epic) {
         let Some(name) = &t.agent else { return };
         if let Ok(text) = c.read(name, 2000) {
             let dir = self.paths.logs();
             let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(dir.join(format!("task-{}.txt", t.id)), text);
+            let _ = std::fs::write(dir.join(format!("epic-{}.txt", t.id)), text);
         }
     }
 
-    fn register_change(&mut self, t: &Task) {
+    fn register_change(&mut self, t: &Epic) {
         let key = format!("change_registered:{}", t.id);
         if t.branch.is_none() || self.board.get_meta(&key).ok().flatten().as_deref() == Some("1") {
             return;
@@ -1162,7 +1291,7 @@ impl Orchestrator {
             Ok(None) => {}
             Err(e) => {
                 self.check(self.board.add_message(&NewMessage {
-                    task_id: Some(t.id),
+                    epic_id: Some(t.id),
                     kind: MessageKind::Decision,
                     author: "ccc".into(),
                     body: format!("成果を変更スタックに積めませんでした: {e}"),
@@ -1173,8 +1302,8 @@ impl Orchestrator {
         }
     }
 
-    fn rebuild_integration_for(&mut self, t: &Task) {
-        if let Err(e) = stack::rebuild_for_task(&self.board, t) {
+    fn rebuild_integration_for(&mut self, t: &Epic) {
+        if let Err(e) = stack::rebuild_for_epic(&self.board, t) {
             self.log(format!("統合ツリーを作れませんでした: {e}"));
         }
         self.shared.lock().unwrap().stack_rev += 1;
@@ -1282,7 +1411,7 @@ impl Orchestrator {
                 .board
                 .set_bundle_state(b.id, state, branch.as_deref(), Some(&body));
             self.check(self.board.add_message(&NewMessage {
-                task_id: None,
+                epic_id: None,
                 kind: if state == BundleState::Created {
                     MessageKind::Report
                 } else {
@@ -1333,22 +1462,24 @@ pub fn is_trust_prompt(screen: &str) -> bool {
 pub fn compose_notification(board: &Board, msgs: &[Message]) -> String {
     let mut out = format!("[ccc] Task Board からの知らせ（{} 件）", msgs.len());
     for m in msgs {
-        let task = m.task_id.and_then(|id| board.get_task(id).ok());
-        let tl = task
+        let epic = m.epic_id.and_then(|id| board.get_epic(id).ok());
+        let tl = epic
             .as_ref()
             .map(|t| {
                 let p = t
                     .project_id
                     .and_then(|p| board.get_project(p).ok())
-                    .map(|p| format!("{} の", p.name))
+                    .map(|p| format!("{} の ", p.name))
                     .unwrap_or_default();
-                format!("{p}タスク #{}「{}」", t.id, t.title)
+                format!("{p}Epic #{}「{}」", t.id, t.title)
             })
             .unwrap_or_default();
         let body = ccc2_board::text::flatten(&m.body, 300);
         let line = match m.kind {
-            MessageKind::Report if task.is_some() => format!("- {tl}が完了: {body}"),
-            MessageKind::Failure if task.is_some() => format!("- {tl}が失敗: {body}"),
+            MessageKind::Report if epic.is_some() => format!(
+                "- {tl}の完了の報告: {body} → 成果を確認し、よければ epic_close で閉じてください"
+            ),
+            MessageKind::Failure if epic.is_some() => format!("- {tl}が失敗: {body}"),
             MessageKind::Ask => format!(
                 "- 相談 msg #{}（{tl}）: {body} → answer({}, …) で答えてください",
                 m.id, m.id
@@ -1368,7 +1499,17 @@ pub fn compose_notification(board: &Board, msgs: &[Message]) -> String {
     out
 }
 
-/// 質問の対象（`task:3` / `project:2` など）を、Main session が読みやすい形にする。
+/// ファイルの一覧を短く（多ければ先頭だけ）。
+fn files_summary(files: &[String]) -> String {
+    const N: usize = 8;
+    let mut s = files.iter().take(N).cloned().collect::<Vec<_>>().join(", ");
+    if files.len() > N {
+        s.push_str(&format!(" ほか {} 件", files.len() - N));
+    }
+    s
+}
+
+/// 質問の対象（`epic:3` / `project:2` など）を、Main session が読みやすい形にする。
 fn reference_label(board: &Board, r: Option<&str>) -> String {
     let Some(r) = r else {
         return "全体".into();
@@ -1378,11 +1519,23 @@ fn reference_label(board: &Board, r: Option<&str>) -> String {
     {
         return format!("Project {}（{}）", p.name, p.location());
     }
-    if let Some(id) = r.strip_prefix("task:").and_then(|x| x.parse::<i64>().ok())
-        && let Ok(t) = board.get_task(id)
+    if let Some(id) = r.strip_prefix("epic:").and_then(|x| x.parse::<i64>().ok())
+        && let Ok(t) = board.get_epic(id)
         && let Some(p) = t.project_id.and_then(|p| board.get_project(p).ok())
     {
-        return format!("{} の task:{id}", p.name);
+        return format!("{} の epic:{id}", p.name);
+    }
+    if let Some((e, n)) = r.strip_prefix("task:").and_then(Board::parse_task_ref)
+        && let Ok(t) = board.get_task(e, n)
+    {
+        let p = board
+            .get_epic(e)
+            .ok()
+            .and_then(|x| x.project_id)
+            .and_then(|p| board.get_project(p).ok())
+            .map(|p| format!("{} の ", p.name))
+            .unwrap_or_default();
+        return format!("{p}Task {}「{}」", t.label(), t.title);
     }
     r.to_string()
 }
@@ -1395,14 +1548,14 @@ mod tests {
     fn notification_lists_each_message() {
         let b = Board::open_in_memory().unwrap();
         let t = b
-            .create_task(&NewTask {
+            .create_epic(&NewEpic {
                 cwd: "/tmp".into(),
-                ..NewTask::new("調査", "g")
+                ..NewEpic::new("調査", "g")
             })
             .unwrap();
         let mk = |kind, body: &str, r: Option<&str>| {
             b.add_message(&NewMessage {
-                task_id: Some(t.id),
+                epic_id: Some(t.id),
                 kind,
                 author: "x".into(),
                 body: body.into(),
@@ -1412,10 +1565,14 @@ mod tests {
             .unwrap()
         };
         let a = mk(MessageKind::Report, "できた", None);
-        let q = mk(MessageKind::Question, "なぜ?", Some("task:1"));
+        let q = mk(MessageKind::Question, "なぜ?", Some("epic:1"));
         let text = compose_notification(&b, &[a, q.clone()]);
         assert!(text.starts_with("[ccc] Task Board からの知らせ（2 件）"));
-        assert!(text.contains("タスク #1「調査」が完了: できた"));
+        assert!(
+            text.contains(
+                "Epic #1「調査」の完了の報告: できた → 成果を確認し、よければ epic_close"
+            )
+        );
         assert!(text.contains(&format!("answer({}", q.id)));
     }
 
@@ -1427,17 +1584,19 @@ mod tests {
                 name: "web".into(),
                 host: None,
                 dir: "/w".into(),
+                shared: vec![],
+                copied: vec![],
             })
             .unwrap();
         let t = b
-            .create_task(&NewTask {
+            .create_epic(&NewEpic {
                 project_id: Some(p.id),
-                ..NewTask::new("直す", "g")
+                ..NewEpic::new("直す", "g")
             })
             .unwrap();
         let mk = |kind, body: &str, r: Option<String>| {
             b.add_message(&NewMessage {
-                task_id: Some(t.id),
+                epic_id: Some(t.id),
                 kind,
                 author: "x".into(),
                 body: body.into(),
@@ -1447,7 +1606,7 @@ mod tests {
             .unwrap()
         };
         let done = mk(MessageKind::Report, "長い\n報告", None);
-        let q1 = mk(MessageKind::Question, "?", Some(format!("task:{}", t.id)));
+        let q1 = mk(MessageKind::Question, "?", Some(format!("epic:{}", t.id)));
         let q2 = mk(
             MessageKind::Question,
             "?",
@@ -1455,10 +1614,10 @@ mod tests {
         );
         let text = compose_notification(&b, &[done, q1, q2]);
         assert!(
-            text.contains("web のタスク #1「直す」が完了: 長い 報告"),
+            text.contains("web の Epic #1「直す」の完了の報告: 長い 報告"),
             "{text}"
         );
-        assert!(text.contains("対象 web の task:1"), "{text}");
+        assert!(text.contains("対象 web の epic:1"), "{text}");
         assert!(text.contains("対象 Project web（/w）"), "{text}");
         // 知らない対象はそのまま、対象なしは「全体」
         assert_eq!(reference_label(&b, Some("bundle:9")), "bundle:9");

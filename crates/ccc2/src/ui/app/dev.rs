@@ -16,10 +16,17 @@ impl BoardApp {
             ("view", "history") => self.view = View::History,
             ("view", "stack") => self.view = View::Stack,
             ("select", "none") => self.select(Sel::None, cx),
-            ("select", "task") => self.select(Sel::Task(c.parse().unwrap_or(0)), cx),
+            ("select", "epic") => self.select(Sel::Epic(c.parse().unwrap_or(0)), cx),
             ("select", "change") => self.select(Sel::Change(c.parse().unwrap_or(0)), cx),
             ("select", "bundle") => self.select(Sel::Bundle(c.parse().unwrap_or(0)), cx),
-            ("screen", _) => self.show_screen = !self.show_screen,
+            ("talk", _) => {
+                let (e, n) = match Board::parse_task_ref(b) {
+                    Some((e, n)) => (e, Some(n)),
+                    None => (b.parse().unwrap_or(0), None),
+                };
+                self.side = Side::Agent(e);
+                self.agent_task = n;
+            }
             ("scope", "summary") => self.set_scope(Scope::Summary, cx),
             ("scope", "none") => self.set_scope(Scope::Unassigned, cx),
             ("scope", name) => {
@@ -38,7 +45,7 @@ impl BoardApp {
             // 右クリックのメニューを固定の位置に出す（画面確認用）
             ("menu", _) => {
                 let sel = match (b, c.parse().unwrap_or(0)) {
-                    ("task", n) => Sel::Task(n),
+                    ("epic", n) => Sel::Epic(n),
                     ("project", n) => Sel::Project(n),
                     ("change", n) => Sel::Change(n),
                     ("bundle", n) => Sel::Bundle(n),
@@ -62,7 +69,7 @@ impl BoardApp {
             ("accounts", _) => self.accounts_open = !self.accounts_open,
             ("key", _) => self.keys(b, &[c]),
             ("approve", _) => self.decide_bundle(b.parse().unwrap_or(0), true, cx),
-            ("retry", _) => self.retry_task(b.parse().unwrap_or(0), cx),
+            ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), cx),
             ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),
             ("settings", _) => self.open_settings(cx),
             (cmd, _) if cmd.starts_with("settings-") => {

@@ -1,5 +1,5 @@
 //! エージェントが起動する MCP サーバー。
-//! 使い方: ccc2-mcp --db <board.db> --role main|worker [--task <番号>] [--account <ID> --root <~/.ccc2>]
+//! 使い方: ccc2-mcp --db <board.db> --role main|worker [--epic <番号>] [--account <ID> --root <~/.ccc2>]
 use ccc2_board::Board;
 use ccc2_mcp::{Role, Server};
 
@@ -12,14 +12,14 @@ fn main() {
             .cloned()
     };
     let Some(db) = get("--db") else {
-        eprintln!("usage: ccc2-mcp --db <board.db> --role main|worker [--task <id>]");
+        eprintln!("usage: ccc2-mcp --db <board.db> --role main|worker [--epic <id>]");
         std::process::exit(2);
     };
     let role = match get("--role").as_deref() {
-        Some("worker") => match get("--task").and_then(|t| t.parse().ok()) {
-            Some(task_id) => Role::Worker { task_id },
+        Some("worker") => match get("--epic").and_then(|t| t.parse().ok()) {
+            Some(epic_id) => Role::Worker { epic_id },
             None => {
-                eprintln!("--task is required for worker");
+                eprintln!("--epic is required for worker");
                 std::process::exit(2);
             }
         },

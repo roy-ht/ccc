@@ -10,8 +10,8 @@ impl BoardApp {
             d = d.child(div().text_color(theme::dim()).child("まだありません"));
         }
         for m in self.recent.iter().take(60) {
-            let label = m.task_id.map(|t| format!("#{t}")).unwrap_or_default();
-            let task = m.task_id;
+            let label = m.epic_id.map(|t| format!("#{t}")).unwrap_or_default();
+            let epic = m.epic_id;
             d = d.child(
                 div()
                     .id(("recent", m.id as u64))
@@ -19,12 +19,12 @@ impl BoardApp {
                     .gap_2()
                     .p_1()
                     .rounded_md()
-                    .when(task.is_some(), |d| {
+                    .when(epic.is_some(), |d| {
                         d.cursor_pointer().hover(|d| d.bg(theme::card_hover()))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(t) = task {
-                            this.select(Sel::Task(t), cx)
+                        if let Some(t) = epic {
+                            this.select(Sel::Epic(t), cx)
                         }
                     }))
                     .child(
@@ -85,6 +85,122 @@ impl BoardApp {
             );
         }
         side_frame("ccc2 の記録", d.into_any_element())
+    }
+
+    /// 左のパネル: Epic Agent に直接話す（その Epic Agent の画面と入力欄）。
+    pub(super) fn agent_panel(&self, epic_id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let epic = self.epic(epic_id).cloned();
+        let name = format!("epic-{epic_id}");
+        let agent = self.agents.get(&name).cloned();
+        let (label, color) = match &agent {
+            Some(a) if a.live => match a.status.as_ref().map(|s| s.state.as_str()) {
+                Some("working") => ("作業中", theme::accent()),
+                Some("blocked") => ("確認待ち", theme::warn()),
+                Some("idle") | Some("done") => ("入力待ち", theme::ok()),
+                Some("error") => ("エラー", theme::danger()),
+                _ => ("起動中", theme::dim()),
+            },
+            Some(_) => ("停止", theme::danger()),
+            None => ("未起動", theme::dim()),
+        };
+        let screen = agent
+            .as_ref()
+            .and_then(|a| a.screen.clone())
+            .unwrap_or_default();
+        let pcolor = epic
+            .as_ref()
+            .and_then(|e| self.epic_project(e))
+            .map_or(theme::border(), |p| rgb(p.color));
+        let target = self.agent_task.map(|n| format!("#{epic_id}.{n}"));
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Epic #{epic_id} の Epic Agent")),
+                    )
+                    .child(chip(label, color))
+                    .child(div().flex_1())
+                    .child(button(
+                        "agent-esc",
+                        "中断（Esc）",
+                        theme::dim(),
+                        cx.listener(move |this, _, _, _| {
+                            let _ = this.tx.send(Cmd::Interrupt {
+                                agent: format!("epic-{epic_id}"),
+                            });
+                        }),
+                    ))
+                    .child(button(
+                        "agent-back",
+                        "Main session に戻る",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| {
+                            this.side = Side::Main;
+                            this.agent_task = None;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .when_some(epic.as_ref(), |d, e| {
+                d.child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .truncate()
+                        .child(e.title.clone()),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .mx_3()
+                    .pl(px(3.))
+                    .rounded_md()
+                    .bg(pcolor)
+                    .child(screen_box(&screen, 80)),
+            )
+            .child(div().px_3().pt_2().child(key_row(&name, "agent", cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .when_some(target, |d, t| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(chip(&format!("対象: Task {t}"), theme::violet()))
+                                .child(div().flex_1())
+                                .child(button(
+                                    "agent-task-clear",
+                                    "対象を外す",
+                                    theme::dim(),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.agent_task = None;
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                    })
+                    .child(div().flex().child(self.agent_input.clone())),
+            )
+            .into_any_element()
     }
 
     pub(super) fn main_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {

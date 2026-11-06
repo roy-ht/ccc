@@ -13,8 +13,8 @@ impl BoardApp {
                 theme::danger(),
             ),
         };
-        let counts = |s: TaskState| self.tasks.iter().filter(|t| t.state == s).count();
-        let decide = counts(TaskState::NeedsDecision);
+        let counts = |s: EpicState| self.epics.iter().filter(|t| t.state == s).count();
+        let decide = counts(EpicState::NeedsDecision);
         let tab = |label: String, v: View, cx: &mut Context<Self>| {
             let active = self.view == v;
             div()
@@ -92,7 +92,7 @@ impl BoardApp {
                 View::Board,
                 cx,
             ))
-            .child(tab(format!("履歴 {}", self.tasks.len()), View::History, cx))
+            .child(tab(format!("履歴 {}", self.epics.len()), View::History, cx))
             .child(tab(
                 format!(
                     "変更スタック {}",
@@ -318,7 +318,9 @@ impl BoardApp {
     /// 左端のアイコンの列。押すと左のパネルの中身が切り替わる。
     pub(super) fn activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let item = |icon: &str, label: &str, side: Side, cx: &mut Context<Self>| {
-            let active = self.side == side;
+            // Epic Agent に直接話しているときも「Main」の場所にいる
+            let active =
+                self.side == side || (side == Side::Main && matches!(self.side, Side::Agent(_)));
             div()
                 .id(SharedString::from(format!("side-{label}")))
                 .flex()
@@ -410,6 +412,25 @@ impl BoardApp {
                         .child(entry("menu-edit", "編集".into()).on_click(cx.listener(
                             move |this, _, _, cx| this.open_project_form(Some(pid), cx),
                         ))),
+                    Sel::Epic(e) | Sel::Task(e, _) => {
+                        let n = match sel {
+                            Sel::Task(_, n) => Some(n),
+                            _ => None,
+                        };
+                        d.child(entry("menu-talk", "Epic Agent に直接言う".into()).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.talk_to_agent(e, n, window, cx)
+                            }),
+                        ))
+                        .child(
+                            entry("menu-open", "詳細を開く".into()).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.menu = None;
+                                    this.select(Sel::Epic(e), cx);
+                                },
+                            )),
+                        )
+                    }
                     _ => d.child(
                         entry("menu-open", "詳細を開く".into()).on_click(cx.listener(
                             move |this, _, _, cx| {

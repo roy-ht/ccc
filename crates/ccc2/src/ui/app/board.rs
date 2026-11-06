@@ -1,4 +1,4 @@
-//! Task Board のボード（Project ごとの 4 列）・サマリー（Project ごとの動いているタスク）・履歴。
+//! Task Board のボード（Project ごとの 4 列）・サマリー（Project ごとの動いている Epic）・履歴。
 
 use super::*;
 
@@ -7,10 +7,10 @@ impl BoardApp {
         let day = 24 * 3600 * 1000;
         let now = now_ms();
         let col =
-            |title: &str, color: Rgba, mut tasks: Vec<&Task>, id: &str, cx: &mut Context<Self>| {
-                tasks.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
-                let count = tasks.len();
-                let cards: Vec<AnyElement> = tasks
+            |title: &str, color: Rgba, mut epics: Vec<&Epic>, id: &str, cx: &mut Context<Self>| {
+                epics.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+                let count = epics.len();
+                let cards: Vec<AnyElement> = epics
                     .into_iter()
                     .map(|t| self.card(t, cx).into_any_element())
                     .collect();
@@ -49,14 +49,14 @@ impl BoardApp {
                             .children(cards),
                     )
             };
-        let by = |s: TaskState| {
-            self.tasks
+        let by = |s: EpicState| {
+            self.epics
                 .iter()
                 .filter(move |t| t.state == s && self.in_scope(t))
                 .collect::<Vec<_>>()
         };
-        let finished: Vec<&Task> = self
-            .tasks
+        let finished: Vec<&Epic> = self
+            .epics
             .iter()
             .filter(|t| {
                 self.in_scope(t)
@@ -64,7 +64,7 @@ impl BoardApp {
                     && t.finished_at.unwrap_or(t.updated_at) > now - day
             })
             .collect();
-        let empty = !self.tasks.iter().any(|t| self.in_scope(t));
+        let empty = !self.epics.iter().any(|t| self.in_scope(t));
         div()
             .flex()
             .flex_col()
@@ -80,8 +80,8 @@ impl BoardApp {
                         .border_color(theme::border())
                         .text_color(theme::dim())
                         .child(match self.scope.project_name(self) {
-                            Some(n) => format!("{n} のタスクはまだありません。左の Main session に「{n} の〇〇を直して」のように話しかけてください。Main session がタスクに分けて Task Agent に任せ、ここに並びます。"),
-                            None => "タスクはありません。".to_string(),
+                            Some(n) => format!("{n} の Epic はまだありません。左の Main session に「{n} の〇〇を直して」のように話しかけてください。Main session が Epic に分けて Epic Agent に任せ、ここに並びます。"),
+                            None => "Epic はありません。".to_string(),
                         }),
                 )
             })
@@ -93,16 +93,16 @@ impl BoardApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_x_scroll()
-                    .child(col("待機", theme::dim(), by(TaskState::Pending), "pending", cx))
-                    .child(col("実行中", theme::accent(), by(TaskState::Running), "running", cx))
-                    .child(col("要判断", theme::warn(), by(TaskState::NeedsDecision), "decide", cx))
+                    .child(col("待機", theme::dim(), by(EpicState::Pending), "pending", cx))
+                    .child(col("実行中", theme::accent(), by(EpicState::Running), "running", cx))
+                    .child(col("要判断", theme::warn(), by(EpicState::NeedsDecision), "decide", cx))
                     .child(col("終わったもの（24 時間）", theme::ok(), finished, "finished", cx)),
             )
     }
 
-    pub(super) fn card(&self, t: &Task, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn card(&self, t: &Epic, cx: &mut Context<Self>) -> impl IntoElement {
         let id = t.id;
-        let selected = self.sel == Sel::Task(id);
+        let selected = self.sel == Sel::Epic(id);
         let agent = self.agents.get(&t.agent_name());
         let activity = agent_activity(agent, t);
         let open_q = self
@@ -110,7 +110,7 @@ impl BoardApp {
             .filter(|n| *n > 0)
             .map(|n| chip(&format!("質問 {n}"), theme::violet()).into_any_element());
         div()
-            .id(("task", id as u64))
+            .id(("epic", id as u64))
             .flex()
             .flex_col()
             .gap_1()
@@ -130,11 +130,11 @@ impl BoardApp {
             .hover(|d| d.bg(theme::card_hover()))
             .overflow_hidden()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Task(id), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Epic(id), cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.open_menu(Sel::Task(id), e.position, cx)
+                    this.open_menu(Sel::Epic(id), e.position, cx)
                 }),
             )
             .child(
@@ -149,11 +149,12 @@ impl BoardApp {
                             .child(format!("#{id}")),
                     )
                     .child(chip(t.state.label(), state_color(t.state)))
-                    .when(t.branch.is_some(), |d| {
-                        d.child(chip("worktree", theme::dim()))
-                    })
+                    .children(self.subtasks.get(&id).filter(|v| !v.is_empty()).map(|v| {
+                        let done = v.iter().filter(|x| x.state.is_closed()).count();
+                        chip(&format!("Task {done}/{}", v.len()), theme::dim()).into_any_element()
+                    }))
                     .children(open_q)
-                    .children(self.links_for_task(id).first().map(|l| {
+                    .children(self.links_for_epic(id).first().map(|l| {
                         let other = if l.worker_account == self.account.id {
                             &l.source_account
                         } else {
@@ -197,12 +198,12 @@ impl BoardApp {
             )
     }
 
-    pub(super) fn thread_counts(&self, task_id: i64) -> Option<usize> {
+    pub(super) fn thread_counts(&self, epic_id: i64) -> Option<usize> {
         // 人間の質問のうち、まだ答えが無いもの
         let qs: Vec<&Message> = self
             .recent
             .iter()
-            .filter(|m| m.task_id == Some(task_id) && m.kind == MessageKind::Question)
+            .filter(|m| m.epic_id == Some(epic_id) && m.kind == MessageKind::Question)
             .collect();
         if qs.is_empty() {
             return None;
@@ -216,7 +217,7 @@ impl BoardApp {
         Some(qs.into_iter().filter(|q| !answered(q)).count())
     }
 
-    /// サマリー: Project ごとに、終わっていないタスクを並べる。
+    /// サマリー: Project ごとに、終わっていない Epic を並べる。
     pub(super) fn summary_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = div()
             .id("summary")
@@ -238,7 +239,7 @@ impl BoardApp {
                     .border_color(theme::border())
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("まず Project を作ってください"))
                     .child(div().text_color(theme::dim()).child(
-                        "Project は作業の対象です（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）。Main session はタスクを Project の中に作ります。",
+                        "Project は作業の対象です（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）。Main session は Epic を Project の中に作ります。",
                     ))
                     .child(div().flex().child(button(
                         "summary-new",
@@ -249,33 +250,33 @@ impl BoardApp {
             );
         }
         let focus = self.focus.as_ref().map(|(p, _)| p.id);
-        let mut groups: Vec<(Option<&Project>, Vec<&Task>)> = self
+        let mut groups: Vec<(Option<&Project>, Vec<&Epic>)> = self
             .projects
             .iter()
             .map(|p| {
                 (
                     Some(p),
-                    self.tasks
+                    self.epics
                         .iter()
                         .filter(|t| t.project_id == Some(p.id) && !t.state.is_finished())
                         .collect(),
                 )
             })
             .collect();
-        let loose: Vec<&Task> = self
-            .tasks
+        let loose: Vec<&Epic> = self
+            .epics
             .iter()
             .filter(|t| t.project_id.is_none() && !t.state.is_finished())
             .collect();
         if !loose.is_empty() {
             groups.push((None, loose));
         }
-        for (p, mut tasks) in groups {
-            tasks.sort_by_key(|t| {
+        for (p, mut epics) in groups {
+            epics.sort_by_key(|t| {
                 (
                     match t.state {
-                        TaskState::NeedsDecision => 0,
-                        TaskState::Running => 1,
+                        EpicState::NeedsDecision => 0,
+                        EpicState::Running => 1,
                         _ => 2,
                     },
                     std::cmp::Reverse(t.updated_at),
@@ -323,11 +324,11 @@ impl BoardApp {
                         .child("ボードを開く →"),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope, cx)));
-            let body = if tasks.is_empty() {
+            let body = if epics.is_empty() {
                 div()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("動いているタスクはありません")
+                    .child("動いている Epic はありません")
                     .into_any_element()
             } else {
                 div()
@@ -335,7 +336,7 @@ impl BoardApp {
                     .flex_wrap()
                     .gap_2()
                     .children(
-                        tasks
+                        epics
                             .into_iter()
                             .map(|t| div().w(px(280.)).child(self.card(t, cx)).into_any_element()),
                     )
@@ -348,14 +349,14 @@ impl BoardApp {
 
     pub(super) fn history_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: Vec<AnyElement> = self
-            .tasks
+            .epics
             .iter()
             .filter(|t| self.in_scope(t))
             .map(|t| {
                 let id = t.id;
-                let selected = self.sel == Sel::Task(id);
+                let selected = self.sel == Sel::Epic(id);
                 let pname = self
-                    .task_project(t)
+                    .epic_project(t)
                     .map(|p| p.name.clone())
                     .unwrap_or_default();
                 div()
@@ -369,11 +370,11 @@ impl BoardApp {
                     .cursor_pointer()
                     .when(selected, |d| d.bg(theme::card_selected()))
                     .hover(|d| d.bg(theme::card_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Task(id), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Epic(id), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                            this.open_menu(Sel::Task(id), e.position, cx)
+                            this.open_menu(Sel::Epic(id), e.position, cx)
                         }),
                     )
                     .child(

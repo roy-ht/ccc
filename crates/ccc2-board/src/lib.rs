@@ -16,7 +16,7 @@ pub use level::Level;
 pub use model::*;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -59,12 +59,70 @@ pub struct Board {
 
 const FOCUS_KEY: &str = "main_focus";
 
+/// `path` の SQLite の版が `first` より前（0 は新しいファイルなので除く）なら、
+/// `<名前>.<label>.bak.db` に退避する（-wal / -shm も）。作りの変わった古い DB を消さずに残すため。
+pub(crate) fn set_aside_old(path: &Path, first: i64, label: &str) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let v: i64 = {
+        let c = Connection::open(path)?;
+        c.query_row("PRAGMA user_version", [], |r| r.get(0))?
+    };
+    if v == 0 || v >= first {
+        return Ok(());
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let bak = path.with_file_name(format!("{stem}.{label}.bak.db"));
+    std::fs::rename(path, &bak).map_err(|e| Error::Invalid(format!("{}: {e}", bak.display())))?;
+    for ext in ["-wal", "-shm"] {
+        let side = PathBuf::from(format!("{}{ext}", path.display()));
+        if side.exists() {
+            let _ = std::fs::rename(&side, PathBuf::from(format!("{}{ext}", bak.display())));
+        }
+    }
+    Ok(())
+}
+
+/// 空白を除き、空のものを捨てて JSON の配列にする。
+fn json_list(v: &[String]) -> String {
+    let v: Vec<&str> = v
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    serde_json::to_string(&v).unwrap()
+}
+
+/// Project のディレクトリからの相対パスとして使えないなら、その理由。
+/// `..` で外を指すのはよい（リポジトリの外のデータの置き場など）。
+fn bad_relative(p: &str) -> Option<&'static str> {
+    let p = p.trim();
+    if p.is_empty() {
+        return None; // 保存するときに捨てる
+    }
+    if p.starts_with('/') || p.starts_with('~') {
+        return Some("Project のディレクトリからの相対パスで書いてください");
+    }
+    if p.split('/').all(|c| c.is_empty() || c == "." || c == "..") {
+        return Some("ディレクトリそのものや、その上だけは指定できません");
+    }
+    if p.split('/').any(|c| c == ".git") {
+        return Some(".git は指定できません");
+    }
+    None
+}
+
 impl Board {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
         }
+        set_aside_old(path, schema::FIRST_EPIC_VERSION, "v3")?;
         let conn = Connection::open(path)?;
         Self::init(conn)
     }
@@ -104,21 +162,21 @@ impl Board {
             .query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
-    // ---- タスク ----------------------------------------------------------
+    // ---- Epic ----------------------------------------------------------
 
-    pub fn create_task(&self, t: &NewTask) -> Result<Task> {
+    pub fn create_epic(&self, t: &NewEpic) -> Result<Epic> {
         if t.title.trim().is_empty() {
             return Err(Error::Invalid("title is empty".into()));
         }
         for d in &t.depends_on {
-            self.get_task(*d)?;
+            self.get_epic(*d)?;
         }
         if let Some(p) = t.project_id {
             self.get_project(p)?;
         }
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO tasks (title, goal, state, machine, cwd, worktree, base, depends_on,
+            "INSERT INTO epics (title, goal, state, machine, cwd, worktree, base, depends_on,
                                 permission_mode, created_by, created_at, updated_at, project_id)
              VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
             params![
@@ -137,58 +195,58 @@ impl Board {
         )?;
         let id = self.conn.last_insert_rowid();
         self.add_message(&NewMessage {
-            task_id: Some(id),
+            epic_id: Some(id),
             kind: MessageKind::System,
             author: t.created_by.clone(),
-            body: format!("タスクを作成しました: {}", t.title.trim()),
+            body: format!("Epic を作成しました: {}", t.title.trim()),
             reference: None,
             notify_main: false,
         })?;
-        self.get_task(id)
+        self.get_epic(id)
     }
 
-    pub fn get_task(&self, id: i64) -> Result<Task> {
+    pub fn get_epic(&self, id: i64) -> Result<Epic> {
         self.conn
             .query_row(
-                &format!("SELECT {} FROM tasks WHERE id = ?1", Task::COLUMNS),
+                &format!("SELECT {} FROM epics WHERE id = ?1", Epic::COLUMNS),
                 [id],
-                Task::from_row,
+                Epic::from_row,
             )
             .optional()?
-            .ok_or_else(|| Error::NotFound(format!("task #{id}")))
+            .ok_or_else(|| Error::NotFound(format!("epic #{id}")))
     }
 
-    pub fn list_tasks(&self) -> Result<Vec<Task>> {
+    pub fn list_epics(&self) -> Result<Vec<Epic>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM tasks ORDER BY id DESC",
-            Task::COLUMNS
+            "SELECT {} FROM epics ORDER BY id DESC",
+            Epic::COLUMNS
         ))?;
-        let rows = st.query_map([], Task::from_row)?;
+        let rows = st.query_map([], Epic::from_row)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    pub fn set_task_state(&self, id: i64, state: TaskState) -> Result<()> {
+    pub fn set_epic_state(&self, id: i64, state: EpicState) -> Result<()> {
         let n = self.conn.execute(
-            "UPDATE tasks SET state = ?2, updated_at = ?3,
+            "UPDATE epics SET state = ?2, updated_at = ?3,
                     finished_at = CASE WHEN ?2 IN ('done','failed','cancelled') THEN ?3 ELSE NULL END
              WHERE id = ?1",
             params![id, state.as_str(), now_ms()],
         )?;
         if n == 0 {
-            return Err(Error::NotFound(format!("task #{id}")));
+            return Err(Error::NotFound(format!("epic #{id}")));
         }
         Ok(())
     }
 
-    pub fn set_task_agent(&self, id: i64, agent: Option<&str>) -> Result<()> {
+    pub fn set_epic_agent(&self, id: i64, agent: Option<&str>) -> Result<()> {
         self.conn.execute(
-            "UPDATE tasks SET agent = ?2, updated_at = ?3 WHERE id = ?1",
+            "UPDATE epics SET agent = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, agent, now_ms()],
         )?;
         Ok(())
     }
 
-    pub fn set_task_workdir(
+    pub fn set_epic_workdir(
         &self,
         id: i64,
         workdir: &str,
@@ -196,36 +254,146 @@ impl Board {
         base_rev: Option<&str>,
     ) -> Result<()> {
         self.conn.execute(
-            "UPDATE tasks SET workdir = ?2, branch = ?3, base_rev = ?4, updated_at = ?5 WHERE id = ?1",
+            "UPDATE epics SET workdir = ?2, branch = ?3, base_rev = ?4, updated_at = ?5 WHERE id = ?1",
             params![id, workdir, branch, base_rev, now_ms()],
         )?;
         Ok(())
     }
 
-    pub fn set_task_result(&self, id: i64, summary: &str, result_path: Option<&str>) -> Result<()> {
+    pub fn set_epic_result(&self, id: i64, summary: &str, result_path: Option<&str>) -> Result<()> {
         self.conn.execute(
-            "UPDATE tasks SET summary = ?2, result_path = ?3, updated_at = ?4 WHERE id = ?1",
+            "UPDATE epics SET summary = ?2, result_path = ?3, updated_at = ?4 WHERE id = ?1",
             params![id, summary, result_path, now_ms()],
         )?;
         Ok(())
     }
 
-    /// 依存がすべて完了している待機中のタスク。
-    pub fn ready_tasks(&self) -> Result<Vec<Task>> {
-        let all = self.list_tasks()?;
+    /// 依存がすべて完了している待機中の Epic。
+    pub fn ready_epics(&self) -> Result<Vec<Epic>> {
+        let all = self.list_epics()?;
         let done: std::collections::HashSet<i64> = all
             .iter()
-            .filter(|t| t.state == TaskState::Done)
+            .filter(|t| t.state == EpicState::Done)
             .map(|t| t.id)
             .collect();
-        let mut ready: Vec<Task> = all
+        let mut ready: Vec<Epic> = all
             .into_iter()
             .filter(|t| {
-                t.state == TaskState::Pending && t.depends_on.iter().all(|d| done.contains(d))
+                t.state == EpicState::Pending && t.depends_on.iter().all(|d| done.contains(d))
             })
             .collect();
         ready.sort_by_key(|t| t.id);
         Ok(ready)
+    }
+
+    // ---- Epic の中の作業（Task）・再開の情報 -------------------------------
+
+    /// Epic に作業を足す。番号は Epic ごとの連番。
+    pub fn add_task(&self, epic_id: i64, title: &str, detail: &str, by: &str) -> Result<Task> {
+        self.get_epic(epic_id)?;
+        if title.trim().is_empty() {
+            return Err(Error::Invalid("title is empty".into()));
+        }
+        let now = now_ms();
+        let tx = self.conn.unchecked_transaction()?;
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks WHERE epic_id = ?1",
+            [epic_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO tasks (epic_id, seq, title, detail, state, created_by, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'todo', ?5, ?6, ?6)",
+            params![epic_id, seq, title.trim(), detail, by, now],
+        )?;
+        tx.execute(
+            "UPDATE epics SET updated_at = ?2 WHERE id = ?1",
+            params![epic_id, now],
+        )?;
+        tx.commit()?;
+        self.get_task(epic_id, seq)
+    }
+
+    pub fn get_task(&self, epic_id: i64, seq: i64) -> Result<Task> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM tasks WHERE epic_id = ?1 AND seq = ?2",
+                    Task::COLUMNS
+                ),
+                [epic_id, seq],
+                Task::from_row,
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("task #{epic_id}.{seq}")))
+    }
+
+    pub fn update_task(&self, epic_id: i64, seq: i64, u: &TaskUpdate) -> Result<Task> {
+        let t = self.get_task(epic_id, seq)?;
+        let now = now_ms();
+        self.conn.execute(
+            "UPDATE tasks SET state = ?3, title = ?4, detail = ?5, handoff = ?6, updated_at = ?7
+             WHERE epic_id = ?1 AND seq = ?2",
+            params![
+                epic_id,
+                seq,
+                u.state.unwrap_or(t.state).as_str(),
+                u.title.as_deref().map(str::trim).unwrap_or(&t.title),
+                u.detail.as_deref().unwrap_or(&t.detail),
+                u.handoff.as_deref().unwrap_or(&t.handoff),
+                now
+            ],
+        )?;
+        self.conn.execute(
+            "UPDATE epics SET updated_at = ?2 WHERE id = ?1",
+            params![epic_id, now],
+        )?;
+        self.get_task(epic_id, seq)
+    }
+
+    /// Epic の作業（番号順）。
+    pub fn list_tasks(&self, epic_id: i64) -> Result<Vec<Task>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {} FROM tasks WHERE epic_id = ?1 ORDER BY seq",
+            Task::COLUMNS
+        ))?;
+        let rows = st.query_map([epic_id], Task::from_row)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// すべての Epic の作業（画面の一覧用）。
+    pub fn all_tasks(&self) -> Result<Vec<Task>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {} FROM tasks ORDER BY epic_id, seq",
+            Task::COLUMNS
+        ))?;
+        let rows = st.query_map([], Task::from_row)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// 「#11.3」「11.3」を (11, 3) に。
+    pub fn parse_task_ref(s: &str) -> Option<(i64, i64)> {
+        let (e, t) = s.trim().trim_start_matches('#').split_once('.')?;
+        Some((e.parse().ok()?, t.parse().ok()?))
+    }
+
+    /// Epic を再開するための情報を書き残す。
+    pub fn set_epic_handoff(&self, id: i64, handoff: &str) -> Result<()> {
+        self.get_epic(id)?;
+        self.conn.execute(
+            "UPDATE epics SET handoff = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, handoff, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Epic Agent の claude の会話の ID を覚える。
+    pub fn set_epic_session(&self, id: i64, session_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET session_id = ?2 WHERE id = ?1 AND COALESCE(session_id, '') != ?2",
+            params![id, session_id],
+        )?;
+        Ok(())
     }
 
     // ---- Project ---------------------------------------------------------
@@ -254,6 +422,18 @@ impl Board {
                 "ディレクトリは絶対パスで指定してください（リモートは ~ から始めてもよい）".into(),
             ));
         }
+        for (what, list) in [
+            ("共有するディレクトリ", &p.shared),
+            ("複製するファイル", &p.copied),
+        ] {
+            for e in list {
+                if let Some(why) = bad_relative(e) {
+                    return Err(Error::Invalid(format!(
+                        "{what}「{e}」は使えません（{why}）"
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -281,14 +461,16 @@ impl Board {
         let color = PROJECT_COLORS[n as usize % PROJECT_COLORS.len()];
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO projects (name, host, dir, color, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            "INSERT INTO projects (name, host, dir, color, created_at, updated_at, shared, copied)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
             params![
                 name,
                 p.host.as_deref().map(str::trim),
                 p.dir.trim(),
                 color as i64,
-                now
+                now,
+                json_list(&p.shared),
+                json_list(&p.copied)
             ],
         )?;
         self.get_project(self.conn.last_insert_rowid())
@@ -302,35 +484,38 @@ impl Board {
             return Err(Error::Invalid(format!("Project「{name}」は既にあります")));
         }
         self.conn.execute(
-            "UPDATE projects SET name = ?2, host = ?3, dir = ?4, updated_at = ?5 WHERE id = ?1",
+            "UPDATE projects SET name = ?2, host = ?3, dir = ?4, updated_at = ?5, shared = ?6, copied = ?7
+             WHERE id = ?1",
             params![
                 id,
                 name,
                 p.host.as_deref().map(str::trim),
                 p.dir.trim(),
-                now_ms()
+                now_ms(),
+                json_list(&p.shared),
+                json_list(&p.copied)
             ],
         )?;
         self.get_project(id)
     }
 
-    /// 消す。終わっていないタスクがあれば消さない。終わったタスクは Project なしになる。
+    /// 消す。終わっていない Epic があれば消さない。終わった Epic は Project なしになる。
     pub fn delete_project(&self, id: i64) -> Result<()> {
         let p = self.get_project(id)?;
         let active = self
-            .list_tasks()?
+            .list_epics()?
             .iter()
             .filter(|t| t.project_id == Some(id) && !t.state.is_finished())
             .count();
         if active > 0 {
             return Err(Error::Invalid(format!(
-                "Project「{}」には終わっていないタスクが {active} 件あります",
+                "Project「{}」には終わっていない Epic が {active} 件あります",
                 p.name
             )));
         }
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "UPDATE tasks SET project_id = NULL WHERE project_id = ?1",
+            "UPDATE epics SET project_id = NULL WHERE project_id = ?1",
             [id],
         )?;
         tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
@@ -401,10 +586,10 @@ impl Board {
 
     pub fn add_message(&self, m: &NewMessage) -> Result<Message> {
         self.conn.execute(
-            "INSERT INTO messages (task_id, kind, author, body, reference, notify_main, created_at)
+            "INSERT INTO messages (epic_id, kind, author, body, reference, notify_main, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                m.task_id,
+                m.epic_id,
                 m.kind.as_str(),
                 m.author,
                 m.body,
@@ -414,9 +599,9 @@ impl Board {
             ],
         )?;
         let id = self.conn.last_insert_rowid();
-        if let Some(t) = m.task_id {
+        if let Some(t) = m.epic_id {
             self.conn.execute(
-                "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+                "UPDATE epics SET updated_at = ?2 WHERE id = ?1",
                 params![t, now_ms()],
             )?;
         }
@@ -434,16 +619,16 @@ impl Board {
             .ok_or_else(|| Error::NotFound(format!("message #{id}")))
     }
 
-    pub fn messages_for_task(&self, task_id: i64) -> Result<Vec<Message>> {
+    pub fn messages_for_epic(&self, epic_id: i64) -> Result<Vec<Message>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM messages WHERE task_id = ?1 ORDER BY id",
+            "SELECT {} FROM messages WHERE epic_id = ?1 ORDER BY id",
             Message::COLUMNS
         ))?;
-        let rows = st.query_map([task_id], Message::from_row)?;
+        let rows = st.query_map([epic_id], Message::from_row)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// 参照（`task:3` など）に紐づく質問と回答。
+    /// 参照（`epic:3` など）に紐づく質問と回答。
     pub fn messages_for_reference(&self, reference: &str) -> Result<Vec<Message>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT {} FROM messages WHERE reference = ?1
@@ -528,7 +713,7 @@ impl Board {
         Ok(())
     }
 
-    /// 宛先が無くなった（タスクが終わった）ものは捨てる。
+    /// 宛先が無くなった（Epic が終わった）ものは捨てる。
     pub fn outbox_drop_target(&self, target: &str) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE outbox SET dropped = 1 WHERE target = ?1 AND sent_at IS NULL",
@@ -540,14 +725,14 @@ impl Board {
 
     pub fn upsert_agent(&self, a: &Agent) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO agents (name, role, task_id, live, status, status_kind, status_msg, address, updated_at)
+            "INSERT INTO agents (name, role, epic_id, live, status, status_kind, status_msg, address, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(name) DO UPDATE SET role = ?2, task_id = ?3, live = ?4, status = ?5,
+             ON CONFLICT(name) DO UPDATE SET role = ?2, epic_id = ?3, live = ?4, status = ?5,
                  status_kind = ?6, status_msg = ?7, address = ?8, updated_at = ?9",
             params![
                 a.name,
                 a.role,
-                a.task_id,
+                a.epic_id,
                 a.live as i64,
                 a.status,
                 a.status_kind,
@@ -561,14 +746,14 @@ impl Board {
 
     pub fn list_agents(&self) -> Result<Vec<Agent>> {
         let mut st = self.conn.prepare(
-            "SELECT name, role, task_id, live, status, status_kind, status_msg, address, updated_at
+            "SELECT name, role, epic_id, live, status, status_kind, status_msg, address, updated_at
              FROM agents ORDER BY name",
         )?;
         let rows = st.query_map([], |r| {
             Ok(Agent {
                 name: r.get(0)?,
                 role: r.get(1)?,
-                task_id: r.get(2)?,
+                epic_id: r.get(2)?,
                 live: r.get::<_, i64>(3)? != 0,
                 status: r.get(4)?,
                 status_kind: r.get(5)?,
@@ -585,10 +770,10 @@ impl Board {
     pub fn add_change(&self, c: &NewChange) -> Result<Change> {
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO changes (task_id, repo, branch, base_rev, head_rev, change_id, title, state, created_at, updated_at)
+            "INSERT INTO changes (epic_id, repo, branch, base_rev, head_rev, change_id, title, state, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'stacked', ?8, ?8)
              ON CONFLICT(change_id) DO UPDATE SET head_rev = ?5, base_rev = ?4, branch = ?3, updated_at = ?8",
-            params![c.task_id, c.repo, c.branch, c.base_rev, c.head_rev, c.change_id, c.title, now],
+            params![c.epic_id, c.repo, c.branch, c.base_rev, c.head_rev, c.change_id, c.title, now],
         )?;
         self.conn
             .query_row(

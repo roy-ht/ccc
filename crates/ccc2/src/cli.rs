@@ -205,8 +205,8 @@ Claude のアカウント設定ごとに、ccc2 のアカウントを 1 つ作�
 | level | 扱ってよい情報のレベル B / A / S（既定 B） |
 | color | ウィンドウの色（0xRRGGBB を 10 進で） |
 | main_cwd | Main session の作業ディレクトリ（既定はホーム） |
-| main_model / worker_model | Main session / Task Agent のモデル |
-| worker_permission_mode | Task Agent の権限モード |
+| main_model / worker_model | Main session / Epic Agent のモデル |
+| worker_permission_mode | Epic Agent の権限モード |
 | auth | auto（既定）/ login / external（token や proxy で、ログインしない） |
 | login_args | claude auth login に足す引数（例: ["--sso"]） |
 | env | エージェントに渡す環境変数（secret ではないもの） |

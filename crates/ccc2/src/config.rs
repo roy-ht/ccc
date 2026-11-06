@@ -52,16 +52,16 @@ pub struct Account {
     /// Main session に使うモデル（None なら claude の既定）。
     #[serde(default)]
     pub main_model: Option<String>,
-    /// Task Agent に使うモデル（None なら claude の既定）。
+    /// Epic Agent に使うモデル（None なら claude の既定）。
     #[serde(default)]
     pub worker_model: Option<String>,
-    /// Task Agent の権限モードの既定値（None なら claude の設定どおり）。
+    /// Epic Agent の権限モードの既定値（None なら claude の設定どおり）。
     #[serde(default)]
     pub worker_permission_mode: Option<String>,
-    /// 終わった Task Agent を止めるまでの秒数。
+    /// 終わった Epic Agent を止めるまでの秒数。
     #[serde(default = "default_linger")]
     pub finished_agent_grace_secs: u64,
-    /// 同時に動かす Task Agent の上限。
+    /// 同時に動かす Epic Agent の上限。
     #[serde(default = "default_max_workers")]
     pub max_workers: usize,
     /// エージェントに渡す環境変数（secret ではないもの）。
@@ -277,7 +277,7 @@ impl Paths {
     pub fn lock(&self) -> PathBuf {
         self.dir.join("lock")
     }
-    pub fn worktree_for(&self, repo_root: &Path, task_id: i64) -> PathBuf {
+    pub fn worktree_for(&self, repo_root: &Path, epic_id: i64) -> PathBuf {
         let name = repo_root
             .file_name()
             .and_then(|n| n.to_str())
@@ -285,7 +285,7 @@ impl Paths {
         let h = fnv(repo_root.display().to_string().as_bytes());
         self.worktrees()
             .join(format!("{}-{:06x}", sanitize(name), h & 0xffffff))
-            .join(format!("task-{task_id}"))
+            .join(format!("epic-{epic_id}"))
     }
 }
 
@@ -347,7 +347,7 @@ mod tests {
         let a = p.worktree_for(Path::new("/src/app"), 3);
         assert_eq!(a, p.worktree_for(Path::new("/src/app"), 3));
         assert_ne!(a, p.worktree_for(Path::new("/other/app"), 3));
-        assert!(a.ends_with("task-3"));
+        assert!(a.ends_with("epic-3"));
         assert_eq!(sanitize("a/b c"), "a_b_c");
     }
 

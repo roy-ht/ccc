@@ -6,17 +6,21 @@ impl BoardApp {
     pub(super) fn open_project_form(&mut self, editing: Option<i64>, cx: &mut Context<Self>) {
         self.menu = None;
         let p = editing.and_then(|id| self.project(id).cloned());
-        let (name, host, dir) = match &p {
+        let (name, host, dir, shared, copied) = match &p {
             Some(p) => (
                 p.name.clone(),
                 p.host.clone().unwrap_or_default(),
                 p.dir.clone(),
+                p.shared.join("\n"),
+                p.copied.join("\n"),
             ),
-            None => (String::new(), String::new(), String::new()),
+            None => Default::default(),
         };
         self.pf_name.update(cx, |i, cx| i.set_text(&name, cx));
         self.pf_host.update(cx, |i, cx| i.set_text(&host, cx));
         self.pf_dir.update(cx, |i, cx| i.set_text(&dir, cx));
+        self.pf_shared.update(cx, |i, cx| i.set_text(&shared, cx));
+        self.pf_copied.update(cx, |i, cx| i.set_text(&copied, cx));
         self.project_form = Some(ProjectForm {
             editing,
             error: None,
@@ -34,6 +38,8 @@ impl BoardApp {
             name: self.pf_name.read(cx).text().trim().to_string(),
             host: (!host.is_empty()).then_some(host),
             dir: self.pf_dir.read(cx).text().trim().to_string(),
+            shared: lines(&self.pf_shared.read(cx).text()),
+            copied: lines(&self.pf_copied.read(cx).text()),
         };
         if np.host.is_none() && !np.dir.is_empty() && !std::path::Path::new(&np.dir).is_dir() {
             form.error = Some(format!("ディレクトリがありません: {}", np.dir));
@@ -74,7 +80,7 @@ impl BoardApp {
         match self.board.delete_project(id) {
             Ok(()) => {
                 self.project_form = None;
-                self.flash("Project を消しました（終わったタスクは「Project なし」に移ります）");
+                self.flash("Project を消しました（終わった Epic は「Project なし」に移ります）");
                 self.scope = Scope::Summary;
                 self.reload();
             }
@@ -170,8 +176,8 @@ impl BoardApp {
 
     /// ボードの左端の Project の一覧。
     pub(super) fn project_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = |pid: Option<i64>, st: TaskState| {
-            self.tasks
+        let count = |pid: Option<i64>, st: EpicState| {
+            self.epics
                 .iter()
                 .filter(|t| t.project_id == pid && t.state == st)
                 .count()
@@ -203,7 +209,7 @@ impl BoardApp {
             }
             div().flex().flex_wrap().gap_1().children(parts)
         };
-        let active_all = self.tasks.iter().filter(|t| !t.state.is_finished()).count();
+        let active_all = self.epics.iter().filter(|t| !t.state.is_finished()).count();
         let mut col = div()
             .id("project-list")
             .flex()
@@ -276,9 +282,9 @@ impl BoardApp {
                         )
                     })
                     .child(div().pl(px(14.)).child(counts_line(
-                        count(Some(pid), TaskState::Running),
-                        count(Some(pid), TaskState::NeedsDecision),
-                        count(Some(pid), TaskState::Pending),
+                        count(Some(pid), EpicState::Running),
+                        count(Some(pid), EpicState::NeedsDecision),
+                        count(Some(pid), EpicState::Pending),
                     )))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.set_scope(Scope::Project(pid), cx)),
@@ -300,7 +306,7 @@ impl BoardApp {
                     .child("まだありません"),
             );
         }
-        if self.tasks.iter().any(|t| t.project_id.is_none()) {
+        if self.epics.iter().any(|t| t.project_id.is_none()) {
             col = col.child(
                 item("scope-none".into(), self.scope == Scope::Unassigned)
                     .child(div().text_color(theme::dim()).child("Project なし"))
@@ -363,7 +369,7 @@ impl BoardApp {
                         }),
                 )
                 .child(div().text_xs().text_color(theme::dim()).child(
-                    "ローカルならディレクトリだけ、リモートなら接続先とディレクトリを決めます。リモートでのタスクの実行はまだ対応していません（登録だけできます）。",
+                    "ローカルならディレクトリだけ、リモートなら接続先とディレクトリを決めます。リモートでの Epic の実行はまだ対応していません（登録だけできます）。",
                 ))
                 .child(field("名前", self.pf_name.clone()))
                 .child(field("接続先", self.pf_host.clone()))
@@ -380,6 +386,17 @@ impl BoardApp {
                             cx.listener(|this, _, _, cx| this.pick_dir(cx)),
                         )),
                 )
+                .child(div().text_xs().text_color(theme::dim()).child(
+                    "Epic は worktree（リポジトリの別の作業場所）で動きます。git で管理していないものは worktree に入らないので、必要なものをここに書きます（Project のディレクトリからの相対パス。../ で外も指せる）。",
+                ))
+                .child(field("共有する\nディレクトリ", self.pf_shared.clone()))
+                .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    "生成物の出力先・依存（node_modules など）。worktree には本来の場所へのリンクを置くので、相対パスで書いた出力も本来の場所に出る",
+                ))
+                .child(field("複製する\nファイル", self.pf_copied.clone()))
+                .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    ".env などの設定。worktree を作るときに複製する（Epic の中で書き換えても元は変わらない）",
+                ))
                 .when_some(f.error.clone(), |d, e| {
                     d.child(div().text_color(theme::danger()).child(e))
                 })
@@ -420,4 +437,13 @@ impl BoardApp {
                 .into_any_element(),
         )
     }
+}
+
+/// 1 行に 1 つの入力を、空行を除いて分ける。
+fn lines(s: &str) -> Vec<String> {
+    s.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }

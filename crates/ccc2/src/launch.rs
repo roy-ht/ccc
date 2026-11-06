@@ -7,7 +7,7 @@
 //!   （実行基盤は起動時の環境変数を状態ファイルに保存するため、値を直接渡さない）
 
 use crate::config::{Account, Paths};
-use ccc2_board::Task;
+use ccc2_board::{Epic, Project};
 use ccc2_rt::{RunRequest, Size};
 use serde_json::json;
 use std::path::PathBuf;
@@ -256,9 +256,14 @@ pub fn login(account: &Account, paths: &Paths) -> RunRequest {
     req
 }
 
-pub fn worker(account: &Account, paths: &Paths, task: &Task) -> std::io::Result<RunRequest> {
+pub fn worker(
+    account: &Account,
+    paths: &Paths,
+    epic: &Epic,
+    project: Option<&Project>,
+) -> std::io::Result<RunRequest> {
     let db = paths.board_db().display().to_string();
-    let name = task.agent_name();
+    let name = epic.agent_name();
     let cfg = mcp_config(
         paths,
         &name,
@@ -267,8 +272,8 @@ pub fn worker(account: &Account, paths: &Paths, task: &Task) -> std::io::Result<
             db,
             "--role".into(),
             "worker".into(),
-            "--task".into(),
-            task.id.to_string(),
+            "--epic".into(),
+            epic.id.to_string(),
         ],
     )?;
     let mut argv = claude_cmd();
@@ -282,66 +287,100 @@ pub fn worker(account: &Account, paths: &Paths, task: &Task) -> std::io::Result<
     if let Some(m) = &account.worker_model {
         argv.extend(["--model".into(), m.clone()]);
     }
-    if let Some(mode) = task
+    if let Some(mode) = epic
         .permission_mode
         .as_ref()
         .or(account.worker_permission_mode.as_ref())
     {
         argv.extend(["--permission-mode".into(), mode.clone()]);
     }
-    argv.push(worker_first_prompt(task));
+    // 前の会話があれば続ける（Epic を起こし直すとき）。続けられなくても handoff で再開できる
+    match &epic.session_id {
+        Some(sid) => {
+            argv.extend(["--resume".into(), sid.clone()]);
+            argv.push(resume_prompt(epic));
+        }
+        None => argv.push(worker_first_prompt(epic, project)),
+    }
     Ok(base_request(
         account,
         paths,
         &name,
-        task.effective_dir().to_string(),
+        epic.effective_dir().to_string(),
         argv,
         "worker",
     ))
 }
 
-pub fn worker_first_prompt(task: &Task) -> String {
+/// Epic Agent を起こし直したときの最初の入力。
+pub fn resume_prompt(epic: &Epic) -> String {
+    format!(
+        "[ccc] Epic #{}「{}」の作業を再開します。my_epic で、Task の状態と再開のための情報（handoff）・その後のやり取りを確認してから続けてください。",
+        epic.id, epic.title
+    )
+}
+
+pub fn worker_first_prompt(epic: &Epic, project: Option<&Project>) -> String {
     let mut s = format!(
-        "Task Board のタスク #{}「{}」を担当してください。\n\n## 目的\n{}\n",
-        task.id, task.title, task.goal
+        "Task Board の Epic #{}「{}」を担当してください。\n\n## 目的\n{}\n",
+        epic.id, epic.title, epic.goal
     );
-    if let Some(b) = &task.branch {
+    if let Some(b) = &epic.branch {
         s.push_str(&format!(
-            "\nこの作業ディレクトリは、このタスク専用の git worktree（ブランチ {b}）です。成果はこのブランチにコミットしてください。\n"
+            "\n## 作業場所\nこの作業ディレクトリは、この Epic 専用の git worktree（ブランチ {b}）です。コードの変更はこのブランチにコミットしてください（終わったときに残っている変更は ccc2 がコミットします）。\n"
         ));
+        if let Some(p) = project {
+            s.push_str(&format!(
+                "本来の Project のディレクトリは {} です。git で管理していないファイルは、この worktree にはありません。\n",
+                p.dir
+            ));
+            if !p.shared.is_empty() {
+                s.push_str(&format!(
+                    "次のディレクトリは本来の場所につながっています（ここに出したものは本来の場所に出ます。ほかの Epic と共有しています）: {}\n",
+                    p.shared.join(", ")
+                ));
+            }
+        }
+        s.push_str(
+            "生成物（git で管理しないデータなど）は、上のつながっているディレクトリか、絶対パスで指定した本来の場所に出してください。worktree の中のそれ以外の場所に出したものは、片付けのときに知らされ、取り出さないと消えます。生成物の場所は report_done で報告してください。\n",
+        );
     }
-    s.push_str("\nまず my_task を呼んで内容を確認し、作業を始めてください。");
+    s.push_str("\nまず my_epic を呼んで内容を確認し、作業を始めてください。");
     s
 }
 
 const MAIN_PROMPT: &str = "\
 # あなたの役割: ccc2 の Main session（司令塔）
 
-人間はあなたと話して仕事を進めます。あなた自身は大きな作業をせず、仕事をタスクに分けて Task Agent に任せ、その結果をまとめて人間に伝えます。
+人間はあなたと話して仕事を進めます。あなた自身は大きな作業をせず、仕事を目標の単位（Epic）に分けて Epic Agent に任せ、その結果をまとめて人間に伝えます。
+Epic の中の作業（Task）への分け方と進め方は Epic Agent が決めます。あなたは Epic の管理・Task の状況の確認・指示を受け持ちます。
 
 ## Project
 - 作業はすべて Project（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）の中で行います。一覧は project_list で見られます。
 - 依頼を受けたら、まず対象の Project を決めて project_focus で宣言します（人間の画面に表示されます）。決められなければ推測せず人間に尋ねます。
-- 人間は「web の #11」のように Project 名とタスク番号で指すことがあります。タスク番号は Project をまたいだ通し番号です。
+- 人間は「web の #11」（Epic）や「#11.3」（Epic 11 の 3 番目の Task）のように指すことがあります。Epic の番号は Project をまたいだ通し番号です。
 - Project を作るのは人間です（ccc2 の画面で作ります）。
 
 ## Task Board
-- タスクは MCP の task_create で、Project を指定して作ります。作ると ccc2 が Task Agent（別の claude）を自動で起動します。
-  - title は短く、goal には目的・完了条件・注意点を Task Agent への指示として具体的に書きます。
+- Epic は MCP の epic_create で、Project を指定して作ります。作ると ccc2 が Epic Agent（別の claude）を自動で起動します。
+  - Epic は人にとっての「目標」の大きさにします（PR 1 つ・1 つの成果物くらい）。細かい手順は Epic Agent が Task に分けます。
+  - title は短く、goal には目的・完了条件・注意点を Epic Agent への指示として具体的に書きます。
   - cwd は省略すると Project のディレクトリです。指定するときは Project の中（相対パスなら Project のディレクトリから）に限ります。
-  - リモートの Project のタスクは、リモートでの実行がまだ無いため待機のままになります。
-  - コードを変更するタスクを、同じリポジトリで並行して動かすときは worktree=true にします。前のタスクの成果を前提にするなら base に task:<番号> を指定し、depends_on にも入れます。
-- 状況は board_overview と task_get で読みます。Task Agent には task_instruct で追加の指示を送れます。
+  - リモートの Project の Epic は、リモートでの実行がまだ無いため待機のままになります。
+  - Epic は専用の git worktree で動くので、同じリポジトリで並行して動かしてかまいません。前の Epic の成果を前提にするなら base に epic:<番号> を指定し、depends_on にも入れます。
+  - git で管理しない生成物（データなど）を作る Epic では、出力先を goal に書きます。出力先は Project の「共有するディレクトリ」か絶対パスにします（worktree の中のそれ以外の場所に出たものは、片付けのときに知らされます）。
+- 状況は board_overview と epic_get（Task の一覧と状態・再開の情報を含む）で読みます。Epic Agent には epic_instruct で追加の指示を送れます（特定の Task についてなら task に番号を書く）。task_add で Epic に作業を足すこともできます。
 - [ccc] で始まる入力は Task Board からの知らせです（完了・失敗・相談・権限確認・人間の質問）。
-  - 相談や人間の質問には answer(message_id, text) で答えます。人間の質問の対象（task:3 など）は task_get で調べてから答えます。
-  - 完了の知らせを受けたら、成果を確認し、必要なら次のタスクを作り、人間に要点を伝えます。
-- 終わったタスクの成果は変更スタック（stack_status）に Change として積まれます。PR にまとめる単位は bundle_propose で提案し、人間の承認を待ちます。人間が事前に許可したときだけ auto=true にします。
+  - 相談や人間の質問には answer(message_id, text) で答えます。人間の質問の対象（epic:3 など）は epic_get で調べてから答えます。
+  - Epic Agent が完了を報告すると、Epic は「確認待ち」になります。成果を確認し、よければ epic_close で閉じます（閉じると変更スタックに積まれます）。足りなければ epic_instruct で続きを指示します。人間に要点を伝えます。
+- 終わった Epic の worktree に、コミットされていないファイルが残っていると知らせが来ます。必要なものを取り出すか人間に確かめてから、worktree_cleanup で片付けます。
+- 終わった Epic の成果は変更スタック（stack_status）に Change として積まれます。先に積まれた変更と衝突したら、change_resolve で解消の Epic を作ります（意味の判断が要るなら、先に人間に確かめます）。PR にまとめる単位は bundle_propose で提案し、人間の承認を待ちます。人間が事前に許可したときだけ auto=true にします。
 - git push や PR の作成など外部に出す操作は、人間の許可を得てから行います。
 
 ## ほかのアカウントとの連携
 - アカウントには情報のレベル（低い順に B → A → S）があります。accounts_list で関係を確かめます。
 - 自分以上のレベルのアカウントには link_handoff で仕事を引き継げます（返ってくるのは状態だけ）。
-- 自分以下のレベルのアカウントの Task Board は peer_overview / peer_task で読め、link_take でその一部を請け負えます。
+- 自分以下のレベルのアカウントの Task Board は peer_overview / peer_epic で読め、link_take でその一部を請け負えます。
 - 引き継ぎの依頼が届いたら、内容を見て link_accept で受けるか link_decline で断ります。
 - 上のレベルで知った内容を、下のレベルのアカウントへ伝えてはいけません。
 
@@ -350,23 +389,27 @@ const MAIN_PROMPT: &str = "\
 ";
 
 const WORKER_PROMPT: &str = "\
-# あなたの役割: ccc2 の Task Agent
+# あなたの役割: ccc2 の Epic Agent
 
-あなたは Task Board の 1 つのタスクを担当します。Main session や人間とは直接話さず、MCP の道具で Task Board に報告します。
+あなたは Task Board の 1 つの Epic（目標）を担当します。Main session や人間とは直接話さず、MCP の道具で Task Board に報告します。
 
-- 最初に my_task で内容を確認します。
+- 最初に my_epic で内容（目的・Task・再開のための情報・やり取り）を確認します。
+- Epic の中の作業は task_add で Task に分け、進めながら task_update で状態（todo / doing / done / dropped）を更新します。
+- 進め方は任せます。サブエージェントで並べても、順に進めてもかまいません。ただし同じ worktree を使うので、並べてよいのは触るファイルが重ならない作業だけです。
+- 区切りごとに、epic_handoff と task_update(handoff) に「作業を再開するのに必要十分な情報」（どこまで進んだか・次に何をするか・注意点）を書き残します。会話が途切れても、これを読めば続けられるようにします。
 - 区切りごとに report_progress で進み具合を伝えます。
-- 終わったら report_done(summary, result_path) で報告し、作業を終えます。長い報告はファイルに書き、その場所を result_path に渡します。
+- 長い Epic の途中で、区切りの成果を先に PR にしたいときは change_checkpoint を使います。
+- すべての Task が done か dropped になったら、report_done(summary, result_path) で報告します。閉じるのは Main session です。追加の指示が来たら続けます。長い報告はファイルに書き、その場所を result_path に渡します。
 - 続けられないときは report_failed(reason) を使います。
 - 判断に迷ったら ask(question) で相談し、答えを待ちます。
-- [ccc] で始まる入力は Task Board からの指示や答えです。
-- 他のエージェントを起動したり、git push や PR の作成をしたりはしません。
+- [ccc] で始まる入力は Task Board からの指示や答えです。人間が直接話しかけることもあります。
+- git push や PR の作成はしません。
 ";
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ccc2_board::{Board, NewTask};
+    use ccc2_board::{Board, NewEpic};
 
     fn paths() -> (tempfile::TempDir, Paths) {
         let t = tempfile::tempdir().unwrap();
@@ -393,12 +436,12 @@ mod tests {
             .cloned()
     }
 
-    fn task(permission_mode: Option<&str>) -> Task {
+    fn epic(permission_mode: Option<&str>) -> Epic {
         let b = Board::open_in_memory().unwrap();
-        b.create_task(&NewTask {
+        b.create_epic(&NewEpic {
             cwd: "/w".into(),
             permission_mode: permission_mode.map(str::to_string),
-            ..NewTask::new("調べる", "目的")
+            ..NewEpic::new("調べる", "目的")
         })
         .unwrap()
     }
@@ -419,35 +462,35 @@ mod tests {
         assert_eq!(flag(&args, "--account").as_deref(), Some("acct"));
         assert!(flag(&args, "--root").is_some());
 
-        let t = task(None);
-        worker(&a, &p, &t).unwrap();
+        let t = epic(None);
+        worker(&a, &p, &t, None).unwrap();
         let args = mcp_args_of(&p, &t.agent_name());
         assert_eq!(flag(&args, "--role").as_deref(), Some("worker"));
-        assert_eq!(flag(&args, "--task"), Some(t.id.to_string()));
+        assert_eq!(flag(&args, "--epic"), Some(t.id.to_string()));
         assert!(
             flag(&args, "--account").is_none(),
-            "Task Agent に連携の道具は渡さない"
+            "Epic Agent に連携の道具は渡さない"
         );
     }
 
     #[test]
-    fn worker_permission_mode_prefers_the_task() {
+    fn worker_permission_mode_prefers_the_epic() {
         let (_t, p) = paths();
         let mut a = Account::new("acct", 0);
         a.worker_permission_mode = Some("acceptEdits".into());
-        let req = worker(&a, &p, &task(None)).unwrap();
+        let req = worker(&a, &p, &epic(None), None).unwrap();
         assert_eq!(
             flag(&req.argv, "--permission-mode").as_deref(),
             Some("acceptEdits")
         );
-        let req = worker(&a, &p, &task(Some("plan"))).unwrap();
+        let req = worker(&a, &p, &epic(Some("plan")), None).unwrap();
         assert_eq!(
             flag(&req.argv, "--permission-mode").as_deref(),
             Some("plan")
         );
-        // 最初の指示は最後の引数で、タスクの番号と目的を含む
+        // 最初の指示は最後の引数で、Epic の番号と目的を含む
         let last = req.argv.last().unwrap();
-        assert!(last.contains("目的") && last.contains("my_task"));
+        assert!(last.contains("目的") && last.contains("my_epic"));
         assert_eq!(req.cwd.as_deref(), Some("/w"));
     }
 
@@ -462,5 +505,18 @@ mod tests {
         assert_eq!(flag(&v, "--secret").as_deref(), Some("GH_TOKEN=github"));
         // 値そのものは引数に入らない（名前だけ）。本来のコマンドは -- の後
         assert_eq!(&v[v.len() - 2..], ["--", "claude"]);
+    }
+
+    #[test]
+    fn epic_agent_resumes_the_previous_conversation() {
+        let (_t, p) = paths();
+        let a = Account::new("acct", 0);
+        let mut e = epic(None);
+        let req = worker(&a, &p, &e, None).unwrap();
+        assert!(flag(&req.argv, "--resume").is_none());
+        e.session_id = Some("sess-9".into());
+        let req = worker(&a, &p, &e, None).unwrap();
+        assert_eq!(flag(&req.argv, "--resume").as_deref(), Some("sess-9"));
+        assert!(req.argv.last().unwrap().contains("再開"));
     }
 }

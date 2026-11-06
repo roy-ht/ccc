@@ -140,12 +140,31 @@ impl Repo {
     }
 
     /// worktree に未コミットの変更があれば、タスクの成果としてコミットする。
+    /// `exclude` のパス（リポジトリの根からの相対パス。共有のためのリンクなど）は含めない。
     /// コミットしたら true。
-    pub fn commit_all(&self, message: &str) -> Result<bool> {
-        if !self.is_dirty()? {
+    pub fn commit_all(&self, message: &str, exclude: &[String]) -> Result<bool> {
+        // ignore されているものは、もともと入らない（指定すると git add がエラーにする）
+        let exclude: Vec<String> = exclude
+            .iter()
+            .filter(|e| {
+                !self
+                    .run(&["check-ignore", "-q", e.as_str()], &[])
+                    .is_ok_and(|o| o.ok)
+            })
+            .cloned()
+            .collect();
+        let spec = pathspec(&exclude);
+        let mut status = vec!["status", "--porcelain", "--"];
+        status.extend(spec.iter().map(String::as_str));
+        if self.git(&status)?.trim().is_empty() {
             return Ok(false);
         }
-        self.git(&["add", "-A"])?;
+        let mut add = vec!["add", "-A", "--"];
+        add.extend(spec.iter().map(String::as_str));
+        self.git(&add)?;
+        if self.git(&["diff", "--cached", "--quiet"]).is_ok() {
+            return Ok(false);
+        }
         let out = self.run(
             &[
                 "-c",
@@ -164,6 +183,41 @@ impl Repo {
             return Err(GitError(format!("commit: {}", out.stderr.trim())));
         }
         Ok(true)
+    }
+
+    /// コミットされていないファイル（git で管理していないもの・.gitignore されたもの）。
+    /// `exclude` のパスは除く。タスクが worktree に取り残した生成物を見つけるのに使う。
+    pub fn stray_files(&self, exclude: &[String]) -> Result<Vec<String>> {
+        let spec = pathspec(exclude);
+        let mut args = vec![
+            "status",
+            "--porcelain",
+            "--ignored",
+            "--untracked-files=normal",
+            "--",
+        ];
+        args.extend(spec.iter().map(String::as_str));
+        Ok(self
+            .git(&args)?
+            .lines()
+            .filter_map(|l| l.strip_prefix("?? ").or_else(|| l.strip_prefix("!! ")))
+            .map(|p| p.trim_matches('"').to_string())
+            .collect())
+    }
+
+    /// `rev` を合わせる途中まで進める（コミットはしない）。衝突したファイルを返す。
+    /// 競合の解消のタスクで、Task Agent が衝突を直してコミットできるようにする。
+    pub fn start_merge(&self, rev: &str) -> Result<Vec<String>> {
+        let out = self.run(&["merge", "--no-ff", "--no-commit", rev], &[])?;
+        let conflicts: Vec<String> = self
+            .git(&["diff", "--name-only", "--diff-filter=U"])?
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if !out.ok && conflicts.is_empty() {
+            return Err(GitError(format!("merge: {}", out.stderr.trim())));
+        }
+        Ok(conflicts)
     }
 
     /// `base..head` のコミット（古い順）。
@@ -469,6 +523,13 @@ pub struct Integration {
     pub head: String,
     /// Change ごとの結果。Err は衝突したファイル。
     pub results: Vec<(i64, std::result::Result<(), Vec<String>>)>,
+}
+
+/// `.` から `exclude` を除く pathspec。
+fn pathspec(exclude: &[String]) -> Vec<String> {
+    let mut v = vec![".".to_string()];
+    v.extend(exclude.iter().map(|e| format!(":(exclude){e}")));
+    v
 }
 
 #[cfg(test)]

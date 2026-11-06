@@ -63,17 +63,18 @@ pub mod theme {
     }
 }
 
-use ccc2_board::{MessageKind, TaskState};
+use ccc2_board::{EpicState, MessageKind};
 use gpui::Rgba;
 
-pub fn state_color(s: TaskState) -> Rgba {
+pub fn state_color(s: EpicState) -> Rgba {
     match s {
-        TaskState::Pending => theme::dim(),
-        TaskState::Running => theme::accent(),
-        TaskState::NeedsDecision => theme::warn(),
-        TaskState::Done => theme::ok(),
-        TaskState::Failed => theme::danger(),
-        TaskState::Cancelled => theme::dim(),
+        EpicState::Pending => theme::dim(),
+        EpicState::Running => theme::accent(),
+        EpicState::NeedsDecision => theme::warn(),
+        EpicState::Reported => theme::violet(),
+        EpicState::Done => theme::ok(),
+        EpicState::Failed => theme::danger(),
+        EpicState::Cancelled => theme::dim(),
     }
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::Peers;
-use ccc2_board::{Board, MessageKind, NewProject, NewTask, TaskState};
+use ccc2_board::{Board, EpicState, MessageKind, NewEpic, NewProject};
 
 /// 連携の無いサーバー。
 fn server(board: Board, role: Role) -> Server {
@@ -40,7 +40,7 @@ fn initialize_and_list_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
-    assert!(names.contains(&"task_create".to_string()));
+    assert!(names.contains(&"epic_create".to_string()));
     assert!(!names.contains(&"report_done".to_string()));
 }
 
@@ -54,26 +54,29 @@ fn main_creates_worker_reports_main_is_notified() {
             name: "tmp".into(),
             host: None,
             dir: "/tmp".into(),
+            shared: vec![],
+            copied: vec![],
         })
         .unwrap();
     let (err, text) = call(
         &main,
-        "task_create",
+        "epic_create",
         json!({"project":"tmp","title":"調査","goal":"g"}),
     );
     assert!(!err, "{text}");
-    let id = main.board.list_tasks().unwrap()[0].id;
-    let worker = server(Board::open(&path).unwrap(), Role::Worker { task_id: id });
+    let id = main.board.list_epics().unwrap()[0].id;
+    let worker = server(Board::open(&path).unwrap(), Role::Worker { epic_id: id });
     let (err, _) = call(
         &worker,
-        "task_create",
+        "epic_create",
         json!({"title":"x","goal":"g","cwd":"/tmp"}),
     );
-    assert!(err, "worker can't create tasks");
+    assert!(err, "worker can't create epics");
     let (err, _) = call(&worker, "report_done", json!({"summary":"できた"}));
     assert!(!err);
-    let t = main.board.get_task(id).unwrap();
-    assert_eq!(t.state, TaskState::Done);
+    let t = main.board.get_epic(id).unwrap();
+    // 報告するだけ（閉じるのは Main session）
+    assert_eq!(t.state, EpicState::Reported);
     let pending = main.board.pending_main_notifications().unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].kind, MessageKind::Report);
@@ -83,26 +86,26 @@ fn main_creates_worker_reports_main_is_notified() {
 fn ask_and_answer_round_trip() {
     let board = Board::open_in_memory().unwrap();
     let t = board
-        .create_task(&NewTask {
+        .create_epic(&NewEpic {
             cwd: "/tmp".into(),
-            ..NewTask::new("t", "g")
+            ..NewEpic::new("t", "g")
         })
         .unwrap();
-    board.set_task_state(t.id, TaskState::Running).unwrap();
-    let w = server(board, Role::Worker { task_id: t.id });
+    board.set_epic_state(t.id, EpicState::Running).unwrap();
+    let w = server(board, Role::Worker { epic_id: t.id });
     let (_, text) = call(&w, "ask", json!({"question":"A と B どちら?"}));
     assert!(text.contains("相談 #"));
     assert_eq!(
-        w.board.get_task(t.id).unwrap().state,
-        TaskState::NeedsDecision
+        w.board.get_epic(t.id).unwrap().state,
+        EpicState::NeedsDecision
     );
     let q = w.board.pending_main_notifications().unwrap()[0].id;
     let m = server(w.board, Role::Main);
     let (err, _) = call(&m, "answer", json!({"message_id": q, "text": "A"}));
     assert!(!err);
-    assert_eq!(m.board.get_task(t.id).unwrap().state, TaskState::Running);
+    assert_eq!(m.board.get_epic(t.id).unwrap().state, EpicState::Running);
     let out = m.board.pending_outbox().unwrap();
-    assert_eq!(out[0].target, format!("task-{}", t.id));
+    assert_eq!(out[0].target, format!("epic-{}", t.id));
     assert!(out[0].text.contains("A"));
 }
 
@@ -113,6 +116,8 @@ fn with_projects() -> Server {
             name: "web".into(),
             host: None,
             dir: "/src/web".into(),
+            shared: vec![],
+            copied: vec![],
         })
         .unwrap();
     board
@@ -120,20 +125,22 @@ fn with_projects() -> Server {
             name: "infra".into(),
             host: Some("dev".into()),
             dir: "~/infra".into(),
+            shared: vec![],
+            copied: vec![],
         })
         .unwrap();
     server(board, Role::Main)
 }
 
 #[test]
-fn task_create_needs_a_project_and_stays_inside_it() {
+fn epic_create_needs_a_project_and_stays_inside_it() {
     let s = with_projects();
     // Project の指定は必須・存在しないものは一覧つきで断る
-    let (err, _) = call(&s, "task_create", json!({"title":"x","goal":"g"}));
+    let (err, _) = call(&s, "epic_create", json!({"title":"x","goal":"g"}));
     assert!(err);
     let (err, text) = call(
         &s,
-        "task_create",
+        "epic_create",
         json!({"project":"nope","title":"x","goal":"g"}),
     );
     assert!(err && text.contains("web"), "{text}");
@@ -141,7 +148,7 @@ fn task_create_needs_a_project_and_stays_inside_it() {
     for cwd in ["/etc", "/src/webx", "../x"] {
         let (err, text) = call(
             &s,
-            "task_create",
+            "epic_create",
             json!({"project":"web","title":"x","goal":"g","cwd":cwd}),
         );
         assert!(err, "{cwd}: {text}");
@@ -149,11 +156,11 @@ fn task_create_needs_a_project_and_stays_inside_it() {
     // 相対パスは Project のディレクトリから
     let (err, text) = call(
         &s,
-        "task_create",
+        "epic_create",
         json!({"project":"WEB","title":"x","goal":"g","cwd":"pkg/a"}),
     );
     assert!(!err, "{text}");
-    let t = &s.board.list_tasks().unwrap()[0];
+    let t = &s.board.list_epics().unwrap()[0];
     assert_eq!(t.cwd, "/src/web/pkg/a");
     assert_eq!(t.machine, None);
     // 作ったら、その Project が Main session の対象になる
@@ -162,11 +169,11 @@ fn task_create_needs_a_project_and_stays_inside_it() {
     // リモートの Project では接続先が入り、待機のままになると伝える
     let (err, text) = call(
         &s,
-        "task_create",
+        "epic_create",
         json!({"project":"infra","title":"y","goal":"g"}),
     );
     assert!(!err && text.contains("待機"), "{text}");
-    let t = &s.board.list_tasks().unwrap()[0];
+    let t = &s.board.list_epics().unwrap()[0];
     assert_eq!(t.machine.as_deref(), Some("dev"));
     assert_eq!(t.cwd, "~/infra");
 }
@@ -187,7 +194,7 @@ fn relative_cwd_is_rejected() {
     let s = server(Board::open_in_memory().unwrap(), Role::Main);
     let (err, text) = call(
         &s,
-        "task_create",
+        "epic_create",
         json!({"project":"x","title":"x","goal":"g","cwd":"rel"}),
     );
     assert!(err, "{text}");
@@ -213,6 +220,8 @@ fn peer_root() -> tempfile::TempDir {
             name: "p".into(),
             host: None,
             dir: "/tmp".into(),
+            shared: vec![],
+            copied: vec![],
         })
         .unwrap();
     }
@@ -238,11 +247,11 @@ fn handoff_up_returns_only_state() {
     let a = main_of(&root, "a1");
     let (err, text) = call(
         &b,
-        "task_create",
+        "epic_create",
         json!({"project":"p","title":"元","goal":"g"}),
     );
     assert!(!err, "{text}");
-    let btask = b.board.list_tasks().unwrap()[0].id;
+    let btask = b.board.list_epics().unwrap()[0].id;
 
     // B は A を読めない・A へは引き継げる
     let (err, _) = call(&b, "peer_overview", json!({"account":"a1"}));
@@ -252,7 +261,7 @@ fn handoff_up_returns_only_state() {
     let (err, text) = call(
         &b,
         "link_handoff",
-        json!({"account":"a1","task_id":btask,"title":"秘密の作業","goal":"これをして"}),
+        json!({"account":"a1","epic_id":btask,"title":"秘密の作業","goal":"これをして"}),
     );
     assert!(!err, "{text}");
 
@@ -264,11 +273,11 @@ fn handoff_up_returns_only_state() {
     );
     let (err, text) = call(&a, "link_accept", json!({"link_id":1,"project":"p"}));
     assert!(!err, "{text}");
-    let at = a.board.list_tasks().unwrap()[0].clone();
+    let at = a.board.list_epics().unwrap()[0].clone();
     assert!(at.goal.contains("これをして") && at.goal.contains("link #1"));
-    // A のタスクの成果は B には見えない
+    // A の Epic の成果は B には見えない
     a.board
-        .set_task_result(at.id, "A の機密の成果", None)
+        .set_epic_result(at.id, "A の機密の成果", None)
         .unwrap();
     let (_, text) = call(&b, "link_list", json!({}));
     assert!(
@@ -298,19 +307,19 @@ fn take_from_lower_and_same_level() {
     let a = main_of(&root, "a1");
     call(
         &b,
-        "task_create",
+        "epic_create",
         json!({"project":"p","title":"B の仕事","goal":"B の本文"}),
     );
-    let btask = b.board.list_tasks().unwrap()[0].id;
+    let btask = b.board.list_epics().unwrap()[0].id;
 
     // A は B を読める
-    let (err, text) = call(&a, "peer_task", json!({"account":"b1","task_id":btask}));
+    let (err, text) = call(&a, "peer_epic", json!({"account":"b1","epic_id":btask}));
     assert!(!err && text.contains("B の本文"), "{text}");
     // A が請け負う。A の書いた目的は B に見えない
     let (err, text) = call(
         &a,
         "link_take",
-        json!({"account":"b1","task_id":btask,"project":"p","title":"A 側","goal":"A だけの指示"}),
+        json!({"account":"b1","epic_id":btask,"project":"p","title":"A 側","goal":"A だけの指示"}),
     );
     assert!(!err, "{text}");
     let (_, text) = call(&b, "link_list", json!({}));
@@ -318,11 +327,11 @@ fn take_from_lower_and_same_level() {
         text.contains("請け負い") && !text.contains("A だけの指示"),
         "{text}"
     );
-    // B は A のタスクを請け負えない（読めないため）
+    // B は A の Epic を請け負えない（読めないため）
     let (err, _) = call(
         &b,
         "link_take",
-        json!({"account":"a1","task_id":1,"project":"p","title":"x","goal":"y"}),
+        json!({"account":"a1","epic_id":1,"project":"p","title":"x","goal":"y"}),
     );
     assert!(err);
     // 同じレベル同士は読める・請け負える
@@ -331,7 +340,154 @@ fn take_from_lower_and_same_level() {
     let (err, text) = call(
         &b2,
         "link_take",
-        json!({"account":"b1","task_id":btask,"project":"p","title":"b2 側","goal":"g"}),
+        json!({"account":"b1","epic_id":btask,"project":"p","title":"b2 側","goal":"g"}),
     );
     assert!(!err, "{text}");
+}
+
+#[test]
+fn change_resolve_and_worktree_cleanup() {
+    let s = with_projects();
+    let (_, text) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"g"}),
+    );
+    let t = s.board.list_epics().unwrap()[0].clone();
+    assert!(t.worktree, "{text}");
+    // まだ終わっていない・worktree が無い Epic は片付けられない
+    let (err, _) = call(&s, "worktree_cleanup", json!({"epic_id": t.id}));
+    assert!(err);
+    s.board
+        .set_epic_workdir(t.id, "/w/t", Some("ccc/b/epic-1"), Some("abc"))
+        .unwrap();
+    s.board.set_epic_state(t.id, EpicState::Done).unwrap();
+    let (err, text) = call(&s, "worktree_cleanup", json!({"epic_id": t.id}));
+    assert!(!err, "{text}");
+    assert_eq!(
+        s.board
+            .get_meta(&format!("worktree_cleanup:{}", t.id))
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+
+    // 衝突した Change だけを解消できる。解消の Epic は同じ Project に、base=resolve:<番号> で作る
+    let c = s
+        .board
+        .add_change(&ccc2_board::NewChange {
+            epic_id: Some(t.id),
+            repo: "/src/web".into(),
+            branch: "ccc/b/epic-1".into(),
+            base_rev: "a".into(),
+            head_rev: "b".into(),
+            change_id: "cid".into(),
+            title: "x".into(),
+        })
+        .unwrap();
+    let (err, _) = call(&s, "change_resolve", json!({"change_id": c.id}));
+    assert!(err, "衝突していない");
+    s.board.set_change_conflict(c.id, Some("a.txt")).unwrap();
+    let (err, text) = call(
+        &s,
+        "change_resolve",
+        json!({"change_id": c.id, "note": "新しい方を優先"}),
+    );
+    assert!(!err, "{text}");
+    let r = s.board.list_epics().unwrap()[0].clone();
+    assert_eq!(
+        r.base.as_deref(),
+        Some(format!("resolve:{}", c.id).as_str())
+    );
+    assert_eq!(r.project_id, t.project_id);
+    assert!(r.goal.contains("a.txt") && r.goal.contains("新しい方を優先"));
+    // 進めている間は二重に作らない
+    let (err, text) = call(&s, "change_resolve", json!({"change_id": c.id}));
+    assert!(err && text.contains(&format!("#{}", r.id)), "{text}");
+}
+
+#[test]
+fn epic_agent_manages_tasks_and_main_closes_the_epic() {
+    let s = with_projects();
+    call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"目標","goal":"g"}),
+    );
+    let id = s.board.list_epics().unwrap()[0].id;
+    let w = server(
+        Board::open_in_memory().unwrap(),
+        Role::Worker { epic_id: id },
+    );
+    // 同じ DB を使うため、Main のサーバーの board を Epic Agent の役で使い直す
+    let w = Server {
+        board: s.board,
+        ..w
+    };
+
+    let (err, text) = call(&w, "task_add", json!({"title":"調べる"}));
+    assert!(!err && text.contains(&format!("#{id}.1")), "{text}");
+    call(&w, "task_add", json!({"title":"直す","detail":"a.rs"}));
+    // 終わっていない Task があると完了を報告できない
+    let (err, text) = call(&w, "report_done", json!({"summary":"x"}));
+    assert!(err && text.contains(&format!("#{id}.1")), "{text}");
+    let (err, _) = call(
+        &w,
+        "task_update",
+        json!({"task":"1","state":"done","handoff":"v2 を使う"}),
+    );
+    assert!(!err);
+    let (err, _) = call(
+        &w,
+        "task_update",
+        json!({"task": format!("{id}.2"), "state":"dropped"}),
+    );
+    assert!(!err);
+    let (err, _) = call(&w, "task_update", json!({"task":"9.9","state":"done"}));
+    assert!(err, "ほかの Epic の Task は触れない");
+    let (err, _) = call(&w, "task_update", json!({"task":"1","state":"half"}));
+    assert!(err);
+    call(&w, "epic_handoff", json!({"text":"残りは無し"}));
+    call(&w, "change_checkpoint", json!({"title":"前半"}));
+    assert_eq!(
+        w.board
+            .get_meta(&format!("checkpoint:{id}"))
+            .unwrap()
+            .as_deref(),
+        Some("前半")
+    );
+    let (err, _) = call(&w, "report_done", json!({"summary":"できた"}));
+    assert!(!err);
+    let (_, detail) = call(&w, "my_epic", json!({}));
+    assert!(
+        detail.contains("v2 を使う") && detail.contains("残りは無し"),
+        "{detail}"
+    );
+
+    // Main: 確認待ちの Epic に指示すると作業に戻る。Task を指した指示は Epic Agent に Task 付きで届く
+    let m = Server {
+        board: w.board,
+        role: Role::Main,
+        peers: None,
+    };
+    let (err, _) = call(
+        &m,
+        "epic_instruct",
+        json!({"epic_id": id, "text":"もう少し", "task": format!("#{id}.1")}),
+    );
+    assert!(!err);
+    assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Running);
+    let out = m.board.pending_outbox().unwrap();
+    assert!(
+        out.iter()
+            .any(|o| o.text.contains(&format!("Task #{id}.1「調べる」について")))
+    );
+    let (err, text) = call(&m, "task_add", json!({"epic_id": id, "title":"追加"}));
+    assert!(!err && text.contains(&format!("#{id}.3")), "{text}");
+    // Main が閉じる
+    let (err, _) = call(&m, "epic_close", json!({"epic_id": id, "note":"確認した"}));
+    assert!(!err);
+    assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Done);
+    let (err, _) = call(&m, "epic_close", json!({"epic_id": id}));
+    assert!(err, "二度は閉じられない");
 }

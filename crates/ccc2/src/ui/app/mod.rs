@@ -50,7 +50,9 @@ pub enum View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sel {
     None,
-    Task(i64),
+    Epic(i64),
+    /// Epic の中の Task（Epic の番号, 連番）
+    Task(i64, i64),
     Change(i64),
     Bundle(i64),
     Project(i64),
@@ -60,7 +62,8 @@ impl Sel {
     fn reference(self) -> Option<String> {
         match self {
             Sel::None => None,
-            Sel::Task(id) => Some(format!("task:{id}")),
+            Sel::Epic(id) => Some(format!("epic:{id}")),
+            Sel::Task(e, n) => Some(format!("task:{e}.{n}")),
             Sel::Change(id) => Some(format!("change:{id}")),
             Sel::Bundle(id) => Some(format!("bundle:{id}")),
             Sel::Project(id) => Some(format!("project:{id}")),
@@ -71,16 +74,16 @@ impl Sel {
 /// ボードに出す範囲。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    /// Project ごとの動いているタスク
+    /// Project ごとの動いている Epic
     Summary,
     Project(i64),
-    /// Project に属さないタスク（Project を入れる前に作ったもの）
+    /// Project に属さない Epic （Project を入れる前に作ったもの）
     Unassigned,
 }
 
 impl Scope {
-    /// この範囲のボードに出すタスクか。
-    fn includes(self, t: &Task) -> bool {
+    /// この範囲のボードに出す Epic か。
+    fn includes(self, t: &Epic) -> bool {
         match self {
             Scope::Summary => true,
             Scope::Project(id) => t.project_id == Some(id),
@@ -107,6 +110,8 @@ struct ProjectForm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Side {
     Main,
+    /// Epic Agent に直接話す（その Epic Agent の画面と入力欄）
+    Agent(i64),
     Activity,
     Log,
     Links,
@@ -121,7 +126,7 @@ pub struct BoardApp {
     data_version: i64,
     stack_rev: u64,
     last_reload: Instant,
-    tasks: Vec<Task>,
+    epics: Vec<Epic>,
     projects: Vec<Project>,
     /// Main session が今どの Project について動いているか（と、その時刻）
     focus: Option<(Project, i64)>,
@@ -130,6 +135,8 @@ pub struct BoardApp {
     pf_name: Entity<TextInput>,
     pf_host: Entity<TextInput>,
     pf_dir: Entity<TextInput>,
+    pf_shared: Entity<TextInput>,
+    pf_copied: Entity<TextInput>,
     recent: Vec<Message>,
     /// このアカウントが関わる、アカウントをまたぐ連携
     links: Vec<Link>,
@@ -149,7 +156,11 @@ pub struct BoardApp {
     ask: Option<Sel>,
     /// 右クリックのメニュー（対象と、出す位置）
     menu: Option<(Sel, Point<Pixels>)>,
-    show_screen: bool,
+    /// Epic Agent に直接話すときの、対象の Task（あれば）
+    agent_task: Option<i64>,
+    agent_input: Entity<TextInput>,
+    /// Epic の中の作業（Epic の番号ごと）
+    subtasks: HashMap<i64, Vec<Task>>,
     accounts_open: bool,
     instr_input: Entity<TextInput>,
     main_input: Entity<TextInput>,
@@ -172,12 +183,19 @@ impl BoardApp {
     ) -> Self {
         let board = Board::open(&paths.board_db()).expect("open board");
         let instr_input = cx.new(|cx| {
-            TextInput::new(cx, "担当の Task Agent に指示する…（Enter で送信）").multiline()
+            TextInput::new(cx, "担当の Epic Agent に指示する…（Enter で送信）").multiline()
         });
         let main_input = cx.new(|cx| {
             TextInput::new(
                 cx,
                 "Main session に話しかける（Enter で送信・Shift+Enter で改行）",
+            )
+            .multiline()
+        });
+        let agent_input = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                "Epic Agent に直接話しかける（Enter で送信・Shift+Enter で改行）",
             )
             .multiline()
         });
@@ -188,8 +206,15 @@ impl BoardApp {
         let pf_host =
             cx.new(|cx| TextInput::new(cx, "接続先（~/.ssh/config の Host 名）。空ならローカル"));
         let pf_dir = cx.new(|cx| TextInput::new(cx, "ディレクトリ（絶対パス）"));
+        // 1 行に 1 つ（Shift+Enter で改行）。Enter は保存
+        let pf_shared = cx.new(|cx| {
+            TextInput::new(cx, "例: data（1 行に 1 つ。Shift+Enter で改行）").multiline()
+        });
+        let pf_copied = cx.new(|cx| {
+            TextInput::new(cx, "例: .env（1 行に 1 つ。Shift+Enter で改行）").multiline()
+        });
         let mut subs = vec![];
-        for i in [&pf_name, &pf_host, &pf_dir] {
+        for i in [&pf_name, &pf_host, &pf_dir, &pf_shared, &pf_copied] {
             subs.push(cx.subscribe(i, |this, _, _: &Submitted, cx| this.save_project(cx)));
         }
         subs.extend([
@@ -205,6 +230,9 @@ impl BoardApp {
             }),
             cx.subscribe(&main_input, |this, _, ev: &Submitted, cx| {
                 this.submit_main(ev.0.clone(), cx)
+            }),
+            cx.subscribe(&agent_input, |this, _, ev: &Submitted, cx| {
+                this.submit_agent(ev.0.clone(), cx)
             }),
         ]);
         // 定期的に読み直す
@@ -230,7 +258,7 @@ impl BoardApp {
             data_version: -1,
             stack_rev: u64::MAX,
             last_reload: Instant::now(),
-            tasks: vec![],
+            epics: vec![],
             projects: vec![],
             focus: None,
             scope: Scope::Summary,
@@ -238,6 +266,8 @@ impl BoardApp {
             pf_name,
             pf_host,
             pf_dir,
+            pf_shared,
+            pf_copied,
             recent: vec![],
             links: vec![],
             main_outbox: 0,
@@ -253,7 +283,9 @@ impl BoardApp {
             side: Side::Main,
             ask: None,
             menu: None,
-            show_screen: false,
+            agent_task: None,
+            agent_input,
+            subtasks: HashMap::new(),
             accounts_open: false,
             instr_input,
             main_input,
@@ -272,7 +304,11 @@ impl BoardApp {
     // ---- データ ----------------------------------------------------------
 
     fn reload(&mut self) {
-        self.tasks = self.board.list_tasks().unwrap_or_default();
+        self.epics = self.board.list_epics().unwrap_or_default();
+        self.subtasks = HashMap::new();
+        for t in self.board.all_tasks().unwrap_or_default() {
+            self.subtasks.entry(t.epic_id).or_default().push(t);
+        }
         self.projects = self.board.list_projects().unwrap_or_default();
         self.focus = self.board.main_focus().ok().flatten();
         if let Scope::Project(id) = self.scope
@@ -297,7 +333,9 @@ impl BoardApp {
     fn reload_thread(&mut self) {
         self.thread = match self.sel {
             Sel::None => vec![],
-            Sel::Task(id) => self.board.messages_for_task(id).unwrap_or_default(),
+            Sel::Epic(id) | Sel::Task(id, _) => {
+                self.board.messages_for_epic(id).unwrap_or_default()
+            }
             s => self
                 .board
                 .messages_for_reference(&s.reference().unwrap())
@@ -338,13 +376,13 @@ impl BoardApp {
             self.flash(m.clone());
             self.shared.lock().unwrap().log(m);
         }
-        // 画面の読み直しを頼む: Main は常に、選んだタスクは画面を開いているときだけ
+        // 画面の読み直しを頼む: Main は常に、選んだ Epic は画面を開いているときだけ
         self.request_read(launch::MAIN, Duration::from_millis(1000));
         if self.auth == AuthState::LoggingIn {
             self.request_read(launch::LOGIN, Duration::from_millis(1000));
         }
-        if let (Sel::Task(id), true) = (self.sel, self.show_screen) {
-            self.request_read(&format!("task-{id}"), Duration::from_millis(1200));
+        if let Side::Agent(id) = self.side {
+            self.request_read(&format!("epic-{id}"), Duration::from_millis(1000));
         }
         cx.notify();
     }
@@ -366,28 +404,29 @@ impl BoardApp {
         });
     }
 
-    fn task(&self, id: i64) -> Option<&Task> {
-        self.tasks.iter().find(|t| t.id == id)
+    fn epic(&self, id: i64) -> Option<&Epic> {
+        self.epics.iter().find(|t| t.id == id)
     }
 
     fn project(&self, id: i64) -> Option<&Project> {
         self.projects.iter().find(|p| p.id == id)
     }
 
-    fn task_project(&self, t: &Task) -> Option<&Project> {
+    fn epic_project(&self, t: &Epic) -> Option<&Project> {
         t.project_id.and_then(|p| self.project(p))
     }
 
     /// 画面に出す要素の名前（質問の対象など）。
     fn sel_label(&self, sel: Sel) -> String {
         let with_project =
-            |id: i64, s: String| match self.task(id).and_then(|t| self.task_project(t)) {
+            |id: i64, s: String| match self.epic(id).and_then(|t| self.epic_project(t)) {
                 Some(p) => format!("{} の {s}", p.name),
                 None => s,
             };
         match sel {
             Sel::None => "全体".to_string(),
-            Sel::Task(id) => with_project(id, format!("タスク #{id}")),
+            Sel::Epic(id) => with_project(id, format!("Epic #{id}")),
+            Sel::Task(e, n) => with_project(e, format!("Task #{e}.{n}")),
             Sel::Change(id) => format!("Change #{id}"),
             Sel::Bundle(id) => format!("Bundle #{id}"),
             Sel::Project(id) => match self.project(id) {
@@ -397,8 +436,8 @@ impl BoardApp {
         }
     }
 
-    /// 今の範囲に入るタスク。
-    fn in_scope(&self, t: &Task) -> bool {
+    /// 今の範囲に入る Epic。
+    fn in_scope(&self, t: &Epic) -> bool {
         self.scope.includes(t)
     }
 
@@ -440,6 +479,60 @@ impl BoardApp {
         cx.notify();
     }
 
+    /// Epic Agent に直接話す（左のパネルをその Epic Agent の画面にする）。`task` はその中の Task の連番。
+    fn talk_to_agent(
+        &mut self,
+        epic_id: i64,
+        task: Option<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        self.side = Side::Agent(epic_id);
+        self.agent_task = task;
+        if self.sel != Sel::Epic(epic_id) {
+            self.select(Sel::Epic(epic_id), cx);
+        }
+        let fh = self.agent_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    /// Epic Agent に直接話しかける（Task Board の記録にも残す）。
+    fn submit_agent(&mut self, text: String, cx: &mut Context<Self>) {
+        let Side::Agent(id) = self.side else { return };
+        let Some(e) = self.epic(id).cloned() else {
+            return;
+        };
+        let task = self
+            .agent_task
+            .and_then(|n| self.subtasks.get(&id)?.iter().find(|t| t.seq == n).cloned());
+        let about = task
+            .as_ref()
+            .map(|t| format!("（Task {}「{}」について）", t.label(), t.title))
+            .unwrap_or_default();
+        let _ = self.board.add_message(&NewMessage {
+            epic_id: Some(id),
+            kind: MessageKind::Instruction,
+            author: "human".into(),
+            body: format!("{about}{text}"),
+            reference: task
+                .as_ref()
+                .map(|t| format!("task:{}.{}", t.epic_id, t.seq)),
+            notify_main: false,
+        });
+        match self
+            .board
+            .enqueue(&e.agent_name(), &format!("{about}{text}"))
+        {
+            Ok(_) => self.flash(format!("Epic #{id} の Epic Agent に送りました")),
+            Err(err) => self.flash(format!("送れませんでした: {err}")),
+        }
+        self.agent_task = None;
+        self.reload();
+        cx.notify();
+    }
+
     /// 右クリックのメニューを開く。
     fn open_menu(&mut self, sel: Sel, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.menu = Some((sel, at));
@@ -454,13 +547,13 @@ impl BoardApp {
 
     /// 要素についての質問を Main session に送る（答えは要素の「やり取り」にも残る）。
     fn submit_question(&mut self, target: Sel, text: String) {
-        let task_id = match target {
-            Sel::Task(id) => Some(id),
-            Sel::Change(id) => self.board.get_change(id).ok().and_then(|c| c.task_id),
+        let epic_id = match target {
+            Sel::Epic(id) | Sel::Task(id, _) => Some(id),
+            Sel::Change(id) => self.board.get_change(id).ok().and_then(|c| c.epic_id),
             _ => None,
         };
         let res = self.board.add_message(&NewMessage {
-            task_id,
+            epic_id,
             kind: MessageKind::Question,
             author: "human".into(),
             body: text,
@@ -478,15 +571,15 @@ impl BoardApp {
     }
 
     fn submit_instruction(&mut self, text: String, cx: &mut Context<Self>) {
-        let Sel::Task(id) = self.sel else { return };
-        let Some(t) = self.task(id).cloned() else {
+        let Sel::Epic(id) = self.sel else { return };
+        let Some(t) = self.epic(id).cloned() else {
             return;
         };
         if t.state.is_finished() {
             return;
         }
         let _ = self.board.add_message(&NewMessage {
-            task_id: Some(id),
+            epic_id: Some(id),
             kind: MessageKind::Instruction,
             author: "human".into(),
             body: text.clone(),
@@ -496,7 +589,7 @@ impl BoardApp {
         let _ = self
             .board
             .enqueue(&t.agent_name(), &format!("[ccc] 人間からの指示: {text}"));
-        self.flash(format!("タスク #{id} の Task Agent に指示を送りました"));
+        self.flash(format!("Epic #{id} の Epic Agent に指示を送りました"));
         self.reload();
         cx.notify();
     }
@@ -521,10 +614,10 @@ impl BoardApp {
         });
     }
 
-    fn cancel_task(&mut self, id: i64, cx: &mut Context<Self>) {
-        let _ = self.board.set_task_state(id, TaskState::Cancelled);
+    fn cancel_epic(&mut self, id: i64, cx: &mut Context<Self>) {
+        let _ = self.board.set_epic_state(id, EpicState::Cancelled);
         let _ = self.board.add_message(&NewMessage {
-            task_id: Some(id),
+            epic_id: Some(id),
             kind: MessageKind::System,
             author: "human".into(),
             body: "人間が中止しました。".into(),
@@ -535,12 +628,13 @@ impl BoardApp {
         cx.notify();
     }
 
-    fn retry_task(&mut self, id: i64, cx: &mut Context<Self>) {
-        let _ = self.board.set_task_agent(id, None);
-        let _ = self.board.set_task_state(id, TaskState::Pending);
+    fn retry_epic(&mut self, id: i64, cx: &mut Context<Self>) {
+        let _ = self.board.set_epic_agent(id, None);
+        let _ = self.board.set_epic_state(id, EpicState::Pending);
         let _ = self.board.set_meta(&format!("change_registered:{id}"), "");
+        let _ = self.board.set_meta(&format!("worktree_finished:{id}"), "");
         let _ = self.board.add_message(&NewMessage {
-            task_id: Some(id),
+            epic_id: Some(id),
             kind: MessageKind::System,
             author: "human".into(),
             body: "人間がやり直しを指示しました。".into(),
@@ -548,6 +642,13 @@ impl BoardApp {
             notify_main: true,
         });
         self.reload();
+        cx.notify();
+    }
+
+    /// 終わった Epic の worktree を片付けるよう頼む（コミットされていないファイルが残っていても消す）。
+    fn cleanup_worktree(&mut self, id: i64, cx: &mut Context<Self>) {
+        let _ = self.board.set_meta(&crate::stack::cleanup_key(id), "1");
+        self.flash(format!("Epic #{id} の worktree を片付けます"));
         cx.notify();
     }
 
@@ -559,7 +660,7 @@ impl BoardApp {
         };
         let _ = self.board.set_bundle_state(id, state, None, None);
         let _ = self.board.add_message(&NewMessage {
-            task_id: None,
+            epic_id: None,
             kind: MessageKind::System,
             author: "human".into(),
             body: format!(
@@ -610,6 +711,7 @@ impl Render for BoardApp {
             .child(div().flex_1().min_w_0().h_full().child(content));
         let side: AnyElement = match self.side {
             Side::Main => self.main_panel(cx).into_any_element(),
+            Side::Agent(id) => self.agent_panel(id, cx),
             Side::Activity => self.activity_panel(cx),
             Side::Log => self.log_panel(),
             Side::Links => self.links_panel(),
@@ -761,7 +863,7 @@ fn key_row(agent: &str, prefix: &str, cx: &mut Context<BoardApp>) -> impl IntoEl
     row
 }
 
-fn agent_activity(agent: Option<&AgentView>, t: &Task) -> Option<String> {
+fn agent_activity(agent: Option<&AgentView>, t: &Epic) -> Option<String> {
     let a = agent?;
     if !a.live {
         return if t.state.is_finished() {
@@ -808,9 +910,9 @@ fn auth_color(a: &AuthState) -> Rgba {
 mod tests {
     use super::*;
 
-    fn task(project_id: Option<i64>, state: TaskState) -> Task {
+    fn epic(project_id: Option<i64>, state: EpicState) -> Epic {
         let b = Board::open_in_memory().unwrap();
-        let mut t = b.create_task(&NewTask::new("t", "g")).unwrap();
+        let mut t = b.create_epic(&NewEpic::new("t", "g")).unwrap();
         t.project_id = project_id;
         t.state = state;
         t
@@ -819,8 +921,8 @@ mod tests {
     #[test]
     fn scope_selects_tasks_of_the_project() {
         let (p1, none) = (
-            task(Some(1), TaskState::Running),
-            task(None, TaskState::Running),
+            epic(Some(1), EpicState::Running),
+            epic(None, EpicState::Running),
         );
         assert!(Scope::Summary.includes(&p1) && Scope::Summary.includes(&none));
         assert!(Scope::Project(1).includes(&p1) && !Scope::Project(2).includes(&p1));
@@ -830,8 +932,8 @@ mod tests {
 
     #[test]
     fn agent_activity_describes_the_agent() {
-        let running = task(None, TaskState::Running);
-        let done = task(None, TaskState::Done);
+        let running = epic(None, EpicState::Running);
+        let done = epic(None, EpicState::Done);
         let agent = |live: bool, state: &str, msg: Option<&str>| AgentView {
             live,
             status: Some(ccc2_rt::Status {
@@ -842,7 +944,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(agent_activity(None, &running), None);
-        // 終わったエージェントは、タスクが終わっていなければ「終了」と出す
+        // 終わったエージェントは、Epic が終わっていなければ「終了」と出す
         assert_eq!(
             agent_activity(Some(&agent(false, "done", None)), &running).as_deref(),
             Some("終了")

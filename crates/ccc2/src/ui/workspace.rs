@@ -177,7 +177,7 @@ fn open_board_window(
 }
 
 /// ccc2 を終えるときに呼ぶ。動いているオーケストレーターを止め、設定にあるすべてのアカウントの
-/// 実行基盤（Main session と Task Agent）を止める。
+/// 実行基盤（Main session と Epic Agent）を止める。
 pub fn stop_all(cx: &mut App) {
     for o in cx.global::<Workspace>().open.values() {
         let _ = o.tx.send(Cmd::Shutdown);

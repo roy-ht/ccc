@@ -22,10 +22,10 @@
 | `level` | 扱ってよい情報のレベル（`B` / `A` / `S`）。ヘッダーに表示する |
 | `color` | ウィンドウの見分け用の色 |
 | `main_cwd` | Main session の作業ディレクトリ（既定はホーム） |
-| `main_model` / `worker_model` | Main session / Task Agent のモデル |
-| `worker_permission_mode` | Task Agent の権限モードの既定値 |
-| `max_workers` | 同時に動かす Task Agent の上限（既定 4） |
-| `finished_agent_grace_secs` | 終わった Task Agent を片付けるまでの秒数（既定 120） |
+| `main_model` / `worker_model` | Main session / Epic Agent のモデル |
+| `worker_permission_mode` | Epic Agent の権限モードの既定値 |
+| `max_workers` | 同時に動かす Epic Agent の上限（既定 4） |
+| `finished_agent_grace_secs` | 終わった Epic Agent を片付けるまでの秒数（既定 120） |
 | `env` | エージェントに渡す環境変数（secret ではないもの） |
 | `secrets` | エージェントに渡す secret（環境変数の名前 → secret の名前） |
 | `auth` | 認証の扱い（`auto` / `login` / `external`） |
@@ -40,7 +40,7 @@
 - エージェントの `CLAUDE_CONFIG_DIR` は `~/.ccc2/accounts/<ID>/claude/`。ccc2 が profile を配る場所なので、直接は編集しない
   （書き換えられていると 30 秒以内に戻し、書き換えられた内容を `logs/tampered-*` に残して Task Board に記録する）
 - settings.json の env に `ANTHROPIC_AUTH_TOKEN` などの認証の値を書かない（書いてあるとエージェントを起動しない）。secret で渡す
-- statusLine は ccc2 が使う（モデル・コンテキスト量・コスト・稼働時間・利用上限を受け取り、Main session とタスクの詳細に出す）
+- statusLine は ccc2 が使う（モデル・コンテキスト量・コスト・稼働時間・利用上限を受け取り、Main session と Epic の詳細に出す）
 - 初回の案内とフォルダの信頼の確認は出さない（ccc2 が済ませておく）
 
 ### 認証
@@ -74,13 +74,13 @@
 - エージェントは `ccc2 exec` を挟んで起動し、起動の瞬間に Keychain から読んで渡す。値はディスクに残らない
 - Keychain の値は、保存した ccc2 の実行ファイルだけが確認なしで読める。ccc2 を作り直すと（開発中のビルドなど）、
   最初の読み出しで macOS が「Keychain へのアクセスを許可するか」を尋ねる。「常に許可」を選ぶ
-- 割り当てた secret が Keychain に無いと、エージェントは起動せず、その理由をタスクに残す
+- 割り当てた secret が Keychain に無いと、エージェントは起動せず、その理由を Epic に残す
 
 ## 3. 画面
 
 ccc2 は常駐するアプリ。メニューバー（時計や Wi-Fi が並ぶところ）にアイコンが出る。
 
-- ウィンドウを閉じても、Main session・Task Agent・Task Board の処理は動き続ける。
+- ウィンドウを閉じても、Main session・Epic Agent・Task Board の処理は動き続ける。
   メニューバーのアイコンからアカウントを選ぶと開き直せる（● は ccc2 の中で動いているアカウント）
 - **ccc2 を終了すると、すべてのアカウントのエージェントも止まる**（メニューバーの「ccc2 を終了」・Dock の右クリックの「終了」・⌘Q）
 
@@ -97,20 +97,25 @@ ccc2 は常駐するアプリ。メニューバー（時計や Wi-Fi が並ぶ�
 | アイコン | 左のパネル |
 |---|---|
 | 💬 Main | Main session との会話（ふだんはこれ） |
-| 📋 動き | 最近の動き（Task Board の報告・連絡・質問など）。タスクの行を押すと、その詳細を開く |
+| 📋 動き | 最近の動き（Task Board の報告・連絡・質問など）。Epic の行を押すと、その詳細を開く |
 | 🧾 記録 | ccc2 の記録（エージェントの起動・送信など） |
 
 ### Project
 
-Project は作業の対象（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）。タスクは必ずどれかの Project に属する。
+Project は作業の対象（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）。Epic は必ずどれかの Project に属する。
 
-- ボードの左端の一覧で切り替える。「サマリー」（起動直後）は、Project ごとに終わっていないタスクを並べる。
+- ボードの左端の一覧で切り替える。「サマリー」（起動直後）は、Project ごとに終わっていない Epic を並べる。
   Project を押すと、その Project のボードを開く
 - 一覧の「＋ Project」で作る。名前・接続先（空ならローカル）・ディレクトリを入れる（ローカルは「選ぶ…」で選べる）。
   名前は「web の #11」のように呼ぶので、空白と `#` は使えない
 - 一覧の Project を右クリックすると「この Project について質問」「ボードを開く」「編集」。編集の欄から消せる
-  （終わっていないタスクがあるときは消せない）
-- リモートの Project は登録だけできる。リモートでの実行はまだ対応していないため、そのタスクは待機のままになる
+  （終わっていない Epic があるときは消せない）
+- リモートの Project は登録だけできる。リモートでの実行はまだ対応していないため、その Epic は待機のままになる
+- Epic は専用の git worktree で動く。git で管理していないもの（生成物の出力先・`node_modules`・`.env` など）は
+  Project の「共有するディレクトリ」「複製するファイル」に書いておく（1 行に 1 つ。Project のディレクトリからの相対パス）。
+  共有するディレクトリは worktree から本来の場所につながるので、相対パスで書いた出力も本来の場所に出る
+- Epic が終わったとき、worktree に生成物などが残っていると知らせが来る。必要なものを取り出したら、
+  Epic の詳細の「worktree を片付ける」か、Main session に片付けを頼む
 - Main session が今どの Project について動いているかは、Main session の見出しの「対象: web」・画面の左の色・
   一覧の 💬 で分かる
 
@@ -122,42 +127,54 @@ Project は作業の対象（ローカルのディレクトリ、またはリモ
 - 引き継ぐ: Main session に「#11 を機密のアカウントに引き継いで」のように話しかける。
   相手のウィンドウが開いていれば相手の Main session に届き、受けるかどうかは相手の Main session が決める
 - 請け負う: 上のアカウントの Main session に「デモの #11 のうち、本番の認証情報が要る部分を請け負って」のように話しかける
-- 連携の状態は、タスクの詳細の「アカウント連携」・カードの ⇄・左のアイコン「🔗 連携」で見られる
+- 連携の状態は、Epic の詳細の「アカウント連携」・カードの ⇄・左のアイコン「🔗 連携」で見られる
 - レベルは `config.json` で決め、ccc2 の起動中は変えられない（書き換えると元に戻る）。
   変えるときは ccc2 を終了してから直す
+
+### Epic と Task
+
+- **Epic** は目標の単位（PR 1 つ・1 つの成果物くらい）。番号は「#11」。Epic には Epic Agent が 1 体付き、
+  専用の worktree で作業する
+- **Task** は Epic の中の作業。番号は「#11.3」（Epic 11 の 3 番目）。Epic Agent が分けて進め、状態を更新する。
+  カードには「Task 2/5」のように進み具合が出て、Epic の詳細に一覧が出る
+- Epic Agent が終わったと報告すると、Epic は「確認待ち」になる。Main session が成果を確かめて閉じると「完了」になり、
+  成果が変更スタックに積まれる
 
 ### Main session と話す
 
 左の入力欄に書いて Enter（Shift+Enter で改行）。「web の〇〇を直して」「web の #11 ですが…」のように Project 名で指すとよい。
-Main session はタスクをその Project の Task Board に登録し、Task Agent が自動で起動する。
+Main session は Epic をその Project の Task Board に登録し、Epic Agent が自動で起動する。
 Main session の画面で選択肢が出たときは「画面の操作」（↑ ↓ Enter Esc Tab）で答えられる。
 
 ### 要素について質問する
 
-カード（タスク）や Change・Bundle を右クリックして「この要素について Main session に質問」を選ぶ
+カード（Epic）・Epic の詳細の Task の行・Change・Bundle を右クリックして「この要素について Main session に質問」を選ぶ
 （詳細の上にある「Main session に質問」でも同じ）。左の入力欄の上に「質問の対象」が付くので、そのまま書いて Enter。
 
-- 作業中の Task Agent は邪魔しない。答えはその要素の「やり取り」にも表示される
+- 作業中の Epic Agent は邪魔しない。答えはその要素の「やり取り」にも表示される
 - 対象は 1 回送ると外れる。途中でやめるときは「対象を外す」
 
-### 担当の Task Agent に指示する
+### 担当の Epic Agent に指示する・直接言う
 
-動いているタスクの詳細の一番下にある入力欄から、Task Agent に直接指示する（Task Board に記録が残る）。
+- 動いている Epic の詳細の一番下にある入力欄から、Epic Agent に指示する（Task Board に記録が残る）
+- カードや Task の行を右クリックして「Epic Agent に直接言う」を選ぶ（または詳細の「Epic Agent に直接言う」）と、
+  左の Main session の欄が、その Epic Agent の画面と入力欄に切り替わる。Task の行から選ぶと、その Task についての話として届く。
+  「Main session に戻る」で元に戻る
 
 ### 権限の確認
 
-Task Agent が権限の確認で止まると、タスクは「要判断」に移り、詳細に「許可する / 拒否する」が出る。
-「画面を見る」で Task Agent の画面を確かめられる。
+Epic Agent が権限の確認で止まると、Epic は「要判断」に移り、詳細に「許可する / 拒否する」が出る。
+「画面を見る（直接話す）」で、左の欄に Epic Agent の画面を出して確かめられる。
 
-### タスクの操作
+### Epic の操作
 
-- **中止**: Task Agent を止める
-- **やり直す**: 失敗・中止したタスクを待機に戻す
+- **中止**: Epic Agent を止める
+- **やり直す**: 失敗・中止した Epic を待機に戻す
 - **Explorer**: 作業ディレクトリを別ウィンドウで開き、成果物を確かめる
 
 ## 4. 変更スタック
 
-1. worktree を使うタスクが完了すると、その成果が Change として積まれる（未コミットの変更は ccc2 がコミットする）
+1. worktree を使う Epic が完了すると、その成果が Change として積まれる（未コミットの変更は ccc2 がコミットする）
 2. 積まれた Change を合わせた**統合ツリー**が `refs/ccc/<board-id>/integration` に作られる。
    衝突した Change は「衝突」と表示され、Main session に知らせが届く
 3. Main session が PR の単位（Bundle）を提案すると、変更スタックの画面に並ぶ。承認すると
