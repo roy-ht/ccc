@@ -1,4 +1,5 @@
-//! Task Board のボード（Project ごとの 4 列）・サマリー（Project ごとの動いている Epic）・履歴。
+//! Task Board のボード（Project ごとに、状態の見出しで分けた 1 行 1 Epic のリスト）・
+//! サマリー（Project ごとの動いている Epic）・履歴。
 
 use super::*;
 
@@ -6,48 +7,49 @@ impl BoardApp {
     pub(super) fn board_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let day = 24 * 3600 * 1000;
         let now = now_ms();
-        let col =
+        // 状態のまとまり 1 つ: 見出し（色の印・名前・件数）と、その下に 1 行 1 Epic の行
+        let section =
             |title: &str, color: Rgba, mut epics: Vec<&Epic>, id: &str, cx: &mut Context<Self>| {
                 epics.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
                 let count = epics.len();
-                let cards: Vec<AnyElement> = epics
+                let rows: Vec<AnyElement> = epics
                     .into_iter()
-                    .map(|t| self.card(t, cx).into_any_element())
+                    .map(|t| self.epic_row(t, cx).into_any_element())
                     .collect();
                 div()
+                    .id(SharedString::from(format!("section-{id}")))
                     .flex()
                     .flex_col()
-                    .flex_1()
-                    .min_w(px(210.))
-                    .gap_2()
-                    .p_2()
+                    .gap(px(2.))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .px_1()
+                            .px_2()
+                            .pb_1()
+                            .mb_1()
+                            .border_b_1()
+                            .border_color(theme::border())
                             .whitespace_nowrap()
                             .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(color))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
+                                    .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color)
                                     .child(title.to_string()),
                             )
-                            .child(div().text_color(theme::dim()).child(count.to_string())),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::dim())
+                                    .child(count.to_string()),
+                            ),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("col-{id}")))
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .children(cards),
-                    )
+                    .children(rows)
             };
         // 誰かの判断を待っているもの（要判断・完了を報告して閉じられるのを待つ確認待ち・人間へのレビュー依頼）
         let needs_someone = |t: &Epic| {
@@ -75,6 +77,21 @@ impl BoardApp {
             })
             .collect();
         let empty = !self.epics.iter().any(|t| self.in_scope(t));
+        // 人の手が要るものを上に置く。空のまとまりは見出しごと出さない（表示領域を使わないため）
+        let groups = [
+            ("要判断・確認・レビュー", theme::warn(), waiting, "decide"),
+            ("実行中", theme::accent(), by(EpicState::Running), "running"),
+            ("待機", theme::dim(), by(EpicState::Pending), "pending"),
+            ("終わったもの（24 時間）", theme::ok(), finished, "finished"),
+        ];
+        let shown = groups.iter().any(|g| !g.2.is_empty());
+        let sections: Vec<AnyElement> = groups
+            .into_iter()
+            .filter(|g| !g.2.is_empty())
+            .map(|(title, color, epics, id)| {
+                section(title, color, epics, id, cx).into_any_element()
+            })
+            .collect();
         div()
             .flex()
             .flex_col()
@@ -95,22 +112,32 @@ impl BoardApp {
                         }),
                 )
             })
+            .when(!empty && !shown, |d| {
+                d.child(
+                    div()
+                        .m_4()
+                        .text_color(theme::dim())
+                        .child("動いている Epic はありません。24 時間より前に終わったものは「履歴」にあります。"),
+                )
+            })
             .child(
                 div()
-                    .id("board-columns")
+                    .id("board-list")
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_x_scroll()
-                    .child(col("待機", theme::dim(), by(EpicState::Pending), "pending", cx))
-                    .child(col("実行中", theme::accent(), by(EpicState::Running), "running", cx))
-                    .child(col("要判断・確認・レビュー", theme::warn(), waiting, "decide", cx))
-                    .child(col("終わったもの（24 時間）", theme::ok(), finished, "finished", cx)),
+                    .p_2()
+                    .gap_4()
+                    .overflow_y_scroll()
+                    .children(sections),
             )
     }
 
-    pub(super) fn card(&self, t: &Epic, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Epic 1 つを 1 行で表す（ボードとサマリーで使う）。
+    /// 左端の色の帯と状態の文字で状態を、続けて番号・タイトル・今していること・印・場所・更新を並べる。
+    /// クリックで右に詳細を開き、右クリックでメニューを出す。
+    pub(super) fn epic_row(&self, t: &Epic, cx: &mut Context<Self>) -> impl IntoElement {
         let id = t.id;
         let selected = self.sel == Sel::Epic(id);
         let agent = self.agents.get(&t.agent_name());
@@ -119,26 +146,26 @@ impl BoardApp {
             .thread_counts(id)
             .filter(|n| *n > 0)
             .map(|n| chip(&format!("質問 {n}"), theme::violet()).into_any_element());
+        let reviews = self.open_review_count(id);
         div()
             .id(("epic", id as u64))
             .flex()
-            .flex_col()
-            .gap_1()
-            .p_3()
-            .rounded_lg()
+            .items_center()
+            .gap_2()
+            .pl_1()
+            .pr_2()
+            .py(px(5.))
+            .rounded_md()
             .border_1()
             .border_color(if selected {
-                theme::accent()
+                theme::accent().into()
             } else {
-                theme::border()
+                gpui::transparent_black()
             })
-            .bg(if selected {
-                theme::card_selected()
-            } else {
-                theme::card()
-            })
+            .when(selected, |d| d.bg(theme::card_selected()))
             .hover(|d| d.bg(theme::card_hover()))
             .overflow_hidden()
+            .whitespace_nowrap()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Epic(id), cx)))
             .on_mouse_down(
@@ -149,21 +176,57 @@ impl BoardApp {
             )
             .child(
                 div()
+                    .flex_shrink_0()
+                    .w(px(3.))
+                    .h(px(18.))
+                    .rounded_sm()
+                    .bg(state_color(t.state)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(36.))
+                    .text_color(theme::dim())
+                    .text_xs()
+                    .child(format!("#{id}")),
+            )
+            // 状態の文字の幅をそろえ、タイトルの書き出しを縦に並べる
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(64.))
+                    .flex()
+                    .child(chip(t.state.label(), state_color(t.state))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(80.))
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(t.title.clone()),
+            )
+            // 今していること・印・場所。狭いときはここを右から切り詰め、タイトルと更新の時刻を残す
+            .child(
+                div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_color(theme::dim())
-                            .text_xs()
-                            .child(format!("#{id}")),
-                    )
-                    .child(chip(t.state.label(), state_color(t.state)))
-                    .when(self.open_review_count(id) > 0, |d| {
-                        d.child(chip(
-                            &format!("レビュー {}", self.open_review_count(id)),
-                            theme::warn(),
-                        ))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when_some(activity, |d, a| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(260.))
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child(a),
+                        )
+                    })
+                    .when(reviews > 0, |d| {
+                        d.child(chip(&format!("レビュー {reviews}"), theme::warn()))
                     })
                     .when(t.priority != Priority::Normal, |d| {
                         d.child(chip(
@@ -196,41 +259,31 @@ impl BoardApp {
                         )
                         .into_any_element()
                     }))
-                    .child(div().flex_1())
-                    .children(self.usage.get(&id).filter(|u| u.cost_usd > 0.0).map(|u| {
-                        div()
-                            .text_color(theme::muted())
-                            .text_xs()
-                            .child(format!("${:.2}", u.cost_usd))
-                    }))
                     .child(
                         div()
-                            .text_color(theme::dim())
+                            .min_w_0()
+                            .max_w(px(180.))
+                            .truncate()
                             .text_xs()
-                            .child(ago(t.updated_at)),
+                            .text_color(theme::muted())
+                            .child(short_path(&t.cwd)),
                     ),
             )
-            .child(
+            .children(self.usage.get(&id).filter(|u| u.cost_usd > 0.0).map(|u| {
                 div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .line_clamp(2)
-                    .child(t.title.clone()),
-            )
-            .when_some(activity, |d, a| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::dim())
-                        .line_clamp(2)
-                        .child(a),
-                )
-            })
-            .child(
-                div()
-                    .text_xs()
+                    .flex_shrink_0()
                     .text_color(theme::muted())
-                    .truncate()
-                    .child(short_path(&t.cwd)),
+                    .text_xs()
+                    .child(format!("${:.2}", u.cost_usd))
+            }))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(64.))
+                    .text_right()
+                    .text_color(theme::dim())
+                    .text_xs()
+                    .child(ago(t.updated_at)),
             )
     }
 
@@ -370,12 +423,12 @@ impl BoardApp {
             } else {
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
+                    .flex_col()
+                    .gap(px(2.))
                     .children(
                         epics
                             .into_iter()
-                            .map(|t| div().w(px(280.)).child(self.card(t, cx)).into_any_element()),
+                            .map(|t| self.epic_row(t, cx).into_any_element()),
                     )
                     .into_any_element()
             };
