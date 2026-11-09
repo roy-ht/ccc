@@ -110,6 +110,22 @@ impl BoardApp {
             ))
             .child(
                 div()
+                    .id("theme-toggle")
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(theme::dim())
+                    .hover(|d| d.bg(theme::card_hover()))
+                    // 押すと切り替わる先を出す
+                    .child(match theme::mode() {
+                        theme::Mode::Light => "☾ ダーク",
+                        theme::Mode::Dark => "☀ ライト",
+                    })
+                    .on_click(cx.listener(|_, _, _, cx| theme::toggle(cx))),
+            )
+            .child(
+                div()
                     .id("config")
                     .px_2()
                     .py_1()

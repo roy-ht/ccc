@@ -180,7 +180,7 @@ impl BoardApp {
                     .rounded_lg()
                     .border_1()
                     .border_color(theme::warn())
-                    .bg(rgb(0x2e2614))
+                    .bg(theme::warn_bg())
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)

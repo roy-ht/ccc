@@ -7,60 +7,265 @@ pub mod stream;
 pub mod text_input;
 pub mod workspace;
 
-/// 配色（暗い背景・控えめな強調）。
+/// 配色。Light（白背景・既定）と Dark の 2 つを持ち、各部品はここの関数だけで色を決める
+/// （部品の中に色を直接書かない）。選んだテーマは `~/.ccc2/ui-theme` に保存する。
 pub mod theme {
-    use gpui::{Hsla, Rgba, rgb, rgba};
+    use gpui::{App, Hsla, Rgba, rgb, rgba};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Mode {
+        Light,
+        Dark,
+    }
+
+    impl Mode {
+        pub fn parse(s: &str) -> Option<Mode> {
+            match s.trim() {
+                "light" => Some(Mode::Light),
+                "dark" => Some(Mode::Dark),
+                _ => None,
+            }
+        }
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Mode::Light => "light",
+                Mode::Dark => "dark",
+            }
+        }
+        pub fn toggled(self) -> Mode {
+            match self {
+                Mode::Light => Mode::Dark,
+                Mode::Dark => Mode::Light,
+            }
+        }
+    }
+
+    /// 1 つのテーマの色（0xRRGGBB。selection だけ 0xRRGGBBAA）。
+    struct Palette {
+        bg: u32,
+        panel: u32,
+        card: u32,
+        card_hover: u32,
+        card_selected: u32,
+        input_bg: u32,
+        border: u32,
+        text: u32,
+        dim: u32,
+        muted: u32,
+        accent: u32,
+        selection: u32,
+        ok: u32,
+        warn: u32,
+        warn_bg: u32,
+        danger: u32,
+        violet: u32,
+    }
+
+    /// 白背景。文字・状態の色は白に対して 4.5:1 以上の明暗の差を取る。
+    const LIGHT: Palette = Palette {
+        bg: 0xffffff,
+        panel: 0xf5f6f8,
+        card: 0xf0f2f5,
+        card_hover: 0xe6e9ee,
+        card_selected: 0xdbe7fb,
+        input_bg: 0xffffff,
+        border: 0xd3d7de,
+        text: 0x1d2026,
+        dim: 0x4d535d,
+        muted: 0x676d77,
+        accent: 0x1d68d0,
+        selection: 0x1d68d038,
+        ok: 0x12744f,
+        warn: 0x935c00,
+        warn_bg: 0xfdf3df,
+        danger: 0xc2342c,
+        violet: 0x6e44c2,
+    };
+
+    /// 暗い背景・控えめな強調（これまでの配色）。
+    const DARK: Palette = Palette {
+        bg: 0x16171a,
+        panel: 0x1d1f23,
+        card: 0x25282d,
+        card_hover: 0x2d3137,
+        card_selected: 0x2f3a4d,
+        input_bg: 0x121316,
+        border: 0x34383f,
+        text: 0xe6e7ea,
+        dim: 0xa4a8b0,
+        muted: 0x80858e,
+        accent: 0x5b9cf5,
+        selection: 0x5b9cf540,
+        ok: 0x3fb68b,
+        warn: 0xe0a030,
+        warn_bg: 0x2e2614,
+        danger: 0xe0605a,
+        violet: 0xa98be8,
+    };
+
+    static DARK_ON: AtomicBool = AtomicBool::new(false);
+
+    pub fn mode() -> Mode {
+        if DARK_ON.load(Ordering::Relaxed) {
+            Mode::Dark
+        } else {
+            Mode::Light
+        }
+    }
+
+    fn set_mode(m: Mode) {
+        DARK_ON.store(m == Mode::Dark, Ordering::Relaxed);
+    }
+
+    fn file() -> std::path::PathBuf {
+        crate::config::root().join("ui-theme")
+    }
+
+    /// 保存したテーマを読む（無い・読めないときは Light）。起動時に 1 回呼ぶ。
+    pub fn load() {
+        let m = std::fs::read_to_string(file())
+            .ok()
+            .and_then(|s| Mode::parse(&s))
+            .unwrap_or(Mode::Light);
+        set_mode(m);
+    }
+
+    /// テーマを切り替えて保存し、開いているすべてのウィンドウを描き直す。
+    pub fn toggle(cx: &mut App) {
+        let m = mode().toggled();
+        set_mode(m);
+        let f = file();
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(f, m.as_str());
+        cx.refresh_windows();
+    }
+
+    fn p() -> &'static Palette {
+        match mode() {
+            Mode::Light => &LIGHT,
+            Mode::Dark => &DARK,
+        }
+    }
 
     pub fn bg() -> Rgba {
-        rgb(0x16171a)
+        rgb(p().bg)
     }
     pub fn panel() -> Rgba {
-        rgb(0x1d1f23)
+        rgb(p().panel)
     }
     pub fn card() -> Rgba {
-        rgb(0x25282d)
+        rgb(p().card)
     }
     pub fn card_hover() -> Rgba {
-        rgb(0x2d3137)
+        rgb(p().card_hover)
     }
     pub fn card_selected() -> Rgba {
-        rgb(0x2f3a4d)
+        rgb(p().card_selected)
     }
     pub fn input_bg() -> Rgba {
-        rgb(0x121316)
+        rgb(p().input_bg)
     }
     pub fn border() -> Rgba {
-        rgb(0x34383f)
+        rgb(p().border)
     }
     pub fn text() -> Rgba {
-        rgb(0xe6e7ea)
+        rgb(p().text)
     }
     pub fn dim() -> Rgba {
-        rgb(0xa4a8b0)
+        rgb(p().dim)
     }
     pub fn muted() -> Hsla {
-        Hsla::from(rgb(0x6c717a))
+        Hsla::from(rgb(p().muted))
     }
     pub fn accent() -> Rgba {
-        rgb(0x5b9cf5)
+        rgb(p().accent)
     }
     pub fn selection() -> Rgba {
-        rgba(0x5b9cf540)
+        rgba(p().selection)
     }
     pub fn ok() -> Rgba {
-        rgb(0x3fb68b)
+        rgb(p().ok)
     }
     pub fn warn() -> Rgba {
-        rgb(0xe0a030)
+        rgb(p().warn)
+    }
+    /// 警告の枠の中の背景。
+    pub fn warn_bg() -> Rgba {
+        rgb(p().warn_bg)
     }
     pub fn danger() -> Rgba {
-        rgb(0xe0605a)
+        rgb(p().danger)
     }
     pub fn violet() -> Rgba {
-        rgb(0xa98be8)
+        rgb(p().violet)
     }
     pub fn mono() -> &'static str {
         "Menlo"
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// WCAG の相対輝度。
+        fn lum(c: u32) -> f64 {
+            let ch = |v: u32| {
+                let v = v as f64 / 255.0;
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch((c >> 16) & 0xff) + 0.7152 * ch((c >> 8) & 0xff) + 0.0722 * ch(c & 0xff)
+        }
+
+        fn contrast(a: u32, b: u32) -> f64 {
+            let (x, y) = (lum(a), lum(b));
+            (x.max(y) + 0.05) / (x.min(y) + 0.05)
+        }
+
+        #[test]
+        fn text_is_readable_in_both_themes() {
+            for (name, t) in [("light", &LIGHT), ("dark", &DARK)] {
+                for (bg_name, bg) in [
+                    ("bg", t.bg),
+                    ("panel", t.panel),
+                    ("card", t.card),
+                    ("card_hover", t.card_hover),
+                    ("input_bg", t.input_bg),
+                ] {
+                    assert!(contrast(t.text, bg) >= 7.0, "{name} text/{bg_name}");
+                    assert!(contrast(t.dim, bg) >= 4.5, "{name} dim/{bg_name}");
+                }
+                // 補足の文字（muted）と状態の色は、地の背景で 4.5:1 以上
+                for (fg_name, fg) in [
+                    ("muted", t.muted),
+                    ("accent", t.accent),
+                    ("ok", t.ok),
+                    ("warn", t.warn),
+                    ("danger", t.danger),
+                    ("violet", t.violet),
+                ] {
+                    assert!(contrast(fg, t.bg) >= 4.5, "{name} {fg_name}/bg");
+                    assert!(contrast(fg, t.panel) >= 4.0, "{name} {fg_name}/panel");
+                }
+                assert!(contrast(t.text, t.warn_bg) >= 7.0, "{name} text/warn_bg");
+                assert!(contrast(t.warn, t.warn_bg) >= 4.5, "{name} warn/warn_bg");
+            }
+        }
+
+        #[test]
+        fn mode_round_trips() {
+            for m in [Mode::Light, Mode::Dark] {
+                assert_eq!(Mode::parse(m.as_str()), Some(m));
+                assert_eq!(m.toggled().toggled(), m);
+            }
+            assert_eq!(Mode::parse("other"), None);
+        }
     }
 }
 

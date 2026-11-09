@@ -60,6 +60,8 @@ fn main() {
             }
         })
         .detach();
+        // 保存したテーマ（無ければ Light）を、最初のウィンドウを開く前に読む
+        ui::theme::load();
         ui::text_input::bind_keys(cx);
         workspace::init(cx);
         cx.bind_keys([
@@ -176,7 +178,7 @@ fn record_panics() {
 
 /// 開発・画面確認用。
 /// - `CCC2_DEV_CMD=<ファイル>`: そこに書かれた命令を実行する（読んだら空にする）。
-///   `open <ID>` / `close <ID>` / `chooser` / `settings [ID]` / `quit` はアプリ全体への命令、それ以外は最後に開いたアカウントの画面への命令
+///   `open <ID>` / `close <ID>` / `chooser` / `settings [ID]` / `theme` / `quit` はアプリ全体への命令、それ以外は最後に開いたアカウントの画面への命令
 /// - `CCC2_SNAPSHOT=<path.png>`: 全ウィンドウを描いて書き出す。最後に開いたアカウントの画面は `<path>.png`、
 ///   ほかは `<path>-<ID>.png` / `<path>-chooser.png` / `<path>-settings.png` / `<path>-other<n>.png`
 fn dev_loop(cx: &mut App) {
@@ -236,6 +238,8 @@ fn dev_command(line: &str, cx: &mut App) {
             }
         }
         "chooser" => workspace::open_chooser(cx),
+        // テーマを切り替える（Light ⇔ Dark。保存もする）
+        "theme" => ui::theme::toggle(cx),
         // メニューの「ccc2 を終了」と同じ（エージェントもすべて止める）
         "quit" => cx.quit(),
         // アカウントを選ぶ画面でクリックしたのと同じ
