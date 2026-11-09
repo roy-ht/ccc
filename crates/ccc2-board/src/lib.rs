@@ -8,7 +8,9 @@ pub mod chat;
 pub mod exchange;
 pub mod files;
 mod level;
+mod migrate;
 mod model;
+mod review;
 mod schema;
 pub mod text;
 
@@ -16,6 +18,7 @@ pub use chat::{ChatMessage, ChatRole, ChatStore};
 pub use exchange::{Exchange, Link, LinkOrigin};
 pub use level::Level;
 pub use model::*;
+pub use review::valid_review_url;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -173,7 +176,7 @@ impl Board {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        schema::migrate(&conn)?;
+        schema::LAYOUT.apply(&conn)?;
         Ok(Board { conn })
     }
 
@@ -275,6 +278,9 @@ impl Board {
         )?;
         if n == 0 {
             return Err(Error::NotFound(format!("epic #{id}")));
+        }
+        if state.is_finished() {
+            self.withdraw_reviews(id, None, &format!("Epic が{}になりました", state.label()))?;
         }
         Ok(())
     }
@@ -707,6 +713,13 @@ impl Board {
             "UPDATE epics SET updated_at = ?2 WHERE id = ?1",
             params![epic_id, now],
         )?;
+        if state.is_closed() {
+            self.withdraw_reviews(
+                epic_id,
+                Some(seq),
+                &format!("Task が{}になりました", state.label()),
+            )?;
+        }
         self.get_task(epic_id, seq)
     }
 

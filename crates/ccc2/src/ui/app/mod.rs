@@ -20,6 +20,7 @@ mod dev;
 mod header;
 mod links;
 mod projects;
+mod review;
 mod side;
 
 use super::components::{button, chip, screen_box, section_title};
@@ -170,6 +171,13 @@ pub struct BoardApp {
     /// 選んだ Epic の成果物と、起動ごとの利用量
     sel_artifacts: Vec<Artifact>,
     sel_runs: Vec<UsageRun>,
+    /// まだ答えていないレビュー依頼（Epic の番号ごと）と、選んだ Epic のレビュー依頼（新しい順）
+    open_reviews: HashMap<i64, Vec<Review>>,
+    sel_reviews: Vec<Review>,
+    /// レビューの結果に添えるコメント
+    review_input: Entity<TextInput>,
+    /// web のレビューの URL に、つながるか（確かめた時刻と結果）
+    reachable: HashMap<String, (Instant, bool)>,
     /// やり取りを、人間が関わったものだけに絞る
     human_only: bool,
     reopen_input: Entity<TextInput>,
@@ -233,6 +241,13 @@ impl BoardApp {
         let reopen_input = cx.new(|cx| {
             TextInput::new(cx, "開き直す理由と、続けてやること（Enter で開き直す）").multiline()
         });
+        let review_input = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                "レビューのコメント（Enter で「直してほしい」として送る）",
+            )
+            .multiline()
+        });
         let pf_name =
             cx.new(|cx| TextInput::new(cx, "名前（例: web）。「web の #11」のように呼ぶ"));
         let pf_host =
@@ -265,6 +280,9 @@ impl BoardApp {
             }),
             cx.subscribe(&agent_input, |this, _, ev: &Submitted, cx| {
                 this.submit_agent(ev.0.clone(), cx)
+            }),
+            cx.subscribe(&review_input, |this, _, ev: &Submitted, cx| {
+                this.submit_review_comment(ev.0.clone(), cx)
             }),
             cx.subscribe(&reopen_input, |this, _, ev: &Submitted, cx| {
                 if let Sel::Epic(id) = this.sel
@@ -336,6 +354,10 @@ impl BoardApp {
             usage: HashMap::new(),
             sel_artifacts: vec![],
             sel_runs: vec![],
+            open_reviews: HashMap::new(),
+            sel_reviews: vec![],
+            review_input,
+            reachable: HashMap::new(),
             human_only: false,
             reopen_input,
             detail_scroll: ScrollHandle::new(),
@@ -378,6 +400,10 @@ impl BoardApp {
             self.criteria.entry(c.epic_id).or_default().push(c);
         }
         self.usage = self.board.usage_by_epic().unwrap_or_default();
+        self.open_reviews = HashMap::new();
+        for r in self.board.open_reviews().unwrap_or_default() {
+            self.open_reviews.entry(r.epic_id).or_default().push(r);
+        }
         self.projects = self.board.list_projects().unwrap_or_default();
         self.focus = self.board.main_focus().ok().flatten();
         if let Scope::Project(id) = self.scope
@@ -406,6 +432,10 @@ impl BoardApp {
                 self.board.runs_for_epic(id).unwrap_or_default(),
             ),
             _ => (vec![], vec![]),
+        };
+        self.sel_reviews = match self.sel {
+            Sel::Epic(id) | Sel::Task(id, _) => self.board.list_reviews(id).unwrap_or_default(),
+            _ => vec![],
         };
         self.thread = match self.sel {
             Sel::None => vec![],
@@ -443,6 +473,7 @@ impl BoardApp {
         if changed {
             self.reload();
         }
+        self.probe_reviews();
         self.runtime = rt;
         self.agents = agents;
         self.log = log;

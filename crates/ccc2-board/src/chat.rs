@@ -15,9 +15,16 @@ use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-const VERSION: i64 = 1;
+/// 会話の履歴の作り。版 1 を基準に固定し、それより後の変更は `steps` に足す（migrate.rs の決まり）。
+pub(crate) const LAYOUT: crate::migrate::Layout = crate::migrate::Layout {
+    name: "会話の履歴",
+    base_version: 1,
+    base: BASE,
+    steps: &[],
+};
 
-const SCHEMA: &str = "
+/// 版 1 の表（**書き換えない**）。
+const BASE: &str = "
 CREATE TABLE IF NOT EXISTS chat_messages (
     id          INTEGER PRIMARY KEY,
     agent       TEXT NOT NULL,
@@ -103,7 +110,7 @@ impl ChatStore {
             std::fs::create_dir_all(dir)
                 .map_err(|e| crate::Error::Invalid(format!("{}: {e}", dir.display())))?;
         }
-        crate::set_aside_old(path, VERSION)?;
+        crate::set_aside_old(path, LAYOUT.base_version)?;
         crate::retry_locked(|| Self::init(Connection::open(path)?))
     }
 
@@ -114,17 +121,7 @@ impl ChatStore {
     fn init(conn: Connection) -> crate::Result<ChatStore> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if v < VERSION {
-            // 画面とオーケストレーターが同時に開くことがあるので、書き込みの鍵を先に取り、作り直しても失敗しないようにする
-            let tx = rusqlite::Transaction::new_unchecked(
-                &conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            tx.execute_batch(SCHEMA)?;
-            tx.pragma_update(None, "user_version", VERSION)?;
-            tx.commit()?;
-        }
+        LAYOUT.apply(&conn)?;
         Ok(ChatStore { conn })
     }
 

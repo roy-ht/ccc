@@ -77,7 +77,7 @@ just app          # target/release をまとめて dist/ccc2.app を作る（ad-
 | `CCC2_RUNTIME_BIN` / `CCC2_MCP_BIN` / `CCC2_CLAUDE_BIN` | 各実行ファイルの場所 |
 | `CCC2_CLAUDE_CMD` | claude の起動コマンドの頭を差し替える（空白区切り。擬似 claude で画面を確かめるとき） |
 | `CCC2_SNAPSHOT=<png>` | 全ウィンドウの描画を定期的に PNG に書き出す（画面収録の権限が無くても使える） |
-| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select epic 3` / `side activity|links` / `talk 3` / `talk 3.2`（Epic Agent に直接話す欄を出す） / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu epic 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key epic-3 enter` / `reopen 3 理由`（完了した Epic を開き直す）/ `human-only`（やり取りを人間が関わったものに絞る・戻す）/ `detail-bottom`（詳細の欄を下まで送る）/ `tui`（左の欄の会話と TUI の画面を切り替える）など）を実行する |
+| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select epic 3` / `side activity|links` / `talk 3` / `talk 3.2`（Epic Agent に直接話す欄を出す） / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu epic 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key epic-3 enter` / `reopen 3 理由`（完了した Epic を開き直す）/ `human-only`（やり取りを人間が関わったものに絞る・戻す）/ `detail-bottom`（詳細の欄を下まで送る）/ `tui`（左の欄の会話と TUI の画面を切り替える）/ `review 3 approve|changes コメント`（レビュー依頼に結果を返す）/ `review-comment …`（レビューのコメント欄に書く）/ `view-file <root> <file>`（Explorer でファイルを選んで開く）など）を実行する |
 
 ## 6. 実行基盤を止める
 

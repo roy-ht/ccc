@@ -196,8 +196,18 @@ impl BoardApp {
                 .when(active, |d| d.bg(theme::card_selected()))
                 .hover(|d| d.bg(theme::card_hover()))
         };
-        let counts_line = |run: usize, dec: usize, wait: usize, rep: usize| {
+        let reviews = |pid: Option<i64>| {
+            self.epics
+                .iter()
+                .filter(|t| t.project_id == pid && !t.state.is_finished())
+                .map(|t| self.open_review_count(t.id))
+                .sum::<usize>()
+        };
+        let counts_line = |run: usize, dec: usize, wait: usize, rep: usize, rev: usize| {
             let mut parts = vec![];
+            if rev > 0 {
+                parts.push(chip(&format!("レビュー {rev}"), theme::warn()).into_any_element());
+            }
             if dec > 0 {
                 parts.push(chip(&format!("要判断 {dec}"), theme::warn()).into_any_element());
             }
@@ -289,6 +299,7 @@ impl BoardApp {
                         count(Some(pid), EpicState::NeedsDecision),
                         count(Some(pid), EpicState::Pending),
                         count(Some(pid), EpicState::Reported),
+                        reviews(Some(pid)),
                     )))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.set_scope(Scope::Project(pid), cx)),

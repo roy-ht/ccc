@@ -745,3 +745,79 @@ fn tasks_wait_with_reason_and_artifacts_warn_inside_worktree() {
     assert!(err);
     assert_eq!(w.board.list_artifacts(id).unwrap().len(), 3);
 }
+
+#[test]
+fn epic_agent_requests_a_review_and_main_relays_the_result() {
+    let (w, id) = epic_with(json!(["画面ができている"]));
+    let (err, text) = call(&w, "task_add", json!({"title":"一覧の画面"}));
+    assert!(!err, "{text}");
+    // web: http(s) の URL だけ
+    let (err, text) = call(
+        &w,
+        "review_request",
+        json!({"task":"1","kind":"web","url":"file:///etc/passwd","note":"見て"}),
+    );
+    assert!(err, "{text}");
+    let (err, text) = call(
+        &w,
+        "review_request",
+        json!({"task":"1","kind":"web","url":"http://127.0.0.1:5173/","note":"一覧の並びを見てほしい"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("止めないで"), "{text}");
+    let (_, detail) = call(&w, "my_epic", json!({}));
+    assert!(detail.contains("レビュー #1 [レビュー待ち]"), "{detail}");
+    assert!(detail.contains("人間のレビュー待ち"), "{detail}");
+
+    // files: 無いファイルは受け付けない。相対パスは作業ディレクトリから
+    let (err, text) = call(
+        &w,
+        "review_request",
+        json!({"task":"1","kind":"files","files":["no-such-file.md"],"note":"読んで"}),
+    );
+    assert!(err && text.contains("/src/web/no-such-file.md"), "{text}");
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("design.md");
+    std::fs::write(&f, "# 設計").unwrap();
+    let (err, text) = call(
+        &w,
+        "review_request",
+        json!({"task":"1","kind":"files","files":[f.to_str().unwrap()],"note":"方針を読んで"}),
+    );
+    assert!(!err, "{text}");
+
+    // Main session には知らせが届き、全体の様子にも出る
+    let main = as_main(w);
+    let notes = main.board.pending_main_notifications().unwrap();
+    assert!(notes.iter().any(|m| m.kind == MessageKind::Review));
+    let (_, ov) = call(&main, "board_overview", json!({}));
+    assert!(
+        ov.contains("人間のレビュー待ち") && ov.contains("design.md"),
+        "{ov}"
+    );
+    assert!(
+        !ov.contains("127.0.0.1:5173"),
+        "置き換えた依頼は出さない: {ov}"
+    );
+
+    // Main session が人間から聞いた結果を返す
+    let (err, text) = call(
+        &main,
+        "review_resolve",
+        json!({"review_id":2,"verdict":"changes_requested"}),
+    );
+    assert!(err, "差し戻しにはコメントが要る: {text}");
+    let (err, text) = call(
+        &main,
+        "review_resolve",
+        json!({"review_id":2,"verdict":"changes_requested","comment":"章立てを変えて"}),
+    );
+    assert!(!err, "{text}");
+    let out = main.board.pending_outbox().unwrap();
+    assert!(
+        out.iter()
+            .any(|o| o.target == format!("epic-{id}") && o.text.contains("章立てを変えて"))
+    );
+    let t = main.board.get_task(id, 1).unwrap();
+    assert_eq!(t.state, ccc2_board::TaskState::Doing);
+}

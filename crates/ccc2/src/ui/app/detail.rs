@@ -220,6 +220,10 @@ impl BoardApp {
             );
         }
 
+        // 人間の番のもの（レビュー依頼）は、目的より上に出す
+        if let Some(r) = self.reviews_section(t, cx) {
+            d = d.child(r);
+        }
         d = d
             .child(section_title("目的"))
             .child(div().text_color(theme::text()).child(t.goal.clone()))

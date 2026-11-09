@@ -1,0 +1,466 @@
+//! Epic Agent から人間へのレビュー依頼（specs/ccc2/task-board.md 3.6）。
+//!
+//! - web: ブラウザで開くボタンと、手元のサービスに今つながるか
+//! - ファイル: Explorer（ccc2 の中の閲覧）で見るボタンと、既定のアプリで開くボタン
+//! - 結果: コメントを書いて「承認する」「直してほしい」。Epic Agent に届き、判断として記録に残る
+
+use super::*;
+use std::path::{Path, PathBuf};
+
+/// 手元のサービスに、つながるかを確かめ直す間隔。
+const PROBE_EVERY: Duration = Duration::from_secs(3);
+
+/// 既定のアプリで開くと、プログラムとして動いてしまうもの（Finder で場所を示すだけにする）。
+const RUNNABLE: &[&str] = &[
+    "app",
+    "command",
+    "tool",
+    "terminal",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "workflow",
+    "action",
+    "scpt",
+    "scptd",
+    "applescript",
+    "jar",
+    "sh",
+    "zsh",
+    "bash",
+    "py",
+    "rb",
+    "pl",
+    "webloc",
+    "inetloc",
+    "fileloc",
+    "url",
+    "prefpane",
+    "mobileconfig",
+];
+
+impl BoardApp {
+    /// レビュー依頼の欄。まだ答えていないものは目立たせ、答えたものは 1 行ずつ。
+    pub(super) fn reviews_section(&self, e: &Epic, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.sel_reviews.is_empty() {
+            return None;
+        }
+        let open: Vec<&Review> = self
+            .sel_reviews
+            .iter()
+            .filter(|r| r.state == ReviewState::Requested)
+            .collect();
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(&format!(
+                "レビュー依頼（答えていないもの {}）",
+                open.len()
+            )));
+        for r in &open {
+            d = d.child(self.open_review_card(e, r, cx));
+        }
+        if !open.is_empty() {
+            d = d.child(div().flex().child(self.review_input.clone()));
+        }
+        for r in self
+            .sel_reviews
+            .iter()
+            .filter(|r| r.state != ReviewState::Requested)
+            .take(10)
+        {
+            let color = match r.state {
+                ReviewState::Approved => theme::ok(),
+                ReviewState::ChangesRequested => theme::danger(),
+                _ => theme::dim(),
+            };
+            let who = match r.responded_by.as_deref() {
+                Some("human") => "あなた",
+                Some("main") => "Main 経由",
+                _ => "",
+            };
+            d = d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .child(div().text_color(theme::muted()).child(format!("#{}", r.id)))
+                    .child(chip(r.state.label(), color))
+                    .child(div().text_color(theme::dim()).child(r.task_label()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme::dim())
+                            .child(if r.response.is_empty() {
+                                r.note.clone()
+                            } else {
+                                r.response.clone()
+                            }),
+                    )
+                    .when(!who.is_empty(), |d| {
+                        d.child(div().text_color(theme::muted()).child(who))
+                    })
+                    .child(div().text_color(theme::muted()).child(ago(r.updated_at))),
+            );
+        }
+        Some(d.into_any_element())
+    }
+
+    fn open_review_card(&self, e: &Epic, r: &Review, cx: &mut Context<Self>) -> AnyElement {
+        let id = r.id;
+        let task = self
+            .subtasks
+            .get(&e.id)
+            .and_then(|v| v.iter().find(|t| t.seq == r.task_seq))
+            .map(|t| format!("Task {}「{}」", t.label(), t.title))
+            .unwrap_or_else(|| format!("Task {}", r.task_label()));
+        let mut targets = div().flex().flex_col().gap_1();
+        match r.kind {
+            ReviewKind::Web => {
+                let url = r.url.clone().unwrap_or_default();
+                let up = self.reachable.get(&url).map(|(_, ok)| *ok);
+                let u = url.clone();
+                targets = targets.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme::accent())
+                                .child(format!("🌐 {url}")),
+                        )
+                        .children(up.map(|ok| {
+                            div()
+                                .text_xs()
+                                .text_color(if ok { theme::ok() } else { theme::danger() })
+                                .child(if ok {
+                                    "● 動いています"
+                                } else {
+                                    "○ つながりません"
+                                })
+                        }))
+                        .child(button(
+                            &format!("review-{id}-browser"),
+                            "ブラウザで開く",
+                            theme::accent(),
+                            cx.listener(move |this, _, _, _| this.open_review_url(&u)),
+                        )),
+                );
+            }
+            ReviewKind::Files => {
+                for (i, f) in r.files.iter().enumerate() {
+                    let exists = Path::new(f).exists();
+                    let (v, o) = (f.clone(), f.clone());
+                    let root = e.effective_dir().to_string();
+                    targets = targets.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(if exists {
+                                        theme::accent()
+                                    } else {
+                                        theme::dim()
+                                    })
+                                    .child(format!(
+                                        "📄 {}{}",
+                                        display_path(f, e.effective_dir()),
+                                        if exists {
+                                            ""
+                                        } else {
+                                            "（見つかりません）"
+                                        }
+                                    )),
+                            )
+                            .when(exists, |d| {
+                                d.child(button(
+                                    &format!("review-{id}-view-{i}"),
+                                    "見る",
+                                    theme::accent(),
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.view_review_file(&root, &v, cx)
+                                    }),
+                                ))
+                                .child(button(
+                                    &format!("review-{id}-open-{i}"),
+                                    "アプリで開く",
+                                    theme::dim(),
+                                    cx.listener(move |this, _, _, _| this.open_review_file(&o)),
+                                ))
+                            }),
+                    );
+                }
+            }
+        }
+        div()
+            .id(SharedString::from(format!("review-{id}")))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme::warn())
+            .bg(theme::card())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .child(chip("レビュー待ち", theme::warn()))
+                    .child(div().text_color(theme::dim()).child(format!("#{id}")))
+                    .child(chip(r.kind.label(), theme::dim()))
+                    .child(div().flex_1().min_w_0().truncate().child(task))
+                    .child(div().text_color(theme::muted()).child(ago(r.created_at))),
+            )
+            .child(div().child(r.note.clone()))
+            .child(targets)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button(
+                        &format!("review-{id}-approve"),
+                        "承認する",
+                        theme::ok(),
+                        cx.listener(move |this, _, _, cx| this.answer_review(id, true, cx)),
+                    ))
+                    .child(button(
+                        &format!("review-{id}-changes"),
+                        "直してほしい",
+                        theme::danger(),
+                        cx.listener(move |this, _, _, cx| this.answer_review(id, false, cx)),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// 人間がレビューの結果を返す（コメントは下の入力欄から）。
+    pub(super) fn answer_review(&mut self, id: i64, approve: bool, cx: &mut Context<Self>) {
+        let comment = self.review_input.read(cx).text();
+        self.resolve_review_with(id, approve, comment, cx);
+    }
+
+    fn resolve_review_with(
+        &mut self,
+        id: i64,
+        approve: bool,
+        comment: String,
+        cx: &mut Context<Self>,
+    ) {
+        match self.board.resolve_review(id, approve, &comment, "human") {
+            Ok(_) => {
+                self.review_input.update(cx, |i, cx| i.clear(cx));
+                self.flash(format!(
+                    "レビュー #{id} を{}、Epic Agent に届けます",
+                    if approve { "承認し" } else { "差し戻し" }
+                ));
+            }
+            Err(e) => {
+                // 入力欄の文字は残す（Enter で消えた分は戻す）
+                self.review_input
+                    .update(cx, |i, cx| i.set_text(&comment, cx));
+                self.flash(format!("返せませんでした: {e}"));
+            }
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// コメント欄で Enter: 答えていない依頼が 1 件なら「直してほしい」として送る。
+    pub(super) fn submit_review_comment(&mut self, text: String, cx: &mut Context<Self>) {
+        let open: Vec<i64> = self
+            .sel_reviews
+            .iter()
+            .filter(|r| r.state == ReviewState::Requested)
+            .map(|r| r.id)
+            .collect();
+        if let [id] = open[..] {
+            self.resolve_review_with(id, false, text, cx);
+        } else {
+            self.review_input.update(cx, |i, cx| i.set_text(&text, cx));
+            self.flash("どの依頼への結果か、ボタンで選んでください");
+            cx.notify();
+        }
+    }
+
+    fn open_review_url(&mut self, url: &str) {
+        if !valid_review_url(url) {
+            self.flash("http / https の URL だけを開きます");
+            return;
+        }
+        match std::process::Command::new("open").arg(url).spawn() {
+            Ok(_) => self.flash("ブラウザで開きました"),
+            Err(e) => self.flash(format!("開けませんでした: {e}")),
+        }
+    }
+
+    /// 既定のアプリで開く。プログラムとして動くもの・フォルダは、Finder で場所を示すだけにする。
+    fn open_review_file(&mut self, file: &str) {
+        let p = Path::new(file);
+        if !p.exists() {
+            self.flash("ファイルが見つかりません");
+            return;
+        }
+        let reveal = runnable(p);
+        let mut c = std::process::Command::new("open");
+        if reveal {
+            c.arg("-R");
+        }
+        match c.arg(p).spawn() {
+            Ok(_) if reveal => {
+                self.flash("動かせるファイル・フォルダなので、Finder で場所を示しました")
+            }
+            Ok(_) => self.flash("開きました"),
+            Err(e) => self.flash(format!("開けませんでした: {e}")),
+        }
+    }
+
+    /// Explorer（ccc2 の中の閲覧）で、ファイルを選んだ状態で開く。
+    pub(super) fn view_review_file(&mut self, root: &str, file: &str, cx: &mut Context<Self>) {
+        let f = PathBuf::from(file);
+        let root = if f.starts_with(root) {
+            root.to_string()
+        } else {
+            f.parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".into())
+        };
+        super::super::explorer::open_at(root, Some(f), self.account.color, cx);
+    }
+
+    /// web の依頼のうち、手元（127.0.0.1 など）のサービスに今つながるかを確かめる。
+    pub(super) fn probe_reviews(&mut self) {
+        let urls: Vec<String> = self
+            .open_reviews
+            .values()
+            .flatten()
+            .filter_map(|r| r.url.clone())
+            .collect();
+        self.reachable.retain(|u, _| urls.contains(u));
+        for u in urls {
+            if self
+                .reachable
+                .get(&u)
+                .is_some_and(|(at, _)| at.elapsed() < PROBE_EVERY)
+            {
+                continue;
+            }
+            if let Some(addr) = loopback_addr(&u) {
+                let ok =
+                    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok();
+                self.reachable.insert(u, (Instant::now(), ok));
+            }
+        }
+    }
+
+    /// まだ答えていないレビュー依頼の数（Epic ごと）。
+    pub(super) fn open_review_count(&self, epic_id: i64) -> usize {
+        self.open_reviews.get(&epic_id).map_or(0, Vec::len)
+    }
+}
+
+/// 作業ディレクトリの中なら相対パスで見せる。
+fn display_path(f: &str, root: &str) -> String {
+    Path::new(f)
+        .strip_prefix(root)
+        .ok()
+        .filter(|r| !r.as_os_str().is_empty())
+        .map(|r| r.to_string_lossy().into_owned())
+        .unwrap_or_else(|| short_path(f))
+}
+
+/// 既定のアプリで開くと動いてしまうもの（フォルダ・実行できるファイル・アプリなど）。
+fn runnable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    if p.is_dir() {
+        return true;
+    }
+    let exec = std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    exec || RUNNABLE.contains(&ext.as_str())
+}
+
+/// 手元のサービスの URL なら、つなぐ先。手元でない URL は確かめない（時間がかかることがあるため）。
+fn loopback_addr(url: &str) -> Option<std::net::SocketAddr> {
+    let lower = url.to_ascii_lowercase();
+    let (rest, port) = if let Some(r) = lower.strip_prefix("http://") {
+        (r, 80)
+    } else {
+        (lower.strip_prefix("https://")?, 443)
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let (host, port) = if let Some(h) = authority.strip_prefix('[') {
+        let (h, p) = h.split_once(']')?;
+        (
+            h,
+            p.strip_prefix(':').map_or(Some(port), |p| p.parse().ok())?,
+        )
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse().ok()?),
+            None => (authority, port),
+        }
+    };
+    let ip: std::net::IpAddr = match host {
+        "localhost" => std::net::Ipv4Addr::LOCALHOST.into(),
+        h => h.parse().ok()?,
+    };
+    ip.is_loopback()
+        .then(|| std::net::SocketAddr::new(ip, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_loopback_urls_are_probed() {
+        let a = |u: &str| loopback_addr(u).map(|a| a.to_string());
+        assert_eq!(
+            a("http://127.0.0.1:5173/x").as_deref(),
+            Some("127.0.0.1:5173")
+        );
+        assert_eq!(a("http://localhost/").as_deref(), Some("127.0.0.1:80"));
+        assert_eq!(a("https://[::1]:8443").as_deref(), Some("[::1]:8443"));
+        assert_eq!(a("http://example.com:80/"), None);
+        assert_eq!(a("http://10.0.0.1:80/"), None);
+        assert_eq!(a("ftp://127.0.0.1/"), None);
+    }
+
+    #[test]
+    fn runnable_files_are_only_revealed() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = dir.path().join("a.md");
+        std::fs::write(&md, "x").unwrap();
+        assert!(!runnable(&md));
+        let cmd = dir.path().join("a.command");
+        std::fs::write(&cmd, "x").unwrap();
+        assert!(runnable(&cmd));
+        assert!(runnable(dir.path()));
+        let sh = dir.path().join("run");
+        std::fs::write(&sh, "x").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(runnable(&sh), "実行できるファイル");
+        assert_eq!(display_path("/w/docs/a.md", "/w"), "docs/a.md");
+    }
+}

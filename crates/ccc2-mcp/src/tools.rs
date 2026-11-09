@@ -1,7 +1,7 @@
 use ccc2_board::{
     ArtifactKind, Board, ChangeState, CriterionResult, CriterionState, Epic, EpicState, Handoff,
-    Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage, Priority, Project,
-    TaskState,
+    Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage, NewReview, Priority,
+    Project, ReviewKind, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -26,6 +26,7 @@ impl Role {
                  Epic には Epic Agent が 1 体付き、Epic の中の作業（Task）への分け方と進め方は Epic Agent が決めます。あなたは Epic の管理・Task の状況の確認・指示を受け持ちます。\
                  Epic Agent が完了を報告したら、完了条件ごとの結果と成果を確認して epic_close で閉じてください（閉じると変更スタックに積まれます）。満たしていない条件は、見送る理由を書けば閉じられます。閉じた後でも epic_reopen で開き直せます。\
                  Epic Agent とは直接話さず、Task Board を介してやり取りします。[ccc] で始まる入力は Task Board からの知らせです。\
+                 Epic Agent から人間へのレビュー依頼が届いたら、人間に伝えてください（ccc2 の画面に URL・ファイルへのリンクと、結果を返すボタンが出ています）。人間がこの会話で結果を言ったときだけ review_resolve で返します。あなたの判断で承認してはいけません。\
                  作業はすべて Project（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）の中で行います。\
                  依頼を受けたら、まず対象の Project を決めて project_focus で宣言してください（project_list で一覧を見られます）。\
                  人間は「web の #11」（Epic）や「#11.3」（Epic 11 の 3 番目の Task）のように指すことがあります（Epic の番号は Project をまたいだ通し番号）。\
@@ -37,6 +38,7 @@ impl Role {
                  ただし同じ worktree を使うので、並べてよいのは触るファイルが重ならない作業だけです。\
                  区切りでは epic_handoff に、作業を再開するのに必要十分な情報（済んだこと・次にやること・注意点・未解決）を書き残してください。\
                  作ったもの（ファイル・生成データの場所・PR など）は artifact_add で記録します。\
+                 人間に見てもらう必要があるとき（指示でレビューを求められたときや、見た目・文章など人間の判断が要るとき）は review_request で依頼します。web で見せるならサービスを 127.0.0.1 でバックグラウンドに起動して URL を、ファイルで見せるならその場所を渡します。結果は入力として届きます。待つ間はほかの Task を進めてよく、web のサービスは結果が届くまで止めないでください。\
                  区切りで report_progress、終わったら report_done（完了条件ごとに満たしたかと根拠を書く。報告するだけで、閉じるのは Main session）、続けられなければ report_failed、判断に迷ったら ask を使ってください。完了条件そのものを変えたいときも ask で相談します。"
             }
         }
@@ -175,6 +177,16 @@ pub fn list(role: &Role) -> Vec<Value> {
                 &["epic_id"],
             ),
             tool(
+                "review_resolve",
+                "Epic Agent のレビュー依頼に、人間の結果を返す。人間がこの会話で結果を言ったときだけ使う（自分の判断で承認しない）。人間は ccc2 の画面からも返せる。",
+                json!({
+                    "review_id": int("レビュー依頼の番号"),
+                    "verdict": {"type": "string", "enum": ["approved", "changes_requested"], "description": "approved（承認）/ changes_requested（直してほしい）"},
+                    "comment": s("人間のコメント（直してほしいときは必須）"),
+                }),
+                &["review_id", "verdict"],
+            ),
+            tool(
                 "stack_status",
                 "変更スタック（Epic の成果の Change と、PR 単位の Bundle）を読む。",
                 json!({}),
@@ -231,6 +243,18 @@ pub fn list(role: &Role) -> Vec<Value> {
                 "作ったもの（成果物）を記録する。同じ種類・場所なら説明を書き直す。worktree の中のファイルは worktree を片付けると消えるので、残すものは Project の共有するディレクトリなど本来の場所に置いてから記録する。",
                 artifact_props(),
                 &["kind", "location"],
+            ),
+            tool(
+                "review_request",
+                "Task について人間にレビューを頼む。web: 起動したサービスの URL をブラウザで見てもらう。files: ファイルを見てもらう。依頼している間 Task は待ちになり、Main session と人間の画面に知らせる。結果は入力として届く。同じ Task で依頼し直すと前の依頼は取り下げになる。",
+                json!({
+                    "task": s("対象の Task（例: 3 または 11.3）"),
+                    "kind": {"type": "string", "enum": ["web", "files"], "description": "web（URL をブラウザで）/ files（ファイルを）"},
+                    "url": s("web のとき: 開く URL（http:// か https://。手元のサービスなら http://127.0.0.1:<port>/...）"),
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "files のとき: 見てほしいファイル（絶対パスか、作業ディレクトリからの相対パス）"},
+                    "note": s("何を・どう見てほしいか（観点・確かめる手順など）"),
+                }),
+                &["task", "kind", "note"],
             ),
             tool(
                 "change_checkpoint",
@@ -401,6 +425,48 @@ fn vanishing_note(board: &Board, epic_id: i64, location: &str) -> Option<String>
     Some(format!(
         "注意: {location} は worktree の中にあり、worktree を片付けると消えます。残すものは Project の共有するディレクトリなど本来の場所に置いてください。"
     ))
+}
+
+/// レビューしてほしいファイル。相対パスは作業ディレクトリから。無いファイルは受け付けない。
+fn review_files(epic: &Epic, v: &Value) -> Result<Vec<String>, String> {
+    let base = std::path::Path::new(epic.effective_dir());
+    let mut out = vec![];
+    for f in v.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let f = f.trim();
+        if f.is_empty() {
+            continue;
+        }
+        let p = base.join(f);
+        if !p.exists() {
+            return Err(format!("ファイルがありません: {}", p.display()));
+        }
+        out.push(p.to_string_lossy().into_owned());
+    }
+    if out.is_empty() {
+        return Err("files に見てほしいファイルを 1 つ以上書いてください".into());
+    }
+    Ok(out)
+}
+
+/// レビュー依頼 1 件の行（Main session・Epic Agent 向け）。
+fn review_line(r: &ccc2_board::Review) -> String {
+    let mut s = format!(
+        "- レビュー #{} [{}] Task {}（{}）: {} — {}",
+        r.id,
+        r.state.label(),
+        r.task_label(),
+        r.kind.label(),
+        r.target(),
+        ccc2_board::text::flatten(&r.note, 200)
+    );
+    if !r.response.is_empty() {
+        s.push_str(&format!(
+            " → {}",
+            ccc2_board::text::flatten(&r.response, 200)
+        ));
+    }
+    s.push('\n');
+    s
 }
 
 /// 「3」「11.3」「#11.3」を、この Epic の Task の番号にする。
@@ -770,6 +836,26 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
             )?;
             Ok("記録しました。".into())
         }
+        (Role::Main, "review_resolve") => {
+            let id = arg_i64(args, "review_id")?;
+            let approve = match arg_str(args, "verdict")? {
+                "approved" => true,
+                "changes_requested" => false,
+                v => {
+                    return Err(format!(
+                        "verdict は approved / changes_requested のどちらかです: {v}"
+                    ));
+                }
+            };
+            let r = board
+                .resolve_review(id, approve, args["comment"].as_str().unwrap_or(""), &author)
+                .map_err(e)?;
+            focus_epic(board, r.epic_id);
+            Ok(format!(
+                "レビュー #{id} の結果（{}）を Epic Agent に届けました。",
+                r.state.label()
+            ))
+        }
         (Role::Main, "stack_status") => stack(board),
         (Role::Main, "change_resolve") => change_resolve(board, args, author),
         (Role::Main, "worktree_cleanup") => {
@@ -884,6 +970,38 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                 out.push_str(&n);
             }
             Ok(out)
+        }
+        (Role::Worker { epic_id }, "review_request") => {
+            let seq = task_seq(*epic_id, arg_str(args, "task")?)?;
+            let kind = arg_str(args, "kind")?;
+            let kind = ReviewKind::parse(kind)
+                .ok_or_else(|| format!("kind は web / files のどちらかです: {kind}"))?;
+            let epic = board.get_epic(*epic_id).map_err(e)?;
+            let files = match kind {
+                ReviewKind::Files => review_files(&epic, &args["files"])?,
+                ReviewKind::Web => vec![],
+            };
+            let r = board
+                .request_review(&NewReview {
+                    epic_id: *epic_id,
+                    task_seq: seq,
+                    kind,
+                    url: args["url"].as_str().map(str::to_string),
+                    files,
+                    note: arg_str(args, "note")?.to_string(),
+                    created_by: author,
+                })
+                .map_err(e)?;
+            Ok(format!(
+                "レビュー #{} を依頼しました（Task {} は待ちになります）。結果は入力として届きます。待つ間はほかの Task を進めてかまいません。{}",
+                r.id,
+                r.task_label(),
+                if r.kind == ReviewKind::Web {
+                    "web のサービスは結果が届くまで止めないでください。"
+                } else {
+                    ""
+                }
+            ))
         }
         (Role::Worker { epic_id }, "change_checkpoint") => {
             board
@@ -1276,6 +1394,13 @@ pub(crate) fn overview(board: &Board) -> Result<String, String> {
             s
         ));
     }
+    let reviews = board.open_reviews().map_err(e)?;
+    if !reviews.is_empty() {
+        out.push_str("\n## 人間のレビュー待ち\n");
+        for r in &reviews {
+            out.push_str(&review_line(r));
+        }
+    }
     let pending = board.pending_main_notifications().map_err(e)?;
     if !pending.is_empty() {
         out.push_str("\n## まだ知らせていない報告・相談\n");
@@ -1391,6 +1516,13 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
                 out.push_str(&format!(" — {}", a.note.replace('\n', " ")));
             }
             out.push('\n');
+        }
+    }
+    let reviews = board.list_reviews(id).map_err(e)?;
+    if !reviews.is_empty() {
+        out.push_str("\n## レビュー依頼（新しい順）\n");
+        for r in reviews.iter().take(10) {
+            out.push_str(&review_line(r));
         }
     }
     if !t.handoff.is_empty() {

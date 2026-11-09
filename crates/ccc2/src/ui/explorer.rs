@@ -13,6 +13,11 @@ const MAX_LINES: usize = 2000;
 const HIDDEN: &[&str] = &[".git", "target", "node_modules", ".DS_Store"];
 
 pub fn open(root: String, color: u32, cx: &mut App) {
+    open_at(root, None, color, cx)
+}
+
+/// `file` を選んだ状態で開く（`root` の中なら、そこまでのフォルダを開いておく）。
+pub fn open_at(root: String, file: Option<PathBuf>, color: u32, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
     let _ = cx.open_window(
         WindowOptions {
@@ -23,7 +28,15 @@ pub fn open(root: String, color: u32, cx: &mut App) {
             }),
             ..Default::default()
         },
-        |_, cx| cx.new(|_| Explorer::new(PathBuf::from(root), color)),
+        |_, cx| {
+            cx.new(|_| {
+                let mut e = Explorer::new(PathBuf::from(root), color);
+                if let Some(f) = file {
+                    e.select(f);
+                }
+                e
+            })
+        },
     );
 }
 
@@ -56,6 +69,21 @@ impl Explorer {
         };
         e.rebuild();
         e
+    }
+
+    /// ファイルを選び、そこまでのフォルダを開く。
+    fn select(&mut self, file: PathBuf) {
+        for a in file.ancestors().skip(1) {
+            if !a.starts_with(&self.root) {
+                break;
+            }
+            if !self.expanded.iter().any(|p| p == a) {
+                self.expanded.push(a.to_path_buf());
+            }
+        }
+        self.rebuild();
+        self.load(&file);
+        self.selected = Some(file);
     }
 
     fn rebuild(&mut self) {

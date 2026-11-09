@@ -1,11 +1,19 @@
-use rusqlite::Connection;
+use crate::migrate::Layout;
 
-pub(crate) const VERSION: i64 = 5;
+/// Task Board の作り。版 6 を基準に固定し、それより後の変更は `steps` に足す（migrate.rs の決まり）。
+pub(crate) const LAYOUT: Layout = Layout {
+    name: "Task Board",
+    base_version: 6,
+    base: BASE,
+    steps: &[],
+};
 
-/// これより前の版の DB は、開くときに退避して作り直す（作りが変わったら版を上げてここも上げる）。
-pub(crate) const FIRST_VERSION: i64 = 5;
+pub(crate) const VERSION: i64 = LAYOUT.latest();
 
-/// Task Board の表（版 5）。
+/// これより前の版の DB は使い始める前のものなので、開くときに退避して作り直す。
+pub(crate) const FIRST_VERSION: i64 = LAYOUT.base_version;
+
+/// Task Board の表（版 6。**書き換えない**。変更は LAYOUT の steps に足す）。
 ///
 /// - epics: 目標の単位。Epic Agent が 1 体付き、専用の worktree とブランチで動く
 ///   - priority: 起動の順（high / normal / low）
@@ -22,8 +30,9 @@ pub(crate) const FIRST_VERSION: i64 = 5;
 /// - criteria: Epic の完了条件。状態は open / met / unmet / waived
 /// - tasks: Epic の中の作業。番号（seq）は Epic ごとの連番で、「#11.3」のように呼ぶ
 /// - artifacts: Epic・Task の成果物
+/// - reviews: Epic Agent から人間へのレビュー依頼（web の URL か、ファイルの場所）。Task に結び付く
 /// - usage_runs / usage_daily: エージェントの利用量（起動ごと・日ごと）
-const SCHEMA: &str = "
+const BASE: &str = "
 CREATE TABLE projects (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -109,6 +118,22 @@ CREATE TABLE artifacts (
     created_at  INTEGER NOT NULL
 );
 CREATE INDEX artifacts_epic ON artifacts(epic_id);
+CREATE TABLE reviews (
+    id           INTEGER PRIMARY KEY,
+    epic_id      INTEGER NOT NULL REFERENCES epics(id),
+    task_seq     INTEGER NOT NULL,
+    kind         TEXT NOT NULL,
+    url          TEXT,
+    files        TEXT NOT NULL DEFAULT '[]',
+    note         TEXT NOT NULL DEFAULT '',
+    state        TEXT NOT NULL,
+    response     TEXT NOT NULL DEFAULT '',
+    responded_by TEXT,
+    created_by   TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL
+);
+CREATE INDEX reviews_epic ON reviews(epic_id);
 CREATE TABLE messages (
     id          INTEGER PRIMARY KEY,
     epic_id     INTEGER REFERENCES epics(id),
@@ -209,21 +234,3 @@ CREATE TABLE meta (
     value TEXT NOT NULL
 );
 ";
-
-pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if current >= VERSION {
-        return Ok(());
-    }
-    // 版 FIRST_VERSION より前は開く前に退避してあるので、ここに来るのは新しいファイルだけ。
-    // ほかのプロセスが同時に作っていることがあるので、書き込みの鍵を取ってから版を確かめ直す
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    let current: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if current >= VERSION {
-        return Ok(());
-    }
-    tx.execute_batch(SCHEMA)?;
-    tx.pragma_update(None, "user_version", VERSION)?;
-    tx.commit()?;
-    Ok(())
-}

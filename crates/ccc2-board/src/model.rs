@@ -105,6 +105,7 @@ text_enum!(MessageKind {
     Question => "question", "質問";
     Answer => "answer", "回答";
     Judgment => "judgment", "判断";
+    Review => "review", "レビュー依頼";
 });
 
 /// 作業を再開するための情報。Epic と Task の両方が持つ。
@@ -155,6 +156,94 @@ impl Handoff {
 
     pub(crate) fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap()
+    }
+}
+
+// 人間へのレビュー依頼の種類。
+text_enum!(ReviewKind {
+    Web => "web", "web";
+    Files => "files", "ファイル";
+});
+
+// レビュー依頼の状態。
+text_enum!(ReviewState {
+    Requested => "requested", "レビュー待ち";
+    Approved => "approved", "承認";
+    ChangesRequested => "changes_requested", "直してほしい";
+    Withdrawn => "withdrawn", "取り下げ";
+});
+
+/// レビュー依頼（Epic Agent が出す）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewReview {
+    pub epic_id: i64,
+    pub task_seq: i64,
+    pub kind: ReviewKind,
+    /// web のとき、開く URL（http / https）
+    pub url: Option<String>,
+    /// ファイルのとき、見てほしいファイル（絶対パス）
+    pub files: Vec<String>,
+    /// 何を・どう見てほしいか
+    pub note: String,
+    pub created_by: String,
+}
+
+/// Epic Agent から人間へのレビュー依頼。Task に結び付き、出している間その Task は「待ち」になる。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Review {
+    pub id: i64,
+    pub epic_id: i64,
+    pub task_seq: i64,
+    pub kind: ReviewKind,
+    pub url: Option<String>,
+    pub files: Vec<String>,
+    pub note: String,
+    pub state: ReviewState,
+    /// 人間のコメント
+    pub response: String,
+    /// 結果を返した人（`human`、または人間から聞いて返した `main`）
+    pub responded_by: Option<String>,
+    pub created_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl Review {
+    pub(crate) const COLUMNS: &'static str = "id, epic_id, task_seq, kind, url, files, note, state,
+        response, responded_by, created_by, created_at, updated_at";
+
+    pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
+        let kind: String = r.get(3)?;
+        let files: String = r.get(5)?;
+        let state: String = r.get(7)?;
+        Ok(Review {
+            id: r.get(0)?,
+            epic_id: r.get(1)?,
+            task_seq: r.get(2)?,
+            kind: ReviewKind::parse(&kind).unwrap_or(ReviewKind::Files),
+            url: r.get(4)?,
+            files: serde_json::from_str(&files).unwrap_or_default(),
+            note: r.get(6)?,
+            state: ReviewState::parse(&state).unwrap_or(ReviewState::Withdrawn),
+            response: r.get(8)?,
+            responded_by: r.get(9)?,
+            created_by: r.get(10)?,
+            created_at: r.get(11)?,
+            updated_at: r.get(12)?,
+        })
+    }
+
+    /// 「#11.3」（結び付いた Task）
+    pub fn task_label(&self) -> String {
+        format!("#{}.{}", self.epic_id, self.task_seq)
+    }
+
+    /// 見てほしいもの（URL かファイルの一覧）を 1 行に。
+    pub fn target(&self) -> String {
+        match self.kind {
+            ReviewKind::Web => self.url.clone().unwrap_or_default(),
+            ReviewKind::Files => self.files.join(", "),
+        }
     }
 }
 

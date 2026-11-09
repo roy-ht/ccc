@@ -599,3 +599,154 @@ fn several_processes_can_create_the_board_at_once() {
         .collect();
     assert!(hs.into_iter().all(|h| h.join().unwrap()));
 }
+
+fn review(epic_id: i64, task_seq: i64, kind: ReviewKind) -> NewReview {
+    NewReview {
+        epic_id,
+        task_seq,
+        kind,
+        url: Some("http://127.0.0.1:8080/".into()),
+        files: vec!["/tmp/a.md".into()],
+        note: "見た目を確認してほしい".into(),
+        created_by: format!("epic-{epic_id}"),
+    }
+}
+
+#[test]
+fn review_request_puts_the_task_on_hold_and_tells_main() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("画面")).unwrap();
+    let t = b.add_task(e.id, "一覧の画面", "", "epic-1").unwrap();
+    let r = b
+        .request_review(&review(e.id, t.seq, ReviewKind::Web))
+        .unwrap();
+    assert_eq!(r.state, ReviewState::Requested);
+    assert!(r.files.is_empty(), "web の依頼にはファイルを残さない");
+    let task = b.get_task(e.id, t.seq).unwrap();
+    assert_eq!(task.state, TaskState::Waiting);
+    assert!(task.wait_reason.contains(&format!("レビュー #{}", r.id)));
+    let n = b.pending_main_notifications().unwrap();
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].kind, MessageKind::Review);
+    assert!(n[0].body.contains("http://127.0.0.1:8080/"));
+    assert_eq!(b.open_reviews().unwrap().len(), 1);
+
+    // 同じ Task で依頼し直すと、前の依頼は取り下げになる
+    let r2 = b
+        .request_review(&review(e.id, t.seq, ReviewKind::Files))
+        .unwrap();
+    assert_eq!(b.get_review(r.id).unwrap().state, ReviewState::Withdrawn);
+    assert_eq!(r2.url, None);
+    assert_eq!(b.open_reviews().unwrap().len(), 1);
+}
+
+#[test]
+fn review_request_checks_the_target() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("画面")).unwrap();
+    let t = b.add_task(e.id, "x", "", "epic-1").unwrap();
+    for url in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "http://",
+        "http:///x",
+        "http://a b",
+        "",
+    ] {
+        let mut r = review(e.id, t.seq, ReviewKind::Web);
+        r.url = Some(url.into());
+        assert!(b.request_review(&r).is_err(), "{url}");
+    }
+    let mut r = review(e.id, t.seq, ReviewKind::Files);
+    r.files = vec!["relative.md".into()];
+    assert!(b.request_review(&r).is_err(), "相対パスは受け付けない");
+    r.files = vec![];
+    assert!(b.request_review(&r).is_err());
+    let mut r = review(e.id, t.seq, ReviewKind::Files);
+    r.note = " ".into();
+    assert!(b.request_review(&r).is_err(), "見てほしいことが要る");
+    assert!(
+        b.request_review(&review(e.id, 99, ReviewKind::Files))
+            .is_err()
+    );
+    assert!(valid_review_url("HTTPS://example.com/x?y=1"));
+}
+
+#[test]
+fn resolving_a_review_resumes_the_task_and_reaches_the_agent() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("画面")).unwrap();
+    let t = b.add_task(e.id, "x", "", "epic-1").unwrap();
+    let r = b
+        .request_review(&review(e.id, t.seq, ReviewKind::Files))
+        .unwrap();
+    b.mark_main_notified(&[b.pending_main_notifications().unwrap()[0].id])
+        .unwrap();
+    assert!(
+        b.resolve_review(r.id, false, " ", "human").is_err(),
+        "差し戻しにはコメントが要る"
+    );
+    let done = b
+        .resolve_review(r.id, false, "余白を広げて", "human")
+        .unwrap();
+    assert_eq!(done.state, ReviewState::ChangesRequested);
+    assert_eq!(done.responded_by.as_deref(), Some("human"));
+    assert_eq!(b.get_task(e.id, t.seq).unwrap().state, TaskState::Doing);
+    let sent = b.pending_outbox().unwrap();
+    assert!(
+        sent.iter().any(|o| o.target == e.agent_name()
+            && o.text.contains("直してほしい点があります: 余白を広げて"))
+    );
+    // 人間の判断として残り、Main session にも知らせる
+    let n = b.pending_main_notifications().unwrap();
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].kind, MessageKind::Judgment);
+    assert!(n[0].by_human());
+    assert!(
+        b.resolve_review(r.id, true, "", "human").is_err(),
+        "二度は返せない"
+    );
+
+    // Main session が人間から聞いて返したものは、Main session には知らせ直さない
+    let r2 = b
+        .request_review(&review(e.id, t.seq, ReviewKind::Files))
+        .unwrap();
+    b.mark_main_notified(
+        &b.pending_main_notifications()
+            .unwrap()
+            .iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    b.resolve_review(r2.id, true, "", "main").unwrap();
+    assert!(b.pending_main_notifications().unwrap().is_empty());
+}
+
+#[test]
+fn closing_the_task_or_epic_withdraws_open_reviews() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("画面")).unwrap();
+    let t1 = b.add_task(e.id, "a", "", "epic-1").unwrap();
+    let t2 = b.add_task(e.id, "b", "", "epic-1").unwrap();
+    let r1 = b
+        .request_review(&review(e.id, t1.seq, ReviewKind::Files))
+        .unwrap();
+    let r2 = b
+        .request_review(&review(e.id, t2.seq, ReviewKind::Files))
+        .unwrap();
+    b.update_task(
+        e.id,
+        t1.seq,
+        &TaskUpdate {
+            state: Some(TaskState::Dropped),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(b.get_review(r1.id).unwrap().state, ReviewState::Withdrawn);
+    assert_eq!(b.get_review(r2.id).unwrap().state, ReviewState::Requested);
+    b.set_epic_state(e.id, EpicState::Cancelled).unwrap();
+    assert_eq!(b.get_review(r2.id).unwrap().state, ReviewState::Withdrawn);
+    assert!(b.open_reviews().unwrap().is_empty());
+}

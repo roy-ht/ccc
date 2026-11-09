@@ -123,7 +123,16 @@ impl Link {
     }
 }
 
-const SCHEMA: &str = "
+/// アカウント間の連携の台帳の作り。版 2 を基準に固定し、それより後の変更は `steps` に足す（migrate.rs の決まり）。
+pub(crate) const LAYOUT: crate::migrate::Layout = crate::migrate::Layout {
+    name: "アカウント間の連携の台帳",
+    base_version: 2,
+    base: BASE,
+    steps: &[],
+};
+
+/// 版 2 の表（**書き換えない**）。
+const BASE: &str = "
 CREATE TABLE links (
     id              INTEGER PRIMARY KEY,
     origin          TEXT NOT NULL,
@@ -156,8 +165,8 @@ impl Exchange {
                 .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
         }
         // Task を単位にしていた版（1）の台帳は退避して作り直す
-        crate::set_aside_old(path, 2)?;
-        Self::init(Connection::open(path)?)
+        crate::set_aside_old(path, LAYOUT.base_version)?;
+        crate::retry_locked(|| Self::init(Connection::open(path)?))
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -167,13 +176,7 @@ impl Exchange {
     fn init(conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if v < 2 {
-            let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(SCHEMA)?;
-            tx.pragma_update(None, "user_version", 2)?;
-            tx.commit()?;
-        }
+        LAYOUT.apply(&conn)?;
         Ok(Exchange { conn })
     }
 

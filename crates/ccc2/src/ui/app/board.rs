@@ -49,20 +49,21 @@ impl BoardApp {
                             .children(cards),
                     )
             };
+        // 誰かの判断を待っているもの（要判断・完了を報告して閉じられるのを待つ確認待ち・人間へのレビュー依頼）
+        let needs_someone = |t: &Epic| {
+            matches!(t.state, EpicState::NeedsDecision | EpicState::Reported)
+                || (!t.state.is_finished() && self.open_review_count(t.id) > 0)
+        };
         let by = |s: EpicState| {
             self.epics
                 .iter()
-                .filter(move |t| t.state == s && self.in_scope(t))
+                .filter(move |t| t.state == s && self.in_scope(t) && !needs_someone(t))
                 .collect::<Vec<_>>()
         };
-        // 誰かの判断を待っているもの（要判断と、完了を報告して閉じられるのを待つ確認待ち）
         let waiting: Vec<&Epic> = self
             .epics
             .iter()
-            .filter(|t| {
-                matches!(t.state, EpicState::NeedsDecision | EpicState::Reported)
-                    && self.in_scope(t)
-            })
+            .filter(|t| needs_someone(t) && self.in_scope(t))
             .collect();
         let finished: Vec<&Epic> = self
             .epics
@@ -104,7 +105,7 @@ impl BoardApp {
                     .overflow_x_scroll()
                     .child(col("待機", theme::dim(), by(EpicState::Pending), "pending", cx))
                     .child(col("実行中", theme::accent(), by(EpicState::Running), "running", cx))
-                    .child(col("要判断・確認待ち", theme::warn(), waiting, "decide", cx))
+                    .child(col("要判断・確認・レビュー", theme::warn(), waiting, "decide", cx))
                     .child(col("終わったもの（24 時間）", theme::ok(), finished, "finished", cx)),
             )
     }
@@ -158,6 +159,12 @@ impl BoardApp {
                             .child(format!("#{id}")),
                     )
                     .child(chip(t.state.label(), state_color(t.state)))
+                    .when(self.open_review_count(id) > 0, |d| {
+                        d.child(chip(
+                            &format!("レビュー {}", self.open_review_count(id)),
+                            theme::warn(),
+                        ))
+                    })
                     .when(t.priority != Priority::Normal, |d| {
                         d.child(chip(
                             &format!("優先 {}", t.priority.label()),
@@ -304,6 +311,7 @@ impl BoardApp {
             epics.sort_by_key(|t| {
                 (
                     match t.state {
+                        _ if self.open_review_count(t.id) > 0 => 0,
                         EpicState::NeedsDecision | EpicState::Reported => 0,
                         EpicState::Running => 1,
                         _ => 2,

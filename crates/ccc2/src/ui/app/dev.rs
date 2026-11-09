@@ -72,6 +72,18 @@ impl BoardApp {
             ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), cx),
             ("reopen", _) => self.reopen_epic(b.parse().unwrap_or(0), c.to_string(), cx),
             ("human-only", _) => self.human_only = !self.human_only,
+            // review <番号> approve|changes <コメント>
+            ("review", _) => {
+                let (verdict, comment) = c.split_once(' ').unwrap_or((c, ""));
+                self.review_input
+                    .update(cx, |i, cx| i.set_text(comment.trim(), cx));
+                self.answer_review(b.parse().unwrap_or(0), verdict == "approve", cx)
+            }
+            ("view-file", _) => self.view_review_file(b, c, cx),
+            ("review-comment", _) => {
+                let t = format!("{b} {c}").trim().to_string();
+                self.review_input.update(cx, |i, cx| i.set_text(&t, cx));
+            }
             ("tui", _) => self.show_tui = !self.show_tui,
             ("detail-bottom", _) => self.detail_scroll.scroll_to_bottom(),
             ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),

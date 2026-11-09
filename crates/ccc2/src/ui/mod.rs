@@ -83,7 +83,7 @@ pub fn kind_color(k: MessageKind) -> Rgba {
     match k {
         MessageKind::Report => theme::ok(),
         MessageKind::Failure => theme::danger(),
-        MessageKind::Ask | MessageKind::Decision => theme::warn(),
+        MessageKind::Ask | MessageKind::Decision | MessageKind::Review => theme::warn(),
         MessageKind::Question | MessageKind::Answer => theme::violet(),
         MessageKind::Instruction | MessageKind::Judgment => theme::accent(),
         MessageKind::Progress | MessageKind::System => theme::dim(),

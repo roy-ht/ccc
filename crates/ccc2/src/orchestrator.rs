@@ -1565,6 +1565,10 @@ pub fn compose_notification(board: &Board, msgs: &[Message]) -> String {
                 m.id
             ),
             MessageKind::Decision => format!("- 要判断（{tl}）: {body}"),
+            MessageKind::Review => format!(
+                "- {tl}から人間へのレビュー依頼: {body} → 人間に伝えてください（画面にリンクと結果を返すボタンが出ています）。人間がここで結果を言ったら review_resolve で返します"
+            ),
+            MessageKind::Judgment if epic.is_some() => format!("- 人間の判断（{tl}）: {body}"),
             _ => format!("- {body}"),
         };
         out.push('\n');

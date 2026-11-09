@@ -1,0 +1,156 @@
+//! DB の作りの移行。
+//!
+//! 版 `base_version` の表（`base`）を固定し、それより後の変更は `steps` に 1 版ずつ足す。
+//! 新しいファイルにも「base を作ってから steps を順に当てる」ので、新しい DB と移行した DB は同じ作りになる。
+//!
+//! **base は書き換えない**（使い始めた DB の中身を引き継ぐため）。作りを変えるときは、`steps` の末尾に
+//! `ALTER TABLE` などを足す。足した手順は後から書き換えない（既に当てた DB があるため）。
+
+use crate::{Error, Result};
+use rusqlite::Connection;
+
+pub(crate) struct Layout {
+    /// エラーの表示に使う名前（「Task Board」など）
+    pub name: &'static str,
+    pub base_version: i64,
+    pub base: &'static str,
+    /// `steps[i]` は版 `base_version + i` を `base_version + i + 1` にする
+    pub steps: &'static [&'static str],
+}
+
+impl Layout {
+    /// 今の版。
+    pub const fn latest(&self) -> i64 {
+        self.base_version + self.steps.len() as i64
+    }
+
+    /// 今の版まで上げる。新しいファイルなら base から作る。
+    /// ほかのプロセスが同時に開くことがあるので、書き込みの鍵（IMMEDIATE）を取ってから版を確かめ直す。
+    pub fn apply(&self, conn: &Connection) -> Result<()> {
+        let latest = self.latest();
+        let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        self.check_newer(current)?;
+        if current == latest {
+            return Ok(());
+        }
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let mut current: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        self.check_newer(current)?;
+        if current == latest {
+            return Ok(());
+        }
+        if current == 0 {
+            tx.execute_batch(self.base)?;
+            current = self.base_version;
+        }
+        if current < self.base_version {
+            // 使い始める前の版（開く前に退避するので、ふつうは来ない）
+            return Err(Error::Invalid(format!(
+                "{} の版 {current} は古すぎて移行できません",
+                self.name
+            )));
+        }
+        for (i, step) in self.steps.iter().enumerate() {
+            let to = self.base_version + i as i64 + 1;
+            if current < to {
+                tx.execute_batch(step)?;
+                current = to;
+            }
+        }
+        tx.pragma_update(None, "user_version", latest)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn check_newer(&self, current: i64) -> Result<()> {
+        if current > self.latest() {
+            return Err(Error::Invalid(format!(
+                "{} は新しい版の ccc2 で作られています（版 {current}、この ccc2 は版 {}）。ccc2 を新しくしてください",
+                self.name,
+                self.latest()
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// 文字列の指紋（FNV-1a。base を書き換えていないかをテストで確かめるため）。
+#[cfg(test)]
+pub(crate) fn fingerprint(s: &str) -> u64 {
+    s.bytes().fold(0xcbf29ce484222325, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: Layout = Layout {
+        name: "試し",
+        base_version: 3,
+        base: "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT NOT NULL);",
+        steps: &[],
+    };
+    const NEW: Layout = Layout {
+        steps: &[
+            "ALTER TABLE t ADD COLUMN b TEXT NOT NULL DEFAULT 'x';",
+            "CREATE TABLE u (id INTEGER PRIMARY KEY);",
+        ],
+        ..OLD
+    };
+
+    #[test]
+    fn steps_keep_existing_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        let c = Connection::open(&path).unwrap();
+        OLD.apply(&c).unwrap();
+        c.execute("INSERT INTO t (a) VALUES ('残す')", []).unwrap();
+        drop(c);
+        let c = Connection::open(&path).unwrap();
+        NEW.apply(&c).unwrap();
+        let (a, b): (String, String) = c
+            .query_row("SELECT a, b FROM t", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((a.as_str(), b.as_str()), ("残す", "x"));
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 5);
+        NEW.apply(&c).unwrap(); // 2 回目は何もしない
+        // 新しいファイルも同じ作りになる
+        let fresh = Connection::open_in_memory().unwrap();
+        NEW.apply(&fresh).unwrap();
+        fresh.execute("INSERT INTO u (id) VALUES (1)", []).unwrap();
+    }
+
+    /// 落ちたら: どれかの DB の base を書き換えている。元に戻し、変更はその LAYOUT の steps に足すこと
+    #[test]
+    fn bases_are_frozen() {
+        assert_eq!(
+            fingerprint(crate::schema::LAYOUT.base),
+            15989112559732391229,
+            "Task Board"
+        );
+        assert_eq!(
+            fingerprint(crate::chat::LAYOUT.base),
+            1827833136287696586,
+            "会話の履歴"
+        );
+        assert_eq!(
+            fingerprint(crate::exchange::LAYOUT.base),
+            6295886787258770455,
+            "連携の台帳"
+        );
+    }
+
+    #[test]
+    fn newer_database_is_not_touched() {
+        let c = Connection::open_in_memory().unwrap();
+        NEW.apply(&c).unwrap();
+        let e = OLD.apply(&c).unwrap_err().to_string();
+        assert!(e.contains("新しい版"), "{e}");
+    }
+}
