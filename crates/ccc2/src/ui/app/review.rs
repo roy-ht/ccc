@@ -298,7 +298,7 @@ impl BoardApp {
         }
     }
 
-    fn open_review_url(&mut self, url: &str) {
+    pub(super) fn open_review_url(&mut self, url: &str) {
         if !valid_review_url(url) {
             self.flash("http / https の URL だけを開きます");
             return;

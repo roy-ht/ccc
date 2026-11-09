@@ -85,6 +85,26 @@ impl BoardApp {
                 self.review_input.update(cx, |i, cx| i.set_text(&t, cx));
             }
             ("tui", _) => self.show_tui = !self.show_tui,
+            // 会話の欄をマウスでなぞったことにして、選んだ文字を標準エラーに出す（chat-drag x1 y1 x2 y2）
+            ("chat-drag", _) => {
+                let v: Vec<f32> = format!("{b} {c}")
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
+                if let [x1, y1, x2, y2] = v[..] {
+                    let s = &self.chat_select;
+                    s.mouse_down(gpui::point(px(x1), px(y1)), false);
+                    s.mouse_move(gpui::point(px(x2), px(y2)));
+                    s.mouse_up(gpui::point(px(x2), px(y2)));
+                    eprintln!("ccc2: chat-drag: {:?}", s.selected_text());
+                    cx.notify();
+                }
+            }
+            // Main session の入力欄に文字を入れる（送らない）。\n は改行にする
+            ("main-input", _) => {
+                let t = format!("{b} {c}").trim().replace("\\n", "\n");
+                self.main_input.update(cx, |i, cx| i.set_text(&t, cx));
+            }
             ("detail-bottom", _) => self.detail_scroll.scroll_to_bottom(),
             ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),
             ("settings", _) => self.open_settings(cx),

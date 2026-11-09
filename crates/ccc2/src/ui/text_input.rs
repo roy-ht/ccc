@@ -84,6 +84,8 @@ pub struct TextInput {
     last_line_height: Pixels,
     /// 複数行のとき、欄の一番上に見えている行
     scroll_row: usize,
+    /// 前回描いたときの行数（折り返しを含む）
+    visual_rows: usize,
     is_selecting: bool,
     /// 伏せ字で表示する（secret の値）。コピー・切り取りはしない
     masked: bool,
@@ -94,6 +96,8 @@ pub struct TextInput {
 struct LaidLine {
     start: usize,
     line: ShapedLine,
+    /// 欄の幅で折り返した行（末尾が改行ではなく、次の行へそのまま続く）
+    wrapped: bool,
 }
 
 const MASK: char = '•';
@@ -120,6 +124,7 @@ impl TextInput {
             last_bounds: None,
             last_line_height: px(20.),
             scroll_row: 0,
+            visual_rows: 1,
             is_selecting: false,
             masked: false,
             multiline: false,
@@ -154,7 +159,13 @@ impl TextInput {
     }
 
     fn rows(&self) -> usize {
-        edit::rows(&self.content, self.multiline)
+        let rows = edit::rows(&self.content, self.multiline);
+        if self.multiline {
+            // 折り返した行も数える（前回描いたときの行数。変わったら描き直す）
+            rows.max(self.visual_rows.min(MAX_ROWS))
+        } else {
+            rows
+        }
     }
 
     /// 中身を置き換える（編集の欄に今の値を入れるときなど）。
@@ -171,6 +182,7 @@ impl TextInput {
         self.selection_reversed = false;
         self.marked_range = None;
         self.scroll_row = 0;
+        self.visual_rows = 1;
         cx.notify();
     }
 
@@ -656,7 +668,9 @@ impl Element for TextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
 
-        // 改行ごとに 1 行として形を整える
+        // 改行ごとに 1 行として形を整える。複数行の欄では、欄の幅で折り返して別の行にする
+        let wrap_width = (input.multiline && bounds.size.width > px(24.))
+            .then(|| f32::from(bounds.size.width - px(4.)));
         let mut lines = vec![];
         let mut start = 0;
         for seg in text.split('\n') {
@@ -689,13 +703,37 @@ impl Element for TextElement {
                     ..base.clone()
                 }),
             }
-            let line = window.text_system().shape_line(
-                SharedString::from(seg.to_string()),
-                font_size,
-                &runs,
-                None,
-            );
-            lines.push(LaidLine { start, line });
+            let shape = |a: usize, b: usize| {
+                window.text_system().shape_line(
+                    SharedString::from(seg[a..b].to_string()),
+                    font_size,
+                    &edit::slice_runs(&runs, a, b),
+                    None,
+                )
+            };
+            let full = shape(0, seg.len());
+            let starts = match wrap_width {
+                Some(w) if f32::from(full.width) > w => {
+                    edit::wrap_starts(seg, w, |i| f32::from(full.x_for_index(i)))
+                }
+                _ => vec![0],
+            };
+            if starts.len() == 1 {
+                lines.push(LaidLine {
+                    start,
+                    line: full,
+                    wrapped: false,
+                });
+            } else {
+                for (k, a) in starts.iter().enumerate() {
+                    let b = starts.get(k + 1).copied().unwrap_or(seg.len());
+                    lines.push(LaidLine {
+                        start: start + a,
+                        line: shape(*a, b),
+                        wrapped: k + 1 < starts.len(),
+                    });
+                }
+            }
             start = end + 1;
         }
 
@@ -703,7 +741,7 @@ impl Element for TextElement {
         let row = row_of(&lines, cursor);
         let cursor_x = lines[row].line.x_for_index(cursor - lines[row].start);
         let width = bounds.size.width;
-        let scroll_x = if cursor_x > width - px(8.) {
+        let scroll_x = if !input.multiline && cursor_x > width - px(8.) {
             cursor_x - width + px(8.)
         } else {
             px(0.)
@@ -731,7 +769,7 @@ impl Element for TextElement {
                 let b = selected.end.min(end) - l.start;
                 let mut x1 = l.line.x_for_index(b);
                 // 改行まで選んでいるときは少し伸ばして分かるようにする
-                if selected.end > end {
+                if selected.end > end && !l.wrapped {
                     x1 += px(6.);
                 }
                 let top = origin.y + line_height * i as f32;
@@ -808,7 +846,12 @@ impl Element for TextElement {
             .fold(bounds.size.width, |a, b| a.max(b));
         let text_bounds = Bounds::new(origin, size(width, line_height * lines.len() as f32));
         let scroll_row = prepaint.scroll_row;
-        self.input.update(cx, |input, _cx| {
+        self.input.update(cx, |input, cx| {
+            if input.visual_rows != lines.len() {
+                // 折り返しで行数が変わったら、欄の高さを合わせて描き直す
+                input.visual_rows = lines.len();
+                cx.notify();
+            }
             input.last_lines = lines;
             input.last_bounds = Some(text_bounds);
             input.last_line_height = line_height;
@@ -879,6 +922,7 @@ impl Focusable for TextInput {
 /// 位置はすべて `content` の中のバイト位置。表示上の位置は、伏せ字なら 1 文字が MASK 1 つ（改行はそのまま）。
 mod edit {
     use super::{MASK, MAX_ROWS};
+    use gpui::TextRun;
     use unicode_segmentation::UnicodeSegmentation;
 
     fn display_len(c: char) -> usize {
@@ -922,6 +966,46 @@ mod edit {
             d += display_len(c);
         }
         content.len()
+    }
+
+    /// `runs` のうち、`a..b`（バイト）にかかる部分を切り出す。
+    pub fn slice_runs(runs: &[TextRun], a: usize, b: usize) -> Vec<TextRun> {
+        let mut out = vec![];
+        let mut at = 0;
+        for r in runs {
+            let (s, e) = (at.max(a), (at + r.len).min(b));
+            if s < e {
+                out.push(TextRun {
+                    len: e - s,
+                    ..r.clone()
+                });
+            }
+            at += r.len;
+        }
+        out
+    }
+
+    /// 欄の幅 `width` で折り返したときの各行の始まり（先頭の 0 を含む）。
+    /// `x_of(i)` は先頭から i バイト目までの幅。空白があればその後ろで、無ければ文字の間で折る。
+    pub fn wrap_starts(text: &str, width: f32, x_of: impl Fn(usize) -> f32) -> Vec<usize> {
+        let mut starts = vec![0];
+        let mut row = 0;
+        let mut row_x = 0.0;
+        let mut space: Option<usize> = None;
+        for (i, c) in text.char_indices() {
+            let end = i + c.len_utf8();
+            if i > row && x_of(end) - row_x > width {
+                let br = space.filter(|s| *s > row && *s <= i).unwrap_or(i);
+                starts.push(br);
+                row = br;
+                row_x = x_of(br);
+                space = None;
+            }
+            if c == ' ' || c == '\t' {
+                space = Some(end);
+            }
+        }
+        starts
     }
 
     /// 欄の高さに使う行数（複数行なら最大 MAX_ROWS）。
@@ -1049,6 +1133,42 @@ mod edit {
             assert_eq!(marked_selection(1, "あい", Some(2..2)), 7..7);
             assert_eq!(marked_selection(1, "あい", Some(0..1)), 1..4);
             assert_eq!(marked_selection(1, "あい", None), 7..7);
+        }
+
+        #[test]
+        fn wrap_at_space_or_char() {
+            // 1 文字 = 幅 1 として、幅 5 で折り返す
+            let x = |i: usize| i as f32;
+            assert_eq!(wrap_starts("abc def ghi", 5.0, x), vec![0, 4, 8]);
+            assert_eq!(wrap_starts("abcdefghij", 4.0, x), vec![0, 4, 8]);
+            assert_eq!(wrap_starts("abc", 5.0, x), vec![0]);
+            // 全角（3 バイト）は文字の境目で折る
+            let w = |i: usize| (i / 3) as f32;
+            assert_eq!(wrap_starts("あいうえお", 2.0, w), vec![0, 6, 12]);
+        }
+
+        #[test]
+        fn slice_runs_keeps_lengths() {
+            let base = TextRun {
+                len: 0,
+                font: gpui::font("Menlo"),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let runs = vec![
+                TextRun {
+                    len: 3,
+                    ..base.clone()
+                },
+                TextRun {
+                    len: 4,
+                    ..base.clone()
+                },
+            ];
+            let lens: Vec<usize> = slice_runs(&runs, 2, 6).iter().map(|r| r.len).collect();
+            assert_eq!(lens, vec![1, 3]);
         }
 
         #[test]

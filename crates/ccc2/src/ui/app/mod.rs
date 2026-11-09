@@ -192,6 +192,9 @@ pub struct BoardApp {
     chat_msgs: Vec<ChatMessage>,
     chat_sig: (usize, i64, usize, bool),
     chat_scroll: ScrollHandle,
+    /// 会話の欄で選んでいる文字（マウスで選んで ⌘C でコピー）
+    chat_select: crate::ui::selectable::Selection,
+    chat_focus: gpui::FocusHandle,
     /// 書いている途中の返答の受け取り
     streams: crate::ui::stream::Streams,
     preview: crate::ui::stream::Preview,
@@ -384,6 +387,8 @@ impl BoardApp {
             chat_msgs: vec![],
             chat_sig: (0, 0, 0, false),
             chat_scroll: ScrollHandle::new(),
+            chat_select: Default::default(),
+            chat_focus: cx.focus_handle(),
             streams: crate::ui::stream::Streams::new(paths.dir.clone()),
             preview: Default::default(),
             show_tui: false,

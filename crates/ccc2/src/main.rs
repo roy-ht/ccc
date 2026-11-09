@@ -63,6 +63,7 @@ fn main() {
         // 保存したテーマ（無ければ Light）を、最初のウィンドウを開く前に読む
         ui::theme::load();
         ui::text_input::bind_keys(cx);
+        ui::selectable::bind_keys(cx);
         workspace::init(cx);
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),

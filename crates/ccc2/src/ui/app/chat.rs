@@ -5,7 +5,14 @@
 //! - 選択肢や確認が出ているときは、画面の下の方とキーの操作を出す（TUI の選択画面は記録に載らないため）
 
 use super::*;
+use crate::ui::markdown::{self, Align, Block, Rich};
+use crate::ui::selectable::{CopySelection, SelectAllText, Selection};
 use crate::ui::stream::Preview;
+use gpui::{ClipboardItem, CursorStyle, MouseMoveEvent, MouseUpEvent};
+
+/// 書き終わって履歴に取り込まれる前の返答・書いている途中の返答の鍵（履歴の id より後ろに並ぶ）。
+const DONE_KEY: i64 = i64::MAX - 1000;
+const LIVE_KEY: i64 = i64::MAX - 900;
 
 /// 会話の画面に出す履歴の件数。
 const HISTORY: i64 = 300;
@@ -34,6 +41,9 @@ impl BoardApp {
         }
         let rev = self.shared.lock().unwrap().chat_rev;
         let switched = self.chat_agent.as_deref() != Some(agent.as_str());
+        if switched {
+            self.chat_select.clear();
+        }
         if switched || rev != self.chat_rev {
             self.chat_rev = rev;
             self.chat_agent = Some(agent.clone());
@@ -47,13 +57,18 @@ impl BoardApp {
         let sig = chat_signature(&self.chat_msgs, &self.preview);
         if sig != self.chat_sig || switched {
             self.chat_sig = sig;
-            self.chat_scroll.scroll_to_bottom();
+            // 選んでいる最中は動かさない（選んだ範囲がずれるため）
+            if !self.chat_select.is_dragging() {
+                self.chat_scroll.scroll_to_bottom();
+            }
             cx.notify();
         }
     }
 
     /// 会話の欄（TUI の画面の代わりに出す）。
     pub(super) fn chat_view(&self, agent: &str, cx: &mut Context<Self>) -> AnyElement {
+        let sel = &self.chat_select;
+        sel.begin();
         let mut list = div().flex().flex_col().gap_2().p_2();
         if self.chat_msgs.is_empty() && self.preview.shown().is_empty() {
             list = list.child(
@@ -79,7 +94,7 @@ impl BoardApp {
                 continue;
             }
             list = flush(list, &mut tools);
-            list = list.child(bubble(m.role, &m.text, Some(m.created_at)));
+            list = list.child(bubble(sel, m.id, m.role, &m.text, Some(m.created_at), cx));
         }
         list = flush(list, &mut tools);
         // 書き終わったが、まだ履歴に無い返答
@@ -92,9 +107,9 @@ impl BoardApp {
                 .take(5)
                 .any(|m| m.role == ChatRole::Assistant && m.text.trim() == text.trim())
         {
-            list = list.child(bubble(ChatRole::Assistant, text, None));
+            list = list.child(bubble(sel, DONE_KEY, ChatRole::Assistant, text, None, cx));
         }
-        for l in self.preview.shown() {
+        for (n, l) in self.preview.shown().into_iter().enumerate() {
             if !l.tools.is_empty() && l.text.is_empty() {
                 list = list.child(tool_line(&l.tools));
             }
@@ -108,7 +123,7 @@ impl BoardApp {
                 );
             }
             if !l.text.is_empty() {
-                list = list.child(writing_bubble(&l.text));
+                list = list.child(writing_bubble(sel, LIVE_KEY + n as i64, &l.text, cx));
             }
         }
         let notice = self.relay_notice(agent);
@@ -137,6 +152,45 @@ impl BoardApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.chat_scroll)
+                    // 文字をマウスで選んで ⌘C でコピーする（gpui の文字には選ぶ仕組みが無いため自前）
+                    .track_focus(&self.chat_focus)
+                    .key_context("Selectable")
+                    .cursor(CursorStyle::IBeam)
+                    .on_action(
+                        cx.listener(|this, _: &CopySelection, _, cx| this.copy_chat_selection(cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
+                        this.chat_select.select_all();
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            window.focus(&this.chat_focus, cx);
+                            this.chat_select.mouse_down(e.position, e.modifiers.shift);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                        if this.chat_select.mouse_move(e.position) {
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                            if let Some(url) = this.chat_select.mouse_up(e.position) {
+                                this.open_review_url(&url);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseUpEvent, _, _| {
+                            this.chat_select.mouse_up(e.position);
+                        }),
+                    )
                     .child(list),
             )
             .when_some(notice, |d, n| {
@@ -170,6 +224,15 @@ impl BoardApp {
                 )
             })
             .into_any_element()
+    }
+
+    /// 会話の欄で選んでいる文字をクリップボードへ。
+    fn copy_chat_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(t) = self.chat_select.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(t));
+            self.flash("コピーしました");
+            cx.notify();
+        }
     }
 
     /// 中継が無効なら、その理由（一文字ずつの表示が出ない）。
@@ -220,7 +283,15 @@ fn tool_line(tools: &[String]) -> AnyElement {
         .into_any_element()
 }
 
-fn bubble(role: ChatRole, text: &str, at: Option<i64>) -> AnyElement {
+/// 発言の吹き出し。本文は Markdown として整形し、文字はマウスで選べる。
+fn bubble(
+    sel: &Selection,
+    key: i64,
+    role: ChatRole,
+    text: &str,
+    at: Option<i64>,
+    cx: &mut Context<BoardApp>,
+) -> AnyElement {
     let (who, color, right) = match role {
         ChatRole::Human => ("あなた", theme::accent(), true),
         ChatRole::Ccc => ("ccc2", theme::dim(), true),
@@ -233,12 +304,14 @@ fn bubble(role: ChatRole, text: &str, at: Option<i64>) -> AnyElement {
     } else {
         0.12
     };
+    let raw = text.to_string();
     div()
         .flex()
         .when(right, |d| d.justify_end())
         .child(
             div()
                 .max_w(gpui::relative(0.92))
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -249,25 +322,27 @@ fn bubble(role: ChatRole, text: &str, at: Option<i64>) -> AnyElement {
                 .child(
                     div()
                         .flex()
+                        .items_center()
                         .gap_2()
                         .text_xs()
                         .child(div().text_color(color).child(who))
                         .when_some(at.filter(|t| *t > 0), |d, t| {
                             d.child(div().text_color(theme::muted()).child(ago(t)))
-                        }),
+                        })
+                        .child(copy_link(format!("copy-msg-{key}"), "コピー", raw, cx)),
                 )
                 .child(
                     div()
                         .text_sm()
                         .when(role == ChatRole::Ccc, |d| d.text_color(theme::dim()))
-                        .child(text.to_string()),
+                        .child(markdown_view(sel, key, text, cx)),
                 ),
         )
         .into_any_element()
 }
 
 /// 書いている途中の返答（中継から）。
-fn writing_bubble(text: &str) -> AnyElement {
+fn writing_bubble(sel: &Selection, key: i64, text: &str, cx: &mut Context<BoardApp>) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -283,8 +358,177 @@ fn writing_bubble(text: &str) -> AnyElement {
                 .text_color(theme::ok())
                 .child("claude（書いています…）"),
         )
-        .child(div().text_sm().child(format!("{text}▍")))
+        .child(
+            div()
+                .text_sm()
+                .child(markdown_view(sel, key, &format!("{text}▍"), cx)),
+        )
         .into_any_element()
+}
+
+/// 小さな「コピー」の文字ボタン（押すと `text` をクリップボードへ）。
+fn copy_link(id: String, label: &str, text: String, cx: &mut Context<BoardApp>) -> AnyElement {
+    div()
+        .id(SharedString::from(id))
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(theme::muted())
+        .cursor_pointer()
+        .hover(|d| d.text_color(theme::accent()))
+        .child(label.to_string())
+        // 押しても文字の選択を始めない
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            this.flash("コピーしました");
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// Markdown の本文を描く。文字のまとまりはすべて `sel` に登録し、選べるようにする。
+fn markdown_view(sel: &Selection, key: i64, text: &str, cx: &mut Context<BoardApp>) -> AnyElement {
+    let mut sub: u32 = 0;
+    let mut next = || {
+        sub += 1;
+        (key, sub)
+    };
+    let mut col = div().flex().flex_col().gap_1().min_w_0();
+    for (i, b) in markdown::parse(text).into_iter().enumerate() {
+        // 発言と発言の間は空行、同じ発言の中のまとまりは改行でつなぐ
+        let sep = if i == 0 { "\n\n" } else { "\n" };
+        let el: AnyElement = match b {
+            Block::Heading(level, r) => div()
+                .mt_1()
+                .font_weight(FontWeight::BOLD)
+                .text_size(match level {
+                    1 => px(17.),
+                    2 => px(15.),
+                    _ => px(14.),
+                })
+                .child(sel.text(next(), &r, sep, ""))
+                .into_any_element(),
+            Block::Para(r) => div()
+                .child(sel.text(next(), &r, sep, ""))
+                .into_any_element(),
+            Block::Item {
+                depth,
+                marker,
+                body,
+            } => div()
+                .flex()
+                .gap_1()
+                .pl(px(depth as f32 * 14.))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(theme::dim())
+                        .child(marker.clone()),
+                )
+                .child(div().flex_1().min_w_0().child(sel.text(
+                    next(),
+                    &body,
+                    sep,
+                    &format!("{}{marker} ", "  ".repeat(depth)),
+                )))
+                .into_any_element(),
+            Block::Code { lang, text } => {
+                let k = next();
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded_md()
+                    .bg(theme::card())
+                    .border_1()
+                    .border_color(theme::border())
+                    .child(
+                        div()
+                            .flex()
+                            .px_2()
+                            .pt(px(2.))
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(lang.clone())
+                            .child(div().flex_1())
+                            .child(copy_link(
+                                format!("copy-code-{}-{}", k.0, k.1),
+                                "コピー",
+                                text.clone(),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .font_family(theme::mono())
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .child(sel.text(k, &Rich::plain(&text), sep, "")),
+                    )
+                    .into_any_element()
+            }
+            Block::Quote(r) => div()
+                .pl_2()
+                .border_l_2()
+                .border_color(theme::border())
+                .text_color(theme::dim())
+                .child(sel.text(next(), &r, sep, ""))
+                .into_any_element(),
+            Block::Table {
+                aligns,
+                header,
+                rows,
+            } => {
+                let mut t = div()
+                    .flex()
+                    .flex_col()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::border());
+                for (ri, row) in std::iter::once(&header).chain(rows.iter()).enumerate() {
+                    let mut r = div()
+                        .flex()
+                        .when(ri > 0, |d| d.border_t_1().border_color(theme::border()))
+                        .when(ri == 0, |d| {
+                            d.bg(theme::card()).font_weight(FontWeight::BOLD)
+                        });
+                    for (ci, cell) in row.iter().enumerate() {
+                        let csep = match (i, ri, ci) {
+                            (_, _, c) if c > 0 => "\t",
+                            (0, 0, _) => "\n\n",
+                            _ => "\n",
+                        };
+                        let align = aligns.get(ci).copied().unwrap_or(Align::Left);
+                        r = r.child(
+                            // flex にすると文字が折り返さないので、寄せは文字の寄せで行う
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px_1()
+                                .py(px(2.))
+                                .when(ci > 0, |d| d.border_l_1().border_color(theme::border()))
+                                .text_align(match align {
+                                    Align::Left => gpui::TextAlign::Left,
+                                    Align::Center => gpui::TextAlign::Center,
+                                    Align::Right => gpui::TextAlign::Right,
+                                })
+                                .child(sel.text(next(), cell, csep, "")),
+                        );
+                    }
+                    t = t.child(r);
+                }
+                t.into_any_element()
+            }
+            Block::Rule => div()
+                .my_1()
+                .h(px(1.))
+                .bg(theme::border())
+                .into_any_element(),
+        };
+        col = col.child(el);
+    }
+    col.into_any_element()
 }
 
 #[cfg(test)]

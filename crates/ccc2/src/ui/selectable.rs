@@ -1,0 +1,478 @@
+//! マウスで選んでコピーできる文字。
+//!
+//! gpui の文字（`div().child("…")`）には選ぶ仕組みが無いので、会話の欄のために自前で持つ。
+//! - 描くたびに、選べる文字のまとまり（`SelText`）を表示の順に `Selection` へ登録する
+//! - 各まとまりは前回描いた形（`TextLayout`）を持ち、マウスの位置から何文字目かを求める
+//! - 選んでいる範囲は「まとまりの鍵（並びの順）と文字の位置」の組 2 つで持つ。
+//!   鍵は表示の順に増える値なので、新しい発言が足されても選んだ範囲はずれない
+
+use super::markdown::{Rich, Style};
+use super::theme;
+use gpui::{
+    App, Bounds, Element, ElementId, FontStyle, FontWeight, GlobalElementId, InspectorElementId,
+    IntoElement, KeyBinding, LayoutId, Pixels, Point, SharedString, StrikethroughStyle, StyledText,
+    TextLayout, TextRun, TextStyle, UnderlineStyle, Window, actions, px,
+};
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
+actions!(selectable, [CopySelection, SelectAllText]);
+
+/// 選べる文字の欄（key_context が `Selectable`）のキー。
+pub fn bind_keys(cx: &mut App) {
+    let ctx = Some("Selectable");
+    cx.bind_keys([
+        KeyBinding::new("cmd-c", CopySelection, ctx),
+        KeyBinding::new("cmd-a", SelectAllText, ctx),
+    ]);
+}
+
+/// まとまりの鍵（表示の順に増える）。発言の番号と、その中の通し番号。
+pub type Key = (i64, u32);
+
+/// 選んだ範囲の端。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pos {
+    pub key: Key,
+    pub idx: usize,
+}
+
+struct Seg {
+    key: Key,
+    text: SharedString,
+    /// コピーするとき、前のまとまりとの間に入れる文字（改行・タブなど）
+    sep: &'static str,
+    /// コピーするとき、まとまりの頭から選んでいれば前に付ける文字（箇条書きの印など）
+    prefix: String,
+    links: Vec<(Range<usize>, String)>,
+    /// 前回描いた形（描き終わったものだけが入る）
+    slot: Rc<RefCell<Option<TextLayout>>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    segs: Vec<Seg>,
+    anchor: Option<Pos>,
+    head: Option<Pos>,
+    dragging: bool,
+    moved: bool,
+}
+
+/// 選んでいる範囲と、選べる文字の一覧。
+#[derive(Clone, Default)]
+pub struct Selection(Rc<RefCell<Inner>>);
+
+impl Selection {
+    /// 描き始めに呼ぶ（前回の一覧を捨てる）。
+    pub fn begin(&self) {
+        self.0.borrow_mut().segs.clear();
+    }
+
+    /// 選べる文字のまとまりを作る（表示の順に呼ぶこと）。
+    pub fn text(&self, key: Key, rich: &Rich, sep: &'static str, prefix: &str) -> SelText {
+        let mut inner = self.0.borrow_mut();
+        let sel = Self::range_of(&inner, key, rich.text.len());
+        let slot = Rc::new(RefCell::new(None));
+        let text = SharedString::from(rich.text.clone());
+        inner.segs.push(Seg {
+            key,
+            text: text.clone(),
+            sep,
+            prefix: prefix.to_string(),
+            links: rich.links.clone(),
+            slot: slot.clone(),
+        });
+        SelText {
+            text,
+            runs: rich.runs.clone(),
+            sel,
+            slot,
+            inner: None,
+        }
+    }
+
+    fn ordered(inner: &Inner) -> Option<(Pos, Pos)> {
+        let (a, h) = (inner.anchor?, inner.head?);
+        Some(if a <= h { (a, h) } else { (h, a) })
+    }
+
+    fn range_of(inner: &Inner, key: Key, len: usize) -> Option<Range<usize>> {
+        let (s, e) = Self::ordered(inner)?;
+        if key < s.key || key > e.key {
+            return None;
+        }
+        let start = if key == s.key { s.idx.min(len) } else { 0 };
+        let end = if key == e.key { e.idx.min(len) } else { len };
+        (start < end).then_some(start..end)
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.0.borrow().dragging
+    }
+
+    pub fn clear(&self) {
+        let mut inner = self.0.borrow_mut();
+        inner.anchor = None;
+        inner.head = None;
+        inner.dragging = false;
+    }
+
+    /// 押したとき。Shift を押していれば今の範囲を広げる。
+    pub fn mouse_down(&self, p: Point<Pixels>, shift: bool) {
+        let hit = self.hit(p);
+        let mut inner = self.0.borrow_mut();
+        if shift && inner.anchor.is_some() {
+            inner.head = hit.or(inner.head);
+        } else {
+            inner.anchor = hit;
+            inner.head = hit;
+        }
+        inner.dragging = hit.is_some();
+        inner.moved = false;
+    }
+
+    /// 動かしたとき。描き直しが要れば true。
+    pub fn mouse_move(&self, p: Point<Pixels>) -> bool {
+        if !self.0.borrow().dragging {
+            return false;
+        }
+        let Some(hit) = self.hit(p) else {
+            return false;
+        };
+        let mut inner = self.0.borrow_mut();
+        if inner.head == Some(hit) {
+            return false;
+        }
+        inner.head = Some(hit);
+        inner.moved = true;
+        true
+    }
+
+    /// 離したとき。動かさずに離したところがリンクなら、その行き先を返す。
+    pub fn mouse_up(&self, p: Point<Pixels>) -> Option<String> {
+        let (moved, was) = {
+            let mut inner = self.0.borrow_mut();
+            let was = inner.dragging;
+            inner.dragging = false;
+            (inner.moved, was)
+        };
+        if !was || moved {
+            return None;
+        }
+        let hit = self.hit(p)?;
+        let inner = self.0.borrow();
+        let seg = inner.segs.iter().find(|s| s.key == hit.key)?;
+        // 文字の上で押したときだけ（行の右の余白などはリンクにしない）
+        let layout = seg.slot.borrow().clone()?;
+        layout.index_for_position(p).ok()?;
+        seg.links
+            .iter()
+            .find(|(r, _)| r.start <= hit.idx && hit.idx < r.end)
+            .map(|(_, u)| u.clone())
+    }
+
+    /// 全部を選ぶ。
+    pub fn select_all(&self) {
+        let mut inner = self.0.borrow_mut();
+        let (Some(first), Some(last)) = (inner.segs.first(), inner.segs.last()) else {
+            return;
+        };
+        let (a, h) = (
+            Pos {
+                key: first.key,
+                idx: 0,
+            },
+            Pos {
+                key: last.key,
+                idx: last.text.len(),
+            },
+        );
+        inner.anchor = Some(a);
+        inner.head = Some(h);
+    }
+
+    /// 選んでいる文字（コピー用）。
+    pub fn selected_text(&self) -> Option<String> {
+        let inner = self.0.borrow();
+        let mut out = String::new();
+        let mut first = true;
+        for seg in &inner.segs {
+            let Some(r) = Self::range_of(&inner, seg.key, seg.text.len()) else {
+                continue;
+            };
+            if !first {
+                out.push_str(seg.sep);
+            }
+            if r.start == 0 {
+                out.push_str(&seg.prefix);
+            }
+            out.push_str(&seg.text[r]);
+            first = false;
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// マウスの位置にある文字。まとまりの外なら、いちばん近いまとまりの端。
+    fn hit(&self, p: Point<Pixels>) -> Option<Pos> {
+        let inner = self.0.borrow();
+        let laid: Vec<(&Seg, TextLayout)> = inner
+            .segs
+            .iter()
+            .filter_map(|s| s.slot.borrow().clone().map(|l| (s, l)))
+            .collect();
+        let pos = |s: &Seg, l: &TextLayout| {
+            let idx = match l.index_for_position(p) {
+                Ok(i) | Err(i) => i,
+            };
+            Pos {
+                key: s.key,
+                idx: floor_char(&s.text, idx),
+            }
+        };
+        // 同じ高さにあるもの（表の枠が横に並ぶ）のうち、横にいちばん近いもの
+        let mut best: Option<(Pixels, Pos)> = None;
+        for (s, l) in &laid {
+            let b = l.bounds();
+            if p.y < b.top() || p.y > b.bottom() {
+                continue;
+            }
+            let dx = if p.x < b.left() {
+                b.left() - p.x
+            } else if p.x > b.right() {
+                p.x - b.right()
+            } else {
+                px(0.)
+            };
+            if best.is_none_or(|(d, _)| dx < d) {
+                best = Some((dx, pos(s, l)));
+            }
+        }
+        if let Some((_, hit)) = best {
+            return Some(hit);
+        }
+        // 間の余白: 上にある最後のまとまりの終わり（いちばん上より上なら最初の頭）
+        match laid.iter().rev().find(|(_, l)| l.bounds().bottom() < p.y) {
+            Some((s, _)) => Some(Pos {
+                key: s.key,
+                idx: s.text.len(),
+            }),
+            None => laid.first().map(|(s, _)| Pos { key: s.key, idx: 0 }),
+        }
+    }
+}
+
+fn floor_char(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// 飾りと選んだ範囲から、文字の描き方の並びを作る。
+fn to_runs(
+    len: usize,
+    runs: &[(usize, Style)],
+    sel: Option<&Range<usize>>,
+    base: &TextStyle,
+) -> Vec<TextRun> {
+    let mut cuts: Vec<usize> = vec![0, len];
+    let mut at = 0;
+    for (n, _) in runs {
+        at += n;
+        cuts.push(at.min(len));
+    }
+    if let Some(r) = sel {
+        cuts.push(r.start.min(len));
+        cuts.push(r.end.min(len));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let style_at = |i: usize| {
+        let mut at = 0;
+        for (n, st) in runs {
+            if i < at + n {
+                return *st;
+            }
+            at += n;
+        }
+        Style::default()
+    };
+    cuts.windows(2)
+        .map(|w| {
+            let st = style_at(w[0]);
+            let selected = sel.is_some_and(|r| r.start <= w[0] && w[0] < r.end);
+            let mut font = base.font();
+            if st.bold {
+                font.weight = FontWeight::BOLD;
+            }
+            if st.italic {
+                font.style = FontStyle::Italic;
+            }
+            if st.code {
+                font.family = theme::mono().into();
+            }
+            let color = if st.link {
+                theme::accent().into()
+            } else {
+                base.color
+            };
+            TextRun {
+                len: w[1] - w[0],
+                font,
+                color,
+                background_color: if selected {
+                    Some(theme::selection().into())
+                } else if st.code {
+                    Some(theme::card().into())
+                } else {
+                    None
+                },
+                underline: st.link.then_some(UnderlineStyle {
+                    color: Some(color),
+                    thickness: px(1.),
+                    wavy: false,
+                }),
+                strikethrough: st.strike.then_some(StrikethroughStyle {
+                    color: Some(color),
+                    thickness: px(1.),
+                }),
+            }
+        })
+        .collect()
+}
+
+/// 選べる文字のまとまり（中身は gpui の `StyledText`）。
+pub struct SelText {
+    text: SharedString,
+    runs: Vec<(usize, Style)>,
+    sel: Option<Range<usize>>,
+    slot: Rc<RefCell<Option<TextLayout>>>,
+    inner: Option<StyledText>,
+}
+
+impl IntoElement for SelText {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for SelText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let runs = to_runs(
+            self.text.len(),
+            &self.runs,
+            self.sel.as_ref(),
+            &window.text_style(),
+        );
+        let mut inner = StyledText::new(self.text.clone()).with_runs(runs);
+        let r = inner.request_layout(id, inspector_id, window, cx);
+        self.inner = Some(inner);
+        r
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.prepaint(id, inspector_id, bounds, state, window, cx);
+            *self.slot.borrow_mut() = Some(inner.layout().clone());
+        }
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut (),
+        prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.paint(id, inspector_id, bounds, state, prepaint, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_and_copy_without_layout() {
+        let s = Selection::default();
+        s.begin();
+        let a = Rich::plain("あいう");
+        let b = Rich::plain("xyz");
+        let _ = s.text((1, 0), &a, "\n\n", "");
+        let _ = s.text((1, 1), &b, "\n", "• ");
+        {
+            let mut i = s.0.borrow_mut();
+            i.anchor = Some(Pos {
+                key: (1, 1),
+                idx: 3,
+            });
+            i.head = Some(Pos {
+                key: (1, 0),
+                idx: 3,
+            });
+        }
+        assert_eq!(s.selected_text().as_deref(), Some("いう\n• xyz"));
+        s.select_all();
+        assert_eq!(s.selected_text().as_deref(), Some("あいう\n• xyz"));
+        // 描き直しても、鍵が同じなら範囲は残る
+        s.begin();
+        let t = s.text((1, 1), &b, "\n", "");
+        assert_eq!(t.sel, Some(0..3));
+        s.clear();
+        assert_eq!(s.selected_text(), None);
+    }
+
+    #[test]
+    fn runs_split_at_selection() {
+        let base = TextStyle::default();
+        let st = [
+            (3usize, Style::default()),
+            (
+                3,
+                Style {
+                    bold: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+        let r = to_runs(6, &st, Some(&(2..4)), &base);
+        let lens: Vec<usize> = r.iter().map(|r| r.len).collect();
+        assert_eq!(lens, vec![2, 1, 1, 2]);
+        assert!(r[1].background_color.is_some() && r[2].background_color.is_some());
+        assert!(r[0].background_color.is_none());
+        assert_eq!(r[2].font.weight, FontWeight::BOLD);
+    }
+}
