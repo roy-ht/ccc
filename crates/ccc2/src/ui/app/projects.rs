@@ -196,10 +196,13 @@ impl BoardApp {
                 .when(active, |d| d.bg(theme::card_selected()))
                 .hover(|d| d.bg(theme::card_hover()))
         };
-        let counts_line = |run: usize, dec: usize, wait: usize| {
+        let counts_line = |run: usize, dec: usize, wait: usize, rep: usize| {
             let mut parts = vec![];
             if dec > 0 {
                 parts.push(chip(&format!("要判断 {dec}"), theme::warn()).into_any_element());
+            }
+            if rep > 0 {
+                parts.push(chip(&format!("確認待ち {rep}"), theme::violet()).into_any_element());
             }
             if run > 0 {
                 parts.push(chip(&format!("実行 {run}"), theme::accent()).into_any_element());
@@ -285,6 +288,7 @@ impl BoardApp {
                         count(Some(pid), EpicState::Running),
                         count(Some(pid), EpicState::NeedsDecision),
                         count(Some(pid), EpicState::Pending),
+                        count(Some(pid), EpicState::Reported),
                     )))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.set_scope(Scope::Project(pid), cx)),

@@ -430,6 +430,34 @@ impl BoardApp {
                                 },
                             )),
                         )
+                        .map(|d| {
+                            match self.epic(e).map(|x| (x.state, x.priority)) {
+                                Some((EpicState::Done, _)) if n.is_none() => d.child(
+                                    entry("menu-reopen", "開き直す…（詳細で理由を書く）".into())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.menu = None;
+                                            this.select(Sel::Epic(e), cx);
+                                            let fh = this.reopen_input.read(cx).focus_handle(cx);
+                                            window.focus(&fh, cx);
+                                        })),
+                                ),
+                                Some((st, cur)) if !st.is_finished() && n.is_none() => d.children(
+                                    Priority::ALL.iter().filter(|p| **p != cur).map(|p| {
+                                        let p = *p;
+                                        entry(
+                                            &format!("menu-pri-{}", p.as_str()),
+                                            format!("優先度を{}にする", p.label()),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_priority(e, p, cx)
+                                            }),
+                                        )
+                                    }),
+                                ),
+                                _ => d,
+                            }
+                        })
                     }
                     _ => d.child(
                         entry("menu-open", "詳細を開く".into()).on_click(cx.listener(

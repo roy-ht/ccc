@@ -42,10 +42,48 @@ impl EpicState {
     }
 }
 
+// Epic の起動の順。待機中の Epic は高いものから起動する。
+text_enum!(Priority {
+    High => "high", "高";
+    Normal => "normal", "通常";
+    Low => "low", "低";
+});
+
+impl Priority {
+    /// 並べるときの順（小さいほど先）。
+    pub fn rank(self) -> i64 {
+        match self {
+            Priority::High => 0,
+            Priority::Normal => 1,
+            Priority::Low => 2,
+        }
+    }
+}
+
+// Epic の完了条件の状態。Epic Agent が完了の報告で満たしたかを書き、Main session が閉じるときに照合する。
+text_enum!(CriterionState {
+    Open => "open", "未確認";
+    Met => "met", "満たした";
+    Unmet => "unmet", "満たしていない";
+    Waived => "waived", "見送り";
+});
+
+// 成果物の種類。
+text_enum!(ArtifactKind {
+    File => "file", "ファイル";
+    Dir => "dir", "ディレクトリ";
+    Data => "data", "生成データ";
+    Pr => "pr", "PR";
+    Change => "change", "Change";
+    Url => "url", "URL";
+    Other => "other", "その他";
+});
+
 // Epic の中の作業（Task）の状態。Epic Agent が更新する。
 text_enum!(TaskState {
     Todo => "todo", "未着手";
     Doing => "doing", "作業中";
+    Waiting => "waiting", "待ち";
     Done => "done", "完了";
     Dropped => "dropped", "取りやめ";
 });
@@ -66,7 +104,59 @@ text_enum!(MessageKind {
     Instruction => "instruction", "指示";
     Question => "question", "質問";
     Answer => "answer", "回答";
+    Judgment => "judgment", "判断";
 });
+
+/// 作業を再開するための情報。Epic と Task の両方が持つ。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Handoff {
+    /// 済んだこと
+    #[serde(default)]
+    pub done: String,
+    /// 次にやること
+    #[serde(default)]
+    pub next: String,
+    /// 注意点
+    #[serde(default)]
+    pub notes: String,
+    /// 未解決のこと
+    #[serde(default)]
+    pub open: String,
+}
+
+impl Handoff {
+    /// 欄の名前と中身（画面とエージェント向けの表示で同じ順に並べる）。
+    pub fn fields(&self) -> [(&'static str, &str); 4] {
+        [
+            ("済んだこと", &self.done),
+            ("次にやること", &self.next),
+            ("注意点", &self.notes),
+            ("未解決", &self.open),
+        ]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fields().iter().all(|(_, v)| v.trim().is_empty())
+    }
+
+    /// 書かれている欄だけを「- 欄: 中身」の形で並べる。
+    pub fn render(&self) -> String {
+        self.fields()
+            .iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(k, v)| format!("- {k}: {}", v.trim()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub(crate) fn from_json(s: &str) -> Handoff {
+        serde_json::from_str(s).unwrap_or_default()
+    }
+
+    pub(crate) fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap()
+    }
+}
 
 text_enum!(ChangeState {
     Stacked => "stacked", "積み上げ中";
@@ -88,12 +178,15 @@ pub struct NewEpic {
     pub title: String,
     #[serde(default)]
     pub goal: String,
+    /// 完了条件（Main session が書く。Epic Agent は完了の報告で、満たしたかを条件ごとに書く）
+    #[serde(default)]
+    pub criteria: Vec<String>,
+    #[serde(default = "default_priority")]
+    pub priority: Priority,
     #[serde(default)]
     pub machine: Option<String>,
     #[serde(default)]
     pub cwd: String,
-    #[serde(default)]
-    pub worktree: bool,
     /// worktree の起点。`None` = 作業ディレクトリの HEAD、`epic:<id>` = その Epic のブランチ、それ以外 = git の rev。
     #[serde(default)]
     pub base: Option<String>,
@@ -106,10 +199,17 @@ pub struct NewEpic {
     /// 属する Project
     #[serde(default)]
     pub project_id: Option<i64>,
+    /// アカウント間の依頼を受けて作ったときの、元のアカウント・Epic・link
+    #[serde(default)]
+    pub origin: Option<Origin>,
 }
 
 fn default_creator() -> String {
     "main".into()
+}
+
+fn default_priority() -> Priority {
+    Priority::Normal
 }
 
 impl NewEpic {
@@ -118,16 +218,26 @@ impl NewEpic {
         NewEpic {
             title: title.into(),
             goal: goal.into(),
+            criteria: vec![],
+            priority: Priority::Normal,
             machine: None,
             cwd: String::new(),
-            worktree: false,
             base: None,
             depends_on: vec![],
             permission_mode: None,
             created_by: default_creator(),
             project_id: None,
+            origin: None,
         }
     }
+}
+
+/// アカウント間の依頼を受けて作った Epic の出どころ。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Origin {
+    pub account: String,
+    pub epic_id: Option<i64>,
+    pub link_id: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -136,10 +246,13 @@ pub struct Epic {
     pub title: String,
     pub goal: String,
     pub state: EpicState,
+    pub priority: Priority,
+    pub project_id: Option<i64>,
     pub agent: Option<String>,
+    /// Epic Agent の claude の会話の ID（起こし直すときに続ける）
+    pub session_id: Option<String>,
     pub machine: Option<String>,
     pub cwd: String,
-    pub worktree: bool,
     pub base: Option<String>,
     pub depends_on: Vec<i64>,
     pub permission_mode: Option<String>,
@@ -148,49 +261,86 @@ pub struct Epic {
     pub base_rev: Option<String>,
     pub summary: Option<String>,
     pub result_path: Option<String>,
+    /// 作業を再開するための情報（Epic Agent が書き残す）
+    pub handoff: Handoff,
+    pub origin: Option<Origin>,
+    /// worktree に置いた共有・複製のもの
+    pub worktree_extras: Vec<String>,
+    /// 完了後の worktree の後始末を済ませた
+    pub worktree_done: bool,
+    /// 残ったファイルがあっても worktree を片付けるよう頼まれた
+    pub cleanup_requested: bool,
+    /// 成果を変更スタックに積んだ
+    pub change_registered: bool,
+    /// Epic Agent が頼んだ区切りの Change のタイトル（まだ積んでいないもの）
+    pub checkpoint_request: Option<String>,
+    /// 積んだ区切りの数
+    pub checkpoint_count: i64,
+    /// 開き直した後、成果を新しい Change として積む回（0 は最初の Change）
+    pub change_round: i64,
+    /// リモートでの実行が未対応である旨を知らせた
+    pub remote_notified: bool,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
     pub finished_at: Option<i64>,
-    pub project_id: Option<i64>,
-    /// 作業を再開するのに必要十分な情報（Epic Agent が書き残す）
-    pub handoff: String,
-    /// Epic Agent の claude の会話の ID（起こし直すときに続ける）
-    pub session_id: Option<String>,
 }
 
 impl Epic {
-    pub(crate) const COLUMNS: &'static str = "id, title, goal, state, agent, machine, cwd, worktree, base, depends_on,
-        permission_mode, workdir, branch, base_rev, summary, result_path, created_by, created_at, updated_at, finished_at,
-        project_id, handoff, session_id";
+    pub(crate) const COLUMNS: &'static str = "id, title, goal, state, priority, project_id, agent, session_id,
+        machine, cwd, base, depends_on, permission_mode, workdir, branch, base_rev, summary, result_path,
+        handoff, origin_account, origin_epic_id, origin_link_id, worktree_extras, worktree_done,
+        cleanup_requested, change_registered, checkpoint_request, checkpoint_count, change_round,
+        remote_notified, created_by, created_at, updated_at, finished_at";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(3)?;
-        let deps: String = r.get(9)?;
+        let priority: String = r.get(4)?;
+        let deps: String = r.get(11)?;
+        let handoff: String = r.get(18)?;
+        let origin_account: Option<String> = r.get(19)?;
+        let origin_link: Option<i64> = r.get(21)?;
+        let extras: String = r.get(22)?;
         Ok(Epic {
             id: r.get(0)?,
             title: r.get(1)?,
             goal: r.get(2)?,
             state: EpicState::parse(&state).unwrap_or(EpicState::Pending),
-            agent: r.get(4)?,
-            machine: r.get(5)?,
-            cwd: r.get(6)?,
-            worktree: r.get::<_, i64>(7)? != 0,
-            base: r.get(8)?,
+            priority: Priority::parse(&priority).unwrap_or(Priority::Normal),
+            project_id: r.get(5)?,
+            agent: r.get(6)?,
+            session_id: r.get(7)?,
+            machine: r.get(8)?,
+            cwd: r.get(9)?,
+            base: r.get(10)?,
             depends_on: serde_json::from_str(&deps).unwrap_or_default(),
-            permission_mode: r.get(10)?,
-            workdir: r.get(11)?,
-            branch: r.get(12)?,
-            base_rev: r.get(13)?,
-            summary: r.get(14)?,
-            result_path: r.get(15)?,
-            created_by: r.get(16)?,
-            created_at: r.get(17)?,
-            updated_at: r.get(18)?,
-            finished_at: r.get(19)?,
-            project_id: r.get(20)?,
-            handoff: r.get(21)?,
-            session_id: r.get(22)?,
+            permission_mode: r.get(12)?,
+            workdir: r.get(13)?,
+            branch: r.get(14)?,
+            base_rev: r.get(15)?,
+            summary: r.get(16)?,
+            result_path: r.get(17)?,
+            handoff: Handoff::from_json(&handoff),
+            origin: match (origin_account, origin_link) {
+                (Some(account), Some(link_id)) => Some(Origin {
+                    account,
+                    epic_id: r.get(20)?,
+                    link_id,
+                }),
+                _ => None,
+            },
+            worktree_extras: serde_json::from_str(&extras).unwrap_or_default(),
+            worktree_done: r.get::<_, i64>(23)? != 0,
+            cleanup_requested: r.get::<_, i64>(24)? != 0,
+            change_registered: r.get::<_, i64>(25)? != 0,
+            checkpoint_request: r.get(26)?,
+            checkpoint_count: r.get(27)?,
+            change_round: r.get(28)?,
+            remote_notified: r.get::<_, i64>(29)? != 0,
+            created_by: r.get(30)?,
+            created_at: r.get(31)?,
+            updated_at: r.get(32)?,
+            finished_at: r.get(33)?,
         })
     }
 
@@ -203,6 +353,176 @@ impl Epic {
     pub fn agent_name(&self) -> String {
         format!("epic-{}", self.id)
     }
+}
+
+/// Epic の完了条件。番号は Epic ごとの連番。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Criterion {
+    pub epic_id: i64,
+    pub seq: i64,
+    pub text: String,
+    pub state: CriterionState,
+    /// 満たした・満たしていない根拠、または見送る理由
+    pub note: String,
+    pub created_by: String,
+    pub updated_at: i64,
+}
+
+impl Criterion {
+    pub(crate) const COLUMNS: &'static str =
+        "epic_id, seq, text, state, note, created_by, updated_at";
+
+    pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
+        let state: String = r.get(3)?;
+        Ok(Criterion {
+            epic_id: r.get(0)?,
+            seq: r.get(1)?,
+            text: r.get(2)?,
+            state: CriterionState::parse(&state).unwrap_or(CriterionState::Open),
+            note: r.get(4)?,
+            created_by: r.get(5)?,
+            updated_at: r.get(6)?,
+        })
+    }
+
+    /// 閉じてよい状態か（満たした、または見送った）。
+    pub fn settled(&self) -> bool {
+        matches!(self.state, CriterionState::Met | CriterionState::Waived)
+    }
+}
+
+/// 完了の報告での、条件ごとの結果。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CriterionResult {
+    pub seq: i64,
+    pub met: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewArtifact {
+    pub epic_id: i64,
+    pub task_seq: Option<i64>,
+    pub kind: ArtifactKind,
+    pub location: String,
+    pub note: String,
+    pub created_by: String,
+}
+
+/// Epic・Task の成果物（ファイル・生成データの場所・PR・Change など）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Artifact {
+    pub id: i64,
+    pub epic_id: i64,
+    pub task_seq: Option<i64>,
+    pub kind: ArtifactKind,
+    pub location: String,
+    pub note: String,
+    pub created_by: String,
+    pub created_at: i64,
+}
+
+impl Artifact {
+    pub(crate) const COLUMNS: &'static str =
+        "id, epic_id, task_seq, kind, location, note, created_by, created_at";
+
+    pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
+        let kind: String = r.get(3)?;
+        Ok(Artifact {
+            id: r.get(0)?,
+            epic_id: r.get(1)?,
+            task_seq: r.get(2)?,
+            kind: ArtifactKind::parse(&kind).unwrap_or(ArtifactKind::Other),
+            location: r.get(4)?,
+            note: r.get(5)?,
+            created_by: r.get(6)?,
+            created_at: r.get(7)?,
+        })
+    }
+}
+
+/// statusLine から読んだ、ある時点の利用量（claude のプロセスごとの累計）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageSample {
+    pub session_id: Option<String>,
+    pub model: Option<String>,
+    pub cost_usd: f64,
+    pub duration_ms: i64,
+    pub context_pct: Option<f64>,
+}
+
+/// 応答 1 回分のトークン数（API の中継が写し取る）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tokens {
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+}
+
+/// エージェントを 1 回起動してから止まるまでの利用量。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageRun {
+    pub id: i64,
+    pub agent: String,
+    pub epic_id: Option<i64>,
+    pub session_id: Option<String>,
+    pub model: Option<String>,
+    pub started_at: i64,
+    pub updated_at: i64,
+    pub ended_at: Option<i64>,
+    pub cost_usd: f64,
+    pub duration_ms: i64,
+    pub context_max_pct: Option<f64>,
+    pub tokens: Tokens,
+}
+
+impl UsageRun {
+    pub(crate) const COLUMNS: &'static str = "id, agent, epic_id, session_id, model, started_at, updated_at, ended_at,
+        cost_usd, duration_ms, context_max_pct, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens";
+
+    pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
+        Ok(UsageRun {
+            id: r.get(0)?,
+            agent: r.get(1)?,
+            epic_id: r.get(2)?,
+            session_id: r.get(3)?,
+            model: r.get(4)?,
+            started_at: r.get(5)?,
+            updated_at: r.get(6)?,
+            ended_at: r.get(7)?,
+            cost_usd: r.get(8)?,
+            duration_ms: r.get(9)?,
+            context_max_pct: r.get(10)?,
+            tokens: Tokens {
+                input: r.get(11)?,
+                output: r.get(12)?,
+                cache_read: r.get(13)?,
+                cache_write: r.get(14)?,
+            },
+        })
+    }
+}
+
+/// 利用量の合計。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageTotal {
+    pub cost_usd: f64,
+    pub duration_ms: i64,
+    pub tokens: Tokens,
+    pub runs: i64,
+}
+
+/// 日ごとの利用量（エージェントごと）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageDay {
+    /// `YYYY-MM-DD`（手元の時刻）
+    pub day: String,
+    pub agent: String,
+    pub epic_id: Option<i64>,
+    pub cost_usd: f64,
+    pub duration_ms: i64,
+    pub tokens: Tokens,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,6 +565,11 @@ impl Message {
             notify_main: r.get(6)?,
             created_at: r.get(7)?,
         })
+    }
+
+    /// 人間が書いたもの（指示・質問・判断など）。
+    pub fn by_human(&self) -> bool {
+        self.author == "human"
     }
 }
 
@@ -449,8 +774,12 @@ pub struct Task {
     pub title: String,
     pub detail: String,
     pub state: TaskState,
-    /// 作業を再開するのに必要十分な情報
-    pub handoff: String,
+    /// 待ちのとき、何を待っているか
+    pub wait_reason: String,
+    /// 担当（サブエージェントの名前など。Epic Agent が自由に書く）
+    pub assignee: String,
+    /// 作業を再開するための情報
+    pub handoff: Handoff,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -458,10 +787,12 @@ pub struct Task {
 
 impl Task {
     pub(crate) const COLUMNS: &'static str =
-        "id, epic_id, seq, title, detail, state, handoff, created_by, created_at, updated_at";
+        "id, epic_id, seq, title, detail, state, wait_reason, assignee, handoff,
+        created_by, created_at, updated_at";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(5)?;
+        let handoff: String = r.get(8)?;
         Ok(Task {
             id: r.get(0)?,
             epic_id: r.get(1)?,
@@ -469,10 +800,12 @@ impl Task {
             title: r.get(3)?,
             detail: r.get(4)?,
             state: TaskState::parse(&state).unwrap_or(TaskState::Todo),
-            handoff: r.get(6)?,
-            created_by: r.get(7)?,
-            created_at: r.get(8)?,
-            updated_at: r.get(9)?,
+            wait_reason: r.get(6)?,
+            assignee: r.get(7)?,
+            handoff: Handoff::from_json(&handoff),
+            created_by: r.get(9)?,
+            created_at: r.get(10)?,
+            updated_at: r.get(11)?,
         })
     }
 
@@ -488,5 +821,7 @@ pub struct TaskUpdate {
     pub state: Option<TaskState>,
     pub title: Option<String>,
     pub detail: Option<String>,
-    pub handoff: Option<String>,
+    pub wait_reason: Option<String>,
+    pub assignee: Option<String>,
+    pub handoff: Option<Handoff>,
 }

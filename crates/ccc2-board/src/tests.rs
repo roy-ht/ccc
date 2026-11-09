@@ -199,19 +199,19 @@ fn projects_and_focus() {
 }
 
 #[test]
-fn old_task_based_database_is_set_aside() {
+fn old_version_database_is_set_aside() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("board.db");
     {
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch("CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT);")
             .unwrap();
-        c.pragma_update(None, "user_version", 3).unwrap();
+        c.pragma_update(None, "user_version", 4).unwrap();
     }
-    // 版 3 までの DB は退避して、新しく作る
+    // 古い版の DB は退避して、新しく作る
     let b = Board::open(&path).unwrap();
     assert!(b.list_epics().unwrap().is_empty());
-    assert!(dir.path().join("board.v3.bak.db").exists());
+    assert!(dir.path().join("board.v4.bak.db").exists());
     drop(b);
     // 新しい版の DB はそのまま開く
     let b = Board::open(&path).unwrap();
@@ -266,7 +266,10 @@ fn tasks_inside_an_epic() {
             1,
             &TaskUpdate {
                 state: Some(TaskState::Done),
-                handoff: Some("API は v2 を使う".into()),
+                handoff: Some(Handoff {
+                    notes: "API は v2 を使う".into(),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         )
@@ -280,9 +283,306 @@ fn tasks_inside_an_epic() {
     assert_eq!(Board::parse_task_ref("#11.3"), Some((11, 3)));
     assert_eq!(Board::parse_task_ref("11"), None);
 
-    b.set_epic_handoff(e.id, "次は直すの続き").unwrap();
+    let h = Handoff {
+        done: "調べた".into(),
+        next: "直すの続き".into(),
+        ..Default::default()
+    };
+    b.set_epic_handoff(e.id, &h).unwrap();
     b.set_epic_session(e.id, "sess-1").unwrap();
     let e = b.get_epic(e.id).unwrap();
-    assert_eq!(e.handoff, "次は直すの続き");
+    assert_eq!(e.handoff, h);
+    assert_eq!(
+        e.handoff.render(),
+        "- 済んだこと: 調べた\n- 次にやること: 直すの続き"
+    );
     assert_eq!(e.session_id.as_deref(), Some("sess-1"));
+}
+
+#[test]
+fn waiting_task_needs_a_reason_and_clears_it_later() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("目標")).unwrap();
+    b.add_task(e.id, "調べる", "", "epic-1").unwrap();
+    let wait = |reason: &str| TaskUpdate {
+        state: Some(TaskState::Waiting),
+        wait_reason: Some(reason.into()),
+        ..Default::default()
+    };
+    assert!(b.update_task(e.id, 1, &wait(" ")).is_err(), "理由が要る");
+    let t = b.update_task(e.id, 1, &wait("相談の答え")).unwrap();
+    assert_eq!(
+        (t.state, t.wait_reason.as_str()),
+        (TaskState::Waiting, "相談の答え")
+    );
+    let t = b
+        .update_task(
+            e.id,
+            1,
+            &TaskUpdate {
+                state: Some(TaskState::Doing),
+                assignee: Some("sub-a".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(t.wait_reason, "", "待ちでなくなったら理由は消す");
+    assert_eq!(t.assignee, "sub-a");
+}
+
+#[test]
+fn ready_epics_follow_priority_then_number() {
+    let b = Board::open_in_memory().unwrap();
+    let a = b.create_epic(&epic("a")).unwrap();
+    let low = b
+        .create_epic(&NewEpic {
+            priority: Priority::Low,
+            ..epic("low")
+        })
+        .unwrap();
+    let high = b
+        .create_epic(&NewEpic {
+            priority: Priority::High,
+            ..epic("high")
+        })
+        .unwrap();
+    let order: Vec<i64> = b.ready_epics().unwrap().iter().map(|t| t.id).collect();
+    assert_eq!(order, vec![high.id, a.id, low.id]);
+    b.set_epic_priority(low.id, Priority::High).unwrap();
+    let order: Vec<i64> = b.ready_epics().unwrap().iter().map(|t| t.id).collect();
+    assert_eq!(order, vec![low.id, high.id, a.id]);
+}
+
+#[test]
+fn criteria_are_reported_and_waived() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b
+        .create_epic(&NewEpic {
+            criteria: vec!["テストが通る".into(), " ".into(), "文書を直す".into()],
+            ..epic("目標")
+        })
+        .unwrap();
+    let cs = b.list_criteria(e.id).unwrap();
+    assert_eq!(cs.len(), 2, "空の条件は捨てる");
+    assert_eq!((cs[0].seq, cs[1].seq), (1, 2));
+    let c3 = b.add_criterion(e.id, "速くなる", "main").unwrap();
+    assert_eq!(c3.seq, 3);
+    let r = |seq, met, note: &str| CriterionResult {
+        seq,
+        met,
+        note: note.into(),
+    };
+    // すべての条件の結果が要る・根拠が要る・無い番号は使えない
+    assert!(b.report_criteria(e.id, &[r(1, true, "ok")]).is_err());
+    assert!(
+        b.report_criteria(e.id, &[r(1, true, "ok"), r(2, true, ""), r(3, true, "x")])
+            .is_err()
+    );
+    assert!(
+        b.report_criteria(
+            e.id,
+            &[
+                r(1, true, "a"),
+                r(2, true, "b"),
+                r(3, true, "c"),
+                r(9, true, "d")
+            ]
+        )
+        .is_err()
+    );
+    b.report_criteria(
+        e.id,
+        &[
+            r(1, true, "全部通った"),
+            r(2, false, "未着手"),
+            r(3, true, "2 倍"),
+        ],
+    )
+    .unwrap();
+    let cs = b.list_criteria(e.id).unwrap();
+    assert_eq!(
+        cs.iter().map(|c| c.state).collect::<Vec<_>>(),
+        vec![
+            CriterionState::Met,
+            CriterionState::Unmet,
+            CriterionState::Met
+        ]
+    );
+    assert!(b.waive_criterion(e.id, 2, " ").is_err(), "理由が要る");
+    b.waive_criterion(e.id, 2, "別の Epic でやる").unwrap();
+    assert!(
+        b.list_criteria(e.id)
+            .unwrap()
+            .iter()
+            .all(Criterion::settled)
+    );
+    // 見送った条件は、次の報告に無くてもよく、報告でも変わらない
+    b.report_criteria(e.id, &[r(1, true, "a"), r(3, true, "c")])
+        .unwrap();
+    assert_eq!(
+        b.list_criteria(e.id).unwrap()[1].state,
+        CriterionState::Waived
+    );
+}
+
+#[test]
+fn artifacts_are_kept_per_location() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("目標")).unwrap();
+    b.add_task(e.id, "作る", "", "epic-1").unwrap();
+    let a = |loc: &str, note: &str, task| NewArtifact {
+        epic_id: e.id,
+        task_seq: task,
+        kind: ArtifactKind::Data,
+        location: loc.into(),
+        note: note.into(),
+        created_by: "epic-1".into(),
+    };
+    b.add_artifact(&a("/data/out", "最初", None)).unwrap();
+    b.add_artifact(&a("/data/out", "書き直し", Some(1)))
+        .unwrap();
+    b.add_artifact(&a("/data/other", "", None)).unwrap();
+    let list = b.list_artifacts(e.id).unwrap();
+    assert_eq!(list.len(), 2, "同じ場所は 1 件にまとめる");
+    assert_eq!(
+        (list[0].note.as_str(), list[0].task_seq),
+        ("書き直し", Some(1))
+    );
+    assert!(b.add_artifact(&a(" ", "", None)).is_err());
+    assert!(b.add_artifact(&a("/x", "", Some(9))).is_err(), "無い Task");
+}
+
+#[test]
+fn epic_flags_replace_meta_keys() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("目標")).unwrap();
+    assert!(b.take_checkpoint_request(e.id).unwrap().is_none());
+    b.request_checkpoint(e.id, "前半").unwrap();
+    assert_eq!(
+        b.take_checkpoint_request(e.id).unwrap().as_deref(),
+        Some("前半")
+    );
+    assert!(
+        b.take_checkpoint_request(e.id).unwrap().is_none(),
+        "取り出したら消える"
+    );
+    b.set_worktree_extras(e.id, &["data".into()]).unwrap();
+    b.set_worktree_done(e.id, true).unwrap();
+    b.set_cleanup_requested(e.id, true).unwrap();
+    b.set_change_registered(e.id, true).unwrap();
+    b.set_checkpoint_count(e.id, 2).unwrap();
+    b.set_remote_notified(e.id).unwrap();
+    let e = b.get_epic(e.id).unwrap();
+    assert_eq!(e.worktree_extras, vec!["data"]);
+    assert!(e.worktree_done && e.cleanup_requested && e.change_registered && e.remote_notified);
+    assert_eq!(e.checkpoint_count, 2);
+}
+
+#[test]
+fn reopen_a_done_epic() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b
+        .create_epic(&NewEpic {
+            criteria: vec!["a".into(), "b".into()],
+            ..epic("目標")
+        })
+        .unwrap();
+    assert!(b.reopen_epic(e.id).is_err(), "完了していない");
+    let r = |seq, met| CriterionResult {
+        seq,
+        met,
+        note: "x".into(),
+    };
+    b.report_criteria(e.id, &[r(1, true), r(2, false)]).unwrap();
+    b.waive_criterion(e.id, 2, "後で").unwrap();
+    b.set_epic_agent(e.id, Some("epic-1")).unwrap();
+    b.set_epic_state(e.id, EpicState::Done).unwrap();
+    b.set_change_registered(e.id, true).unwrap();
+    b.set_worktree_done(e.id, true).unwrap();
+    let change = |cid: &str, head: &str| NewChange {
+        epic_id: Some(e.id),
+        repo: "/r".into(),
+        branch: "b".into(),
+        base_rev: "base".into(),
+        head_rev: head.into(),
+        change_id: cid.into(),
+        title: "t".into(),
+    };
+    let c = b.add_change(&change("c1", "abc123")).unwrap();
+    // 前の Change がまだ積み上げ中なら、同じ Change に足す
+    let again = b.reopen_epic(e.id).unwrap();
+    assert_eq!(again.state, EpicState::Pending);
+    assert!(again.agent.is_none() && again.finished_at.is_none());
+    assert!(!again.change_registered && !again.worktree_done);
+    assert_eq!(again.change_round, 0);
+    // 見送った条件はそのまま
+    assert_eq!(
+        b.list_criteria(e.id).unwrap()[1].state,
+        CriterionState::Waived
+    );
+    // 前の Change が PR になっていれば、新しい Change にして起点を進める
+    b.set_epic_state(e.id, EpicState::Done).unwrap();
+    b.set_change_state(c.id, ChangeState::Bundled, None)
+        .unwrap();
+    let again = b.reopen_epic(e.id).unwrap();
+    assert_eq!(again.change_round, 1);
+    assert_eq!(again.base_rev.as_deref(), Some("abc123"));
+}
+
+#[test]
+fn usage_is_summed_per_run_and_day() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("目標")).unwrap();
+    let sample = |cost: f64, ms: i64, ctx: f64| UsageSample {
+        session_id: Some("s1".into()),
+        model: Some("m".into()),
+        cost_usd: cost,
+        duration_ms: ms,
+        context_pct: Some(ctx),
+    };
+    b.start_run("epic-1", Some(e.id)).unwrap();
+    b.record_usage("epic-1", Some(e.id), &sample(0.5, 1000, 10.0))
+        .unwrap();
+    b.record_usage("epic-1", Some(e.id), &sample(1.5, 3000, 40.0))
+        .unwrap();
+    b.record_usage("epic-1", Some(e.id), &sample(1.5, 3000, 20.0))
+        .unwrap();
+    b.add_tokens(
+        "epic-1",
+        Some(e.id),
+        Tokens {
+            input: 10,
+            output: 5,
+            cache_read: 100,
+            cache_write: 1,
+        },
+    )
+    .unwrap();
+    // 起動し直すと claude の累計は 0 から数え直す
+    b.start_run("epic-1", Some(e.id)).unwrap();
+    b.record_usage("epic-1", Some(e.id), &sample(0.25, 500, 5.0))
+        .unwrap();
+    // 値が減ったら（起動を見ていなくても）起動し直したとみなす
+    b.record_usage("epic-1", Some(e.id), &sample(0.1, 100, 5.0))
+        .unwrap();
+    b.end_run("epic-1").unwrap();
+    let runs = b.runs_for_epic(e.id).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!((runs[0].cost_usd - 1.5).abs() < 1e-9);
+    assert_eq!(runs[0].duration_ms, 3000);
+    assert_eq!(runs[0].context_max_pct, Some(40.0));
+    assert_eq!(runs[0].tokens.cache_read, 100);
+    assert!(runs[0].ended_at.is_some() && runs[1].ended_at.is_some());
+    assert!((runs[1].cost_usd - 0.35).abs() < 1e-9);
+    let total = &b.usage_by_epic().unwrap()[&e.id];
+    assert!((total.cost_usd - 1.85).abs() < 1e-9);
+    assert_eq!((total.runs, total.tokens.input), (2, 10));
+    // Main session は Epic に属さず、日ごとに足し込む
+    b.record_usage("main", None, &sample(2.0, 10, 1.0)).unwrap();
+    let days = b.usage_days(1).unwrap();
+    let main = days.iter().find(|d| d.agent == "main").unwrap();
+    assert!((main.cost_usd - 2.0).abs() < 1e-9);
+    let epic_day = days.iter().find(|d| d.agent == "epic-1").unwrap();
+    assert!((epic_day.cost_usd - 1.85).abs() < 1e-9);
+    assert_eq!((epic_day.epic_id, epic_day.tokens.output), (Some(e.id), 5));
 }

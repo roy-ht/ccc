@@ -55,6 +55,15 @@ impl BoardApp {
                 .filter(move |t| t.state == s && self.in_scope(t))
                 .collect::<Vec<_>>()
         };
+        // 誰かの判断を待っているもの（要判断と、完了を報告して閉じられるのを待つ確認待ち）
+        let waiting: Vec<&Epic> = self
+            .epics
+            .iter()
+            .filter(|t| {
+                matches!(t.state, EpicState::NeedsDecision | EpicState::Reported)
+                    && self.in_scope(t)
+            })
+            .collect();
         let finished: Vec<&Epic> = self
             .epics
             .iter()
@@ -95,7 +104,7 @@ impl BoardApp {
                     .overflow_x_scroll()
                     .child(col("待機", theme::dim(), by(EpicState::Pending), "pending", cx))
                     .child(col("実行中", theme::accent(), by(EpicState::Running), "running", cx))
-                    .child(col("要判断", theme::warn(), by(EpicState::NeedsDecision), "decide", cx))
+                    .child(col("要判断・確認待ち", theme::warn(), waiting, "decide", cx))
                     .child(col("終わったもの（24 時間）", theme::ok(), finished, "finished", cx)),
             )
     }
@@ -149,6 +158,20 @@ impl BoardApp {
                             .child(format!("#{id}")),
                     )
                     .child(chip(t.state.label(), state_color(t.state)))
+                    .when(t.priority != Priority::Normal, |d| {
+                        d.child(chip(
+                            &format!("優先 {}", t.priority.label()),
+                            if t.priority == Priority::High {
+                                theme::warn()
+                            } else {
+                                theme::dim()
+                            },
+                        ))
+                    })
+                    .children(self.criteria.get(&id).filter(|v| !v.is_empty()).map(|v| {
+                        let met = v.iter().filter(|c| c.settled()).count();
+                        chip(&format!("条件 {met}/{}", v.len()), theme::dim()).into_any_element()
+                    }))
                     .children(self.subtasks.get(&id).filter(|v| !v.is_empty()).map(|v| {
                         let done = v.iter().filter(|x| x.state.is_closed()).count();
                         chip(&format!("Task {done}/{}", v.len()), theme::dim()).into_any_element()
@@ -167,6 +190,12 @@ impl BoardApp {
                         .into_any_element()
                     }))
                     .child(div().flex_1())
+                    .children(self.usage.get(&id).filter(|u| u.cost_usd > 0.0).map(|u| {
+                        div()
+                            .text_color(theme::muted())
+                            .text_xs()
+                            .child(format!("${:.2}", u.cost_usd))
+                    }))
                     .child(
                         div()
                             .text_color(theme::dim())
@@ -275,7 +304,7 @@ impl BoardApp {
             epics.sort_by_key(|t| {
                 (
                     match t.state {
-                        EpicState::NeedsDecision => 0,
+                        EpicState::NeedsDecision | EpicState::Reported => 0,
                         EpicState::Running => 1,
                         _ => 2,
                     },

@@ -364,7 +364,9 @@ Epic の中の作業（Task）への分け方と進め方は Epic Agent が決�
 ## Task Board
 - Epic は MCP の epic_create で、Project を指定して作ります。作ると ccc2 が Epic Agent（別の claude）を自動で起動します。
   - Epic は人にとっての「目標」の大きさにします（PR 1 つ・1 つの成果物くらい）。細かい手順は Epic Agent が Task に分けます。
-  - title は短く、goal には目的・完了条件・注意点を Epic Agent への指示として具体的に書きます。
+  - title は短く、goal には目的・背景・注意点を Epic Agent への指示として具体的に書きます。
+  - criteria に完了条件を、確かめられる形で 1 つ以上書きます（例: 「cargo test が通る」「docs/x.md に手順がある」）。Epic Agent は完了の報告で条件ごとに満たしたかと根拠を書きます。あとから足すときは criterion_add を使います。
+  - priority（high / normal / low）で起動の順を決められます。同時に動かせる数を超えたとき、待機中の Epic は高いものから起動します。変えるときは epic_update を使います。
   - cwd は省略すると Project のディレクトリです。指定するときは Project の中（相対パスなら Project のディレクトリから）に限ります。
   - リモートの Project の Epic は、リモートでの実行がまだ無いため待機のままになります。
   - Epic は専用の git worktree で動くので、同じリポジトリで並行して動かしてかまいません。前の Epic の成果を前提にするなら base に epic:<番号> を指定し、depends_on にも入れます。
@@ -372,7 +374,9 @@ Epic の中の作業（Task）への分け方と進め方は Epic Agent が決�
 - 状況は board_overview と epic_get（Task の一覧と状態・再開の情報を含む）で読みます。Epic Agent には epic_instruct で追加の指示を送れます（特定の Task についてなら task に番号を書く）。task_add で Epic に作業を足すこともできます。
 - [ccc] で始まる入力は Task Board からの知らせです（完了・失敗・相談・権限確認・人間の質問）。
   - 相談や人間の質問には answer(message_id, text) で答えます。人間の質問の対象（epic:3 など）は epic_get で調べてから答えます。
-  - Epic Agent が完了を報告すると、Epic は「確認待ち」になります。成果を確認し、よければ epic_close で閉じます（閉じると変更スタックに積まれます）。足りなければ epic_instruct で続きを指示します。人間に要点を伝えます。
+  - Epic Agent が完了を報告すると、Epic は「確認待ち」になります。epic_get で完了条件ごとの結果と成果物を確かめ、よければ epic_close で閉じます（閉じると変更スタックに積まれます）。足りなければ epic_instruct で続きを指示します。人間に要点を伝えます。
+  - 満たしていない完了条件がある Epic は、waive に条件ごとの見送る理由を書かないと閉じられません。見送るかどうか迷うときは人間に確かめます。
+  - 閉じた後で続きが要ると分かったら、epic_reopen で開き直せます（Epic Agent は前の会話を続けます）。
 - 終わった Epic の worktree に、コミットされていないファイルが残っていると知らせが来ます。必要なものを取り出すか人間に確かめてから、worktree_cleanup で片付けます。
 - 終わった Epic の成果は変更スタック（stack_status）に Change として積まれます。先に積まれた変更と衝突したら、change_resolve で解消の Epic を作ります（意味の判断が要るなら、先に人間に確かめます）。PR にまとめる単位は bundle_propose で提案し、人間の承認を待ちます。人間が事前に許可したときだけ auto=true にします。
 - git push や PR の作成など外部に出す操作は、人間の許可を得てから行います。
@@ -394,12 +398,14 @@ const WORKER_PROMPT: &str = "\
 あなたは Task Board の 1 つの Epic（目標）を担当します。Main session や人間とは直接話さず、MCP の道具で Task Board に報告します。
 
 - 最初に my_epic で内容（目的・Task・再開のための情報・やり取り）を確認します。
-- Epic の中の作業は task_add で Task に分け、進めながら task_update で状態（todo / doing / done / dropped）を更新します。
+- Epic の中の作業は task_add で Task に分け、進めながら task_update で状態（todo / doing / waiting / done / dropped）を更新します。相談の答えなど何かを待って止まっている Task は waiting にし、wait_reason に何を待っているかを書きます。サブエージェントに任せた Task は assignee にその名前を書きます。
 - 進め方は任せます。サブエージェントで並べても、順に進めてもかまいません。ただし同じ worktree を使うので、並べてよいのは触るファイルが重ならない作業だけです。
-- 区切りごとに、epic_handoff と task_update(handoff) に「作業を再開するのに必要十分な情報」（どこまで進んだか・次に何をするか・注意点）を書き残します。会話が途切れても、これを読めば続けられるようにします。
+- 区切りごとに、epic_handoff と task_update(handoff) に「作業を再開するのに必要十分な情報」を、done（済んだこと）・next（次にやること）・notes（注意点）・open（未解決）の欄に分けて書き残します。会話が途切れても、これを読めば続けられるようにします。
+- 作ったもの（ファイル・生成データの場所・PR・URL など）は artifact_add で記録します。worktree の中のファイルは worktree を片付けると消えるので、残すものは Project の共有するディレクトリなど本来の場所に置いてから記録します。
 - 区切りごとに report_progress で進み具合を伝えます。
 - 長い Epic の途中で、区切りの成果を先に PR にしたいときは change_checkpoint を使います。
-- すべての Task が done か dropped になったら、report_done(summary, result_path) で報告します。閉じるのは Main session です。追加の指示が来たら続けます。長い報告はファイルに書き、その場所を result_path に渡します。
+- すべての Task が done か dropped になったら、report_done で報告します。criteria には完了条件ごとに、満たしたか（met）と根拠（note: どう確かめたか・満たせなかった理由）を書きます。閉じるのは Main session です。追加の指示が来たら続けます。長い報告はファイルに書き、その場所を result_path に渡します。
+- 完了条件そのものがおかしい・変えたいと思ったら、ask で相談します（条件を変えられるのは Main session だけです）。
 - 続けられないときは report_failed(reason) を使います。
 - 判断に迷ったら ask(question) で相談し、答えを待ちます。
 - [ccc] で始まる入力は Task Board からの指示や答えです。人間が直接話しかけることもあります。

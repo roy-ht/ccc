@@ -147,10 +147,7 @@ pub fn assign_worktree(
         )
         .map_err(|e| e.to_string())?;
     board
-        .set_meta(
-            &extras_key(epic.id),
-            &serde_json::to_string(&place.extras).unwrap(),
-        )
+        .set_worktree_extras(epic.id, &place.extras)
         .map_err(|e| e.to_string())?;
     Ok(place.notes)
 }
@@ -251,29 +248,10 @@ fn place_extras(repo_root: &Path, wt_root: &Path, p: &Project, place: &mut Workp
     place.notes.extend(notes);
 }
 
-/// worktree の片付けを頼んだ印（Main session の worktree_cleanup・画面のボタン）。
-pub fn cleanup_key(epic_id: i64) -> String {
-    format!("worktree_cleanup:{epic_id}")
-}
-
-/// worktree に置いた共有・複製のもの（Epic の meta に覚えておく）。
-pub fn extras_key(epic_id: i64) -> String {
-    format!("worktree_extras:{epic_id}")
-}
-
-fn extras_of(board: &Board, epic_id: i64) -> Vec<String> {
-    board
-        .get_meta(&extras_key(epic_id))
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
-
 /// 終わった Epic の worktree の後始末。
 /// - 共有・複製以外に、コミットされていないファイル（生成物など）が残っていれば片付けず、それを返す
 /// - 何も残っていなければ worktree を消す（ブランチと Change は残る）。`force` なら残っていても消す
-pub fn finish_worktree(board: &Board, epic: &Epic, force: bool) -> Result<Finished, String> {
+pub fn finish_worktree(epic: &Epic, force: bool) -> Result<Finished, String> {
     let Some(wd) = &epic.workdir else {
         return Ok(Finished::NoWorktree);
     };
@@ -290,7 +268,7 @@ pub fn finish_worktree(board: &Board, epic: &Epic, force: bool) -> Result<Finish
     }
     if !force {
         let stray = wt
-            .stray_files(&extras_of(board, epic.id))
+            .stray_files(&epic.worktree_extras)
             .map_err(|e| e.to_string())?;
         if !stray.is_empty() {
             return Ok(Finished::Kept(stray));
@@ -323,11 +301,17 @@ fn repo_head(repo: &Repo) -> String {
     repo.rev("HEAD").unwrap_or_else(|_| "HEAD".into())
 }
 
+/// Epic の成果の Change の ID。開き直して新しい Change にした回は、回の番号を付ける。
 pub fn change_id_for(epic: &Epic) -> String {
-    format!(
+    let id = format!(
         "{:016x}",
         crate::config::fnv(format!("{}:{}:{}", epic.id, epic.cwd, epic.created_at).as_bytes())
-    )
+    );
+    if epic.change_round > 0 {
+        format!("{id}-r{}", epic.change_round)
+    } else {
+        id
+    }
 }
 
 /// 完了した Epic の成果を Change として積む。積んだらその説明を返す。
@@ -350,7 +334,7 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
         epic.title,
         ccc2_stack::TRAILER
     );
-    wt.commit_all(&msg, &extras_of(board, epic.id))
+    wt.commit_all(&msg, &epic.worktree_extras)
         .map_err(|e| e.to_string())?;
     let main = Repo {
         root: wt.main_root().map_err(|e| e.to_string())?,
@@ -381,6 +365,7 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
             title: epic.title.clone(),
         })
         .map_err(|e| e.to_string())?;
+    record_change_artifact(board, epic.id, &c)?;
     let text = if resolved.is_some() {
         format!(
             "Epic #{} で競合を解消した内容で、Change #{} を更新しました",
@@ -407,6 +392,21 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
     Ok(Some(text))
 }
 
+/// 積んだ Change を Epic の成果物として記録する（同じ Change なら 1 件のまま）。
+fn record_change_artifact(board: &Board, epic_id: i64, c: &Change) -> Result<(), String> {
+    board
+        .add_artifact(&NewArtifact {
+            epic_id,
+            task_seq: None,
+            kind: ArtifactKind::Change,
+            location: format!("Change #{}", c.id),
+            note: format!("{}（ブランチ {}）", c.title, c.branch),
+            created_by: "ccc".into(),
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Epic Agent が頼んだ区切りの Change を積む（`change_checkpoint`）。
 /// それまでの成果を別の Change の ID で積み、Epic の成果の起点をそこまで進める
 /// （Epic を閉じたときの Change は、区切りより後の分だけになる）。
@@ -416,13 +416,7 @@ pub fn checkpoint_change(board: &Board, epic: &Epic, title: &str) -> Result<Stri
     else {
         return Err("worktree が無いため、区切りの Change を作れません".into());
     };
-    let key = format!("checkpoints:{}", epic.id);
-    let n: i64 = board
-        .get_meta(&key)
-        .map_err(|e| e.to_string())?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
-        + 1;
+    let n = epic.checkpoint_count + 1;
     let cid = format!("{}-{n}", change_id_for(epic));
     let wt = Repo::discover(Path::new(workdir)).map_err(|e| e.to_string())?;
     let msg = format!(
@@ -431,7 +425,7 @@ pub fn checkpoint_change(board: &Board, epic: &Epic, title: &str) -> Result<Stri
         epic.title,
         ccc2_stack::TRAILER
     );
-    wt.commit_all(&msg, &extras_of(board, epic.id))
+    wt.commit_all(&msg, &epic.worktree_extras)
         .map_err(|e| e.to_string())?;
     let main = Repo {
         root: wt.main_root().map_err(|e| e.to_string())?,
@@ -455,11 +449,12 @@ pub fn checkpoint_change(board: &Board, epic: &Epic, title: &str) -> Result<Stri
             title: format!("{}（{title}）", epic.title),
         })
         .map_err(|e| e.to_string())?;
+    record_change_artifact(board, epic.id, &c)?;
     board
         .set_epic_workdir(epic.id, workdir, Some(branch), Some(&head))
         .map_err(|e| e.to_string())?;
     board
-        .set_meta(&key, &n.to_string())
+        .set_checkpoint_count(epic.id, n)
         .map_err(|e| e.to_string())?;
     rebuild_repo(board, &main.root)?;
     Ok(format!(
@@ -748,6 +743,53 @@ mod tests {
         assert_eq!(board.list_changes().unwrap()[0].state, ChangeState::Merged);
     }
 
+    /// 開き直した Epic の成果: 前の Change が積み上げ中なら同じ Change を伸ばし、
+    /// PR になっていれば新しい Change として、その先の分だけを積む。積んだ Change は成果物に残る。
+    #[test]
+    fn reopened_epic_extends_or_adds_a_change() {
+        let (_t, repo, board, paths) = setup();
+        let new = NewEpic {
+            cwd: repo.display().to_string(),
+            ..NewEpic::new("追記", "g")
+        };
+        let t = run_epic(&board, &paths, new, None, |wd| {
+            std::fs::write(wd.join("a.txt"), "1\n2\n").unwrap()
+        });
+        let first = board.list_changes().unwrap()[0].clone();
+        let arts = board.list_artifacts(t.id).unwrap();
+        assert_eq!(arts.len(), 1);
+        assert_eq!(arts[0].kind, ArtifactKind::Change);
+        assert_eq!(arts[0].location, format!("Change #{}", first.id));
+
+        // 積み上げ中のまま開き直す → 同じ Change が伸びる
+        let again = |edit: &str| {
+            let t = board.reopen_epic(t.id).unwrap();
+            let wd = PathBuf::from(t.workdir.clone().unwrap());
+            std::fs::write(wd.join("a.txt"), edit).unwrap();
+            board.set_epic_state(t.id, EpicState::Done).unwrap();
+            let t = board.get_epic(t.id).unwrap();
+            register_change(&board, &t).unwrap();
+            t
+        };
+        again("1\n2\n3\n");
+        let changes = board.list_changes().unwrap();
+        assert_eq!(changes.len(), 1, "同じ Change に足す");
+        assert_ne!(changes[0].head_rev, first.head_rev);
+        assert_eq!(board.list_artifacts(t.id).unwrap().len(), 1);
+
+        // PR になった後に開き直す → 新しい Change は前の Change の先から
+        board
+            .set_change_state(changes[0].id, ChangeState::Bundled, None)
+            .unwrap();
+        let t2 = again("1\n2\n3\n4\n");
+        assert_eq!(t2.change_round, 1);
+        let changes = board.list_changes().unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[1].base_rev, changes[0].head_rev);
+        assert_ne!(changes[1].change_id, changes[0].change_id);
+        assert_eq!(board.list_artifacts(t.id).unwrap().len(), 2);
+    }
+
     #[test]
     fn worktree_shares_outputs_and_keeps_strays() {
         let (_t, repo, board, paths) = setup();
@@ -800,14 +842,11 @@ mod tests {
         assert_eq!(files.trim(), "sub/x.txt", "{files}");
 
         // 取り残し（build/）があるので worktree は残し、頼まれたら消す
-        match finish_worktree(&board, &t, false).unwrap() {
+        match finish_worktree(&t, false).unwrap() {
             Finished::Kept(f) => assert_eq!(f, vec!["sub/build/".to_string()]),
             other => panic!("{other:?}"),
         }
-        assert_eq!(
-            finish_worktree(&board, &t, true).unwrap(),
-            Finished::Removed
-        );
+        assert_eq!(finish_worktree(&t, true).unwrap(), Finished::Removed);
         assert!(!Path::new(t.workdir.as_deref().unwrap()).exists());
         // 本来の場所の生成物は消えない。ブランチも残る
         assert!(pdir.join("data/out.csv").exists());

@@ -70,6 +70,9 @@ impl BoardApp {
             ("key", _) => self.keys(b, &[c]),
             ("approve", _) => self.decide_bundle(b.parse().unwrap_or(0), true, cx),
             ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), cx),
+            ("reopen", _) => self.reopen_epic(b.parse().unwrap_or(0), c.to_string(), cx),
+            ("human-only", _) => self.human_only = !self.human_only,
+            ("detail-bottom", _) => self.detail_scroll.scroll_to_bottom(),
             ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),
             ("settings", _) => self.open_settings(cx),
             (cmd, _) if cmd.starts_with("settings-") => {

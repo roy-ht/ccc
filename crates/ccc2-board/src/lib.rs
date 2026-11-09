@@ -60,8 +60,8 @@ pub struct Board {
 const FOCUS_KEY: &str = "main_focus";
 
 /// `path` の SQLite の版が `first` より前（0 は新しいファイルなので除く）なら、
-/// `<名前>.<label>.bak.db` に退避する（-wal / -shm も）。作りの変わった古い DB を消さずに残すため。
-pub(crate) fn set_aside_old(path: &Path, first: i64, label: &str) -> Result<()> {
+/// `<名前>.v<版>.bak.db` に退避する（-wal / -shm も）。作りの変わった古い DB を消さずに残すため。
+pub(crate) fn set_aside_old(path: &Path, first: i64) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
@@ -76,7 +76,7 @@ pub(crate) fn set_aside_old(path: &Path, first: i64, label: &str) -> Result<()> 
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    let bak = path.with_file_name(format!("{stem}.{label}.bak.db"));
+    let bak = path.with_file_name(format!("{stem}.v{v}.bak.db"));
     std::fs::rename(path, &bak).map_err(|e| Error::Invalid(format!("{}: {e}", bak.display())))?;
     for ext in ["-wal", "-shm"] {
         let side = PathBuf::from(format!("{}{ext}", path.display()));
@@ -122,7 +122,7 @@ impl Board {
             std::fs::create_dir_all(dir)
                 .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
         }
-        set_aside_old(path, schema::FIRST_EPIC_VERSION, "v3")?;
+        set_aside_old(path, schema::FIRST_VERSION)?;
         let conn = Connection::open(path)?;
         Self::init(conn)
     }
@@ -175,25 +175,44 @@ impl Board {
             self.get_project(p)?;
         }
         let now = now_ms();
-        self.conn.execute(
-            "INSERT INTO epics (title, goal, state, machine, cwd, worktree, base, depends_on,
-                                permission_mode, created_by, created_at, updated_at, project_id)
-             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO epics (title, goal, state, priority, machine, cwd, base, depends_on,
+                                permission_mode, created_by, created_at, updated_at, project_id,
+                                origin_account, origin_epic_id, origin_link_id)
+             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14)",
             params![
                 t.title.trim(),
                 t.goal,
+                t.priority.as_str(),
                 t.machine,
                 t.cwd,
-                t.worktree as i64,
                 t.base,
                 serde_json::to_string(&t.depends_on).unwrap(),
                 t.permission_mode,
                 t.created_by,
                 now,
-                t.project_id
+                t.project_id,
+                t.origin.as_ref().map(|o| o.account.clone()),
+                t.origin.as_ref().and_then(|o| o.epic_id),
+                t.origin.as_ref().map(|o| o.link_id),
             ],
         )?;
-        let id = self.conn.last_insert_rowid();
+        let id = tx.last_insert_rowid();
+        for (i, c) in t
+            .criteria
+            .iter()
+            .map(|c| c.trim())
+            .filter(|c| !c.is_empty())
+            .enumerate()
+        {
+            tx.execute(
+                "INSERT INTO criteria (epic_id, seq, text, created_by, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, i as i64 + 1, c, t.created_by, now],
+            )?;
+        }
+        tx.commit()?;
         self.add_message(&NewMessage {
             epic_id: Some(id),
             kind: MessageKind::System,
@@ -246,6 +265,27 @@ impl Board {
         Ok(())
     }
 
+    pub fn set_epic_priority(&self, id: i64, priority: Priority) -> Result<()> {
+        self.get_epic(id)?;
+        self.conn.execute(
+            "UPDATE epics SET priority = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, priority.as_str(), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_epic_title(&self, id: i64, title: &str) -> Result<()> {
+        if title.trim().is_empty() {
+            return Err(Error::Invalid("title is empty".into()));
+        }
+        self.get_epic(id)?;
+        self.conn.execute(
+            "UPDATE epics SET title = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, title.trim(), now_ms()],
+        )?;
+        Ok(())
+    }
+
     pub fn set_epic_workdir(
         &self,
         id: i64,
@@ -268,7 +308,174 @@ impl Board {
         Ok(())
     }
 
-    /// 依存がすべて完了している待機中の Epic。
+    /// worktree に置いた共有・複製のものを覚える。
+    pub fn set_worktree_extras(&self, id: i64, extras: &[String]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET worktree_extras = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(extras).unwrap()],
+        )?;
+        Ok(())
+    }
+
+    /// 完了後の worktree の後始末を済ませたか。
+    pub fn set_worktree_done(&self, id: i64, done: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET worktree_done = ?2 WHERE id = ?1",
+            params![id, done as i64],
+        )?;
+        Ok(())
+    }
+
+    /// 残ったファイルがあっても worktree を片付けるよう頼む（false で取り消す）。
+    pub fn set_cleanup_requested(&self, id: i64, requested: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET cleanup_requested = ?2 WHERE id = ?1",
+            params![id, requested as i64],
+        )?;
+        Ok(())
+    }
+
+    /// 成果を変更スタックに積んだか。
+    pub fn set_change_registered(&self, id: i64, registered: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET change_registered = ?2 WHERE id = ?1",
+            params![id, registered as i64],
+        )?;
+        Ok(())
+    }
+
+    /// 区切りの Change を積むよう頼む（Epic Agent の change_checkpoint）。
+    pub fn request_checkpoint(&self, id: i64, title: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET checkpoint_request = ?2 WHERE id = ?1",
+            params![id, title.trim()],
+        )?;
+        Ok(())
+    }
+
+    /// 頼まれている区切りを取り出す（取り出したら消える）。
+    pub fn take_checkpoint_request(&self, id: i64) -> Result<Option<String>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let title: Option<String> = tx
+            .query_row(
+                "SELECT checkpoint_request FROM epics WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        tx.execute(
+            "UPDATE epics SET checkpoint_request = NULL WHERE id = ?1",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(title.filter(|t| !t.trim().is_empty()))
+    }
+
+    /// 区切りを積んだ数を覚える。
+    pub fn set_checkpoint_count(&self, id: i64, n: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET checkpoint_count = ?2 WHERE id = ?1",
+            params![id, n],
+        )?;
+        Ok(())
+    }
+
+    /// アカウント間の依頼を受けて作った Epic の出どころを覚える（link を作った後で書く）。
+    pub fn set_epic_origin(&self, id: i64, o: &Origin) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET origin_account = ?2, origin_epic_id = ?3, origin_link_id = ?4 WHERE id = ?1",
+            params![id, o.account, o.epic_id, o.link_id],
+        )?;
+        Ok(())
+    }
+
+    /// リモートでの実行が未対応である旨を知らせた。
+    pub fn set_remote_notified(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE epics SET remote_notified = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// 完了した Epic を開き直す。待機に戻し、worktree の後始末と変更スタックへの登録をやり直す。
+    /// この Epic の最後の Change がまだ積み上げ中なら、この後の成果はその Change に足す。
+    /// 既に PR になっている（取り込み済み・取り下げを含む）なら、新しい Change として積むために
+    /// 成果の起点をその Change の先頭まで進める。
+    pub fn reopen_epic(&self, id: i64) -> Result<Epic> {
+        let e = self.get_epic(id)?;
+        if e.state != EpicState::Done {
+            return Err(Error::Invalid(format!(
+                "Epic #{id} は{}です（開き直せるのは完了した Epic だけ）",
+                e.state.label()
+            )));
+        }
+        let last = self
+            .list_changes()?
+            .into_iter()
+            .filter(|c| c.epic_id == Some(id))
+            .max_by_key(|c| c.id);
+        let new_change = last
+            .filter(|c| c.state != ChangeState::Stacked)
+            .map(|c| c.head_rev);
+        let new_change = new_change.as_deref();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE epics SET state = 'pending', agent = NULL, finished_at = NULL, worktree_done = 0,
+                    cleanup_requested = 0, change_registered = 0, updated_at = ?2
+             WHERE id = ?1",
+            params![id, now_ms()],
+        )?;
+        if let Some(head) = new_change {
+            tx.execute(
+                "UPDATE epics SET change_round = change_round + 1, base_rev = ?2 WHERE id = ?1",
+                params![id, head],
+            )?;
+        }
+        tx.execute(
+            "UPDATE criteria SET state = 'open', updated_at = ?2 WHERE epic_id = ?1 AND state = 'unmet'",
+            params![id, now_ms()],
+        )?;
+        tx.commit()?;
+        self.get_epic(id)
+    }
+
+    /// Epic を開き直し、その記録を残して、起こし直した Epic Agent に理由を届ける。
+    /// 人間が開き直したときは Main session にも知らせる。
+    pub fn reopen_epic_by(&self, id: i64, by: &str, reason: &str) -> Result<Epic> {
+        let e = self.reopen_epic(id)?;
+        let who = if by == "human" {
+            "人間"
+        } else {
+            "Main session"
+        };
+        let reason = reason.trim();
+        self.add_message(&NewMessage {
+            epic_id: Some(id),
+            kind: if by == "human" {
+                MessageKind::Judgment
+            } else {
+                MessageKind::System
+            },
+            author: by.into(),
+            body: format!(
+                "{who}が Epic を開き直しました。{reason}{}",
+                if e.change_round > 0 {
+                    "（前の Change は PR になっているので、追加の成果は新しい Change にします）"
+                } else {
+                    ""
+                }
+            ),
+            reference: None,
+            notify_main: by == "human",
+        })?;
+        self.enqueue(
+            &e.agent_name(),
+            &format!("[ccc] {who}が Epic #{id} を開き直しました。理由と続けてやること: {reason}"),
+        )?;
+        Ok(e)
+    }
+
+    /// 依存がすべて完了している待機中の Epic（優先度の高い順、同じなら番号順）。
     pub fn ready_epics(&self) -> Result<Vec<Epic>> {
         let all = self.list_epics()?;
         let done: std::collections::HashSet<i64> = all
@@ -282,8 +489,123 @@ impl Board {
                 t.state == EpicState::Pending && t.depends_on.iter().all(|d| done.contains(d))
             })
             .collect();
-        ready.sort_by_key(|t| t.id);
+        ready.sort_by_key(|t| (t.priority.rank(), t.id));
         Ok(ready)
+    }
+
+    // ---- 完了条件 --------------------------------------------------------
+
+    pub fn list_criteria(&self, epic_id: i64) -> Result<Vec<Criterion>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {} FROM criteria WHERE epic_id = ?1 ORDER BY seq",
+            Criterion::COLUMNS
+        ))?;
+        let rows = st.query_map([epic_id], Criterion::from_row)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// すべての Epic の完了条件（画面の一覧用）。
+    pub fn all_criteria(&self) -> Result<Vec<Criterion>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {} FROM criteria ORDER BY epic_id, seq",
+            Criterion::COLUMNS
+        ))?;
+        let rows = st.query_map([], Criterion::from_row)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// 完了条件を足す（Main session）。番号を返す。
+    pub fn add_criterion(&self, epic_id: i64, text: &str, by: &str) -> Result<Criterion> {
+        let e = self.get_epic(epic_id)?;
+        if e.state.is_finished() {
+            return Err(Error::Invalid(format!(
+                "Epic #{epic_id} は{}です",
+                e.state.label()
+            )));
+        }
+        if text.trim().is_empty() {
+            return Err(Error::Invalid("条件が空です".into()));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM criteria WHERE epic_id = ?1",
+            [epic_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO criteria (epic_id, seq, text, created_by, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![epic_id, seq, text.trim(), by, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(self
+            .list_criteria(epic_id)?
+            .into_iter()
+            .find(|c| c.seq == seq)
+            .expect("inserted"))
+    }
+
+    /// 完了の報告で、条件ごとの結果を書く（Epic Agent）。すべての条件について書く必要がある。
+    /// 見送り済みの条件は変えない。
+    pub fn report_criteria(&self, epic_id: i64, results: &[CriterionResult]) -> Result<()> {
+        let criteria = self.list_criteria(epic_id)?;
+        let missing: Vec<String> = criteria
+            .iter()
+            .filter(|c| c.state != CriterionState::Waived)
+            .filter(|c| !results.iter().any(|r| r.seq == c.seq))
+            .map(|c| c.seq.to_string())
+            .collect();
+        if !missing.is_empty() {
+            return Err(Error::Invalid(format!(
+                "完了条件 {} の結果がありません",
+                missing.join(", ")
+            )));
+        }
+        if let Some(r) = results
+            .iter()
+            .find(|r| !criteria.iter().any(|c| c.seq == r.seq))
+        {
+            return Err(Error::Invalid(format!("完了条件 {} はありません", r.seq)));
+        }
+        if let Some(r) = results.iter().find(|r| r.note.trim().is_empty()) {
+            return Err(Error::Invalid(format!(
+                "完了条件 {} の根拠（note）を書いてください",
+                r.seq
+            )));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let now = now_ms();
+        for r in results {
+            tx.execute(
+                "UPDATE criteria SET state = ?3, note = ?4, updated_at = ?5
+                 WHERE epic_id = ?1 AND seq = ?2 AND state != 'waived'",
+                params![
+                    epic_id,
+                    r.seq,
+                    if r.met { "met" } else { "unmet" },
+                    r.note.trim(),
+                    now
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 満たしていない条件を見送る（Main session が閉じるとき）。理由が要る。
+    pub fn waive_criterion(&self, epic_id: i64, seq: i64, reason: &str) -> Result<()> {
+        if reason.trim().is_empty() {
+            return Err(Error::Invalid(format!(
+                "完了条件 {seq} を見送る理由を書いてください"
+            )));
+        }
+        let n = self.conn.execute(
+            "UPDATE criteria SET state = 'waived', note = ?3, updated_at = ?4 WHERE epic_id = ?1 AND seq = ?2",
+            params![epic_id, seq, reason.trim(), now_ms()],
+        )?;
+        if n == 0 {
+            return Err(Error::NotFound(format!("完了条件 {seq}")));
+        }
+        Ok(())
     }
 
     // ---- Epic の中の作業（Task）・再開の情報 -------------------------------
@@ -328,19 +650,34 @@ impl Board {
             .ok_or_else(|| Error::NotFound(format!("task #{epic_id}.{seq}")))
     }
 
+    /// Task を更新する。待ち以外の状態にしたら、待っている理由は消す。
     pub fn update_task(&self, epic_id: i64, seq: i64, u: &TaskUpdate) -> Result<Task> {
         let t = self.get_task(epic_id, seq)?;
+        let state = u.state.unwrap_or(t.state);
+        let wait_reason = if state == TaskState::Waiting {
+            u.wait_reason.as_deref().unwrap_or(&t.wait_reason).trim()
+        } else {
+            ""
+        };
+        if state == TaskState::Waiting && wait_reason.is_empty() {
+            return Err(Error::Invalid(
+                "待ちにするときは、何を待っているか（wait_reason）を書いてください".into(),
+            ));
+        }
         let now = now_ms();
         self.conn.execute(
-            "UPDATE tasks SET state = ?3, title = ?4, detail = ?5, handoff = ?6, updated_at = ?7
+            "UPDATE tasks SET state = ?3, title = ?4, detail = ?5, wait_reason = ?6, assignee = ?7,
+                    handoff = ?8, updated_at = ?9
              WHERE epic_id = ?1 AND seq = ?2",
             params![
                 epic_id,
                 seq,
-                u.state.unwrap_or(t.state).as_str(),
+                state.as_str(),
                 u.title.as_deref().map(str::trim).unwrap_or(&t.title),
                 u.detail.as_deref().unwrap_or(&t.detail),
-                u.handoff.as_deref().unwrap_or(&t.handoff),
+                wait_reason,
+                u.assignee.as_deref().map(str::trim).unwrap_or(&t.assignee),
+                u.handoff.as_ref().unwrap_or(&t.handoff).to_json(),
                 now
             ],
         )?;
@@ -378,11 +715,11 @@ impl Board {
     }
 
     /// Epic を再開するための情報を書き残す。
-    pub fn set_epic_handoff(&self, id: i64, handoff: &str) -> Result<()> {
+    pub fn set_epic_handoff(&self, id: i64, handoff: &Handoff) -> Result<()> {
         self.get_epic(id)?;
         self.conn.execute(
             "UPDATE epics SET handoff = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, handoff, now_ms()],
+            params![id, handoff.to_json(), now_ms()],
         )?;
         Ok(())
     }
@@ -394,6 +731,256 @@ impl Board {
             params![id, session_id],
         )?;
         Ok(())
+    }
+
+    // ---- 成果物 ----------------------------------------------------------
+
+    pub fn add_artifact(&self, a: &NewArtifact) -> Result<Artifact> {
+        self.get_epic(a.epic_id)?;
+        if let Some(seq) = a.task_seq {
+            self.get_task(a.epic_id, seq)?;
+        }
+        if a.location.trim().is_empty() {
+            return Err(Error::Invalid("成果物の場所（location）が空です".into()));
+        }
+        // 同じ場所を書き直したら、説明だけ新しくする
+        let existing: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM artifacts WHERE epic_id = ?1 AND kind = ?2 AND location = ?3",
+                params![a.epic_id, a.kind.as_str(), a.location.trim()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let id = match existing {
+            Some(id) => {
+                self.conn.execute(
+                    "UPDATE artifacts SET note = ?2, task_seq = COALESCE(?3, task_seq) WHERE id = ?1",
+                    params![id, a.note.trim(), a.task_seq],
+                )?;
+                id
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO artifacts (epic_id, task_seq, kind, location, note, created_by, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        a.epic_id,
+                        a.task_seq,
+                        a.kind.as_str(),
+                        a.location.trim(),
+                        a.note.trim(),
+                        a.created_by,
+                        now_ms()
+                    ],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        self.conn
+            .query_row(
+                &format!("SELECT {} FROM artifacts WHERE id = ?1", Artifact::COLUMNS),
+                [id],
+                Artifact::from_row,
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn list_artifacts(&self, epic_id: i64) -> Result<Vec<Artifact>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {} FROM artifacts WHERE epic_id = ?1 ORDER BY id",
+            Artifact::COLUMNS
+        ))?;
+        let rows = st.query_map([epic_id], Artifact::from_row)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    // ---- 利用量 ----------------------------------------------------------
+
+    /// エージェントの起動を記録する（同じエージェントの前の起動は終わったことにする）。
+    pub fn start_run(&self, agent: &str, epic_id: Option<i64>) -> Result<i64> {
+        let now = now_ms();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE usage_runs SET ended_at = ?2 WHERE agent = ?1 AND ended_at IS NULL",
+            params![agent, now],
+        )?;
+        tx.execute(
+            "INSERT INTO usage_runs (agent, epic_id, started_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+            params![agent, epic_id, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// エージェントが止まった。
+    pub fn end_run(&self, agent: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE usage_runs SET ended_at = ?2 WHERE agent = ?1 AND ended_at IS NULL",
+            params![agent, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// 今の起動の番号（無ければ作る。ccc2 を起動し直したときなど、起動を見ていないこともあるため）。
+    fn open_run(&self, agent: &str, epic_id: Option<i64>) -> Result<i64> {
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM usage_runs WHERE agent = ?1 AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
+                [agent],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match id {
+            Some(id) => Ok(id),
+            None => self.start_run(agent, epic_id),
+        }
+    }
+
+    /// statusLine の値（claude のプロセスごとの累計）を記録する。前に読んだ値からの増えた分を、
+    /// 起動ごとの合計と、その日の合計に足す。値が減っていたら claude が起動し直したとみなし、
+    /// 今の値をそのまま増えた分とする。
+    pub fn record_usage(&self, agent: &str, epic_id: Option<i64>, s: &UsageSample) -> Result<()> {
+        let run = self.open_run(agent, epic_id)?;
+        let (last_cost, last_ms): (f64, i64) = self.conn.query_row(
+            "SELECT last_cost_usd, last_duration_ms FROM usage_runs WHERE id = ?1",
+            [run],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let d_cost = if s.cost_usd >= last_cost {
+            s.cost_usd - last_cost
+        } else {
+            s.cost_usd
+        };
+        let d_ms = if s.duration_ms >= last_ms {
+            s.duration_ms - last_ms
+        } else {
+            s.duration_ms
+        };
+        let now = now_ms();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE usage_runs SET cost_usd = cost_usd + ?2, duration_ms = duration_ms + ?3,
+                    last_cost_usd = ?4, last_duration_ms = ?5,
+                    session_id = COALESCE(?6, session_id), model = COALESCE(?7, model),
+                    context_max_pct = CASE WHEN ?8 IS NULL THEN context_max_pct
+                                           ELSE MAX(COALESCE(context_max_pct, 0), ?8) END,
+                    updated_at = ?9
+             WHERE id = ?1",
+            params![
+                run,
+                d_cost,
+                d_ms,
+                s.cost_usd,
+                s.duration_ms,
+                s.session_id,
+                s.model,
+                s.context_pct,
+                now
+            ],
+        )?;
+        if d_cost > 0.0 || d_ms > 0 {
+            tx.execute(
+                "INSERT INTO usage_daily (day, agent, epic_id, cost_usd, duration_ms)
+                 VALUES (date(?1 / 1000, 'unixepoch', 'localtime'), ?2, ?3, ?4, ?5)
+                 ON CONFLICT(day, agent) DO UPDATE SET cost_usd = cost_usd + ?4, duration_ms = duration_ms + ?5",
+                params![now, agent, epic_id, d_cost, d_ms],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 応答 1 回分のトークン数を足す（API の中継から）。
+    pub fn add_tokens(&self, agent: &str, epic_id: Option<i64>, t: Tokens) -> Result<()> {
+        let run = self.open_run(agent, epic_id)?;
+        let now = now_ms();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE usage_runs SET input_tokens = input_tokens + ?2, output_tokens = output_tokens + ?3,
+                    cache_read_tokens = cache_read_tokens + ?4, cache_write_tokens = cache_write_tokens + ?5,
+                    updated_at = ?6
+             WHERE id = ?1",
+            params![run, t.input, t.output, t.cache_read, t.cache_write, now],
+        )?;
+        tx.execute(
+            "INSERT INTO usage_daily (day, agent, epic_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+             VALUES (date(?1 / 1000, 'unixepoch', 'localtime'), ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(day, agent) DO UPDATE SET input_tokens = input_tokens + ?4,
+                 output_tokens = output_tokens + ?5, cache_read_tokens = cache_read_tokens + ?6,
+                 cache_write_tokens = cache_write_tokens + ?7",
+            params![now, agent, epic_id, t.input, t.output, t.cache_read, t.cache_write],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Epic の起動ごとの利用量（古い順）。
+    pub fn runs_for_epic(&self, epic_id: i64) -> Result<Vec<UsageRun>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {} FROM usage_runs WHERE epic_id = ?1 ORDER BY id",
+            UsageRun::COLUMNS
+        ))?;
+        let rows = st.query_map([epic_id], UsageRun::from_row)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Epic ごとの利用量の合計（画面の一覧用）。
+    pub fn usage_by_epic(&self) -> Result<std::collections::HashMap<i64, UsageTotal>> {
+        let mut st = self.conn.prepare(
+            "SELECT epic_id, SUM(cost_usd), SUM(duration_ms), SUM(input_tokens), SUM(output_tokens),
+                    SUM(cache_read_tokens), SUM(cache_write_tokens), COUNT(*)
+             FROM usage_runs WHERE epic_id IS NOT NULL GROUP BY epic_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                UsageTotal {
+                    cost_usd: r.get(1)?,
+                    duration_ms: r.get(2)?,
+                    tokens: Tokens {
+                        input: r.get(3)?,
+                        output: r.get(4)?,
+                        cache_read: r.get(5)?,
+                        cache_write: r.get(6)?,
+                    },
+                    runs: r.get(7)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// 日ごとの利用量（新しい日から `days` 日分）。
+    pub fn usage_days(&self, days: i64) -> Result<Vec<UsageDay>> {
+        let mut st = self.conn.prepare(
+            "SELECT day, agent, epic_id, cost_usd, duration_ms, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens
+             FROM usage_daily
+             WHERE day >= date(?1 / 1000, 'unixepoch', 'localtime', ?2)
+             ORDER BY day DESC, agent",
+        )?;
+        let rows = st.query_map(
+            params![now_ms(), format!("-{} days", days.max(1) - 1)],
+            |r| {
+                Ok(UsageDay {
+                    day: r.get(0)?,
+                    agent: r.get(1)?,
+                    epic_id: r.get(2)?,
+                    cost_usd: r.get(3)?,
+                    duration_ms: r.get(4)?,
+                    tokens: Tokens {
+                        input: r.get(5)?,
+                        output: r.get(6)?,
+                        cache_read: r.get(7)?,
+                        cache_write: r.get(8)?,
+                    },
+                })
+            },
+        )?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     // ---- Project ---------------------------------------------------------

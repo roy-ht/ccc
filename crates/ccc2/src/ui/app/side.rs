@@ -281,6 +281,7 @@ impl BoardApp {
             })
             .when_some(blocked, |d, s| {
                 let msg = s.msg.clone().unwrap_or_else(|| "確認".into());
+                let (what, what2) = (msg.clone(), msg.clone());
                 d.child(
                     div()
                         .flex()
@@ -297,13 +298,17 @@ impl BoardApp {
                             "main-allow",
                             "許可",
                             theme::ok(),
-                            cx.listener(|this, _, _, _| this.keys(launch::MAIN, &["enter"])),
+                            cx.listener(move |this, _, _, _| {
+                                this.judge(launch::MAIN, None, true, &what)
+                            }),
                         ))
                         .child(button(
                             "main-deny",
                             "拒否",
                             theme::danger(),
-                            cx.listener(|this, _, _, _| this.keys(launch::MAIN, &["escape"])),
+                            cx.listener(move |this, _, _, _| {
+                                this.judge(launch::MAIN, None, false, &what2)
+                            }),
                         )),
                 )
             })

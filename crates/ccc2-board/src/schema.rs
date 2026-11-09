@@ -1,33 +1,114 @@
 use rusqlite::Connection;
 
-pub(crate) const VERSION: i64 = 4;
+pub(crate) const VERSION: i64 = 5;
 
-/// これより前の版（Task を単位にしていた版）の DB は、開くときに退避して作り直す。
-pub(crate) const FIRST_EPIC_VERSION: i64 = 4;
+/// これより前の版の DB は、開くときに退避して作り直す（作りが変わったら版を上げてここも上げる）。
+pub(crate) const FIRST_VERSION: i64 = 5;
 
-const V1: &str = "
-CREATE TABLE epics (
-    id              INTEGER PRIMARY KEY,
-    title           TEXT NOT NULL,
-    goal            TEXT NOT NULL DEFAULT '',
-    state           TEXT NOT NULL,
-    agent           TEXT,
-    machine         TEXT,
-    cwd             TEXT NOT NULL DEFAULT '',
-    worktree        INTEGER NOT NULL DEFAULT 0,
-    base            TEXT,
-    depends_on      TEXT NOT NULL DEFAULT '[]',
-    permission_mode TEXT,
-    workdir         TEXT,
-    branch          TEXT,
-    base_rev        TEXT,
-    summary         TEXT,
-    result_path     TEXT,
-    created_by      TEXT NOT NULL,
-    created_at      INTEGER NOT NULL,
-    updated_at      INTEGER NOT NULL,
-    finished_at     INTEGER
+/// Task Board の表（版 5）。
+///
+/// - epics: 目標の単位。Epic Agent が 1 体付き、専用の worktree とブランチで動く
+///   - priority: 起動の順（high / normal / low）
+///   - handoff: 再開のための情報（`Handoff` の JSON）
+///   - origin_*: アカウント間の依頼を受けて作った Epic の、元のアカウント・Epic・link
+///   - worktree_extras: worktree に置いた共有・複製のもの（JSON 配列）
+///   - worktree_done: 完了後の worktree の後始末を済ませた
+///   - cleanup_requested: 残ったファイルがあっても worktree を片付けるよう頼まれた
+///   - change_registered: 成果を変更スタックに積んだ
+///   - checkpoint_request: Epic Agent が頼んだ区切りの Change のタイトル（積んだら NULL）
+///   - checkpoint_count: 積んだ区切りの数
+///   - change_round: 開き直した後、成果を新しい Change として積む回（0 は最初の Change）
+///   - remote_notified: リモートでの実行が未対応である旨を知らせた
+/// - criteria: Epic の完了条件。状態は open / met / unmet / waived
+/// - tasks: Epic の中の作業。番号（seq）は Epic ごとの連番で、「#11.3」のように呼ぶ
+/// - artifacts: Epic・Task の成果物
+/// - usage_runs / usage_daily: エージェントの利用量（起動ごと・日ごと）
+const SCHEMA: &str = "
+CREATE TABLE projects (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    host        TEXT,
+    dir         TEXT NOT NULL,
+    color       INTEGER NOT NULL,
+    shared      TEXT NOT NULL DEFAULT '[]',
+    copied      TEXT NOT NULL DEFAULT '[]',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
 );
+CREATE TABLE epics (
+    id                 INTEGER PRIMARY KEY,
+    title              TEXT NOT NULL,
+    goal               TEXT NOT NULL DEFAULT '',
+    state              TEXT NOT NULL,
+    priority           TEXT NOT NULL DEFAULT 'normal',
+    project_id         INTEGER REFERENCES projects(id),
+    agent              TEXT,
+    session_id         TEXT,
+    machine            TEXT,
+    cwd                TEXT NOT NULL DEFAULT '',
+    base               TEXT,
+    depends_on         TEXT NOT NULL DEFAULT '[]',
+    permission_mode    TEXT,
+    workdir            TEXT,
+    branch             TEXT,
+    base_rev           TEXT,
+    summary            TEXT,
+    result_path        TEXT,
+    handoff            TEXT NOT NULL DEFAULT '{}',
+    origin_account     TEXT,
+    origin_epic_id     INTEGER,
+    origin_link_id     INTEGER,
+    worktree_extras    TEXT NOT NULL DEFAULT '[]',
+    worktree_done      INTEGER NOT NULL DEFAULT 0,
+    cleanup_requested  INTEGER NOT NULL DEFAULT 0,
+    change_registered  INTEGER NOT NULL DEFAULT 0,
+    checkpoint_request TEXT,
+    checkpoint_count   INTEGER NOT NULL DEFAULT 0,
+    change_round       INTEGER NOT NULL DEFAULT 0,
+    remote_notified    INTEGER NOT NULL DEFAULT 0,
+    created_by         TEXT NOT NULL,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL,
+    finished_at        INTEGER
+);
+CREATE INDEX epics_project ON epics(project_id);
+CREATE TABLE criteria (
+    epic_id     INTEGER NOT NULL REFERENCES epics(id),
+    seq         INTEGER NOT NULL,
+    text        TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'open',
+    note        TEXT NOT NULL DEFAULT '',
+    created_by  TEXT NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    PRIMARY KEY (epic_id, seq)
+);
+CREATE TABLE tasks (
+    id          INTEGER PRIMARY KEY,
+    epic_id     INTEGER NOT NULL REFERENCES epics(id),
+    seq         INTEGER NOT NULL,
+    title       TEXT NOT NULL,
+    detail      TEXT NOT NULL DEFAULT '',
+    state       TEXT NOT NULL,
+    wait_reason TEXT NOT NULL DEFAULT '',
+    assignee    TEXT NOT NULL DEFAULT '',
+    handoff     TEXT NOT NULL DEFAULT '{}',
+    created_by  TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    UNIQUE(epic_id, seq)
+);
+CREATE INDEX tasks_epic ON tasks(epic_id);
+CREATE TABLE artifacts (
+    id          INTEGER PRIMARY KEY,
+    epic_id     INTEGER NOT NULL REFERENCES epics(id),
+    task_seq    INTEGER,
+    kind        TEXT NOT NULL,
+    location    TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    created_by  TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX artifacts_epic ON artifacts(epic_id);
 CREATE TABLE messages (
     id          INTEGER PRIMARY KEY,
     epic_id     INTEGER REFERENCES epics(id),
@@ -61,6 +142,39 @@ CREATE TABLE agents (
     status_msg  TEXT,
     address     TEXT,
     updated_at  INTEGER NOT NULL
+);
+CREATE TABLE usage_runs (
+    id                 INTEGER PRIMARY KEY,
+    agent              TEXT NOT NULL,
+    epic_id            INTEGER,
+    session_id         TEXT,
+    model              TEXT,
+    started_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL,
+    ended_at           INTEGER,
+    cost_usd           REAL NOT NULL DEFAULT 0,
+    duration_ms        INTEGER NOT NULL DEFAULT 0,
+    context_max_pct    REAL,
+    input_tokens       INTEGER NOT NULL DEFAULT 0,
+    output_tokens      INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    last_cost_usd      REAL NOT NULL DEFAULT 0,
+    last_duration_ms   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX usage_runs_agent ON usage_runs(agent);
+CREATE INDEX usage_runs_epic ON usage_runs(epic_id);
+CREATE TABLE usage_daily (
+    day                TEXT NOT NULL,
+    agent              TEXT NOT NULL,
+    epic_id            INTEGER,
+    cost_usd           REAL NOT NULL DEFAULT 0,
+    duration_ms        INTEGER NOT NULL DEFAULT 0,
+    input_tokens       INTEGER NOT NULL DEFAULT 0,
+    output_tokens      INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, agent)
 );
 CREATE TABLE changes (
     id          INTEGER PRIMARY KEY,
@@ -96,71 +210,14 @@ CREATE TABLE meta (
 );
 ";
 
-/// Project（作業の対象: ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）。
-/// Epic はどれか 1 つの Project に属する（v1 で作った Epic は Project なし）。
-const V2: &str = "
-CREATE TABLE projects (
-    id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    host        TEXT,
-    dir         TEXT NOT NULL,
-    color       INTEGER NOT NULL,
-    created_at  INTEGER NOT NULL,
-    updated_at  INTEGER NOT NULL
-);
-ALTER TABLE epics ADD COLUMN project_id INTEGER REFERENCES projects(id);
-CREATE INDEX epics_project ON epics(project_id);
-";
-
-/// Project の worktree に持ち込むもの（Project のディレクトリからの相対パスの JSON 配列）。
-/// - shared: 共有するディレクトリ（worktree にはシンボリックリンクを置く。生成物を本来の場所に出すため）
-/// - copied: 複製するファイル（worktree を作るときに複製する。.env など）
-const V3: &str = "
-ALTER TABLE projects ADD COLUMN shared TEXT NOT NULL DEFAULT '[]';
-ALTER TABLE projects ADD COLUMN copied TEXT NOT NULL DEFAULT '[]';
-";
-
-/// Epic の中の作業（Task）と、Epic を再開するための情報。
-/// - epics.handoff: Epic Agent が書き残す、作業を再開するのに必要十分な情報
-/// - epics.session_id: Epic Agent の claude の会話の ID（起こし直すときに --resume で続ける）
-/// - tasks: Epic の中の作業。番号（seq）は Epic ごとの連番で、「#11.3」のように呼ぶ
-const V4: &str = "
-ALTER TABLE epics ADD COLUMN handoff TEXT NOT NULL DEFAULT '';
-ALTER TABLE epics ADD COLUMN session_id TEXT;
-CREATE TABLE tasks (
-    id          INTEGER PRIMARY KEY,
-    epic_id     INTEGER NOT NULL REFERENCES epics(id),
-    seq         INTEGER NOT NULL,
-    title       TEXT NOT NULL,
-    detail      TEXT NOT NULL DEFAULT '',
-    state       TEXT NOT NULL,
-    handoff     TEXT NOT NULL DEFAULT '',
-    created_by  TEXT NOT NULL,
-    created_at  INTEGER NOT NULL,
-    updated_at  INTEGER NOT NULL,
-    UNIQUE(epic_id, seq)
-);
-CREATE INDEX tasks_epic ON tasks(epic_id);
-";
-
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if current >= VERSION {
         return Ok(());
     }
+    // 版 FIRST_VERSION より前は開く前に退避してあるので、ここに来るのは新しいファイルだけ
     let tx = conn.unchecked_transaction()?;
-    if current < 1 {
-        tx.execute_batch(V1)?;
-    }
-    if current < 2 {
-        tx.execute_batch(V2)?;
-    }
-    if current < 3 {
-        tx.execute_batch(V3)?;
-    }
-    if current < 4 {
-        tx.execute_batch(V4)?;
-    }
+    tx.execute_batch(SCHEMA)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     Ok(())

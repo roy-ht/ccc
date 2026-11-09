@@ -76,6 +76,18 @@ impl BoardApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t.title.clone()),
             )
+            .child(meta_row("優先度", t.priority.label().to_string()))
+            .when_some(t.origin.clone(), |d, o| {
+                d.child(meta_row(
+                    "出どころ",
+                    format!(
+                        "{}{} からの依頼（link #{}）",
+                        self.account_label(&o.account),
+                        o.epic_id.map(|n| format!(" の #{n}")).unwrap_or_default(),
+                        o.link_id
+                    ),
+                ))
+            })
             .child(meta_row(
                 "Project",
                 self.epic_project(t)
@@ -146,6 +158,9 @@ impl BoardApp {
                     .when_some(i.branch.clone().filter(|_| t.branch.is_none()), |d, b| {
                         d.child(meta_row("ブランチ", b))
                     })
+            })
+            .when_some(self.usage.get(&id).cloned(), |d, u| {
+                d.child(meta_row("利用量", usage_text(&u)))
             });
 
         if let Some(s) = blocked {
@@ -155,6 +170,7 @@ impl BoardApp {
                 .unwrap_or_else(|| s.kind.clone().unwrap_or_else(|| "確認".into()));
             let an = agent_name.clone();
             let an2 = agent_name.clone();
+            let (what, what2) = (msg.clone(), msg.clone());
             d = d.child(
                 div()
                     .flex()
@@ -180,13 +196,17 @@ impl BoardApp {
                                 "allow",
                                 "許可する",
                                 theme::ok(),
-                                cx.listener(move |this, _, _, _| this.keys(&an, &["enter"])),
+                                cx.listener(move |this, _, _, _| {
+                                    this.judge(&an, Some(id), true, &what)
+                                }),
                             ))
                             .child(button(
                                 "deny",
                                 "拒否する",
                                 theme::danger(),
-                                cx.listener(move |this, _, _, _| this.keys(&an2, &["escape"])),
+                                cx.listener(move |this, _, _, _| {
+                                    this.judge(&an2, Some(id), false, &what2)
+                                }),
                             ))
                             .child(button(
                                 "peek",
@@ -202,7 +222,8 @@ impl BoardApp {
 
         d = d
             .child(section_title("目的"))
-            .child(div().text_color(theme::text()).child(t.goal.clone()));
+            .child(div().text_color(theme::text()).child(t.goal.clone()))
+            .child(self.criteria_section(t));
         if let Some(s) = &t.summary {
             d = d.child(section_title("結果")).child(div().child(s.clone()));
             if let Some(p) = &t.result_path {
@@ -210,17 +231,58 @@ impl BoardApp {
             }
         }
         d = d.child(self.tasks_section(t, cx));
+        if !self.sel_artifacts.is_empty() {
+            d = d.child(section_title(&format!(
+                "成果物（{}）",
+                self.sel_artifacts.len()
+            )));
+            for a in &self.sel_artifacts {
+                d = d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .child(chip(a.kind.label(), theme::dim()))
+                        .child(div().min_w_0().truncate().child(a.location.clone()))
+                        .when_some(a.task_seq, |d, n| {
+                            d.child(div().text_color(theme::muted()).child(format!("#{id}.{n}")))
+                        })
+                        .when(!a.note.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme::dim())
+                                    .child(a.note.clone()),
+                            )
+                        }),
+                );
+            }
+        }
         if !t.handoff.is_empty() {
             d = d
                 .child(section_title(
                     "再開のための情報（Epic Agent が書き残したもの）",
                 ))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::dim())
-                        .child(t.handoff.clone()),
-                );
+                .child(handoff_view(&t.handoff));
+        }
+        if self.sel_runs.len() > 1 {
+            d = d.child(section_title("起動ごとの利用量"));
+            for (i, r) in self.sel_runs.iter().enumerate() {
+                d = d.child(div().text_xs().text_color(theme::dim()).child(format!(
+                            "{}. {}{} — ${:.2}・{}{}",
+                            i + 1,
+                            ago(r.started_at),
+                            if r.ended_at.is_none() { "（動作中）" } else { "" },
+                            r.cost_usd,
+                            crate::statusline::duration(r.duration_ms.max(0) as u64),
+                            r.context_max_pct
+                                .map(|p| format!("・コンテキスト最大 {p:.0}%"))
+                                .unwrap_or_default()
+                        )));
+            }
         }
         let links = self.links_for_epic(id);
         if !links.is_empty() {
@@ -229,7 +291,35 @@ impl BoardApp {
                 d = d.child(self.link_row(l));
             }
         }
-        d = d.child(section_title("やり取り")).child(self.timeline());
+        let human_only = self.human_only;
+        d = d
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(section_title("やり取り"))
+                    .child(div().flex_1())
+                    .child(button(
+                        "thread-filter",
+                        if human_only {
+                            "すべて表示"
+                        } else {
+                            "人間が関わったものだけ"
+                        },
+                        theme::dim(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.human_only = !human_only;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(self.timeline());
+        if t.state == EpicState::Done {
+            d = d
+                .child(section_title("開き直す（理由を書いて Enter）"))
+                .child(div().flex().child(self.reopen_input.clone()));
+        }
         if !t.state.is_finished() {
             d = d
                 .child(section_title("担当の Epic Agent に指示"))
@@ -270,6 +360,7 @@ impl BoardApp {
             let color = match t.state {
                 TaskState::Todo => theme::dim(),
                 TaskState::Doing => theme::accent(),
+                TaskState::Waiting => theme::warn(),
                 TaskState::Done => theme::ok(),
                 TaskState::Dropped => theme::dim(),
             };
@@ -306,14 +397,84 @@ impl BoardApp {
                                         d.text_color(theme::dim())
                                     })
                                     .child(t.title.clone()),
-                            ),
+                            )
+                            .when(!t.assignee.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::muted())
+                                        .child(t.assignee.clone()),
+                                )
+                            }),
                     )
-                    .when(!t.handoff.is_empty(), |d| {
+                    .when(!t.wait_reason.is_empty(), |d| {
                         d.child(
                             div()
                                 .text_xs()
-                                .text_color(theme::muted())
-                                .child(format!("再開の情報: {}", t.handoff)),
+                                .text_color(theme::warn())
+                                .child(format!("待っているもの: {}", t.wait_reason)),
+                        )
+                    })
+                    .when(!t.handoff.is_empty(), |d| d.child(handoff_view(&t.handoff))),
+            );
+        }
+        d.into_any_element()
+    }
+
+    /// 人間が書いたもの、または人間の質問への答え。
+    fn involves_human(&self, m: &Message) -> bool {
+        m.by_human()
+            || m.reference
+                .as_deref()
+                .and_then(|r| r.strip_prefix("msg:"))
+                .and_then(|n| n.parse::<i64>().ok())
+                .and_then(|n| self.thread.iter().find(|q| q.id == n))
+                .is_some_and(Message::by_human)
+    }
+
+    /// 完了条件のチェックリスト。
+    fn criteria_section(&self, t: &Epic) -> AnyElement {
+        let list = self.criteria.get(&t.id).cloned().unwrap_or_default();
+        let settled = list.iter().filter(|c| c.settled()).count();
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_title(&format!(
+                "完了条件（{settled}/{}）",
+                list.len()
+            )));
+        if list.is_empty() {
+            d = d.child(div().text_xs().text_color(theme::dim()).child("ありません"));
+        }
+        for c in list {
+            let (mark, color) = match c.state {
+                CriterionState::Open => ("○", theme::dim()),
+                CriterionState::Met => ("✓", theme::ok()),
+                CriterionState::Unmet => ("✗", theme::danger()),
+                CriterionState::Waived => ("−", theme::warn()),
+            };
+            d = d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(div().text_color(color).child(mark))
+                            .child(div().flex_1().child(format!("{}. {}", c.seq, c.text)))
+                            .when(c.state != CriterionState::Open, |d| {
+                                d.child(chip(c.state.label(), color))
+                            }),
+                    )
+                    .when(!c.note.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .pl_5()
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child(c.note.clone()),
                         )
                     }),
             );
@@ -323,7 +484,12 @@ impl BoardApp {
 
     pub(super) fn timeline(&self) -> AnyElement {
         let mut d = div().flex().flex_col().gap_2();
-        if self.thread.is_empty() {
+        let thread: Vec<&Message> = self
+            .thread
+            .iter()
+            .filter(|m| !self.human_only || self.involves_human(m))
+            .collect();
+        if thread.is_empty() {
             d = d.child(
                 div()
                     .text_xs()
@@ -331,7 +497,7 @@ impl BoardApp {
                     .child("まだありません"),
             );
         }
-        for m in &self.thread {
+        for m in thread {
             let who = match m.author.as_str() {
                 "human" => "あなた".to_string(),
                 "main" => "Main".to_string(),
@@ -366,5 +532,65 @@ impl BoardApp {
             );
         }
         d.into_any_element()
+    }
+}
+
+/// 再開の情報（書かれている欄だけ）。
+fn handoff_view(h: &Handoff) -> AnyElement {
+    let mut d = div().flex().flex_col().gap(px(2.)).text_xs();
+    for (k, v) in h.fields() {
+        if v.trim().is_empty() {
+            continue;
+        }
+        d = d.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(84.))
+                        .flex_none()
+                        .text_color(theme::muted())
+                        .child(k),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(theme::dim())
+                        .child(v.trim().to_string()),
+                ),
+        );
+    }
+    d.into_any_element()
+}
+
+/// 利用量の 1 行（「$1.23・12 分・起動 2 回」）。
+pub(super) fn usage_text(u: &UsageTotal) -> String {
+    let mut s = format!(
+        "${:.2}・{}",
+        u.cost_usd,
+        crate::statusline::duration(u.duration_ms.max(0) as u64)
+    );
+    let t = &u.tokens;
+    if t.input + t.output > 0 {
+        s.push_str(&format!(
+            "・入力 {}・出力 {}",
+            tokens(t.input + t.cache_read + t.cache_write),
+            tokens(t.output)
+        ));
+    }
+    if u.runs > 1 {
+        s.push_str(&format!("・起動 {} 回", u.runs));
+    }
+    s
+}
+
+fn tokens(n: i64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1e3)
+    } else {
+        n.to_string()
     }
 }

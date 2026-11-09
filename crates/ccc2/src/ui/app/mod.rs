@@ -33,7 +33,8 @@ use crate::stack::{self, RepoStack};
 use ccc2_board::*;
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    Pixels, Point, Rgba, SharedString, Subscription, Window, div, prelude::*, px, rgb,
+    Pixels, Point, Rgba, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
+    rgb,
 };
 use side::side_frame;
 use std::collections::HashMap;
@@ -161,6 +162,18 @@ pub struct BoardApp {
     agent_input: Entity<TextInput>,
     /// Epic の中の作業（Epic の番号ごと）
     subtasks: HashMap<i64, Vec<Task>>,
+    /// Epic の完了条件（Epic の番号ごと）
+    criteria: HashMap<i64, Vec<Criterion>>,
+    /// Epic ごとの利用量の合計
+    usage: HashMap<i64, UsageTotal>,
+    /// 選んだ Epic の成果物と、起動ごとの利用量
+    sel_artifacts: Vec<Artifact>,
+    sel_runs: Vec<UsageRun>,
+    /// やり取りを、人間が関わったものだけに絞る
+    human_only: bool,
+    reopen_input: Entity<TextInput>,
+    /// 詳細の欄のスクロール（画面確認の命令で下まで送るため）
+    detail_scroll: ScrollHandle,
     accounts_open: bool,
     instr_input: Entity<TextInput>,
     main_input: Entity<TextInput>,
@@ -201,6 +214,9 @@ impl BoardApp {
         });
         let login_input =
             cx.new(|cx| TextInput::new(cx, "コードを求められたら、ここに貼り付けて Enter"));
+        let reopen_input = cx.new(|cx| {
+            TextInput::new(cx, "開き直す理由と、続けてやること（Enter で開き直す）").multiline()
+        });
         let pf_name =
             cx.new(|cx| TextInput::new(cx, "名前（例: web）。「web の #11」のように呼ぶ"));
         let pf_host =
@@ -233,6 +249,13 @@ impl BoardApp {
             }),
             cx.subscribe(&agent_input, |this, _, ev: &Submitted, cx| {
                 this.submit_agent(ev.0.clone(), cx)
+            }),
+            cx.subscribe(&reopen_input, |this, _, ev: &Submitted, cx| {
+                if let Sel::Epic(id) = this.sel
+                    && !ev.0.trim().is_empty()
+                {
+                    this.reopen_epic(id, ev.0.clone(), cx)
+                }
             }),
         ]);
         // 定期的に読み直す
@@ -286,6 +309,13 @@ impl BoardApp {
             agent_task: None,
             agent_input,
             subtasks: HashMap::new(),
+            criteria: HashMap::new(),
+            usage: HashMap::new(),
+            sel_artifacts: vec![],
+            sel_runs: vec![],
+            human_only: false,
+            reopen_input,
+            detail_scroll: ScrollHandle::new(),
             accounts_open: false,
             instr_input,
             main_input,
@@ -309,6 +339,11 @@ impl BoardApp {
         for t in self.board.all_tasks().unwrap_or_default() {
             self.subtasks.entry(t.epic_id).or_default().push(t);
         }
+        self.criteria = HashMap::new();
+        for c in self.board.all_criteria().unwrap_or_default() {
+            self.criteria.entry(c.epic_id).or_default().push(c);
+        }
+        self.usage = self.board.usage_by_epic().unwrap_or_default();
         self.projects = self.board.list_projects().unwrap_or_default();
         self.focus = self.board.main_focus().ok().flatten();
         if let Scope::Project(id) = self.scope
@@ -331,6 +366,13 @@ impl BoardApp {
     }
 
     fn reload_thread(&mut self) {
+        (self.sel_artifacts, self.sel_runs) = match self.sel {
+            Sel::Epic(id) | Sel::Task(id, _) => (
+                self.board.list_artifacts(id).unwrap_or_default(),
+                self.board.runs_for_epic(id).unwrap_or_default(),
+            ),
+            _ => (vec![], vec![]),
+        };
         self.thread = match self.sel {
             Sel::None => vec![],
             Sel::Epic(id) | Sel::Task(id, _) => {
@@ -614,11 +656,56 @@ impl BoardApp {
         });
     }
 
+    /// 権限の確認に、人間が許可・拒否で答える（判断として記録に残す）。
+    fn judge(&mut self, agent: &str, epic_id: Option<i64>, allow: bool, what: &str) {
+        let _ = self.board.add_message(&NewMessage {
+            epic_id,
+            kind: MessageKind::Judgment,
+            author: "human".into(),
+            body: format!(
+                "権限の確認を{}しました: {what}",
+                if allow { "許可" } else { "拒否" }
+            ),
+            reference: None,
+            notify_main: false,
+        });
+        self.keys(agent, if allow { &["enter"] } else { &["escape"] });
+        self.reload();
+    }
+
+    /// Epic の優先度を変える（人間の判断として記録する）。
+    fn set_priority(&mut self, id: i64, p: Priority, cx: &mut Context<Self>) {
+        self.menu = None;
+        if self.board.set_epic_priority(id, p).is_ok() {
+            let _ = self.board.add_message(&NewMessage {
+                epic_id: Some(id),
+                kind: MessageKind::Judgment,
+                author: "human".into(),
+                body: format!("人間が優先度を{}にしました。", p.label()),
+                reference: None,
+                notify_main: false,
+            });
+            self.flash(format!("Epic #{id} の優先度を{}にしました", p.label()));
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// 完了した Epic を開き直す（人間の判断。Main session にも知らせる）。
+    fn reopen_epic(&mut self, id: i64, reason: String, cx: &mut Context<Self>) {
+        match self.board.reopen_epic_by(id, "human", &reason) {
+            Ok(_) => self.flash(format!("Epic #{id} を開き直しました")),
+            Err(e) => self.flash(format!("開き直せません: {e}")),
+        }
+        self.reload();
+        cx.notify();
+    }
+
     fn cancel_epic(&mut self, id: i64, cx: &mut Context<Self>) {
         let _ = self.board.set_epic_state(id, EpicState::Cancelled);
         let _ = self.board.add_message(&NewMessage {
             epic_id: Some(id),
-            kind: MessageKind::System,
+            kind: MessageKind::Judgment,
             author: "human".into(),
             body: "人間が中止しました。".into(),
             reference: None,
@@ -631,11 +718,11 @@ impl BoardApp {
     fn retry_epic(&mut self, id: i64, cx: &mut Context<Self>) {
         let _ = self.board.set_epic_agent(id, None);
         let _ = self.board.set_epic_state(id, EpicState::Pending);
-        let _ = self.board.set_meta(&format!("change_registered:{id}"), "");
-        let _ = self.board.set_meta(&format!("worktree_finished:{id}"), "");
+        let _ = self.board.set_change_registered(id, false);
+        let _ = self.board.set_worktree_done(id, false);
         let _ = self.board.add_message(&NewMessage {
             epic_id: Some(id),
-            kind: MessageKind::System,
+            kind: MessageKind::Judgment,
             author: "human".into(),
             body: "人間がやり直しを指示しました。".into(),
             reference: None,
@@ -647,7 +734,7 @@ impl BoardApp {
 
     /// 終わった Epic の worktree を片付けるよう頼む（コミットされていないファイルが残っていても消す）。
     fn cleanup_worktree(&mut self, id: i64, cx: &mut Context<Self>) {
-        let _ = self.board.set_meta(&crate::stack::cleanup_key(id), "1");
+        let _ = self.board.set_cleanup_requested(id, true);
         self.flash(format!("Epic #{id} の worktree を片付けます"));
         cx.notify();
     }
@@ -661,7 +748,7 @@ impl BoardApp {
         let _ = self.board.set_bundle_state(id, state, None, None);
         let _ = self.board.add_message(&NewMessage {
             epic_id: None,
-            kind: MessageKind::System,
+            kind: MessageKind::Judgment,
             author: "human".into(),
             body: format!(
                 "Bundle #{id} を{}しました。",
@@ -761,6 +848,7 @@ impl Render for BoardApp {
                         .min_h_0()
                         .p_4()
                         .overflow_y_scroll()
+                        .track_scroll(&self.detail_scroll)
                         .child(d),
                 )
         });

@@ -156,7 +156,7 @@ impl Exchange {
                 .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
         }
         // Task を単位にしていた版（1）の台帳は退避して作り直す
-        crate::set_aside_old(path, 2, "v1")?;
+        crate::set_aside_old(path, 2)?;
         Self::init(Connection::open(path)?)
     }
 

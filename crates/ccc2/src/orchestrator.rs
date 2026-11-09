@@ -114,6 +114,8 @@ pub struct Orchestrator {
     names: HashMap<String, String>,
     /// 権限確認で要判断にした Epic
     blocked_epics: HashSet<i64>,
+    /// 前の tick で動いていたエージェント（止まったら利用量の起動を閉じる）
+    live_agents: HashSet<String>,
     /// 状態報告の無いエージェントの画面を最後に確かめた時刻
     trust_checked: HashMap<String, Instant>,
     /// 終わった Epic のエージェントを止める予定時刻
@@ -165,6 +167,7 @@ impl Orchestrator {
             rx,
             names: HashMap::new(),
             blocked_epics: HashSet::new(),
+            live_agents: HashSet::new(),
             trust_checked: HashMap::new(),
             stop_at: HashMap::new(),
             main_started_at: None,
@@ -505,6 +508,7 @@ impl Orchestrator {
 
     fn tick(&mut self) {
         self.read_infos();
+        self.track_runs();
         self.watch_config();
         let Some(c) = self.connect() else { return };
         self.check_profile();
@@ -546,18 +550,13 @@ impl Orchestrator {
             return;
         };
         // Epic Agent が頼んだ区切りの Change
-        for t in epics.iter().filter(|t| !t.state.is_finished()) {
-            let key = format!("checkpoint:{}", t.id);
-            let Some(title) = self
-                .board
-                .get_meta(&key)
-                .ok()
-                .flatten()
-                .filter(|v| !v.is_empty())
-            else {
+        for t in epics
+            .iter()
+            .filter(|t| !t.state.is_finished() && t.checkpoint_request.is_some())
+        {
+            let Some(title) = self.board.take_checkpoint_request(t.id).ok().flatten() else {
                 continue;
             };
-            self.check(self.board.set_meta(&key, ""));
             let body = match stack::checkpoint_change(&self.board, t, &title) {
                 Ok(m) => {
                     self.shared.lock().unwrap().stack_rev += 1;
@@ -579,18 +578,16 @@ impl Orchestrator {
             .iter()
             .filter(|t| t.state.is_finished() && t.workdir.is_some())
         {
-            let done_key = format!("worktree_finished:{}", t.id);
-            let ask_key = stack::cleanup_key(t.id);
-            let asked = self.board.get_meta(&ask_key).ok().flatten().as_deref() == Some("1");
-            let done = self.board.get_meta(&done_key).ok().flatten().as_deref() == Some("1");
+            let asked = t.cleanup_requested;
+            let done = t.worktree_done;
             let live = self.agent(&t.agent_name()).is_some_and(|a| a.live);
             if live || (!asked && (done || t.state != EpicState::Done)) {
                 continue;
             }
             if asked {
-                self.check(self.board.set_meta(&ask_key, ""));
+                self.check(self.board.set_cleanup_requested(t.id, false));
             }
-            let body = match stack::finish_worktree(&self.board, t, asked) {
+            let body = match stack::finish_worktree(t, asked) {
                 Ok(stack::Finished::NoWorktree) => None,
                 Ok(stack::Finished::Removed) => Some((
                     false,
@@ -611,7 +608,7 @@ impl Orchestrator {
                 )),
                 Err(e) => Some((false, format!("worktree を片付けられません: {e}"))),
             };
-            self.check(self.board.set_meta(&done_key, "1"));
+            self.check(self.board.set_worktree_done(t.id, true));
             if let Some((notify, body)) = body {
                 self.check(self.board.add_message(&NewMessage {
                     epic_id: Some(t.id),
@@ -758,6 +755,33 @@ impl Orchestrator {
         }));
     }
 
+    /// 利用量を記録するエージェントなら、その Epic（Main session は None）。
+    fn usage_owner(name: &str) -> Option<Option<i64>> {
+        if name == launch::MAIN {
+            return Some(None);
+        }
+        name.strip_prefix("epic-")
+            .and_then(|n| n.parse::<i64>().ok())
+            .map(Some)
+    }
+
+    /// 止まったエージェントの、利用量の起動を閉じる。
+    fn track_runs(&mut self) {
+        let live: HashSet<String> = {
+            let s = self.shared.lock().unwrap();
+            s.agents
+                .iter()
+                .filter(|(n, a)| a.live && Self::usage_owner(n).is_some())
+                .map(|(n, _)| n.clone())
+                .collect()
+        };
+        let stopped: Vec<String> = self.live_agents.difference(&live).cloned().collect();
+        for name in stopped {
+            self.check(self.board.end_run(&name));
+        }
+        self.live_agents = live;
+    }
+
     /// statusLine が書いた状態ファイルを読む（変わったものだけ）。
     fn read_infos(&mut self) {
         let names: Vec<String> = {
@@ -793,6 +817,19 @@ impl Orchestrator {
                         b
                     }
                 };
+            }
+            if let Some(epic_id) = Self::usage_owner(&name) {
+                self.check(self.board.record_usage(
+                    &name,
+                    epic_id,
+                    &UsageSample {
+                        session_id: info.session_id.clone(),
+                        model: info.model.clone(),
+                        cost_usd: info.cost_usd.unwrap_or(0.0),
+                        duration_ms: info.duration_ms.unwrap_or(0) as i64,
+                        context_pct: info.context_pct,
+                    },
+                ));
             }
             // Epic Agent の会話の ID を覚える（起こし直すときに続けるため）
             if let (Some(id), Some(sid)) = (
@@ -1028,6 +1065,7 @@ impl Orchestrator {
             .and_then(|req| c.run(&req).map_err(|e| e.to_string()))
         {
             Ok(info) => {
+                self.check(self.board.start_run(launch::MAIN, None).map(|_| ()));
                 self.names.insert(info.address.clone(), launch::MAIN.into());
                 let mut s = self.shared.lock().unwrap();
                 apply_info(s.agents.entry(launch::MAIN.into()).or_default(), &info);
@@ -1088,9 +1126,8 @@ impl Orchestrator {
         for epic in ready {
             // リモートの Project の Epic は、リモートでの実行を作るまで待機のままにする（知らせは 1 回だけ）
             if let Some(host) = epic.machine.clone() {
-                let key = format!("remote_wait:{}", epic.id);
-                if self.board.get_meta(&key).ok().flatten().is_none() {
-                    self.check(self.board.set_meta(&key, "1"));
+                if !epic.remote_notified {
+                    self.check(self.board.set_remote_notified(epic.id));
                     self.check(self.board.add_message(&NewMessage {
                         epic_id: Some(epic.id),
                         kind: MessageKind::System,
@@ -1174,6 +1211,7 @@ impl Orchestrator {
         let req = launch::worker(&self.account, &self.paths, &epic, project.as_ref())
             .map_err(|e| e.to_string())?;
         let info = c.run(&req).map_err(|e| e.to_string())?;
+        self.check(self.board.start_run(&name, Some(epic.id)).map(|_| ()));
         self.names.insert(info.address.clone(), name.clone());
         {
             let mut s = self.shared.lock().unwrap();
@@ -1278,11 +1316,10 @@ impl Orchestrator {
     }
 
     fn register_change(&mut self, t: &Epic) {
-        let key = format!("change_registered:{}", t.id);
-        if t.branch.is_none() || self.board.get_meta(&key).ok().flatten().as_deref() == Some("1") {
+        if t.branch.is_none() || t.change_registered {
             return;
         }
-        self.check(self.board.set_meta(&key, "1"));
+        self.check(self.board.set_change_registered(t.id, true));
         match stack::register_change(&self.board, t) {
             Ok(Some(msg)) => {
                 self.log(msg);
@@ -1543,6 +1580,14 @@ fn reference_label(board: &Board, r: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_is_recorded_for_main_and_epic_agents_only() {
+        assert_eq!(Orchestrator::usage_owner(launch::MAIN), Some(None));
+        assert_eq!(Orchestrator::usage_owner("epic-12"), Some(Some(12)));
+        assert_eq!(Orchestrator::usage_owner(launch::LOGIN), None);
+        assert_eq!(Orchestrator::usage_owner("epic-x"), None);
+    }
 
     #[test]
     fn notification_lists_each_message() {

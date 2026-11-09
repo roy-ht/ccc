@@ -61,7 +61,7 @@ fn main_creates_worker_reports_main_is_notified() {
     let (err, text) = call(
         &main,
         "epic_create",
-        json!({"project":"tmp","title":"調査","goal":"g"}),
+        json!({"project":"tmp","title":"調査","goal":"g","criteria":["c"]}),
     );
     assert!(!err, "{text}");
     let id = main.board.list_epics().unwrap()[0].id;
@@ -72,8 +72,14 @@ fn main_creates_worker_reports_main_is_notified() {
         json!({"title":"x","goal":"g","cwd":"/tmp"}),
     );
     assert!(err, "worker can't create epics");
-    let (err, _) = call(&worker, "report_done", json!({"summary":"できた"}));
-    assert!(!err);
+    let (err, text) = call(&worker, "report_done", json!({"summary":"できた"}));
+    assert!(err, "完了条件の結果が要る: {text}");
+    let (err, text) = call(
+        &worker,
+        "report_done",
+        json!({"summary":"できた","criteria":[{"criterion":1,"met":true,"note":"確かめた"}]}),
+    );
+    assert!(!err, "{text}");
     let t = main.board.get_epic(id).unwrap();
     // 報告するだけ（閉じるのは Main session）
     assert_eq!(t.state, EpicState::Reported);
@@ -141,7 +147,7 @@ fn epic_create_needs_a_project_and_stays_inside_it() {
     let (err, text) = call(
         &s,
         "epic_create",
-        json!({"project":"nope","title":"x","goal":"g"}),
+        json!({"project":"nope","title":"x","goal":"g","criteria":["c"]}),
     );
     assert!(err && text.contains("web"), "{text}");
     // 外のディレクトリと .. は不可
@@ -149,7 +155,7 @@ fn epic_create_needs_a_project_and_stays_inside_it() {
         let (err, text) = call(
             &s,
             "epic_create",
-            json!({"project":"web","title":"x","goal":"g","cwd":cwd}),
+            json!({"project":"web","title":"x","goal":"g","criteria":["c"],"cwd":cwd}),
         );
         assert!(err, "{cwd}: {text}");
     }
@@ -157,7 +163,7 @@ fn epic_create_needs_a_project_and_stays_inside_it() {
     let (err, text) = call(
         &s,
         "epic_create",
-        json!({"project":"WEB","title":"x","goal":"g","cwd":"pkg/a"}),
+        json!({"project":"WEB","title":"x","goal":"g","criteria":["c"],"cwd":"pkg/a"}),
     );
     assert!(!err, "{text}");
     let t = &s.board.list_epics().unwrap()[0];
@@ -170,7 +176,7 @@ fn epic_create_needs_a_project_and_stays_inside_it() {
     let (err, text) = call(
         &s,
         "epic_create",
-        json!({"project":"infra","title":"y","goal":"g"}),
+        json!({"project":"infra","title":"y","goal":"g","criteria":["c"]}),
     );
     assert!(!err && text.contains("待機"), "{text}");
     let t = &s.board.list_epics().unwrap()[0];
@@ -195,7 +201,7 @@ fn relative_cwd_is_rejected() {
     let (err, text) = call(
         &s,
         "epic_create",
-        json!({"project":"x","title":"x","goal":"g","cwd":"rel"}),
+        json!({"project":"x","title":"x","goal":"g","criteria":["c"],"cwd":"rel"}),
     );
     assert!(err, "{text}");
 }
@@ -248,7 +254,7 @@ fn handoff_up_returns_only_state() {
     let (err, text) = call(
         &b,
         "epic_create",
-        json!({"project":"p","title":"元","goal":"g"}),
+        json!({"project":"p","title":"元","goal":"g","criteria":["c"]}),
     );
     assert!(!err, "{text}");
     let btask = b.board.list_epics().unwrap()[0].id;
@@ -271,10 +277,22 @@ fn handoff_up_returns_only_state() {
         text.contains("これをして") && text.contains("受付待ち"),
         "{text}"
     );
-    let (err, text) = call(&a, "link_accept", json!({"link_id":1,"project":"p"}));
+    let (err, _) = call(&a, "link_accept", json!({"link_id":1,"project":"p"}));
+    assert!(err, "完了条件が要る");
+    let (err, text) = call(
+        &a,
+        "link_accept",
+        json!({"link_id":1,"project":"p","criteria":["c"]}),
+    );
     assert!(!err, "{text}");
     let at = a.board.list_epics().unwrap()[0].clone();
     assert!(at.goal.contains("これをして") && at.goal.contains("link #1"));
+    // 出どころ（元のアカウント・Epic・link）を持つ
+    let o = at.origin.clone().unwrap();
+    assert_eq!(
+        (o.account.as_str(), o.epic_id, o.link_id),
+        ("b1", Some(btask), 1)
+    );
     // A の Epic の成果は B には見えない
     a.board
         .set_epic_result(at.id, "A の機密の成果", None)
@@ -285,7 +303,11 @@ fn handoff_up_returns_only_state() {
         "{text}"
     );
     // 2 回は受けられない・受けた後は取り下げられない
-    let (err, _) = call(&a, "link_accept", json!({"link_id":1,"project":"p"}));
+    let (err, _) = call(
+        &a,
+        "link_accept",
+        json!({"link_id":1,"project":"p","criteria":["c"]}),
+    );
     assert!(err);
     let (err, _) = call(&b, "link_withdraw", json!({"link_id":1}));
     assert!(err);
@@ -308,7 +330,7 @@ fn take_from_lower_and_same_level() {
     call(
         &b,
         "epic_create",
-        json!({"project":"p","title":"B の仕事","goal":"B の本文"}),
+        json!({"project":"p","title":"B の仕事","goal":"B の本文","criteria":["c"]}),
     );
     let btask = b.board.list_epics().unwrap()[0].id;
 
@@ -319,9 +341,11 @@ fn take_from_lower_and_same_level() {
     let (err, text) = call(
         &a,
         "link_take",
-        json!({"account":"b1","epic_id":btask,"project":"p","title":"A 側","goal":"A だけの指示"}),
+        json!({"account":"b1","epic_id":btask,"project":"p","title":"A 側","goal":"A だけの指示","criteria":["c"]}),
     );
     assert!(!err, "{text}");
+    let o = a.board.list_epics().unwrap()[0].origin.clone().unwrap();
+    assert_eq!((o.account.as_str(), o.epic_id), ("b1", Some(btask)));
     let (_, text) = call(&b, "link_list", json!({}));
     assert!(
         text.contains("請け負い") && !text.contains("A だけの指示"),
@@ -331,7 +355,7 @@ fn take_from_lower_and_same_level() {
     let (err, _) = call(
         &b,
         "link_take",
-        json!({"account":"a1","epic_id":1,"project":"p","title":"x","goal":"y"}),
+        json!({"account":"a1","epic_id":1,"project":"p","title":"x","goal":"y","criteria":["c"]}),
     );
     assert!(err);
     // 同じレベル同士は読める・請け負える
@@ -340,7 +364,7 @@ fn take_from_lower_and_same_level() {
     let (err, text) = call(
         &b2,
         "link_take",
-        json!({"account":"b1","epic_id":btask,"project":"p","title":"b2 側","goal":"g"}),
+        json!({"account":"b1","epic_id":btask,"project":"p","title":"b2 側","goal":"g","criteria":["c"]}),
     );
     assert!(!err, "{text}");
 }
@@ -351,10 +375,9 @@ fn change_resolve_and_worktree_cleanup() {
     let (_, text) = call(
         &s,
         "epic_create",
-        json!({"project":"web","title":"x","goal":"g"}),
+        json!({"project":"web","title":"x","goal":"g","criteria":["c"]}),
     );
     let t = s.board.list_epics().unwrap()[0].clone();
-    assert!(t.worktree, "{text}");
     // まだ終わっていない・worktree が無い Epic は片付けられない
     let (err, _) = call(&s, "worktree_cleanup", json!({"epic_id": t.id}));
     assert!(err);
@@ -364,13 +387,7 @@ fn change_resolve_and_worktree_cleanup() {
     s.board.set_epic_state(t.id, EpicState::Done).unwrap();
     let (err, text) = call(&s, "worktree_cleanup", json!({"epic_id": t.id}));
     assert!(!err, "{text}");
-    assert_eq!(
-        s.board
-            .get_meta(&format!("worktree_cleanup:{}", t.id))
-            .unwrap()
-            .as_deref(),
-        Some("1")
-    );
+    assert!(s.board.get_epic(t.id).unwrap().cleanup_requested);
 
     // 衝突した Change だけを解消できる。解消の Epic は同じ Project に、base=resolve:<番号> で作る
     let c = s
@@ -401,6 +418,7 @@ fn change_resolve_and_worktree_cleanup() {
     );
     assert_eq!(r.project_id, t.project_id);
     assert!(r.goal.contains("a.txt") && r.goal.contains("新しい方を優先"));
+    assert_eq!(s.board.list_criteria(r.id).unwrap().len(), 2);
     // 進めている間は二重に作らない
     let (err, text) = call(&s, "change_resolve", json!({"change_id": c.id}));
     assert!(err && text.contains(&format!("#{}", r.id)), "{text}");
@@ -412,7 +430,7 @@ fn epic_agent_manages_tasks_and_main_closes_the_epic() {
     call(
         &s,
         "epic_create",
-        json!({"project":"web","title":"目標","goal":"g"}),
+        json!({"project":"web","title":"目標","goal":"g","criteria":["c"]}),
     );
     let id = s.board.list_epics().unwrap()[0].id;
     let w = server(
@@ -447,20 +465,43 @@ fn epic_agent_manages_tasks_and_main_closes_the_epic() {
     assert!(err, "ほかの Epic の Task は触れない");
     let (err, _) = call(&w, "task_update", json!({"task":"1","state":"half"}));
     assert!(err);
-    call(&w, "epic_handoff", json!({"text":"残りは無し"}));
+    let (err, _) = call(&w, "epic_handoff", json!({}));
+    assert!(err, "何も書いていない");
+    call(
+        &w,
+        "epic_handoff",
+        json!({"done":"調べた","open":"残りは無し"}),
+    );
+    call(&w, "epic_handoff", json!({"next":"報告"}));
+    let h = w.board.get_epic(id).unwrap().handoff;
+    assert_eq!(
+        (h.done.as_str(), h.next.as_str(), h.open.as_str()),
+        ("調べた", "報告", "残りは無し"),
+        "書かない欄は前のまま"
+    );
     call(&w, "change_checkpoint", json!({"title":"前半"}));
     assert_eq!(
-        w.board
-            .get_meta(&format!("checkpoint:{id}"))
-            .unwrap()
-            .as_deref(),
+        w.board.get_epic(id).unwrap().checkpoint_request.as_deref(),
         Some("前半")
     );
-    let (err, _) = call(&w, "report_done", json!({"summary":"できた"}));
-    assert!(!err);
+    let (err, text) = call(
+        &w,
+        "report_done",
+        json!({"summary":"できた","criteria":[{"criterion":1,"met":true,"note":"ok"}],
+               "artifacts":[{"kind":"data","location":"/data/out.csv","task":"1"}]}),
+    );
+    assert!(!err, "{text}");
+    let arts = w.board.list_artifacts(id).unwrap();
+    assert_eq!(
+        (arts[0].location.as_str(), arts[0].task_seq),
+        ("/data/out.csv", Some(1))
+    );
     let (_, detail) = call(&w, "my_epic", json!({}));
     assert!(
-        detail.contains("v2 を使う") && detail.contains("残りは無し"),
+        detail.contains("v2 を使う")
+            && detail.contains("未解決: 残りは無し")
+            && detail.contains("/data/out.csv")
+            && detail.contains("[満たした] c — ok"),
         "{detail}"
     );
 
@@ -490,4 +531,217 @@ fn epic_agent_manages_tasks_and_main_closes_the_epic() {
     assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Done);
     let (err, _) = call(&m, "epic_close", json!({"epic_id": id}));
     assert!(err, "二度は閉じられない");
+}
+
+/// Epic を作り、Epic Agent の役のサーバーを返す（同じ DB）。
+fn epic_with(criteria: Value) -> (Server, i64) {
+    let s = with_projects();
+    let (err, text) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"目標","goal":"g","criteria":criteria,"priority":"high"}),
+    );
+    assert!(!err, "{text}");
+    let id = s.board.list_epics().unwrap()[0].id;
+    (
+        Server {
+            board: s.board,
+            role: Role::Worker { epic_id: id },
+            peers: None,
+        },
+        id,
+    )
+}
+
+fn as_main(s: Server) -> Server {
+    Server {
+        role: Role::Main,
+        ..s
+    }
+}
+
+fn as_worker(s: Server, epic_id: i64) -> Server {
+    Server {
+        role: Role::Worker { epic_id },
+        ..s
+    }
+}
+
+#[test]
+fn epic_create_needs_criteria_and_takes_priority() {
+    let s = with_projects();
+    let (err, _) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"g"}),
+    );
+    assert!(err, "完了条件が要る");
+    let (err, _) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"g","criteria":["c"],"priority":"urgent"}),
+    );
+    assert!(err, "優先度は 3 つのどれか");
+    let (w, id) = epic_with(json!(["a", "b"]));
+    let e = w.board.get_epic(id).unwrap();
+    assert_eq!(e.priority, ccc2_board::Priority::High);
+    assert_eq!(w.board.list_criteria(id).unwrap().len(), 2);
+    let m = as_main(w);
+    let (err, text) = call(
+        &m,
+        "epic_update",
+        json!({"epic_id": id, "priority":"low","title":"新しい"}),
+    );
+    assert!(!err, "{text}");
+    let e = m.board.get_epic(id).unwrap();
+    assert_eq!(
+        (e.priority, e.title.as_str()),
+        (ccc2_board::Priority::Low, "新しい")
+    );
+    let (err, _) = call(&m, "epic_update", json!({"epic_id": id}));
+    assert!(err, "変える項目が無い");
+}
+
+#[test]
+fn closing_checks_criteria_and_waives_with_reason() {
+    let (w, id) = epic_with(json!(["テストが通る", "文書を直す"]));
+    // 足した条件は Epic Agent に知らせる
+    let m = as_main(w);
+    let (err, _) = call(
+        &m,
+        "criterion_add",
+        json!({"epic_id": id, "text":"速くなる"}),
+    );
+    assert!(!err);
+    assert!(
+        m.board
+            .pending_outbox()
+            .unwrap()
+            .iter()
+            .any(|o| o.text.contains("速くなる"))
+    );
+    let w = as_worker(m, id);
+    let (err, text) = call(
+        &w,
+        "report_done",
+        json!({"summary":"x","criteria":[{"criterion":1,"met":true,"note":"通った"},{"criterion":2,"met":false,"note":"時間切れ"}]}),
+    );
+    assert!(err && text.contains("3"), "条件 3 の結果が無い: {text}");
+    let (err, text) = call(
+        &w,
+        "report_done",
+        json!({"summary":"x","criteria":[
+            {"criterion":1,"met":true,"note":"通った"},
+            {"criterion":2,"met":false,"note":"時間切れ"},
+            {"criterion":3,"met":true,"note":"2 倍"}]}),
+    );
+    assert!(!err, "{text}");
+    let m = as_main(w);
+    let report = m.board.pending_main_notifications().unwrap();
+    assert!(
+        report[0].body.contains("完了条件: 2/3"),
+        "{}",
+        report[0].body
+    );
+    // 満たしていない条件があると閉じられない・理由が要る
+    let (err, text) = call(&m, "epic_close", json!({"epic_id": id}));
+    assert!(err && text.contains("文書を直す"), "{text}");
+    let (err, _) = call(
+        &m,
+        "epic_close",
+        json!({"epic_id": id, "waive":[{"criterion":2,"reason":" "}]}),
+    );
+    assert!(err);
+    let (err, _) = call(
+        &m,
+        "epic_close",
+        json!({"epic_id": id, "waive":[{"criterion":9,"reason":"x"}]}),
+    );
+    assert!(err);
+    let (err, text) = call(
+        &m,
+        "epic_close",
+        json!({"epic_id": id, "waive":[{"criterion":2,"reason":"別の Epic でやる"}]}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Done);
+    let c = &m.board.list_criteria(id).unwrap()[1];
+    assert_eq!(
+        (c.state, c.note.as_str()),
+        (ccc2_board::CriterionState::Waived, "別の Epic でやる")
+    );
+
+    // 開き直すと待機に戻り、理由が Epic Agent に届く
+    let (err, _) = call(&m, "epic_reopen", json!({"epic_id": id}));
+    assert!(err, "理由が要る");
+    let (err, text) = call(
+        &m,
+        "epic_reopen",
+        json!({"epic_id": id, "reason":"文書も直す"}),
+    );
+    assert!(!err && text.contains("前の Change に足されます"), "{text}");
+    assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Pending);
+    assert!(
+        m.board
+            .pending_outbox()
+            .unwrap()
+            .iter()
+            .any(|o| o.text.contains("文書も直す"))
+    );
+    let (err, _) = call(&m, "epic_reopen", json!({"epic_id": id, "reason":"x"}));
+    assert!(err, "完了していない Epic は開き直せない");
+}
+
+#[test]
+fn tasks_wait_with_reason_and_artifacts_warn_inside_worktree() {
+    let (w, id) = epic_with(json!(["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let wt = dir.path().join("wt");
+    std::fs::create_dir_all(wt.join("src")).unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::os::unix::fs::symlink(&data, wt.join("data")).unwrap();
+    w.board
+        .set_epic_workdir(id, &wt.display().to_string(), Some("b"), Some("r"))
+        .unwrap();
+    call(&w, "task_add", json!({"title":"調べる"}));
+    let (err, _) = call(&w, "task_update", json!({"task":"1","state":"waiting"}));
+    assert!(err, "待ちには理由が要る");
+    let (err, text) = call(
+        &w,
+        "task_update",
+        json!({"task":"1","state":"waiting","wait_reason":"相談の答え","assignee":"sub-a",
+               "handoff":{"next":"答えを見て決める"}}),
+    );
+    assert!(!err && text.contains("待ち"), "{text}");
+    let t = w.board.get_task(id, 1).unwrap();
+    assert_eq!(
+        (t.wait_reason.as_str(), t.assignee.as_str()),
+        ("相談の答え", "sub-a")
+    );
+    assert_eq!(t.handoff.next, "答えを見て決める");
+    // worktree の中（共有するディレクトリの外）は消えると知らせる
+    let inside = wt.join("src/out.txt").display().to_string();
+    let (err, text) = call(
+        &w,
+        "artifact_add",
+        json!({"kind":"file","location": inside}),
+    );
+    assert!(!err && text.contains("消えます"), "{text}");
+    let shared = wt.join("data/out.csv").display().to_string();
+    let (_, text) = call(
+        &w,
+        "artifact_add",
+        json!({"kind":"data","location": shared}),
+    );
+    assert!(!text.contains("消えます"), "{text}");
+    let (_, text) = call(
+        &w,
+        "artifact_add",
+        json!({"kind":"pr","location":"https://example.com/pr/1"}),
+    );
+    assert!(!text.contains("消えます"), "{text}");
+    let (err, _) = call(&w, "artifact_add", json!({"kind":"thing","location":"x"}));
+    assert!(err);
+    assert_eq!(w.board.list_artifacts(id).unwrap().len(), 3);
 }

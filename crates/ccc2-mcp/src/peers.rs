@@ -5,11 +5,14 @@
 //! - 引き継ぎ・請け負いは `exchange.db` に記録し、相手の Task Board には書かない
 //!   （相手への知らせと状態の反映は、それぞれのアカウントの ccc2 が行う）
 
-use crate::tools::{arg_i64, arg_str, create_in_project, e, epic_detail, overview, tool};
+use crate::tools::{
+    arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail, overview,
+    tool,
+};
 use ccc2_board::files::{exchange_path, read_levels};
 use ccc2_board::text::flatten;
 use ccc2_board::{
-    Board, Epic, Exchange, Level, Link, LinkOrigin, MessageKind, NewEpic, NewMessage,
+    Board, Epic, Exchange, Level, Link, LinkOrigin, MessageKind, NewEpic, NewMessage, Origin,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -160,9 +163,10 @@ pub fn list() -> Vec<Value> {
                 "project": s("自分の Project の名前"),
                 "title": s("自分の Epic のタイトル"),
                 "goal": s("自分の Epic の目的"),
+                "criteria": criteria_schema(),
                 "cwd": s("作業ディレクトリ（省略時は Project のディレクトリ）"),
             }),
-            &["account", "epic_id", "project", "title", "goal"],
+            &["account", "epic_id", "project", "title", "goal", "criteria"],
         ),
         tool(
             "link_accept",
@@ -172,9 +176,10 @@ pub fn list() -> Vec<Value> {
                 "project": s("自分の Project の名前"),
                 "title": s("タイトル（省略時は依頼のタイトル）"),
                 "goal": s("目的（省略時は依頼の内容）"),
+                "criteria": criteria_schema(),
                 "cwd": s("作業ディレクトリ（省略時は Project のディレクトリ）"),
             }),
-            &["link_id", "project"],
+            &["link_id", "project", "criteria"],
         ),
         tool(
             "link_decline",
@@ -207,9 +212,14 @@ fn create_local(
     project: &str,
     title: &str,
     goal: &str,
+    criteria: Vec<String>,
     cwd: Option<&str>,
 ) -> Result<Epic, String> {
-    create_in_project(board, project, cwd.unwrap_or(""), NewEpic::new(title, goal)).map(|(t, _)| t)
+    let new = NewEpic {
+        criteria,
+        ..NewEpic::new(title, goal)
+    };
+    create_in_project(board, project, cwd.unwrap_or(""), new).map(|(t, _)| t)
 }
 
 /// 連携の 1 行（自分から見える範囲）。
@@ -351,6 +361,7 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                 arg_str(args, "project")?,
                 arg_str(args, "title")?,
                 &goal,
+                arg_criteria(args)?,
                 opt_str(args, "cwd"),
             )?;
             let l = p
@@ -363,6 +374,16 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                     mine,
                     t.id,
                     t.state.as_str(),
+                )
+                .map_err(e)?;
+            board
+                .set_epic_origin(
+                    t.id,
+                    &Origin {
+                        account: other.id.clone(),
+                        epic_id: Some(src_epic.id),
+                        link_id: l.id,
+                    },
                 )
                 .map_err(e)?;
             Ok(format!(
@@ -398,9 +419,20 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
                 arg_str(args, "project")?,
                 &title,
                 &goal,
+                arg_criteria(args)?,
                 opt_str(args, "cwd"),
             )?;
             x.accept(l.id, &p.me, t.id, t.state.as_str()).map_err(e)?;
+            board
+                .set_epic_origin(
+                    t.id,
+                    &Origin {
+                        account: l.source_account.clone(),
+                        epic_id: l.source_epic_id,
+                        link_id: l.id,
+                    },
+                )
+                .map_err(e)?;
             Ok(format!(
                 "link #{} を受け、Epic #{} にしました。相手には状態だけが伝わります。",
                 l.id, t.id
