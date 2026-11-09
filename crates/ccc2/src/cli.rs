@@ -1,7 +1,8 @@
 //! 画面を開かずに使うコマンド。
 //!
-//! - `ccc2 exec --secret 環境変数=名前 … -- コマンド …`:
-//!   Keychain から secret を読んで環境変数に入れ、コマンドに置き換わる（エージェントの起動に使う）
+//! - `ccc2 exec [--relay <アカウントの保存場所> --agent <名前> [--epic <番号>]] --secret 環境変数=名前 … -- コマンド …`:
+//!   Keychain から secret を読んで環境変数に入れ、コマンドを動かす（エージェントの起動に使う）。
+//!   `--relay` が無ければコマンドに置き換わる。あれば API の中継を動かしながら子として動かす（relay_exec）
 //! - `ccc2 secret list` / `ccc2 secret set <名前>`（値は標準入力から）/ `ccc2 secret rm <名前>`
 //! - `ccc2 statusline`: claude の statusLine から呼ばれ、状態を ccc2 に渡す
 //! - `ccc2 --help-migration`: 初めて使うときの設定の用意の手順（エージェントに読ませる）
@@ -34,9 +35,19 @@ fn exec(args: &[String]) -> i32 {
         return 2;
     }
     let mut pairs = vec![];
+    let (mut relay_dir, mut agent, mut epic) = (None, None, None);
     let mut it = opts.iter();
     while let Some(o) = it.next() {
         match (o.as_str(), it.next()) {
+            ("--relay", Some(v)) => relay_dir = Some(std::path::PathBuf::from(v)),
+            ("--agent", Some(v)) => agent = Some(v.clone()),
+            ("--epic", Some(v)) => match v.parse::<i64>() {
+                Ok(n) => epic = Some(n),
+                Err(_) => {
+                    eprintln!("ccc2 exec: --epic は番号です: {v}");
+                    return 2;
+                }
+            },
             ("--secret", Some(v)) => match v.split_once('=') {
                 Some((env, name)) if valid_env_name(env) => pairs.push((env, name)),
                 _ => {
@@ -72,7 +83,21 @@ fn exec(args: &[String]) -> i32 {
             }
         }
     }
-    exec_replace(command)
+    match (relay_dir, agent) {
+        (Some(account_dir), Some(agent)) => crate::relay_exec::run(
+            crate::relay_exec::RelayOpts {
+                account_dir,
+                agent,
+                epic,
+            },
+            command,
+        ),
+        (None, None) => exec_replace(command),
+        _ => {
+            eprintln!("ccc2 exec: --relay と --agent は一緒に指定してください");
+            2
+        }
+    }
 }
 
 #[cfg(unix)]

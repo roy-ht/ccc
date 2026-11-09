@@ -100,12 +100,30 @@ fn mcp_config(paths: &Paths, agent: &str, args: Vec<String>) -> std::io::Result<
     Ok(path)
 }
 
-/// secret を割り当てていれば、`ccc2 exec` を挟んだコマンドにする。
-pub fn with_secrets(account: &Account, argv: Vec<String>) -> Vec<String> {
-    if account.secrets.is_empty() {
+/// 中継の指定（Main session と Epic Agent）。
+pub struct RelayFor<'a> {
+    pub paths: &'a Paths,
+    pub agent: &'a str,
+    pub epic: Option<i64>,
+}
+
+/// secret を割り当てているか中継を使うなら、`ccc2 exec` を挟んだコマンドにする。
+fn wrap(account: &Account, relay: Option<RelayFor>, argv: Vec<String>) -> Vec<String> {
+    if account.secrets.is_empty() && relay.is_none() {
         return argv;
     }
     let mut v = vec![self_exe(), "exec".into()];
+    if let Some(r) = relay {
+        v.extend([
+            "--relay".into(),
+            r.paths.dir.display().to_string(),
+            "--agent".into(),
+            r.agent.to_string(),
+        ]);
+        if let Some(e) = r.epic {
+            v.extend(["--epic".into(), e.to_string()]);
+        }
+    }
     for (env, name) in &account.secrets {
         v.push("--secret".into());
         v.push(format!("{env}={name}"));
@@ -175,8 +193,14 @@ fn base_request(
     argv: Vec<String>,
     role: &str,
 ) -> RunRequest {
+    // Main session と Epic Agent は API の中継を通す（ログインは通さない）
+    let relay = matches!(role, "main" | "worker").then(|| RelayFor {
+        paths,
+        agent: name,
+        epic: name.strip_prefix("epic-").and_then(|n| n.parse().ok()),
+    });
     let mut req = RunRequest {
-        argv: with_secrets(account, argv),
+        argv: wrap(account, relay, argv),
         name: Some(name.into()),
         cwd: Some(cwd),
         no_parent: true,
@@ -225,6 +249,7 @@ pub fn main_session(account: &Account, paths: &Paths) -> std::io::Result<RunRequ
         ],
     )?;
     let mut argv = claude_cmd();
+    argv.extend(relay_settings(paths, MAIN));
     argv.extend(mcp_args(paths, cfg));
     argv.extend([
         "--allowedTools".into(),
@@ -240,6 +265,18 @@ pub fn main_session(account: &Account, paths: &Paths) -> std::io::Result<RunRequ
         .clone()
         .unwrap_or_else(|| crate::config::home().display().to_string());
     Ok(base_request(account, paths, MAIN, cwd, argv, "main"))
+}
+
+/// 中継の URL を書いた設定（`ccc2 exec --relay` が起動の直前に書く）を claude に読ませる引数。
+/// URL には合言葉が入るので、コマンドラインには載せずファイルで渡す。
+fn relay_settings(paths: &Paths, agent: &str) -> [String; 2] {
+    [
+        "--settings".into(),
+        crate::relay_exec::RelayFiles::new(&paths.dir, agent)
+            .settings
+            .display()
+            .to_string(),
+    ]
 }
 
 /// `claude auth login` を端末として動かす（ブラウザが開く。開かないときは画面の URL とコードの貼り付けで進める）。
@@ -277,6 +314,7 @@ pub fn worker(
         ],
     )?;
     let mut argv = claude_cmd();
+    argv.extend(relay_settings(paths, &name));
     argv.extend(mcp_args(paths, cfg));
     argv.extend([
         "--allowedTools".into(),
@@ -504,13 +542,40 @@ mod tests {
     fn secrets_wrap_the_command_with_ccc2_exec() {
         let mut a = Account::new("acct", 0);
         let argv = vec!["claude".to_string()];
-        assert_eq!(with_secrets(&a, argv.clone()), argv);
+        assert_eq!(wrap(&a, None, argv.clone()), argv);
         a.secrets.insert("GH_TOKEN".into(), "github".into());
-        let v = with_secrets(&a, argv);
+        let v = wrap(&a, None, argv);
         assert_eq!(v[1], "exec");
         assert_eq!(flag(&v, "--secret").as_deref(), Some("GH_TOKEN=github"));
         // 値そのものは引数に入らない（名前だけ）。本来のコマンドは -- の後
         assert_eq!(&v[v.len() - 2..], ["--", "claude"]);
+    }
+
+    #[test]
+    fn main_and_epic_agents_go_through_the_relay_but_login_does_not() {
+        let (_t, p) = paths();
+        let a = Account::new("acct", 0);
+        let req = worker(&a, &p, &epic(None), None).unwrap();
+        let v = &req.argv;
+        assert_eq!(v[1], "exec");
+        assert_eq!(
+            flag(v, "--relay").as_deref(),
+            Some(p.dir.display().to_string().as_str())
+        );
+        assert_eq!(flag(v, "--agent").as_deref(), Some("epic-1"));
+        assert_eq!(flag(v, "--epic").as_deref(), Some("1"));
+        // claude には中継の URL をファイルで渡す（合言葉はコマンドラインに載せない）
+        let settings = flag(v, "--settings").unwrap();
+        assert!(
+            settings.ends_with("relay/epic-1.settings.json"),
+            "{settings}"
+        );
+        assert!(!v.iter().any(|x| x.contains("127.0.0.1")));
+        let req = main_session(&a, &p).unwrap();
+        assert_eq!(flag(&req.argv, "--agent").as_deref(), Some(MAIN));
+        assert!(flag(&req.argv, "--epic").is_none());
+        let req = login(&a, &p);
+        assert!(flag(&req.argv, "--relay").is_none() && flag(&req.argv, "--settings").is_none());
     }
 
     #[test]

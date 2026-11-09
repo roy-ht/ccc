@@ -14,6 +14,9 @@ ccc2-board = { path = "../ccc2-board" }
 ccc2-rt = { path = "../ccc2-rt" }
 ccc2-stack = { path = "../ccc2-stack" }
 ccc2-secrets = { path = "../ccc2-secrets" }
+ccc2-relay = { path = "../ccc2-relay" }
+libc = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "time", "net", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-segmentation = "1"

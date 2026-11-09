@@ -14,6 +14,7 @@ mod levels;
 mod links;
 mod orchestrator;
 mod profile;
+mod relay_exec;
 mod stack;
 mod statusline;
 mod tray;
