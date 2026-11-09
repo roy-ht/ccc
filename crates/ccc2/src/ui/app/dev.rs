@@ -105,6 +105,14 @@ impl BoardApp {
                 let t = format!("{b} {c}").trim().replace("\\n", "\n");
                 self.main_input.update(cx, |i, cx| i.set_text(&t, cx));
             }
+            // 左のパネルの最小化を切り替える / 幅を決める（left-width 600, right-width 500）
+            ("left-toggle", _) => self.toggle_left(cx),
+            ("left-width", _) => self
+                .layout
+                .set_width(layout::Edge::Left, b.parse().unwrap_or(0.)),
+            ("right-width", _) => self
+                .layout
+                .set_width(layout::Edge::Right, b.parse().unwrap_or(0.)),
             ("detail-bottom", _) => self.detail_scroll.scroll_to_bottom(),
             ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),
             ("settings", _) => self.open_settings(cx),

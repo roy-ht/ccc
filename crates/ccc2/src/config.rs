@@ -269,6 +269,10 @@ impl Paths {
     pub fn chat_db(&self) -> PathBuf {
         self.dir.join("chat.db")
     }
+    /// 画面の配置（左右のパネルの幅・左のパネルの最小化）。
+    pub fn ui_state(&self) -> PathBuf {
+        self.dir.join("ui.json")
+    }
     /// 実行基盤の状態と socket（パスは短く保つ）。
     pub fn runtime(&self) -> PathBuf {
         self.dir.join("rt")

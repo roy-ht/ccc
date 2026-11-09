@@ -358,9 +358,34 @@ impl BoardApp {
                 .child(div().text_size(px(10.)).child(label.to_string()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.side = side;
+                    // 最小化しているときは、アイコンを押すと元の幅に戻す
+                    this.layout.set_left_collapsed(false);
                     cx.notify();
                 }))
         };
+        let collapsed = self.layout.left_collapsed();
+        let toggle = div()
+            .id("side-toggle")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.))
+            .w_full()
+            .py_2()
+            .cursor_pointer()
+            .text_color(theme::dim())
+            .hover(|d| d.text_color(theme::text()))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .child(if collapsed { "»" } else { "«" }),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .child(if collapsed { "開く" } else { "畳む" }),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_left(cx)));
         div()
             .flex()
             .flex_col()
@@ -375,6 +400,8 @@ impl BoardApp {
             .child(item("📋", "動き", Side::Activity, cx))
             .child(item("🧾", "記録", Side::Log, cx))
             .child(item("🔗", "連携", Side::Links, cx))
+            .child(div().flex_1())
+            .child(toggle)
     }
 
     /// 右クリックのメニュー。

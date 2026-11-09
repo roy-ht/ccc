@@ -18,6 +18,7 @@ mod chat;
 mod detail;
 mod dev;
 mod header;
+mod layout;
 mod links;
 mod projects;
 mod review;
@@ -198,6 +199,8 @@ pub struct BoardApp {
     /// 書いている途中の返答の受け取り
     streams: crate::ui::stream::Streams,
     preview: crate::ui::stream::Preview,
+    /// 左右のパネルの幅と、左のパネルの最小化（保存する）
+    layout: layout::Layout,
     /// 左のパネルで、会話の代わりに TUI の画面を出す
     show_tui: bool,
     ticks: u64,
@@ -391,6 +394,7 @@ impl BoardApp {
             chat_focus: cx.focus_handle(),
             streams: crate::ui::stream::Streams::new(paths.dir.clone()),
             preview: Default::default(),
+            layout: layout::Layout::load(paths.ui_state()),
             show_tui: false,
             ticks: 0,
             accounts_open: false,
@@ -868,7 +872,7 @@ impl BoardApp {
 }
 
 impl Render for BoardApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = match (self.project_form_view(cx), self.view, self.scope) {
             (Some(f), _, _) => f,
             (None, View::Board, Scope::Summary) => self.summary_view(cx).into_any_element(),
@@ -889,15 +893,18 @@ impl Render for BoardApp {
             Side::Log => self.log_panel(),
             Side::Links => self.links_panel(),
         };
-        let detail = self.detail(cx).map(|d| {
+        let detail = self.detail(cx);
+        self.layout.right_shown = detail.is_some();
+        let (left_w, right_w) = self
+            .layout
+            .widths(f32::from(window.viewport_size().width), detail.is_some());
+        let detail = detail.map(|d| {
             let sel = self.sel;
             div()
                 .flex()
                 .flex_col()
-                .w(px(440.))
+                .w(px(right_w))
                 .flex_shrink_0()
-                .border_l_1()
-                .border_color(theme::border())
                 .child(
                     div()
                         .flex()
@@ -961,16 +968,20 @@ impl Render for BoardApp {
                     .flex_1()
                     .min_h_0()
                     .child(self.activity_bar(cx))
-                    .child(
-                        div()
-                            .w(px(460.))
-                            .flex_shrink_0()
-                            .border_r_1()
-                            .border_color(theme::border())
-                            .bg(theme::panel())
-                            .child(side),
-                    )
+                    .when(!self.layout.left_collapsed(), |d| {
+                        d.child(
+                            div()
+                                .w(px(left_w))
+                                .flex_shrink_0()
+                                .bg(theme::panel())
+                                .child(side),
+                        )
+                        .child(self.resize_handle(layout::Edge::Left, cx))
+                    })
                     .child(div().flex_1().min_w_0().child(center))
+                    .when(detail.is_some(), |d| {
+                        d.child(self.resize_handle(layout::Edge::Right, cx))
+                    })
                     .children(detail),
             )
             .when_some(flash, |d, f| {
@@ -990,6 +1001,7 @@ impl Render for BoardApp {
             })
             .when(self.accounts_open, |d| d.child(self.accounts_menu(cx)))
             .children(self.context_menu(cx))
+            .children(self.resize_overlay(cx))
     }
 }
 
