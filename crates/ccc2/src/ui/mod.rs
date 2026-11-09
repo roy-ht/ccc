@@ -3,6 +3,7 @@ pub mod chooser;
 mod components;
 pub mod explorer;
 pub mod settings;
+pub mod stream;
 pub mod text_input;
 pub mod workspace;
 

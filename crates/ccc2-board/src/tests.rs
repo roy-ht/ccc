@@ -586,3 +586,16 @@ fn usage_is_summed_per_run_and_day() {
     assert!((epic_day.cost_usd - 1.85).abs() < 1e-9);
     assert_eq!((epic_day.epic_id, epic_day.tokens.output), (Some(e.id), 5));
 }
+
+#[test]
+fn several_processes_can_create_the_board_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let hs: Vec<_> = (0..4)
+        .map(|_| {
+            let p = path.clone();
+            std::thread::spawn(move || Board::open(&p).is_ok())
+        })
+        .collect();
+    assert!(hs.into_iter().all(|h| h.join().unwrap()));
+}

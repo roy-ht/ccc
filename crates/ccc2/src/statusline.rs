@@ -26,6 +26,8 @@ pub struct AgentInfo {
     pub limit_7d_pct: Option<f64>,
     /// claude の会話の ID（`--resume` で続けるため）
     pub session_id: Option<String>,
+    /// claude の会話の記録（transcript）の場所。会話の画面に本文を取り込む
+    pub transcript_path: Option<String>,
 }
 
 impl AgentInfo {
@@ -85,6 +87,7 @@ pub fn parse(s: &str) -> Option<AgentInfo> {
     };
     Some(AgentInfo {
         session_id: str_at(&["session_id"]),
+        transcript_path: str_at(&["transcript_path"]),
         model: str_at(&["model", "display_name"]).or_else(|| str_at(&["model", "id"])),
         cwd: str_at(&["workspace", "current_dir"]).or_else(|| str_at(&["cwd"])),
         repo,
@@ -132,7 +135,7 @@ mod tests {
     #[test]
     fn parses_statusline_input() {
         let s = r#"{
-          "session_id": "x", "cwd": "/w",
+          "session_id": "x", "cwd": "/w", "transcript_path": "/c/projects/-w/x.jsonl",
           "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"},
           "workspace": {"current_dir": "/w/t", "project_dir": "/w",
                         "repo": {"host": "github.com", "owner": "o", "name": "r"}},
@@ -146,6 +149,7 @@ mod tests {
         assert_eq!(i.cwd.as_deref(), Some("/w/t"));
         assert_eq!(i.repo.as_deref(), Some("o/r"));
         assert_eq!(i.limit_5h_pct, Some(12.0));
+        assert_eq!(i.transcript_path.as_deref(), Some("/c/projects/-w/x.jsonl"));
         assert_eq!(i.summary(), "Opus 5.5 · コンテキスト 34% · $1.20 · 12 分");
         // 項目が欠けていても読める
         let i = parse(r#"{"model": {"id": "m"}}"#).unwrap();

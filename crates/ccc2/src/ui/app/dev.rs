@@ -72,6 +72,7 @@ impl BoardApp {
             ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), cx),
             ("reopen", _) => self.reopen_epic(b.parse().unwrap_or(0), c.to_string(), cx),
             ("human-only", _) => self.human_only = !self.human_only,
+            ("tui", _) => self.show_tui = !self.show_tui,
             ("detail-bottom", _) => self.detail_scroll.scroll_to_bottom(),
             ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),
             ("settings", _) => self.open_settings(cx),

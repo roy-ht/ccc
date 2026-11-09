@@ -119,6 +119,7 @@ impl BoardApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .px_3()
@@ -130,6 +131,7 @@ impl BoardApp {
                     )
                     .child(chip(label, color))
                     .child(div().flex_1())
+                    .child(self.tui_toggle("agent-tui", cx))
                     .child(button(
                         "agent-esc",
                         "中断（Esc）",
@@ -142,7 +144,7 @@ impl BoardApp {
                     ))
                     .child(button(
                         "agent-back",
-                        "Main session に戻る",
+                        "Main に戻る",
                         theme::accent(),
                         cx.listener(|this, _, _, cx| {
                             this.side = Side::Main;
@@ -170,9 +172,15 @@ impl BoardApp {
                     .pl(px(3.))
                     .rounded_md()
                     .bg(pcolor)
-                    .child(screen_box(&screen, 80)),
+                    .child(if self.show_tui {
+                        screen_box(&screen, 80).into_any_element()
+                    } else {
+                        self.chat_view(&name, cx)
+                    }),
             )
-            .child(div().px_3().pt_2().child(key_row(&name, "agent", cx)))
+            .when(self.show_tui, |d| {
+                d.child(div().px_3().pt_2().child(key_row(&name, "agent", cx)))
+            })
             .child(
                 div()
                     .flex()
@@ -201,6 +209,22 @@ impl BoardApp {
                     .child(div().flex().child(self.agent_input.clone())),
             )
             .into_any_element()
+    }
+
+    /// 会話と TUI の画面の切り替え。
+    fn tui_toggle(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let show = self.show_tui;
+        button(
+            id,
+            if show { "会話" } else { "TUI" },
+            theme::dim(),
+            cx.listener(move |this, _, _, cx| {
+                this.show_tui = !show;
+                this.chat_sig = (0, 0, 0, false);
+                cx.notify();
+            }),
+        )
+        .into_any_element()
     }
 
     pub(super) fn main_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -233,6 +257,7 @@ impl BoardApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .px_3()
@@ -248,6 +273,7 @@ impl BoardApp {
                         d.child(chip(&format!("送信待ち {pending_out}"), theme::warn()))
                     })
                     .child(div().flex_1())
+                    .child(self.tui_toggle("main-tui", cx))
                     .child(button(
                         "main-esc",
                         "中断（Esc）",
@@ -323,9 +349,15 @@ impl BoardApp {
                         .focus
                         .as_ref()
                         .map_or(theme::border(), |(p, _)| rgb(p.color)))
-                    .child(screen_box(&screen, 80)),
+                    .child(if self.show_tui {
+                        screen_box(&screen, 80).into_any_element()
+                    } else {
+                        self.chat_view(launch::MAIN, cx)
+                    }),
             )
-            .child(div().px_3().pt_2().child(key_row(launch::MAIN, "main", cx)))
+            .when(self.show_tui, |d| {
+                d.child(div().px_3().pt_2().child(key_row(launch::MAIN, "main", cx)))
+            })
             .child(
                 div()
                     .flex()

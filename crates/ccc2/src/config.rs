@@ -260,6 +260,10 @@ impl Paths {
     pub fn board_db(&self) -> PathBuf {
         self.dir.join("board.db")
     }
+    /// 会話の履歴（transcript から本文だけを取り込んだもの）。
+    pub fn chat_db(&self) -> PathBuf {
+        self.dir.join("chat.db")
+    }
     /// 実行基盤の状態と socket（パスは短く保つ）。
     pub fn runtime(&self) -> PathBuf {
         self.dir.join("rt")

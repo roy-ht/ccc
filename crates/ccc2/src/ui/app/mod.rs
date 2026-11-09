@@ -14,6 +14,7 @@
 
 mod board;
 mod changes;
+mod chat;
 mod detail;
 mod dev;
 mod header;
@@ -174,6 +175,21 @@ pub struct BoardApp {
     reopen_input: Entity<TextInput>,
     /// 詳細の欄のスクロール（画面確認の命令で下まで送るため）
     detail_scroll: ScrollHandle,
+    /// アカウントの保存場所（中継の状態・配信の socket）
+    paths_dir: std::path::PathBuf,
+    /// 会話の履歴（開けなければ会話の画面は履歴なし）
+    chat: Option<ChatStore>,
+    chat_agent: Option<String>,
+    chat_rev: u64,
+    chat_msgs: Vec<ChatMessage>,
+    chat_sig: (usize, i64, usize, bool),
+    chat_scroll: ScrollHandle,
+    /// 書いている途中の返答の受け取り
+    streams: crate::ui::stream::Streams,
+    preview: crate::ui::stream::Preview,
+    /// 左のパネルで、会話の代わりに TUI の画面を出す
+    show_tui: bool,
+    ticks: u64,
     accounts_open: bool,
     instr_input: Entity<TextInput>,
     main_input: Entity<TextInput>,
@@ -258,13 +274,20 @@ impl BoardApp {
                 }
             }),
         ]);
-        // 定期的に読み直す
+        // 定期的に読み直す（会話の画面は 100ms ごと、ほかは 500ms ごと）
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(500))
+                    .timer(Duration::from_millis(100))
                     .await;
-                if this.update(cx, |v, cx| v.tick(cx)).is_err() {
+                let r = this.update(cx, |v, cx| {
+                    v.ticks += 1;
+                    if v.ticks.is_multiple_of(5) {
+                        v.tick(cx);
+                    }
+                    v.chat_tick(cx);
+                });
+                if r.is_err() {
                     break;
                 }
             }
@@ -316,6 +339,17 @@ impl BoardApp {
             human_only: false,
             reopen_input,
             detail_scroll: ScrollHandle::new(),
+            paths_dir: paths.dir.clone(),
+            chat: ChatStore::open(&paths.chat_db()).ok(),
+            chat_agent: None,
+            chat_rev: u64::MAX,
+            chat_msgs: vec![],
+            chat_sig: (0, 0, 0, false),
+            chat_scroll: ScrollHandle::new(),
+            streams: crate::ui::stream::Streams::new(paths.dir.clone()),
+            preview: Default::default(),
+            show_tui: false,
+            ticks: 0,
             accounts_open: false,
             instr_input,
             main_input,

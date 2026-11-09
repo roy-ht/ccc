@@ -81,6 +81,8 @@ pub struct Shared {
     pub log: VecDeque<(i64, String)>,
     /// 変更スタックの読み直し回数（GUI の再描画のきっかけ）
     pub stack_rev: u64,
+    /// 会話の履歴を取り込んだ回数（会話の画面の読み直しのきっかけ）
+    pub chat_rev: u64,
     pub auth: AuthState,
     /// 認証切れで止まっているエージェント
     pub auth_stalled: Vec<String>,
@@ -106,6 +108,9 @@ pub struct Orchestrator {
     paths: Paths,
     runtime: Runtime,
     board: Board,
+    /// 会話の履歴（開けなければ取り込まない）
+    chat: Option<ChatStore>,
+    last_ingest: Option<Instant>,
     client: Option<Arc<Client>>,
     shared: SharedRef,
     tx: Sender<Cmd>,
@@ -156,11 +161,14 @@ impl Orchestrator {
     ) -> (Self, Sender<Cmd>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let board = Board::open(&paths.board_db()).expect("open board");
+        let chat = ChatStore::open(&paths.chat_db()).ok();
         let o = Orchestrator {
             account,
             paths,
             runtime,
             board,
+            chat,
+            last_ingest: None,
             client: None,
             shared,
             tx: tx.clone(),
@@ -509,6 +517,7 @@ impl Orchestrator {
     fn tick(&mut self) {
         self.read_infos();
         self.track_runs();
+        self.ingest_chat();
         self.watch_config();
         let Some(c) = self.connect() else { return };
         self.check_profile();
@@ -765,6 +774,26 @@ impl Orchestrator {
             .map(Some)
     }
 
+    /// 会話の記録（transcript）の増えた分を、会話の履歴に取り込む（1 秒ごと）。
+    fn ingest_chat(&mut self) {
+        if self
+            .last_ingest
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.last_ingest = Some(Instant::now());
+        if self.chat.is_none() {
+            self.chat = ChatStore::open(&self.paths.chat_db()).ok();
+        }
+        if let Some(c) = &self.chat
+            && let Ok(n) = c.ingest_all()
+            && n > 0
+        {
+            self.shared.lock().unwrap().chat_rev += 1;
+        }
+    }
+
     /// 止まったエージェントの、利用量の起動を閉じる。
     fn track_runs(&mut self) {
         let live: HashSet<String> = {
@@ -830,6 +859,14 @@ impl Orchestrator {
                         context_pct: info.context_pct,
                     },
                 ));
+            }
+            // 会話の記録を、会話の履歴に取り込む対象にする
+            if let (Some(owner), Some(path), Some(c)) = (
+                Self::usage_owner(&name),
+                info.transcript_path.as_deref(),
+                &self.chat,
+            ) {
+                self.check(c.watch(path, &name, owner));
             }
             // Epic Agent の会話の ID を覚える（起こし直すときに続けるため）
             if let (Some(id), Some(sid)) = (

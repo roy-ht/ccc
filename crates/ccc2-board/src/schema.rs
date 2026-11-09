@@ -215,8 +215,13 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if current >= VERSION {
         return Ok(());
     }
-    // 版 FIRST_VERSION より前は開く前に退避してあるので、ここに来るのは新しいファイルだけ
-    let tx = conn.unchecked_transaction()?;
+    // 版 FIRST_VERSION より前は開く前に退避してあるので、ここに来るのは新しいファイルだけ。
+    // ほかのプロセスが同時に作っていることがあるので、書き込みの鍵を取ってから版を確かめ直す
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let current: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current >= VERSION {
+        return Ok(());
+    }
     tx.execute_batch(SCHEMA)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;

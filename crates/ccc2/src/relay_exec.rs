@@ -50,7 +50,6 @@ pub struct RelayState {
 }
 
 impl RelayState {
-    #[allow(dead_code)] // 会話の画面（次の段階）で使う
     pub fn read(account_dir: &Path, agent: &str) -> Option<RelayState> {
         let s = std::fs::read_to_string(RelayFiles::new(account_dir, agent).state).ok()?;
         serde_json::from_str(&s).ok()

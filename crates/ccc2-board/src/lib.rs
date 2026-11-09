@@ -4,6 +4,7 @@
 //! 同じ SQLite ファイルを開く。書き込みは WAL で並行に行い、相手の書き込みは
 //! `data_version` の変化で気づく（`Board::data_version`）。
 
+pub mod chat;
 pub mod exchange;
 pub mod files;
 mod level;
@@ -11,6 +12,7 @@ mod model;
 mod schema;
 pub mod text;
 
+pub use chat::{ChatMessage, ChatRole, ChatStore};
 pub use exchange::{Exchange, Link, LinkOrigin};
 pub use level::Level;
 pub use model::*;
@@ -87,6 +89,27 @@ pub(crate) fn set_aside_old(path: &Path, first: i64) -> Result<()> {
     Ok(())
 }
 
+/// 開いた直後の準備（WAL への切り替え・表の作成）を、ほかのプロセスと重なって鍵が取れなければ少し待ってやり直す。
+/// 切り替えの最中は busy_timeout が効かずにすぐ「locked」が返ることがあるため。
+pub(crate) fn retry_locked<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut last = None;
+    for _ in 0..100 {
+        match f() {
+            Err(Error::Db(e))
+                if matches!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            r => return r,
+        }
+    }
+    Err(Error::Db(last.expect("retried")))
+}
+
 /// 空白を除き、空のものを捨てて JSON の配列にする。
 fn json_list(v: &[String]) -> String {
     let v: Vec<&str> = v
@@ -123,8 +146,7 @@ impl Board {
                 .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
         }
         set_aside_old(path, schema::FIRST_VERSION)?;
-        let conn = Connection::open(path)?;
-        Self::init(conn)
+        retry_locked(|| Self::init(Connection::open(path)?))
     }
 
     pub fn open_in_memory() -> Result<Self> {
