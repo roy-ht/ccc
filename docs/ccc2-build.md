@@ -61,7 +61,7 @@ just app          # target/release をまとめて dist/ccc2.app を作る（ad-
 | `~/.ccc2/accounts/<ID>/status/` | statusLine から受け取ったエージェントの状態 |
 | `~/.ccc2/accounts/<ID>/managed.json` | 前回配った設定の印（書き換えの検知に使う） |
 | `~/.ccc2/accounts/<ID>/board.db` | Task Board |
-| `~/.ccc2/accounts/<ID>/ui.json` | 画面の配置（左右のパネルの幅・左のパネルの最小化） |
+| `~/.ccc2/accounts/<ID>/ui.json` | 画面の配置（左右のサイドバーの幅・左のサイドバーをたたんだか） |
 | `~/.ccc2/accounts/<ID>/rt/` | 実行基盤の状態と socket |
 | `~/.ccc2/accounts/<ID>/worktrees/` | Epic 用の git worktree |
 | `~/.ccc2/accounts/<ID>/mcp/` | エージェントに渡す MCP の設定 |
@@ -78,7 +78,7 @@ just app          # target/release をまとめて dist/ccc2.app を作る（ad-
 | `CCC2_RUNTIME_BIN` / `CCC2_MCP_BIN` / `CCC2_CLAUDE_BIN` | 各実行ファイルの場所 |
 | `CCC2_CLAUDE_CMD` | claude の起動コマンドの頭を差し替える（空白区切り。擬似 claude で画面を確かめるとき） |
 | `CCC2_SNAPSHOT=<png>` | 全ウィンドウの描画を定期的に PNG に書き出す（画面収録の権限が無くても使える） |
-| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select epic 3` / `side activity|links` / `talk 3` / `talk 3.2`（Epic Agent に直接話す欄を出す） / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu epic 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key epic-3 enter` / `reopen 3 理由`（完了した Epic を開き直す）/ `human-only`（やり取りを人間が関わったものに絞る・戻す）/ `detail-bottom`（詳細の欄を下まで送る）/ `tui`（左の欄の会話と TUI の画面を切り替える）/ `chat-drag x1 y1 x2 y2`（会話の欄をなぞったことにして、選んだ文字を標準エラーに出す）/ `main-input …`（Main session の入力欄に文字を入れる。`\n` は改行）/ `left-toggle`（左のパネルを最小化する・戻す）/ `left-width 600` / `right-width 500`（左右のパネルの幅を決める）/ `review 3 approve|changes コメント`（レビュー依頼に結果を返す） / `expand 3`（ボードの Epic の行の Task の一覧を開く・閉じる）/ `select task 3.2`（Task の詳細を開く）/ `approve 2 [pr|merge]`（Bundle を承認する。pr / merge で行うことを選ぶ）/ `review-comment …`（レビューのコメント欄に書く）/ `view-file <root> <file>`（Explorer でファイルを選んで開く）など）を実行する |
+| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select epic 3` / `side activity|links` / `talk 3` / `talk 3.2`（Epic Agent に直接話す欄を出す） / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu epic 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key epic-3 enter` / `reopen 3 理由`（完了した Epic を開き直す）/ `human-only`（やり取りを人間が関わったものに絞る・戻す）/ `detail-bottom`（詳細の欄を下まで送る）/ `tui`（左の欄の会話と TUI の画面を切り替える）/ `chat-drag x1 y1 x2 y2`（会話の欄をなぞったことにして、選んだ文字を標準エラーに出す）/ `main-input …`（Main session の入力欄に文字を入れる。`\n` は改行）/ `left-toggle` / `right-toggle`（左・右のサイドバーをたたむ・開く）/ `right projects|detail`（右のサイドバーで Project の一覧・詳細を開く）/ `left-width 600` / `right-width 500`（左右のサイドバーの幅を決める）/ `review 3 approve|changes コメント`（レビュー依頼に結果を返す） / `expand 3`（ボードの Epic の行の Task の一覧を開く・閉じる）/ `select task 3.2`（Task の詳細を開く）/ `approve 2 [pr|merge]`（Bundle を承認する。pr / merge で行うことを選ぶ）/ `review-comment …`（レビューのコメント欄に書く）/ `view-file <root> <file>`（Explorer でファイルを選んで開く）など）を実行する |
 
 ## 6. 落ちたとき
 

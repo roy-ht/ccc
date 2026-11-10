@@ -332,76 +332,55 @@ impl BoardApp {
     }
 
     /// 左端のアイコンの列。押すと左のパネルの中身が切り替わる。
+    /// 左端のアイコンの列。上端にたたむ／開くボタン、その下に左のパネルの切り替え。
     pub(super) fn activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let item = |icon: &str, label: &str, side: Side, cx: &mut Context<Self>| {
             // Epic Agent に直接話しているときも「Main」の場所にいる
-            let active =
-                self.side == side || (side == Side::Main && matches!(self.side, Side::Agent(_)));
-            div()
-                .id(SharedString::from(format!("side-{label}")))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(2.))
-                .w_full()
-                .py_2()
-                .cursor_pointer()
-                .border_l_2()
-                .border_color(if active {
-                    theme::accent()
-                } else {
-                    theme::panel()
-                })
-                .text_color(if active { theme::text() } else { theme::dim() })
-                .hover(|d| d.text_color(theme::text()))
-                .child(div().text_size(px(18.)).child(icon.to_string()))
-                .child(div().text_size(px(10.)).child(label.to_string()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.side = side;
-                    // 最小化しているときは、アイコンを押すと元の幅に戻す
-                    this.layout.set_left_collapsed(false);
-                    cx.notify();
-                }))
+            let active = !self.layout.left_collapsed()
+                && (self.side == side
+                    || (side == Side::Main && matches!(self.side, Side::Agent(_))));
+            bar_item(
+                format!("side-{label}"),
+                icon,
+                label,
+                active,
+                layout::Edge::Left,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.side = side;
+                // たたんでいるときは、アイコンを押すと元の幅に戻す
+                this.layout.set_left_collapsed(false);
+                cx.notify();
+            }))
         };
-        let collapsed = self.layout.left_collapsed();
-        let toggle = div()
-            .id("side-toggle")
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(2.))
-            .w_full()
-            .py_2()
-            .cursor_pointer()
-            .text_color(theme::dim())
-            .hover(|d| d.text_color(theme::text()))
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .child(if collapsed { "»" } else { "«" }),
-            )
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .child(if collapsed { "開く" } else { "畳む" }),
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_left(cx)));
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .w(px(52.))
-            .flex_shrink_0()
-            .pt_1()
-            .border_r_1()
-            .border_color(theme::border())
-            .bg(theme::panel())
+        bar_column(layout::Edge::Left)
+            .child(self.bar_toggle(layout::Edge::Left, cx))
             .child(item("💬", "Main", Side::Main, cx))
             .child(item("📋", "動き", Side::Activity, cx))
             .child(item("🧾", "記録", Side::Log, cx))
             .child(item("🔗", "連携", Side::Links, cx))
-            .child(div().flex_1())
-            .child(toggle)
+    }
+
+    /// 右端のアイコンの列。左端と同じ作りで、上端にたたむ／開くボタン、その下に Project の一覧と詳細の切り替え。
+    pub(super) fn right_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let item = |icon: &str, label: &str, tab: layout::RightTab, cx: &mut Context<Self>| {
+            let active = !self.layout.right_collapsed() && self.layout.right_tab() == tab;
+            bar_item(
+                format!("right-{label}"),
+                icon,
+                label,
+                active,
+                layout::Edge::Right,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.layout.open_right(tab);
+                cx.notify();
+            }))
+        };
+        bar_column(layout::Edge::Right)
+            .child(self.bar_toggle(layout::Edge::Right, cx))
+            .child(item("📁", "Project", layout::RightTab::Projects, cx))
+            .child(item("🔎", "詳細", layout::RightTab::Detail, cx))
     }
 
     /// 右クリックのメニュー。
@@ -517,5 +496,53 @@ impl BoardApp {
                 }))
                 .into_any_element(),
         )
+    }
+}
+
+/// 左右の端のアイコンの列の枠。
+fn bar_column(edge: layout::Edge) -> gpui::Div {
+    let d = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .w(px(layout::ACTIVITY_W))
+        .flex_shrink_0()
+        .border_color(theme::border())
+        .bg(theme::panel());
+    match edge {
+        layout::Edge::Left => d.border_r_1(),
+        layout::Edge::Right => d.border_l_1(),
+    }
+}
+
+/// アイコンの列の 1 項目（アイコンと名前）。開いているものは窓の端の側の縁に印を付ける。
+fn bar_item(
+    id: String,
+    icon: &str,
+    label: &str,
+    active: bool,
+    edge: layout::Edge,
+) -> gpui::Stateful<gpui::Div> {
+    let d = div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(2.))
+        .w_full()
+        .py_2()
+        .cursor_pointer()
+        .border_color(if active {
+            theme::accent()
+        } else {
+            theme::panel()
+        })
+        .text_color(if active { theme::text() } else { theme::dim() })
+        .hover(|d| d.text_color(theme::text()))
+        .child(div().text_size(px(18.)).child(icon.to_string()))
+        .child(div().text_size(px(10.)).child(label.to_string()));
+    match edge {
+        layout::Edge::Left => d.border_l_2(),
+        layout::Edge::Right => d.border_r_2(),
     }
 }

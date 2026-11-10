@@ -117,8 +117,12 @@ impl BoardApp {
                 let t = format!("{b} {c}").trim().replace("\\n", "\n");
                 self.main_input.update(cx, |i, cx| i.set_text(&t, cx));
             }
-            // 左のパネルの最小化を切り替える / 幅を決める（left-width 600, right-width 500）
+            // 左のパネルをたたむ・開く / 幅を決める（left-width 600, right-width 500）
             ("left-toggle", _) => self.toggle_left(cx),
+            // 右のサイドバーをたたむ・開く / 右のアイコンを押したのと同じ（right projects|detail）
+            ("right-toggle", _) => self.toggle_right(cx),
+            ("right", "projects") => self.layout.open_right(layout::RightTab::Projects),
+            ("right", "detail") => self.layout.open_right(layout::RightTab::Detail),
             ("left-width", _) => self
                 .layout
                 .set_width(layout::Edge::Left, b.parse().unwrap_or(0.)),

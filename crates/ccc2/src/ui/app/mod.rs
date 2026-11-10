@@ -596,6 +596,12 @@ impl BoardApp {
     fn select(&mut self, sel: Sel, cx: &mut Context<Self>) {
         self.sel = sel;
         self.menu = None;
+        // 詳細のある要素を選んだら右のサイドバーの詳細を自動で開き、閉じたら選ぶ前の状態に戻す
+        match sel {
+            Sel::None => self.layout.end_detail(),
+            Sel::Project(_) => {}
+            _ => self.layout.show_detail(),
+        }
         self.reload_thread();
         if let Sel::Change(id) = sel
             && !self.diff_stats.contains_key(&id)
@@ -905,12 +911,6 @@ impl Render for BoardApp {
             (None, View::History, _) => self.history_view(cx).into_any_element(),
             (None, View::Stack, _) => self.stack_view(cx).into_any_element(),
         };
-        let center = div()
-            .flex()
-            .flex_row()
-            .size_full()
-            .child(self.project_list(cx))
-            .child(div().flex_1().min_w_0().h_full().child(content));
         let side: AnyElement = match self.side {
             Side::Main => self.main_panel(cx).into_any_element(),
             Side::Agent(id) => self.agent_panel(id, cx),
@@ -918,57 +918,19 @@ impl Render for BoardApp {
             Side::Log => self.log_panel(),
             Side::Links => self.links_panel(),
         };
-        let detail = self.detail(cx);
-        self.layout.right_shown = detail.is_some();
-        let (left_w, right_w) = self
-            .layout
-            .widths(f32::from(window.viewport_size().width), detail.is_some());
-        let detail = detail.map(|d| {
-            let sel = self.sel;
+        let (left_w, right_w) = self.layout.widths(f32::from(window.viewport_size().width));
+        let right = (!self.layout.right_collapsed()).then(|| {
+            let body = match self.layout.right_tab() {
+                layout::RightTab::Projects => self.project_list(cx).into_any_element(),
+                layout::RightTab::Detail => self.detail_panel(cx),
+            };
             div()
                 .flex()
                 .flex_col()
                 .w(px(right_w))
                 .flex_shrink_0()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_4()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(theme::border())
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::dim())
-                                .child(self.sel_label(sel)),
-                        )
-                        .child(div().flex_1())
-                        .child(button(
-                            "detail-ask",
-                            "Main session に質問",
-                            theme::violet(),
-                            cx.listener(move |this, _, window, cx| this.ask_about(sel, window, cx)),
-                        ))
-                        .child(button(
-                            "detail-close",
-                            "閉じる",
-                            theme::dim(),
-                            cx.listener(|this, _, _, cx| this.select(Sel::None, cx)),
-                        )),
-                )
-                .child(
-                    div()
-                        .id("detail")
-                        .flex_1()
-                        .min_h_0()
-                        .p_4()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.detail_scroll)
-                        .child(d),
-                )
+                .h_full()
+                .child(body)
         });
         let flash = self
             .flash
@@ -1003,11 +965,12 @@ impl Render for BoardApp {
                         )
                         .child(self.resize_handle(layout::Edge::Left, cx))
                     })
-                    .child(div().flex_1().min_w_0().child(center))
-                    .when(detail.is_some(), |d| {
+                    .child(div().flex_1().min_w_0().h_full().child(content))
+                    .when(right.is_some(), |d| {
                         d.child(self.resize_handle(layout::Edge::Right, cx))
                     })
-                    .children(detail),
+                    .children(right)
+                    .child(self.right_bar(cx)),
             )
             .when_some(flash, |d, f| {
                 d.child(
@@ -1027,6 +990,65 @@ impl Render for BoardApp {
             .when(self.accounts_open, |d| d.child(self.accounts_menu(cx)))
             .children(self.context_menu(cx))
             .children(self.resize_overlay(cx))
+    }
+}
+
+impl BoardApp {
+    /// 右のサイドバーの「詳細」: 選んだ要素の詳細。何も選んでいなければ案内だけ出す。
+    fn detail_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let sel = self.sel;
+        let Some(d) = self.detail(cx) else {
+            return div()
+                .p_4()
+                .text_xs()
+                .text_color(theme::dim())
+                .child("ボードで Epic・Task・Change・Bundle を選ぶと、ここに詳細を出します")
+                .into_any_element();
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(self.sel_label(sel)),
+                    )
+                    .child(div().flex_1())
+                    .child(button(
+                        "detail-ask",
+                        "Main session に質問",
+                        theme::violet(),
+                        cx.listener(move |this, _, window, cx| this.ask_about(sel, window, cx)),
+                    ))
+                    .child(button(
+                        "detail-close",
+                        "閉じる",
+                        theme::dim(),
+                        cx.listener(|this, _, _, cx| this.select(Sel::None, cx)),
+                    )),
+            )
+            .child(
+                div()
+                    .id("detail")
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.detail_scroll)
+                    .child(d),
+            )
+            .into_any_element()
     }
 }
 

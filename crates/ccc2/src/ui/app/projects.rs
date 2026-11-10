@@ -174,7 +174,7 @@ impl BoardApp {
         )
     }
 
-    /// ボードの左端の Project の一覧。
+    /// 右のサイドバーの Project の一覧。
     pub(super) fn project_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = |pid: Option<i64>, st: EpicState| {
             self.epics
@@ -228,12 +228,8 @@ impl BoardApp {
             .flex()
             .flex_col()
             .gap_1()
-            .w(px(190.))
-            .flex_shrink_0()
-            .h_full()
+            .size_full()
             .p_2()
-            .border_r_1()
-            .border_color(theme::border())
             .overflow_y_scroll()
             .child(
                 item("scope-summary".into(), self.scope == Scope::Summary)
