@@ -424,6 +424,65 @@ fn change_resolve_and_worktree_cleanup() {
     assert!(err && text.contains(&format!("#{}", r.id)), "{text}");
 }
 
+/// Main session は理由を付けて Change を取り下げられ、Epic のやり取りに記録が残る
+#[test]
+fn main_drops_a_change_with_a_reason() {
+    let s = with_projects();
+    call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"会話欄","goal":"g","criteria":["c"]}),
+    );
+    let t = s.board.list_epics().unwrap()[0].clone();
+    let c = s
+        .board
+        .add_change(&ccc2_board::NewChange {
+            epic_id: Some(t.id),
+            repo: "/src/web".into(),
+            branch: "ccc/b/epic-1".into(),
+            base_rev: "a".into(),
+            head_rev: "b".into(),
+            change_id: "cid".into(),
+            title: "会話欄".into(),
+        })
+        .unwrap();
+    s.board.set_change_conflict(c.id, Some("a.txt")).unwrap();
+    // 理由は必須
+    let (err, _) = call(&s, "change_drop", json!({"change_id": c.id}));
+    assert!(err);
+    let (err, _) = call(&s, "change_drop", json!({"change_id": c.id, "reason": " "}));
+    assert!(err);
+    let (err, text) = call(
+        &s,
+        "change_drop",
+        json!({"change_id": c.id, "reason": "Change #5 で同じ内容が取り込み済み"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("ccc/b/epic-1"), "ブランチは残す: {text}");
+    let c = s.board.get_change(c.id).unwrap();
+    assert_eq!(c.state, ccc2_board::ChangeState::Dropped);
+    let m = s.board.messages_for_epic(t.id).unwrap().pop().unwrap();
+    assert!(
+        m.body.contains("Change #5 で同じ内容が取り込み済み"),
+        "{}",
+        m.body
+    );
+    assert_eq!(m.author, "main");
+    assert_eq!(
+        s.board.take_stack_rebuilds().unwrap(),
+        vec!["/src/web".to_string()]
+    );
+    // 状態は stack_status にも出る・二度は取り下げられない
+    let (_, st) = call(&s, "stack_status", json!({}));
+    assert!(st.contains("[取り下げ]"), "{st}");
+    let (err, _) = call(
+        &s,
+        "change_drop",
+        json!({"change_id": c.id, "reason": "again"}),
+    );
+    assert!(err);
+}
+
 #[test]
 fn epic_agent_manages_tasks_and_main_closes_the_epic() {
     let s = with_projects();
@@ -963,6 +1022,19 @@ fn instructions_ask_for_coarse_epics_and_tasks() {
             .as_str()
             .unwrap()
             .contains("基本 1 つの Epic にまとめる")
+    );
+    // 古い Change・要らない Change は取り下げる
+    assert!(main.contains("change_drop"), "{main}");
+    let drop = tools.iter().find(|t| t["name"] == "change_drop").unwrap();
+    assert!(
+        drop["description"]
+            .as_str()
+            .unwrap()
+            .contains("すでに同じ内容が基準のブランチに取り込まれている古い Change")
+    );
+    assert_eq!(
+        drop["inputSchema"]["required"],
+        json!(["change_id", "reason"])
     );
     let tools = crate::tools::list(&Role::Worker { epic_id: 1 });
     let add = tools.iter().find(|t| t["name"] == "task_add").unwrap();

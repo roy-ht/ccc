@@ -26,6 +26,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
+/// 統合ツリーの作り直しの頼み（`meta` のキー。後ろにリポジトリの場所が付く）。
+const STACK_REBUILD: &str = "stack.rebuild:";
+
 #[derive(Debug)]
 pub enum Error {
     Db(rusqlite::Error),
@@ -1545,6 +1548,132 @@ impl Board {
         Ok(())
     }
 
+    /// Change を取り下げる（理由は必須）。ブランチは消さない。
+    /// - 取り下げられるのは積み上げ中の Change だけ（取り込み済み・取り下げ済み・PR 用ブランチを作った Change は拒む）
+    /// - 承認済みの Bundle（PR 用ブランチ・マージを作っている最中）に入っているものは拒む
+    /// - 提案中・失敗の Bundle からは外す（空になった Bundle は却下にする）
+    /// - 競合の解消の Epic が進めている Change は拒む（先にその Epic を中止する）
+    ///
+    /// 取り下げの記録を Change の Epic のやり取りに残し、統合ツリーの作り直しを頼む（`take_stack_rebuilds`）。
+    /// `by` は `human`（画面）か `main`（Main session）。人間が取り下げたときは Main session に知らせる。
+    pub fn drop_change(&self, id: i64, reason: &str, by: &str) -> Result<Change> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(Error::Invalid("取り下げる理由を書いてください".into()));
+        }
+        let c = self.get_change(id)?;
+        if c.state != ChangeState::Stacked {
+            return Err(Error::Invalid(format!(
+                "Change #{id} は{}です（取り下げられるのは積み上げ中の Change だけ）",
+                c.state.label()
+            )));
+        }
+        let resolve = format!("resolve:{id}");
+        if let Some(e) = self
+            .list_epics()?
+            .into_iter()
+            .find(|e| e.base.as_deref() == Some(resolve.as_str()) && !e.state.is_finished())
+        {
+            return Err(Error::Invalid(format!(
+                "Change #{id} の競合の解消を Epic #{} が進めています（取り下げるなら、先にその Epic を中止してください）",
+                e.id
+            )));
+        }
+        let bundles: Vec<Bundle> = self
+            .list_bundles()?
+            .into_iter()
+            .filter(|b| b.change_ids.contains(&id))
+            .collect();
+        if let Some(b) = bundles
+            .iter()
+            .find(|b| matches!(b.state, BundleState::Approved | BundleState::Created))
+        {
+            return Err(Error::Invalid(format!(
+                "Change #{id} は Bundle #{}（{}）に入っています",
+                b.id,
+                b.state.label()
+            )));
+        }
+        let who = if by == "human" {
+            "人間"
+        } else {
+            "Main session"
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        let mut removed = Vec::new();
+        for b in bundles
+            .iter()
+            .filter(|b| matches!(b.state, BundleState::Proposed | BundleState::Failed))
+        {
+            let rest: Vec<i64> = b.change_ids.iter().copied().filter(|x| *x != id).collect();
+            if rest.is_empty() {
+                tx.execute(
+                    "UPDATE bundles SET change_ids = '[]', state = 'rejected', result = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![
+                        b.id,
+                        format!("Change #{id} を取り下げたため、中身が無くなりました"),
+                        now_ms()
+                    ],
+                )?;
+                removed.push(format!("Bundle #{}（空になったので却下）", b.id));
+            } else {
+                tx.execute(
+                    "UPDATE bundles SET change_ids = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![b.id, serde_json::to_string(&rest).unwrap(), now_ms()],
+                )?;
+                removed.push(format!("Bundle #{}", b.id));
+            }
+        }
+        tx.execute(
+            "UPDATE changes SET state = 'dropped', conflict = NULL, updated_at = ?2 WHERE id = ?1",
+            params![id, now_ms()],
+        )?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+            [format!("{STACK_REBUILD}{}", c.repo)],
+        )?;
+        tx.commit()?;
+        self.add_message(&NewMessage {
+            epic_id: c.epic_id,
+            kind: if by == "human" {
+                MessageKind::Judgment
+            } else {
+                MessageKind::System
+            },
+            author: by.into(),
+            body: format!(
+                "{who}が Change #{id}「{}」を取り下げました。理由: {reason}（ブランチ {} は残します）{}",
+                c.title,
+                c.branch,
+                if removed.is_empty() {
+                    String::new()
+                } else {
+                    format!("。{} から外しました", removed.join("・"))
+                }
+            ),
+            reference: Some(format!("change:{id}")),
+            notify_main: by == "human",
+        })?;
+        self.get_change(id)
+    }
+
+    /// 統合ツリーの作り直しを頼まれたリポジトリ（取り下げなど）を受け取り、頼みを消す。
+    pub fn take_stack_rebuilds(&self) -> Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT key FROM meta WHERE key LIKE ?1 ORDER BY key")?;
+        let keys: Vec<String> = st
+            .query_map([format!("{STACK_REBUILD}%")], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for k in &keys {
+            self.conn.execute("DELETE FROM meta WHERE key = ?1", [k])?;
+        }
+        Ok(keys
+            .into_iter()
+            .map(|k| k[STACK_REBUILD.len()..].to_string())
+            .collect())
+    }
+
     pub fn propose_bundle(&self, b: &NewBundle) -> Result<Bundle> {
         if b.change_ids.is_empty() {
             return Err(Error::Invalid("bundle has no changes".into()));
@@ -1555,6 +1684,9 @@ impl Board {
                 return Err(Error::Invalid(format!(
                     "change #{id} is in another repository"
                 )));
+            }
+            if c.state == ChangeState::Dropped {
+                return Err(Error::Invalid(format!("change #{id} is dropped")));
             }
         }
         let now = now_ms();

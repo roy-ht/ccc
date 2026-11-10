@@ -28,6 +28,7 @@ impl Role {
                  Epic Agent が完了を報告したら、完了条件ごとの結果と成果を確認して epic_close で閉じてください（閉じると変更スタックに積まれます）。満たしていない条件は、見送る理由を書けば閉じられます。閉じた後でも epic_reopen で開き直せます。\
                  Epic Agent とは直接話さず、Task Board を介してやり取りします。[ccc] で始まる入力は Task Board からの知らせです。\
                  Epic Agent から人間へのレビュー依頼が届いたら、人間に伝えてください（ccc2 の画面に URL・ファイルへのリンクと、結果を返すボタンが出ています）。人間がこの会話で結果を言ったときだけ review_resolve で返します。あなたの判断で承認してはいけません。\
+                 変更スタックは片付けておきます。すでに同じ内容が基準のブランチに取り込まれている古い Change や、要らなくなった Change は、change_drop で理由を書いて取り下げてください（ブランチは残ります）。取り込み済みと判定されない古い Change が衝突のまま残ると、後に積んだ Change が統合ツリーに入れず衝突扱いになります。\
                  作業はすべて Project（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）の中で行います。\
                  依頼を受けたら、まず対象の Project を決めて project_focus で宣言してください（project_list で一覧を見られます）。\
                  人間は「web の #11」（Epic）や「#11.3」（Epic 11 の 3 番目の Task）のように指すことがあります（Epic の番号は Project をまたいだ通し番号）。\
@@ -177,6 +178,12 @@ pub fn list(role: &Role) -> Vec<Value> {
                 "変更スタックで衝突した Change の、競合を解消する Epic を作る。統合ツリー（先に積まれた変更を合わせたもの）の上で元の Change を合わせる途中の worktree を用意し、Epic Agent が衝突を直す。終わると元の Change が更新される。",
                 json!({"change_id": int("Change の番号"), "note": s("Epic Agent への補足（どちらを優先するかなど。任意）")}),
                 &["change_id"],
+            ),
+            tool(
+                "change_drop",
+                "変更スタックの Change を取り下げる（理由は必須。Change の Epic のやり取りに記録が残る）。すでに同じ内容が基準のブランチに取り込まれている古い Change（取り込み済みと判定されず衝突のまま残っているものなど）や、要らなくなった Change に使う。取り下げた Change は統合ツリーから外れ、後ろの Change の衝突がそれによるものなら解ける（ccc2 が数秒のうちに統合ツリーを作り直す）。ブランチは消さない。提案中・失敗の Bundle からは外す（空になった Bundle は却下になる）。PR 用ブランチを作った Change・承認済みの Bundle に入っている Change・競合の解消の Epic が進めている Change は取り下げられない。",
+                json!({"change_id": int("Change の番号"), "reason": s("取り下げる理由（例: 「Change #5 で同じ内容が取り込み済み」）")}),
+                &["change_id", "reason"],
             ),
             tool(
                 "worktree_cleanup",
@@ -929,6 +936,18 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
         }
         (Role::Main, "stack_status") => stack(board),
         (Role::Main, "change_resolve") => change_resolve(board, args, author),
+        (Role::Main, "change_drop") => {
+            let id = arg_i64(args, "change_id")?;
+            let reason = args["reason"].as_str().unwrap_or("");
+            let c = board.drop_change(id, reason, &author).map_err(e)?;
+            if let Some(t) = c.epic_id {
+                focus_epic(board, t);
+            }
+            Ok(format!(
+                "Change #{id}「{}」を取り下げました（ブランチ {} は残します）。ccc2 が数秒のうちに統合ツリーを作り直し、後ろの Change の衝突が解けたら知らせます。",
+                c.title, c.branch
+            ))
+        }
         (Role::Main, "worktree_cleanup") => {
             let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
             if !t.state.is_finished() {

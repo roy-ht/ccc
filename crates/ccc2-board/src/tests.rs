@@ -153,6 +153,115 @@ fn bundles_require_same_repo() {
 }
 
 #[test]
+fn dropping_a_change_needs_a_reason_and_leaves_a_record() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("会話欄")).unwrap();
+    let mk = |id: &str| NewChange {
+        epic_id: Some(e.id),
+        repo: "/r".into(),
+        branch: format!("br-{id}"),
+        base_rev: "a".into(),
+        head_rev: "c".into(),
+        change_id: id.into(),
+        title: id.into(),
+    };
+    let c1 = b.add_change(&mk("x1")).unwrap();
+    let c2 = b.add_change(&mk("x2")).unwrap();
+    let c3 = b.add_change(&mk("x3")).unwrap();
+    b.set_change_conflict(c1.id, Some("a.txt")).unwrap();
+    let bundle = |ids: Vec<i64>| {
+        b.propose_bundle(&NewBundle {
+            repo: "/r".into(),
+            title: "t".into(),
+            note: String::new(),
+            change_ids: ids,
+            mode: BundleMode::Pr,
+            auto: false,
+            created_by: "main".into(),
+        })
+        .unwrap()
+    };
+    let both = bundle(vec![c1.id, c2.id]);
+    let only = bundle(vec![c1.id]);
+
+    // 理由は必須
+    assert!(b.drop_change(c1.id, "  ", "main").is_err());
+    let d = b.drop_change(c1.id, "#5 で取り込み済み", "main").unwrap();
+    assert_eq!(d.state, ChangeState::Dropped);
+    assert!(d.conflict.is_none(), "取り下げたら衝突の印は消す");
+    assert_eq!(d.branch, "br-x1", "ブランチは残す");
+    // 記録が Epic のやり取りに残る（Main session が取り下げたので Main には知らせない）
+    let m = b.messages_for_epic(e.id).unwrap().pop().unwrap();
+    assert!(m.body.contains("#5 で取り込み済み"), "{}", m.body);
+    assert!(m.body.contains("Change #1"), "{}", m.body);
+    assert_eq!(m.reference.as_deref(), Some("change:1"));
+    assert_eq!(m.notify_main, 0);
+    // 提案中の Bundle から外し、空になったものは却下にする
+    assert_eq!(b.get_bundle(both.id).unwrap().change_ids, vec![c2.id]);
+    let only = b.get_bundle(only.id).unwrap();
+    assert_eq!(only.state, BundleState::Rejected);
+    assert!(only.change_ids.is_empty());
+    // 統合ツリーの作り直しを頼む（受け取ったら消える）
+    assert_eq!(b.take_stack_rebuilds().unwrap(), vec!["/r".to_string()]);
+    assert!(b.take_stack_rebuilds().unwrap().is_empty());
+    // 二度は取り下げられない・取り下げたものは Bundle にできない
+    assert!(b.drop_change(c1.id, "again", "main").is_err());
+    assert!(
+        b.propose_bundle(&NewBundle {
+            repo: "/r".into(),
+            title: "t".into(),
+            note: String::new(),
+            change_ids: vec![c1.id],
+            mode: BundleMode::Pr,
+            auto: false,
+            created_by: "main".into(),
+        })
+        .is_err()
+    );
+
+    // PR 用ブランチを作った Change・承認済みの Bundle に入っている Change は拒む
+    b.set_change_state(c2.id, ChangeState::Bundled, None)
+        .unwrap();
+    assert!(b.drop_change(c2.id, "r", "main").is_err());
+    let approved = bundle(vec![c3.id]);
+    b.set_bundle_state(approved.id, BundleState::Approved, None, None)
+        .unwrap();
+    assert!(b.drop_change(c3.id, "r", "human").is_err());
+    b.set_bundle_state(approved.id, BundleState::Rejected, None, None)
+        .unwrap();
+    // 人間が取り下げたときは Main session に知らせる
+    b.drop_change(c3.id, "要らなくなった", "human").unwrap();
+    let m = b.messages_for_epic(e.id).unwrap().pop().unwrap();
+    assert_ne!(m.notify_main, 0);
+    assert_eq!(m.kind, MessageKind::Judgment);
+}
+
+#[test]
+fn a_change_being_resolved_cannot_be_dropped() {
+    let b = Board::open_in_memory().unwrap();
+    let c = b
+        .add_change(&NewChange {
+            epic_id: None,
+            repo: "/r".into(),
+            branch: "b".into(),
+            base_rev: "a".into(),
+            head_rev: "c".into(),
+            change_id: "x".into(),
+            title: "x".into(),
+        })
+        .unwrap();
+    let r = b
+        .create_epic(&NewEpic {
+            base: Some(format!("resolve:{}", c.id)),
+            ..epic("解消")
+        })
+        .unwrap();
+    assert!(b.drop_change(c.id, "r", "main").is_err());
+    b.set_epic_state(r.id, EpicState::Cancelled).unwrap();
+    assert!(b.drop_change(c.id, "r", "main").is_ok());
+}
+
+#[test]
 fn data_version_changes_on_other_connection_write() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("board.db");

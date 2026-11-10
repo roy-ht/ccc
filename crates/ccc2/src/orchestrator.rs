@@ -539,6 +539,7 @@ impl Orchestrator {
             self.notify_main(&c);
         }
         self.process_bundles();
+        self.rebuild_requested();
         self.check_merged(false);
         self.sync_links();
         self.tidy_worktrees();
@@ -1511,6 +1512,20 @@ impl Orchestrator {
                 notify_main: true,
             }));
             self.shared.lock().unwrap().stack_rev += 1;
+        }
+    }
+
+    /// 頼まれた統合ツリーの作り直し（Change の取り下げなど）。
+    fn rebuild_requested(&mut self) {
+        match stack::rebuild_requested(&self.board) {
+            Ok(repos) if repos.is_empty() => {}
+            Ok(repos) => {
+                for r in repos {
+                    self.log(format!("{r} の統合ツリーを作り直しました"));
+                }
+                self.shared.lock().unwrap().stack_rev += 1;
+            }
+            Err(e) => self.log(format!("統合ツリーを作り直せません: {e}")),
         }
     }
 

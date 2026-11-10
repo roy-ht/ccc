@@ -535,10 +535,37 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
                         notify_main: true,
                     })
                     .map_err(|e| e.to_string())?;
+            } else {
+                // 先の Change を取り下げた・解消したなどで、衝突が解けた
+                let c = board.get_change(id).map_err(|e| e.to_string())?;
+                board
+                    .add_message(&NewMessage {
+                        epic_id: c.epic_id,
+                        kind: MessageKind::System,
+                        author: "ccc".into(),
+                        body: format!(
+                            "Change #{}「{}」の衝突が解け、統合ツリーに入りました。",
+                            c.id, c.title
+                        ),
+                        reference: Some(format!("change:{id}")),
+                        notify_main: true,
+                    })
+                    .map_err(|e| e.to_string())?;
             }
         }
     }
     Ok(())
+}
+
+/// 頼まれた統合ツリーの作り直し（Change の取り下げなど）を行う。作り直したリポジトリを返す。
+pub fn rebuild_requested(board: &Board) -> Result<Vec<String>, String> {
+    let repos = board.take_stack_rebuilds().map_err(|e| e.to_string())?;
+    for r in &repos {
+        if Path::new(r).is_dir() {
+            rebuild_repo(board, Path::new(r))?;
+        }
+    }
+    Ok(repos)
 }
 
 /// Bundle に選ばれた、まだ取り込まれていない Change（積んだ順）。
@@ -1079,5 +1106,58 @@ mod tests {
         assert_eq!(files(&changes[0]).trim(), "a.txt");
         assert_eq!(files(&changes[1]).trim(), "sub/x.txt");
         assert_ne!(changes[0].change_id, changes[1].change_id);
+    }
+
+    /// 先の Change を取り下げると、統合ツリーから外れ、それと衝突していた後ろの Change が統合ツリーに入る
+    #[test]
+    fn dropping_a_change_clears_the_conflict_behind_it() {
+        let (_t, repo, board, paths) = setup();
+        let mk = |title: &str| NewEpic {
+            cwd: repo.display().to_string(),
+            ..NewEpic::new(title, "g")
+        };
+        run_epic(&board, &paths, mk("古い"), None, |wd| {
+            std::fs::write(wd.join("a.txt"), "old\n").unwrap()
+        });
+        run_epic(&board, &paths, mk("新しい"), None, |wd| {
+            std::fs::write(wd.join("a.txt"), "new\n").unwrap()
+        });
+        let changes = board.list_changes().unwrap();
+        let (old, new) = (changes[0].clone(), changes[1].clone());
+        assert!(
+            new.conflict.is_some(),
+            "古い Change と同じ行を変えたので衝突する"
+        );
+        let show = |r: &str| git(&repo, &["show", &format!("{r}:a.txt")]);
+        assert_eq!(show(&integration_ref(&board)), "old\n");
+
+        board
+            .drop_change(old.id, "新しい Change に含まれる", "main")
+            .unwrap();
+        assert_eq!(
+            rebuild_requested(&board).unwrap(),
+            vec![repo.display().to_string()]
+        );
+
+        let new = board.get_change(new.id).unwrap();
+        assert!(new.conflict.is_none(), "{:?}", new.conflict);
+        assert_eq!(new.state, ChangeState::Stacked);
+        assert_eq!(
+            show(&integration_ref(&board)),
+            "new\n",
+            "取り下げた Change は統合ツリーに入らない"
+        );
+        // 取り下げた Change のブランチは残る
+        git(&repo, &["rev-parse", "--verify", &old.branch]);
+        // 衝突が解けたことが後ろの Change の Epic に記録され、Main session に知らせる
+        let m = board
+            .messages_for_epic(new.epic_id.unwrap())
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(m.body.contains("衝突が解け"), "{}", m.body);
+        assert_ne!(m.notify_main, 0);
+        // 頼みは一度だけ
+        assert!(rebuild_requested(&board).unwrap().is_empty());
     }
 }
