@@ -896,6 +896,10 @@ fn v6_database_keeps_tasks_and_bundles() {
     let b = Board::open(&path).unwrap();
     let t = b.get_task(1, 1).unwrap();
     assert_eq!(t.title, "古い Task");
+    // 古い Epic も読める（やり直しの説明は無い）
+    let e = b.get_epic(1).unwrap();
+    assert_eq!(e.state, EpicState::Running);
+    assert!(e.retry_brief.is_none());
     assert_eq!((t.goal.as_str(), t.result.as_str()), ("", ""));
     assert!(t.covers.is_empty());
     assert_eq!(b.list_bundles().unwrap()[0].mode, BundleMode::Pr);
@@ -976,7 +980,7 @@ fn task_goals_fill_epic_criteria() {
 }
 
 #[test]
-fn reopen_a_failed_epic_keeps_tasks_and_the_worktree() {
+fn retry_a_failed_epic_keeps_tasks_and_the_worktree() {
     let b = Board::open_in_memory().unwrap();
     let wt = tempfile::tempdir().unwrap();
     let e = b.create_epic(&epic("目標")).unwrap();
@@ -992,11 +996,16 @@ fn reopen_a_failed_epic_keeps_tasks_and_the_worktree() {
     b.update_task(e.id, 1, &to(TaskState::Done)).unwrap();
     b.update_task(e.id, 2, &to(TaskState::Doing)).unwrap();
     b.set_epic_agent(e.id, Some("epic-1")).unwrap();
-    // 失敗の前（実行中）は開き直せない
+    // 実行中・完了の Epic はやり直せない（完了は開き直す）
     b.set_epic_state(e.id, EpicState::Running).unwrap();
-    let err = b.reopen_epic_by(e.id, "main", "続き").unwrap_err();
+    let err = b.retry_epic_by(e.id, "main", "").unwrap_err();
     assert!(err.to_string().contains("実行中"), "{err}");
+    assert!(b.reopen_epic(e.id).is_err(), "失敗の前は開き直せない");
     b.set_epic_state(e.id, EpicState::Failed).unwrap();
+    assert!(
+        b.reopen_epic(e.id).is_err(),
+        "失敗は開き直しではなくやり直し"
+    );
     b.add_message(&NewMessage {
         epic_id: Some(e.id),
         kind: MessageKind::Failure,
@@ -1006,8 +1015,9 @@ fn reopen_a_failed_epic_keeps_tasks_and_the_worktree() {
         notify_main: true,
     })
     .unwrap();
-    assert!(b.reopen_epic_by(e.id, "main", "  ").is_err(), "理由が要る");
-    let again = b.reopen_epic_by(e.id, "main", "テストを直してから続ける").unwrap();
+    let again = b
+        .retry_epic_by(e.id, "main", "テストを直してから続ける")
+        .unwrap();
     // 同じ番号・worktree・ブランチのまま待機に戻る（起動は ready_epics の順に乗る）
     assert_eq!(again.id, e.id);
     assert_eq!(again.state, EpicState::Pending);
@@ -1019,44 +1029,76 @@ fn reopen_a_failed_epic_keeps_tasks_and_the_worktree() {
     let tasks = b.list_tasks(e.id).unwrap();
     assert_eq!(tasks[0].state, TaskState::Done);
     assert_eq!(tasks[1].state, TaskState::Doing);
-    // 記録が残り、Epic Agent に失敗の理由と追加の指示が届く
+    // 記録が残り、起動時に渡す説明に失敗の理由と追加の指示が入る
     let last = b.messages_for_epic(e.id).unwrap().pop().unwrap();
     assert_eq!(last.author, "main");
-    assert!(last.body.contains("失敗した Epic を開き直しました"), "{}", last.body);
-    assert!(last.body.contains("テストを直してから続ける"));
-    assert!(last.body.contains("報告をせずに終了しました"));
-    let sent = b.pending_outbox().unwrap().pop().unwrap();
-    assert_eq!(sent.target, "epic-1");
-    assert!(sent.text.contains("失敗の理由") && sent.text.contains("テストを直してから続ける"));
+    assert!(
+        last.body.contains("失敗した Epic をやり直しました")
+            && last.body.contains("テストを直して"),
+        "{}",
+        last.body
+    );
+    let brief = again.retry_brief.unwrap();
+    assert!(
+        brief.contains("報告をせずに終了しました") && brief.contains("テストを直してから続ける"),
+        "{brief}"
+    );
+    b.clear_retry_brief(e.id).unwrap();
+    assert!(b.get_epic(e.id).unwrap().retry_brief.is_none());
 }
 
 #[test]
-fn a_failed_epic_cannot_be_reopened_without_its_worktree_or_after_cancel() {
+fn retry_a_cancelled_epic_without_a_reason() {
     let b = Board::open_in_memory().unwrap();
-    // worktree が片付けられた
+    let e = b.create_epic(&epic("中止")).unwrap();
+    b.set_epic_state(e.id, EpicState::Cancelled).unwrap();
+    b.add_message(&NewMessage {
+        epic_id: Some(e.id),
+        kind: MessageKind::Judgment,
+        author: "human".into(),
+        body: "人間が中止しました。".into(),
+        reference: None,
+        notify_main: true,
+    })
+    .unwrap();
+    // 理由は任意（worktree の無い Epic は cwd で続ける）
+    let again = b.retry_epic_by(e.id, "human", " ").unwrap();
+    assert_eq!(again.state, EpicState::Pending);
+    let brief = again.retry_brief.unwrap();
+    assert!(
+        brief.contains("中止") && !brief.contains("追加の指示"),
+        "{brief}"
+    );
+    let last = b.messages_for_epic(e.id).unwrap().pop().unwrap();
+    assert_eq!(last.body, "人間が中止した Epic をやり直しました。");
+    assert!(last.notify_main != 0 && last.kind == MessageKind::Judgment);
+}
+
+#[test]
+fn an_epic_cannot_be_retried_without_its_worktree() {
+    let b = Board::open_in_memory().unwrap();
     let e = b.create_epic(&epic("目標")).unwrap();
     b.set_epic_workdir(e.id, "/nonexistent/ccc2-epic", Some("ccc/x/epic-1"), None)
         .unwrap();
     b.set_epic_state(e.id, EpicState::Failed).unwrap();
-    let err = b.reopen_epic_by(e.id, "main", "続き").unwrap_err();
+    let err = b.retry_epic_by(e.id, "main", "続き").unwrap_err();
     assert!(err.to_string().contains("片付けられている"), "{err}");
     let wt = tempfile::tempdir().unwrap();
     b.set_epic_workdir(e.id, &wt.path().display().to_string(), Some("b"), None)
         .unwrap();
     b.set_worktree_done(e.id, true).unwrap();
-    assert!(b.reopen_epic(e.id).is_err(), "片付け済みの印がある");
-    assert_eq!(b.get_epic(e.id).unwrap().state, EpicState::Failed);
-    // 中止した
-    let c = b.create_epic(&epic("中止")).unwrap();
-    b.set_epic_state(c.id, EpicState::Cancelled).unwrap();
-    let err = b.reopen_epic_by(c.id, "human", "続き").unwrap_err();
-    assert!(err.to_string().contains("中止"), "{err}");
-    assert_eq!(b.get_epic(c.id).unwrap().state, EpicState::Cancelled);
+    assert!(
+        b.retry_epic_by(e.id, "main", "").is_err(),
+        "片付け済みの印がある"
+    );
+    let e = b.get_epic(e.id).unwrap();
+    assert_eq!(e.state, EpicState::Failed);
+    assert!(e.retry_brief.is_none());
     // 記録は残らない
     assert!(
-        !b.messages_for_epic(c.id)
+        !b.messages_for_epic(e.id)
             .unwrap()
             .iter()
-            .any(|m| m.body.contains("開き直しました"))
+            .any(|m| m.body.contains("やり直しました"))
     );
 }

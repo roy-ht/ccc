@@ -356,14 +356,28 @@ pub fn worker(
     {
         argv.extend(["--permission-mode".into(), mode.clone()]);
     }
-    // 前の会話があれば続ける（Epic を起こし直すとき）。続けられなくても handoff で再開できる
-    match &epic.session_id {
+    // 前の会話があれば続ける（Epic を起こし直す・開き直すとき）。会話の記録が無ければ新しく起動し、
+    // Task Board の状態（Task・handoff・やり取り）から続けさせる
+    // 失敗・中止からやり直すときは、まず止まった箇所を調べさせる
+    let resumable = epic.session_id.as_ref().filter(|_| can_resume(paths, epic));
+    let retry = epic
+        .retry_brief
+        .as_deref()
+        .map(|b| retry_note(paths, epic, b, resumable.is_some()));
+    let prompt = match resumable {
         Some(sid) => {
             argv.extend(["--resume".into(), sid.clone()]);
-            argv.push(resume_prompt(epic));
+            resume_prompt(epic)
         }
-        None => argv.push(worker_first_prompt(epic, project)),
-    }
+        None if epic.session_id.is_some() && retry.is_none() => {
+            format!("{}\n\n{}", worker_first_prompt(epic, project), RESTART_NOTE)
+        }
+        None => worker_first_prompt(epic, project),
+    };
+    argv.push(match retry {
+        Some(r) => format!("{prompt}\n\n{r}"),
+        None => prompt,
+    });
     Ok(base_request(
         account,
         paths,
@@ -388,6 +402,54 @@ fn shared_dirs(p: &Project) -> Vec<String> {
         .filter(|d| d.is_dir())
         .map(|d| d.display().to_string())
         .collect()
+}
+
+/// 前の会話を続けられないまま起こし直したときに、最初の入力に足す文。
+const RESTART_NOTE: &str = "## 再開\nこの Epic は前にも動いていました（開き直した・起こし直したなど）が、前の会話を続けられないため新しく起動しました。my_epic で Task の状態・再開の情報（handoff）・やり取り（開き直した理由・失敗の理由・追加の指示を含む）を確かめ、終わった Task はやり直さず、失敗や途中の Task から続けてください。";
+
+/// 失敗・中止からやり直した Epic Agent への最初の指示: 止まった箇所を調べ、結果と方針を残してから再開する。
+pub fn retry_note(paths: &Paths, epic: &Epic, brief: &str, resumed: bool) -> String {
+    let log = paths.logs().join(format!("epic-{}.txt", epic.id));
+    let mut s = format!("## やり直し: まず止まった箇所を調べる\n{brief}\n");
+    if !resumed && epic.session_id.is_some() {
+        s.push_str("前の会話を続けられないため、新しく起動しました。\n");
+    }
+    s.push_str(
+        "作業を再開する前に、次を調べて、どこで止まったかを確かめてください。\n\
+         1. my_epic: Task の状態、再開の情報（handoff）、やり取り（失敗・中止の理由、やり直しの理由と追加の指示）\n",
+    );
+    match (&epic.branch, &epic.base_rev) {
+        (Some(b), Some(r)) => s.push_str(&format!(
+            "2. worktree のコミット: `git log --oneline {r}..HEAD`（ブランチ {b}）\n"
+        )),
+        _ => s.push_str("2. worktree のコミット: `git log --oneline`\n"),
+    }
+    s.push_str("3. コミットしていない変更: `git status` と `git diff`\n");
+    s.push_str(&format!(
+        "4. 前の会話（続いていればこの会話の流れ）と、前の Epic Agent の最後の画面のログ: {}（無いこともある）\n",
+        log.display()
+    ));
+    s.push_str(
+        "調べ終えたら、止まった箇所と再開の方針（どの Task から・何をやり直し・何をそのまま使うか）を report_progress でやり取りに残し、Task の状態と handoff を実際に合わせてから、作業を再開してください。終わった Task はやり直しません。",
+    );
+    s
+}
+
+/// Epic Agent の前の会話を続けられるか（claude が書いた会話の記録が残っているか）。
+/// 記録は CLAUDE_CONFIG_DIR/projects/<作業ディレクトリを変換した名前>/<会話の ID>.jsonl にある。
+pub fn can_resume(paths: &Paths, epic: &Epic) -> bool {
+    let Some(sid) = epic.session_id.as_deref() else {
+        return false;
+    };
+    if sid.is_empty() || sid.contains(['/', '\\']) {
+        return false;
+    }
+    let file = format!("{sid}.jsonl");
+    std::fs::read_dir(paths.claude_dir().join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|d| d.path().join(&file).is_file())
 }
 
 /// Epic Agent を起こし直したときの最初の入力。
@@ -458,8 +520,8 @@ Epic の中の作業（Task）への分け方と進め方は Epic Agent が決�
   - 満たしていない完了条件がある Epic は、waive に条件ごとの見送る理由を書かないと閉じられません。見送るかどうか迷うときは人間に確かめます。
   - Epic は Task がすべて終わったら完了です。終わっていない Task が残っている Epic は、drop_open_tasks に理由を書いて取り下げないと閉じられません（ふつうは epic_instruct で続けさせます）。
   - 閉じた後で続きが要ると分かったら、epic_reopen で開き直せます（Epic Agent は前の会話を続けます）。
-  - 失敗した Epic も epic_reopen で開き直せます。同じ Epic 番号・worktree・ブランチのまま、終わった Task は終わったまま残り、Epic Agent が前の会話（続けられなければ Task Board の状態と失敗の理由）から続けます。失敗の知らせが来たら、まず epic_get で理由を確かめ、続ける価値があれば新しい Epic を作り直さずに開き直します。reason には開き直す理由と追加の指示（失敗の原因への対処など）を書きます。
-  - 中止した Epic と、worktree を片付けた失敗の Epic は開き直せません（理由が返ります）。続けるなら新しい Epic を作ります（失敗の Epic の途中の成果はブランチに残っているので、必要なら人間に確かめてから使います）。
+  - 失敗・中止した Epic は、epic_retry でやり直せます（人間の画面の「やり直す」と同じ）。同じ Epic 番号・worktree・ブランチのまま、終わった Task は終わったまま残り、Epic Agent は止まった箇所（Task の状態・コミット・コミットしていない変更・前の会話・失敗や中止の理由）を調べて、その結果と再開の方針をやり取りに残してから続けます。失敗の知らせが来たら、まず epic_get で理由を確かめ、続ける価値があれば新しい Epic を作り直さずにやり直します。reason（任意）には理由と追加の指示（失敗の原因への対処など）を書きます。
+  - worktree を片付けた Epic はやり直せません（理由が返ります）。続けるなら新しい Epic を作ります（途中の成果はブランチに残っているので、必要なら人間に確かめてから使います）。
 - 終わった Epic の worktree に、コミットされていないファイルが残っていると知らせが来ます。必要なものを取り出すか人間に確かめてから、worktree_cleanup で片付けます。
 - 終わった Epic の成果は変更スタック（stack_status）に Change として積まれます。先に積まれた変更と衝突したら、change_resolve で解消の Epic を作ります（意味の判断が要るなら、先に人間に確かめます）。取り込む単位は bundle_propose で提案し、人間の承認を待ちます。mode=pr なら PR 用のブランチを作り、mode=merge なら PR を作らずに worktree の分岐元のブランチへ直接マージします（人間が「マージで」と言ったときに merge にします。人間は承認するときにも選べます）。マージで衝突したら何も変わらずに失敗の知らせが来るので、change_resolve で解消してから提案し直します。人間が事前に許可したときだけ auto=true にします。
 - git push や PR の作成など外部に出す操作は、人間の許可を得てから行います。
@@ -671,8 +733,62 @@ mod tests {
         let req = worker(&a, &p, &e, None).unwrap();
         assert!(flag(&req.argv, "--resume").is_none());
         e.session_id = Some("sess-9".into());
+        // 会話の記録が無ければ続けられないので、Task Board の状態から続けるよう新しく起動する
+        assert!(!can_resume(&p, &e));
+        let req = worker(&a, &p, &e, None).unwrap();
+        assert!(flag(&req.argv, "--resume").is_none());
+        let first = req.argv.last().unwrap();
+        assert!(
+            first.contains("Epic #1") && first.contains("前の会話を続けられない"),
+            "{first}"
+        );
+        // 記録があれば前の会話を続ける
+        let proj = p.claude_dir().join("projects").join("-tmp-wt");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("sess-9.jsonl"), "{}").unwrap();
+        assert!(can_resume(&p, &e));
         let req = worker(&a, &p, &e, None).unwrap();
         assert_eq!(flag(&req.argv, "--resume").as_deref(), Some("sess-9"));
         assert!(req.argv.last().unwrap().contains("再開"));
+        assert!(!req.argv.last().unwrap().contains("止まった箇所"));
+    }
+
+    #[test]
+    fn retried_epic_agent_first_looks_for_where_it_stopped() {
+        let (_t, p) = paths();
+        let a = Account::new("acct", 0);
+        let mut e = epic(None);
+        e.branch = Some("ccc/x/epic-1".into());
+        e.base_rev = Some("abc123".into());
+        e.retry_brief =
+            Some("この Epic は失敗した後、やり直しになりました。\n失敗の理由: 落ちた".into());
+        // 前の会話が無い: 最初の指示＋止まった箇所を調べる手順
+        let req = worker(&a, &p, &e, None).unwrap();
+        assert!(flag(&req.argv, "--resume").is_none());
+        let first = req.argv.last().unwrap();
+        for want in [
+            "担当してください",
+            "止まった箇所",
+            "失敗の理由: 落ちた",
+            "git log --oneline abc123..HEAD",
+            "git status",
+            "epic-1.txt",
+            "report_progress",
+        ] {
+            assert!(first.contains(want), "{want}: {first}");
+        }
+        // 前の会話がある: 続けたうえで同じ手順を渡す
+        e.session_id = Some("sess-1".into());
+        let proj = p.claude_dir().join("projects").join("-w");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("sess-1.jsonl"), "{}").unwrap();
+        let req = worker(&a, &p, &e, None).unwrap();
+        assert_eq!(flag(&req.argv, "--resume").as_deref(), Some("sess-1"));
+        let first = req.argv.last().unwrap();
+        assert!(
+            first.contains("再開") && first.contains("止まった箇所"),
+            "{first}"
+        );
+        assert!(!first.contains("新しく起動しました"), "{first}");
     }
 }

@@ -387,6 +387,8 @@ pub struct Epic {
     pub created_at: i64,
     pub updated_at: i64,
     pub finished_at: Option<i64>,
+    /// 失敗・中止からやり直したときに、起こし直す Epic Agent へ起動時の入力で渡す説明（渡したら None）
+    pub retry_brief: Option<String>,
 }
 
 impl Epic {
@@ -394,7 +396,7 @@ impl Epic {
         machine, cwd, base, depends_on, permission_mode, workdir, branch, base_rev, summary, result_path,
         handoff, origin_account, origin_epic_id, origin_link_id, worktree_extras, worktree_done,
         cleanup_requested, change_registered, checkpoint_request, checkpoint_count, change_round,
-        remote_notified, created_by, created_at, updated_at, finished_at";
+        remote_notified, created_by, created_at, updated_at, finished_at, retry_brief";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(3)?;
@@ -444,6 +446,7 @@ impl Epic {
             created_at: r.get(31)?,
             updated_at: r.get(32)?,
             finished_at: r.get(33)?,
+            retry_brief: r.get(34)?,
         })
     }
 
