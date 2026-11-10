@@ -414,7 +414,7 @@ fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn head(s: &str) -> String {
+pub fn head(s: &str) -> String {
     collapse(s).chars().take(EXPECT_CHARS).collect()
 }
 
@@ -782,11 +782,21 @@ Enter to select · ↑/↓ to navigate · Esc to cancel                         
             Found::Terminal(MISMATCH.into())
         );
         assert_eq!(
-            find(Some("permission"), "approve Bash: cargo test -p ccc2", &[], BASH),
+            find(
+                Some("permission"),
+                "approve Bash: cargo test -p ccc2",
+                &[],
+                BASH
+            ),
             Found::Terminal(NO_RELAY.into())
         );
         assert!(matches!(
-            find(Some("permission"), "approve Bash: cargo test -p ccc2", &calls, SINGLE),
+            find(
+                Some("permission"),
+                "approve Bash: cargo test -p ccc2",
+                &calls,
+                SINGLE
+            ),
             Found::Terminal(_)
         ));
         assert_eq!(

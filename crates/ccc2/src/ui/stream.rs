@@ -150,6 +150,17 @@ impl Streams {
             });
     }
 
+    /// 画面確認用: 道具の呼び出しの中身を受け取ったことにする（`prompt-demo`）。
+    pub fn inject(&mut self, agent: &str, e: Event) {
+        self.started.insert(agent.to_string());
+        self.state
+            .lock()
+            .unwrap()
+            .entry(agent.to_string())
+            .or_default()
+            .apply(e);
+    }
+
     pub fn get(&self, agent: &str) -> Preview {
         self.state
             .lock()

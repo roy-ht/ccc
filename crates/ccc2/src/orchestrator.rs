@@ -510,7 +510,11 @@ impl Orchestrator {
                     epic_id: Some(epic_id),
                     kind: MessageKind::Decision,
                     author: "ccc".into(),
-                    body: format!("権限の確認で止まっています: {what}"),
+                    body: if status.and_then(|s| s.kind.as_deref()) == Some("question") {
+                        format!("質問への答えを待っています: {what}")
+                    } else {
+                        format!("権限の確認で止まっています: {what}")
+                    },
                     reference: None,
                     notify_main: false,
                 }));

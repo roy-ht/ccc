@@ -12,6 +12,7 @@
 //! 左端のアイコンで左のパネルの中身を切り替える。要素を右クリックして「この要素について質問」を
 //! 選ぶと、Main session の入力欄にその要素が対象として付き、次に送る文が質問として届く。
 
+mod answer;
 mod board;
 mod changes;
 mod chat;
@@ -207,6 +208,8 @@ pub struct BoardApp {
     /// 書いている途中の返答の受け取り
     streams: crate::ui::stream::Streams,
     preview: crate::ui::stream::Preview,
+    /// 確認・質問で止まっている claude ごとの、ボタンで答える欄
+    prompts: HashMap<String, answer::PromptView>,
     /// 左右のパネルの幅と、左のパネルの最小化（保存する）
     layout: layout::Layout,
     /// 左のパネルで、会話の代わりに TUI の画面を出す
@@ -430,6 +433,7 @@ impl BoardApp {
             chat_focus: cx.focus_handle(),
             streams: crate::ui::stream::Streams::new(paths.dir.clone()),
             preview: Default::default(),
+            prompts: HashMap::new(),
             layout: layout::Layout::load(paths.ui_state()),
             show_tui: false,
             ticks: 0,
@@ -546,6 +550,7 @@ impl BoardApp {
         }
         // 画面の読み直しを頼む: Main は常に、選んだ Epic は画面を開いているときだけ
         self.request_read(launch::MAIN, Duration::from_millis(1000));
+        self.sync_prompts(cx);
         if self.auth == AuthState::LoggingIn {
             self.request_read(launch::LOGIN, Duration::from_millis(1000));
         }
@@ -794,23 +799,6 @@ impl BoardApp {
             agent: agent.into(),
             keys: keys.iter().map(|s| s.to_string()).collect(),
         });
-    }
-
-    /// 権限の確認に、人間が許可・拒否で答える（判断として記録に残す）。
-    fn judge(&mut self, agent: &str, epic_id: Option<i64>, allow: bool, what: &str) {
-        let _ = self.board.add_message(&NewMessage {
-            epic_id,
-            kind: MessageKind::Judgment,
-            author: "human".into(),
-            body: format!(
-                "権限の確認を{}しました: {what}",
-                if allow { "許可" } else { "拒否" }
-            ),
-            reference: None,
-            notify_main: false,
-        });
-        self.keys(agent, if allow { &["enter"] } else { &["escape"] });
-        self.reload();
     }
 
     /// Epic の優先度を変える（人間の判断として記録する）。

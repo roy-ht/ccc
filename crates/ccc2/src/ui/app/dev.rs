@@ -159,6 +159,15 @@ impl BoardApp {
                     text: format!("{b} {c}").trim().to_string(),
                 });
             }
+            // prompt-demo <エージェント> question|permission|terminal: 確認・質問で止まったことにする
+            ("prompt-demo", agent) => self.prompt_demo(agent, c),
+            // answer-pick <エージェント> <質問の番号> <選択肢の番号>: 答える欄の選択肢を押す
+            ("answer-pick", agent) => {
+                let mut n = c.split(' ').filter_map(|x| x.parse().ok());
+                if let (Some(q), Some(i)) = (n.next(), n.next()) {
+                    self.dev_pick(agent, q, i, cx)
+                }
+            }
             _ => eprintln!("ccc2: unknown dev command: {line}"),
         }
         self.tick(cx);

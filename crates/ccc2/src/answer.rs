@@ -77,7 +77,8 @@ fn run(c: &Client, job: &Job) -> Result<(), String> {
         match step {
             Step::Keys(keys) => {
                 let k: Vec<&str> = keys.iter().map(String::as_str).collect();
-                c.keys(agent, &k).map_err(|e| format!("キーを送れません: {e}"))?;
+                c.keys(agent, &k)
+                    .map_err(|e| format!("キーを送れません: {e}"))?;
                 std::thread::sleep(SETTLE);
             }
             Step::Paste(text) => {
@@ -140,4 +141,79 @@ fn expect(c: &Client, agent: &str, ok: impl Fn(&str) -> bool) -> Result<(), ()> 
         std::thread::sleep(Duration::from_millis(150));
     }
     Err(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompt::{Answer, Call, Found};
+    use ccc2_relay::{Choice, Question, ToolDetail};
+
+    /// 本物の claude を相手にした自己テスト（手で動かす。docs/ccc2-answer-buttons.md）。
+    /// `CCC2_SELFTEST_SOCK=<core.sock> CCC2_SELFTEST_AGENT=<自分の端末>` を付けて
+    /// `cargo test -p ccc2 answer::tests::selftest -- --ignored` を裏で動かし、その間に claude 自身に
+    /// 下の質問を AskUserQuestion で出させる。止まったのを見て、画面と状態を確かめてから答えを送る。
+    #[test]
+    #[ignore]
+    fn selftest() {
+        let sock = std::env::var("CCC2_SELFTEST_SOCK").expect("CCC2_SELFTEST_SOCK");
+        let agent = std::env::var("CCC2_SELFTEST_AGENT").expect("CCC2_SELFTEST_AGENT");
+        let c = Client::connect(std::path::Path::new(&sock)).unwrap();
+        let choice = |l: &str| Choice {
+            label: l.into(),
+            description: format!("{l} の説明"),
+            preview: false,
+        };
+        let qs = vec![
+            Question {
+                question: "結合テストA: 単一選択です。どれにしますか?".into(),
+                header: "結合A".into(),
+                options: vec![choice("りんご"), choice("みかん")],
+                multi_select: false,
+            },
+            Question {
+                question: "結合テストB: 複数選択です。どれを選びますか?".into(),
+                header: "結合B".into(),
+                options: vec![choice("赤"), choice("青"), choice("緑")],
+                multi_select: true,
+            },
+        ];
+        let start = Instant::now();
+        let status = loop {
+            let s = c.get(&agent).unwrap().status;
+            if let Some(s) = s.filter(|s| s.state == "blocked") {
+                break s;
+            }
+            assert!(start.elapsed() < Duration::from_secs(120), "止まりません");
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        std::thread::sleep(Duration::from_secs(1));
+        let screen = c.read(&agent, 0).unwrap();
+        let detail = ToolDetail::Questions {
+            questions: qs.clone(),
+        };
+        let msg = status.msg.clone().unwrap_or_default();
+        let found = crate::prompt::find(
+            status.kind.as_deref(),
+            &msg,
+            &[Call {
+                name: "AskUserQuestion",
+                detail: &detail,
+            }],
+            &screen,
+        );
+        assert_eq!(found, Found::Questions(qs.clone()), "{screen}");
+        let steps = crate::prompt::question_steps(
+            &qs,
+            &[
+                Answer::Other("ばなな".into()),
+                Answer::Multi {
+                    picks: vec![2, 0],
+                    other: Some("メロン".into()),
+                },
+            ],
+        )
+        .unwrap();
+        run(&c, &Job { agent, msg, steps }).unwrap();
+    }
 }

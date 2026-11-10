@@ -26,17 +26,31 @@ use tokio::sync::broadcast;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    Start { id: u64, model: String },
-    Text { id: u64, text: String },
-    Thinking { id: u64, text: String },
-    Tool { id: u64, name: String },
+    Start {
+        id: u64,
+        model: String,
+    },
+    Text {
+        id: u64,
+        text: String,
+    },
+    Thinking {
+        id: u64,
+        text: String,
+    },
+    Tool {
+        id: u64,
+        name: String,
+    },
     ToolUse {
         id: u64,
         tool_id: String,
         name: String,
         detail: ToolDetail,
     },
-    Stop { id: u64 },
+    Stop {
+        id: u64,
+    },
 }
 
 /// あとからつないだ画面に送る、最近の道具の呼び出しの数。

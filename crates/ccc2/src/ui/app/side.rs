@@ -306,36 +306,18 @@ impl BoardApp {
                 )
             })
             .when_some(blocked, |d, s| {
+                // 答えるボタンは会話の欄の下に出す（answer.rs）
                 let msg = s.msg.clone().unwrap_or_else(|| "確認".into());
-                let (what, what2) = (msg.clone(), msg.clone());
                 d.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
                         .mx_3()
                         .mb_2()
                         .p_2()
                         .rounded_md()
                         .border_1()
                         .border_color(theme::warn())
-                        .child(div().flex_1().text_xs().child(format!("確認待ち: {msg}")))
-                        .child(button(
-                            "main-allow",
-                            "許可",
-                            theme::ok(),
-                            cx.listener(move |this, _, _, _| {
-                                this.judge(launch::MAIN, None, true, &what)
-                            }),
-                        ))
-                        .child(button(
-                            "main-deny",
-                            "拒否",
-                            theme::danger(),
-                            cx.listener(move |this, _, _, _| {
-                                this.judge(launch::MAIN, None, false, &what2)
-                            }),
-                        )),
+                        .text_xs()
+                        .child(format!("確認待ち: {msg}（会話の欄の下で答えられます）")),
                 )
             })
             .child(

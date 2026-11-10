@@ -108,7 +108,10 @@ fn questions(input: &Value) -> Option<Vec<Question>> {
                         })
                     })
                     .collect::<Option<Vec<_>>>()?,
-                multi_select: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
+                multi_select: q
+                    .get("multiSelect")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             })
         })
         .collect()

@@ -2,7 +2,7 @@
 //!
 //! - 書き終わったものは会話の履歴（transcript から取り込んだ本文）から
 //! - 書いている途中のものは API の中継から一文字ずつ
-//! - 選択肢や確認が出ているときは、画面の下の方とキーの操作を出す（TUI の選択画面は記録に載らないため）
+//! - 選択肢や確認が出ているときは、ボタンで答える欄を出す（TUI の選択画面は記録に載らないため。answer.rs）
 
 use super::*;
 use crate::ui::markdown::{self, Align, Block, Rich};
@@ -127,16 +127,13 @@ impl BoardApp {
             }
         }
         let notice = self.relay_notice(agent);
-        let a = self.agents.get(agent);
-        let blocked = a
-            .and_then(|a| a.status.as_ref())
-            .is_some_and(|s| s.state == "blocked");
-        let screen = a.and_then(|a| a.screen.clone()).unwrap_or_default();
         let prefix = if agent == launch::MAIN {
-            "main"
+            "main-chat"
         } else {
-            "agent"
+            "agent-chat"
         };
+        let epic_id = agent.strip_prefix("epic-").and_then(|n| n.parse().ok());
+        let card = self.prompt_card(agent, epic_id, prefix, cx);
         div()
             .flex()
             .flex_col()
@@ -203,24 +200,18 @@ impl BoardApp {
                         .child(n),
                 )
             })
-            .when(blocked, |d| {
-                // 選択肢・確認の画面は記録に載らないので、画面の下の方とキーの操作を出す
+            .when_some(card, |d, c| {
+                // 選択肢・確認の画面は記録に載らないので、答える欄を会話の下に出す（answer.rs）
+                // 長い質問でも会話の欄が潰れないよう、高さを抑えてスクロールさせる
                 d.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
+                        .id(SharedString::from(format!("{prefix}-prompt-scroll")))
+                        .max_h(gpui::relative(0.6))
+                        .overflow_y_scroll()
                         .p_2()
                         .border_t_1()
                         .border_color(theme::warn())
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::warn())
-                                .child("claude が選択か確認を待っています（画面の下の方）"),
-                        )
-                        .child(div().h(px(200.)).child(screen_box(&screen, 12)))
-                        .child(key_row(agent, &format!("{prefix}-chat"), cx)),
+                        .child(c),
                 )
             })
             .into_any_element()
