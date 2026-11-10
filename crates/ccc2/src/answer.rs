@@ -36,6 +36,16 @@ pub struct AnswerState {
 
 /// 別のスレッドで送る。
 pub fn spawn(socket: PathBuf, shared: SharedRef, job: Job) {
+    // 同じ claude に送っている途中なら送らない（ボタンを続けて押したときに、キーが重ならないように）
+    if shared
+        .lock()
+        .unwrap()
+        .answers
+        .get(&job.agent)
+        .is_some_and(|a| a.sending)
+    {
+        return;
+    }
     let set = {
         let shared = shared.clone();
         let (agent, msg) = (job.agent.clone(), job.msg.clone());

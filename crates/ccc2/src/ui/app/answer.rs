@@ -19,6 +19,8 @@ pub(super) struct PromptView {
     picks: Vec<BTreeSet<usize>>,
     /// 質問ごとの自由入力の欄
     others: Vec<Entity<TextInput>>,
+    /// 答えを送ると決めた（オーケストレーターが受け取る前に、もう一度押されないように）
+    sent: bool,
 }
 
 impl BoardApp {
@@ -101,6 +103,7 @@ impl BoardApp {
                     found,
                     picks: vec![BTreeSet::new(); n],
                     others,
+                    sent: false,
                 },
             );
         }
@@ -138,7 +141,7 @@ impl BoardApp {
 
     /// 質問への答えを送る。
     fn send_answers(&mut self, agent: &str, epic_id: Option<i64>, cx: &mut Context<Self>) {
-        let Some(v) = self.prompts.get(agent) else {
+        let Some(v) = self.prompts.get(agent).filter(|v| !v.sent) else {
             return;
         };
         let Found::Questions(qs) = &v.found else {
@@ -193,7 +196,7 @@ impl BoardApp {
         o: &PermOption,
         cx: &mut Context<Self>,
     ) {
-        let Some(v) = self.prompts.get(agent) else {
+        let Some(v) = self.prompts.get(agent).filter(|v| !v.sent) else {
             return;
         };
         let Found::Permission(p) = &v.found else {
@@ -214,6 +217,10 @@ impl BoardApp {
     }
 
     fn send_job(&mut self, agent: &str, msg: String, steps: Vec<prompt::Step>) {
+        match self.prompts.get_mut(agent) {
+            Some(v) if !v.sent => v.sent = true,
+            _ => return,
+        }
         let _ = self.tx.send(Cmd::Answer(Box::new(Job {
             agent: agent.to_string(),
             msg,
@@ -275,7 +282,7 @@ impl BoardApp {
         );
         // 送っている途中・送れなかったとき
         let failed = state.as_ref().and_then(|s| s.error.clone());
-        if state.as_ref().is_some_and(|s| s.sending) {
+        if v.sent && failed.is_none() || state.as_ref().is_some_and(|s| s.sending) {
             return Some(
                 card.child(
                     div()
