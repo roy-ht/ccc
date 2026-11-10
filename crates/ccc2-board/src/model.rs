@@ -890,12 +890,18 @@ pub struct Task {
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// この Task の完了条件（sub goal）。空なら未設定（古い Task など）
+    pub goal: String,
+    /// 完了条件を確かめた結果（done にしたときの根拠）や、取り下げた理由
+    pub result: String,
+    /// この Task で満たす Epic の完了条件の番号。覆っている Task がすべて done なら、その条件は満たしたことになる
+    pub covers: Vec<i64>,
 }
 
 impl Task {
     pub(crate) const COLUMNS: &'static str =
         "id, epic_id, seq, title, detail, state, wait_reason, assignee, handoff,
-        created_by, created_at, updated_at";
+        created_by, created_at, updated_at, goal, result, covers";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(5)?;
@@ -913,6 +919,9 @@ impl Task {
             created_by: r.get(9)?,
             created_at: r.get(10)?,
             updated_at: r.get(11)?,
+            goal: r.get(12)?,
+            result: r.get(13)?,
+            covers: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or_default(),
         })
     }
 
@@ -920,6 +929,18 @@ impl Task {
     pub fn label(&self) -> String {
         format!("#{}.{}", self.epic_id, self.seq)
     }
+}
+
+/// 新しい Task。
+#[derive(Debug, Clone, Default)]
+pub struct NewTask {
+    pub title: String,
+    pub detail: String,
+    /// 完了条件（sub goal）
+    pub goal: String,
+    /// この Task で満たす Epic の完了条件の番号
+    pub covers: Vec<i64>,
+    pub created_by: String,
 }
 
 /// Task の更新（None の項目は変えない）。
@@ -931,4 +952,7 @@ pub struct TaskUpdate {
     pub wait_reason: Option<String>,
     pub assignee: Option<String>,
     pub handoff: Option<Handoff>,
+    pub goal: Option<String>,
+    pub result: Option<String>,
+    pub covers: Option<Vec<i64>>,
 }

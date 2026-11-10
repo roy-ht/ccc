@@ -760,3 +760,108 @@ fn closing_the_task_or_epic_withdraws_open_reviews() {
     assert_eq!(b.get_review(r2.id).unwrap().state, ReviewState::Withdrawn);
     assert!(b.open_reviews().unwrap().is_empty());
 }
+
+/// 版 6（base だけ）の DB に入っていた Task と Bundle が、移行した後も読める（完了条件は空・mode は pr）
+#[test]
+fn v6_database_keeps_tasks_and_bundles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        crate::migrate::Layout {
+            steps: &[],
+            ..crate::schema::LAYOUT
+        }
+        .apply(&c)
+        .unwrap();
+        c.execute_batch(
+            "INSERT INTO epics (id, title, state, created_by, created_at, updated_at)
+               VALUES (1, 'e', 'running', 'main', 0, 0);
+             INSERT INTO tasks (epic_id, seq, title, detail, state, created_by, created_at, updated_at)
+               VALUES (1, 1, '古い Task', '', 'doing', 'epic-1', 0, 0);
+             INSERT INTO bundles (repo, title, change_ids, state, created_by, created_at, updated_at)
+               VALUES ('/r', 'b', '[]', 'proposed', 'main', 0, 0);",
+        )
+        .unwrap();
+    }
+    let b = Board::open(&path).unwrap();
+    let t = b.get_task(1, 1).unwrap();
+    assert_eq!(t.title, "古い Task");
+    assert_eq!((t.goal.as_str(), t.result.as_str()), ("", ""));
+    assert!(t.covers.is_empty());
+    assert_eq!(b.list_bundles().unwrap()[0].mode, BundleMode::Pr);
+    // 完了条件の無い古い Task は、結果なしで done にできる
+    b.update_task(
+        1,
+        1,
+        &TaskUpdate {
+            state: Some(TaskState::Done),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+/// Task の完了条件: done には結果が要る。covers で覆う Task がすべて done なら、Epic の完了条件はその結果で満たされる
+#[test]
+fn task_goals_fill_epic_criteria() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b
+        .create_epic(&NewEpic {
+            criteria: vec!["A ができる".into(), "B ができる".into()],
+            ..NewEpic::new("e", "g")
+        })
+        .unwrap();
+    let mk = |title: &str, covers: Vec<i64>| {
+        b.add_task_with(
+            e.id,
+            &NewTask {
+                title: title.into(),
+                goal: format!("{title} のテストが通る"),
+                covers,
+                created_by: "epic-1".into(),
+                ..Default::default()
+            },
+        )
+    };
+    assert!(mk("x", vec![3]).is_err(), "無い完了条件は覆えない");
+    let a1 = mk("a1", vec![1]).unwrap();
+    let a2 = mk("a2", vec![1, 1]).unwrap();
+    assert_eq!(a2.covers, vec![1]);
+    let other = mk("b", vec![2]).unwrap();
+    let done = |seq: i64, result: &str| {
+        b.update_task(
+            e.id,
+            seq,
+            &TaskUpdate {
+                state: Some(TaskState::Done),
+                result: Some(result.into()),
+                ..Default::default()
+            },
+        )
+    };
+    assert!(done(a1.seq, "").is_err(), "結果が要る");
+    done(a1.seq, "cargo test a1 が通った").unwrap();
+    assert!(
+        b.criteria_from_tasks(e.id).unwrap().is_empty(),
+        "a2 が残っている"
+    );
+    // 取り下げた Task は数えない
+    b.update_task(
+        e.id,
+        a2.seq,
+        &TaskUpdate {
+            state: Some(TaskState::Dropped),
+            result: Some("a1 で済んだ".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let got = b.criteria_from_tasks(e.id).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].seq, 1);
+    assert!(got[0].met && got[0].note.contains("cargo test a1 が通った"));
+    // 条件 2 は Task が終わっていないので埋まらない
+    assert!(!got.iter().any(|c| c.seq == 2));
+    let _ = other;
+}

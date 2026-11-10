@@ -8,6 +8,10 @@ pub(crate) const LAYOUT: Layout = Layout {
     steps: &[
         // 7: Bundle を承認したときに行うこと（pr: PR 用ブランチを作る / merge: 分岐元のブランチへマージする）
         "ALTER TABLE bundles ADD COLUMN mode TEXT NOT NULL DEFAULT 'pr';",
+        // 8: Task の完了条件（goal）・確かめた結果（result）・その Task で満たす Epic の完了条件の番号（covers。JSON 配列）
+        "ALTER TABLE tasks ADD COLUMN goal TEXT NOT NULL DEFAULT '';
+         ALTER TABLE tasks ADD COLUMN result TEXT NOT NULL DEFAULT '';
+         ALTER TABLE tasks ADD COLUMN covers TEXT NOT NULL DEFAULT '[]';",
     ],
 };
 

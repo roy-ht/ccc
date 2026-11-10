@@ -1,6 +1,6 @@
 use ccc2_board::{
     ArtifactKind, Board, BundleMode, ChangeState, CriterionResult, CriterionState, Epic, EpicState,
-    Handoff, Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage, NewReview,
+    Handoff, Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage, NewReview, NewTask,
     Priority, Project, ReviewKind, TaskState,
 };
 use serde_json::{Value, json};
@@ -22,8 +22,9 @@ impl Role {
     pub fn instructions(&self) -> &'static str {
         match self {
             Role::Main => {
-                "あなたは ccc2 の Main session（司令塔）です。人間の依頼を目標の単位（Epic）に分け、epic_create で Task Board に登録してください。Epic には確かめられる完了条件（criteria）を必ず付けます。\
-                 Epic には Epic Agent が 1 体付き、Epic の中の作業（Task）への分け方と進め方は Epic Agent が決めます。あなたは Epic の管理・Task の状況の確認・指示を受け持ちます。\
+                "あなたは ccc2 の Main session（司令塔）です。人間の依頼を目標の単位（Epic）にまとめ、epic_create で Task Board に登録してください。Epic には確かめられる完了条件（criteria）を必ず付けます。\
+                 Epic は細かく分けすぎないでください。1 つの会話で複数の依頼が来ても、同じ Project の内容なら基本 1 つの Epic にまとめ、依頼ごとの項目は goal と criteria に並べます。分けるのは、Project が違うとき・人間が分けるよう言ったとき・独立に並行して進める理由がはっきりしているときだけです。作業中の Epic に関係する依頼なら、新しく作らず epic_instruct・criterion_add で足します。\
+                 Epic には Epic Agent が 1 体付き、Epic の中の作業（Task）への分け方と進め方は Epic Agent が決めます。Task はそれぞれ完了条件を持ち、Epic は Task がすべて終わったら完了です。あなたは Epic の管理・Task の状況の確認・指示を受け持ちます。\
                  Epic Agent が完了を報告したら、完了条件ごとの結果と成果を確認して epic_close で閉じてください（閉じると変更スタックに積まれます）。満たしていない条件は、見送る理由を書けば閉じられます。閉じた後でも epic_reopen で開き直せます。\
                  Epic Agent とは直接話さず、Task Board を介してやり取りします。[ccc] で始まる入力は Task Board からの知らせです。\
                  Epic Agent から人間へのレビュー依頼が届いたら、人間に伝えてください（ccc2 の画面に URL・ファイルへのリンクと、結果を返すボタンが出ています）。人間がこの会話で結果を言ったときだけ review_resolve で返します。あなたの判断で承認してはいけません。\
@@ -34,7 +35,7 @@ impl Role {
             }
             Role::Worker { .. } => {
                 "あなたは ccc2 の Epic Agent です。my_epic で担当の Epic を確認し、作業してください。\
-                 Epic の中の作業は task_add で Task に分け、task_update で状態と再開の情報を更新します。進め方（サブエージェントで並べるか、順に進めるか）は任せます。\
+                 Epic の中の作業は task_add で Task に分け、task_update で状態と再開の情報を更新します。Task は大きめに切ります（Epic の中のまとまった成果 1 つにつき 1 Task。目安は数個までで、細かい手順は Task にしません）。Task には確かめられる完了条件（goal）を必ず付け、Epic の完了条件のどれを満たすか（covers）も書きます。done にするときは、完了条件を確かめた結果（result）を書きます。Epic は Task がすべて終わったら完了です。進め方（サブエージェントで並べるか、順に進めるか）は任せます。\
                  ただし同じ worktree を使うので、並べてよいのは触るファイルが重ならない作業だけです。\
                  区切りでは epic_handoff に、作業を再開するのに必要十分な情報（済んだこと・次にやること・注意点・未解決）を書き残してください。\
                  作ったもの（ファイル・生成データの場所・PR など）は artifact_add で記録します。\
@@ -84,11 +85,11 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "epic_create",
-                "Project の中に Epic を作り、Epic Agent に割り当てる（ccc2 が自動で起動する）。Epic は専用の git worktree で動く（git で管理していない Project はその場で）。",
+                "Project の中に Epic を作り、Epic Agent に割り当てる（ccc2 が自動で起動する）。Epic は専用の git worktree で動く（git で管理していない Project はその場で）。同じ Project への依頼は、1 つの会話で複数あっても基本 1 つの Epic にまとめる（依頼ごとの項目は goal と criteria に並べる）。分けるのは Project が違う・人間が分けるよう言った・独立に並行して進める理由がはっきりしているときだけ。作業中の Epic に関係する依頼なら、新しく作らず epic_instruct / criterion_add で足す。",
                 json!({
                     "project": s("Project の名前"),
                     "title": s("短いタイトル"),
-                    "goal": s("目的・背景・注意点。Epic Agent への指示になる"),
+                    "goal": s("目的・背景・注意点。Epic Agent への指示になる（複数の依頼をまとめるときは項目ごとに書く）"),
                     "criteria": criteria_schema(),
                     "priority": priority_schema(),
                     "cwd": s("作業ディレクトリ。省略時は Project のディレクトリ。相対パスなら Project のディレクトリから。絶対パスなら Project のディレクトリの中に限る"),
@@ -118,10 +119,11 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "epic_close",
-                "Epic Agent が完了を報告した Epic を、成果を確認したうえで閉じる。閉じると成果が変更スタックに積まれ、Epic Agent は止まる。満たしていない完了条件は、waive に理由を書いて見送らないと閉じられない。",
+                "Epic Agent が完了を報告した Epic を、成果を確認したうえで閉じる。閉じると成果が変更スタックに積まれ、Epic Agent は止まる。Epic は Task がすべて終わったら完了なので、終わっていない Task があれば drop_open_tasks に理由を書いて取り下げないと閉じられない。満たしていない完了条件は、waive に理由を書いて見送らないと閉じられない。",
                 json!({
                     "epic_id": int("Epic の番号"),
                     "note": s("閉じるときの記録（任意）"),
+                    "drop_open_tasks": s("終わっていない Task を取り下げて閉じるときの理由（任意）"),
                     "waive": {
                         "type": "array",
                         "description": "見送る完了条件と理由",
@@ -143,7 +145,13 @@ pub fn list(role: &Role) -> Vec<Value> {
             tool(
                 "task_add",
                 "Epic に作業（Task）を足す。Epic Agent にも知らせる。",
-                json!({"epic_id": int("Epic の番号"), "title": s("短いタイトル"), "detail": s("内容（任意）")}),
+                json!({
+                    "epic_id": int("Epic の番号"),
+                    "title": s("短いタイトル"),
+                    "detail": s("内容（任意）"),
+                    "goal": s("この Task の完了条件（任意。省略したら Epic Agent が決める）"),
+                    "covers": covers_schema(),
+                }),
                 &["epic_id", "title"],
             ),
             tool(
@@ -215,13 +223,18 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "task_add",
-                "Epic の中に作業（Task）を足す。番号（#<Epic>.<連番>）が返る。",
-                json!({"title": s("短いタイトル"), "detail": s("内容（任意）")}),
-                &["title"],
+                "Epic の中に作業（Task）を足す。番号（#<Epic>.<連番>）が返る。Task は大きめに切る（Epic の中のまとまった成果 1 つにつき 1 Task。目安は数個まで。細かい手順は Task にせず、detail や handoff に書く）。完了条件（goal）は必須。",
+                json!({
+                    "title": s("短いタイトル"),
+                    "detail": s("内容（任意）"),
+                    "goal": s("この Task の完了条件（sub goal）。確かめられる形で書く（例: 「x のテストが通る」「docs/y.md に手順がある」）"),
+                    "covers": covers_schema(),
+                }),
+                &["title", "goal"],
             ),
             tool(
                 "task_update",
-                "Task の状態（todo / doing / waiting / done / dropped）・内容・担当・再開の情報を更新する。指定しない項目は変えない。waiting にするときは wait_reason が要る。",
+                "Task の状態（todo / doing / waiting / done / dropped）・内容・完了条件・担当・再開の情報を更新する。指定しない項目は変えない。waiting にするときは wait_reason が要る。完了条件のある Task を done にするときは result（完了条件を確かめた結果）が要る。すべての Task が終わったら report_done で報告する。",
                 json!({
                     "task": s("Task の番号（例: 3 または 11.3）"),
                     "state": s("todo / doing / waiting / done / dropped"),
@@ -229,6 +242,9 @@ pub fn list(role: &Role) -> Vec<Value> {
                     "assignee": s("担当（サブエージェントの名前など。任意）"),
                     "title": s("タイトル"),
                     "detail": s("内容"),
+                    "goal": s("完了条件（sub goal）"),
+                    "result": s("完了条件を確かめた結果（done にするとき。どう確かめたか）や、取り下げる理由"),
+                    "covers": covers_schema(),
                     "handoff": handoff_schema("この Task を再開するのに必要十分な情報"),
                 }),
                 &["task"],
@@ -271,12 +287,12 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "report_done",
-                "Epic の作業が終わったことを報告する（状態は「確認待ち」になる。閉じるのは Main session）。成果の要約、完了条件ごとの結果（満たしたか・根拠）、詳しい報告のファイルがあればその場所を渡す。成果物もここで記録できる。",
+                "Epic の作業が終わったことを報告する（すべての Task が done か dropped になってから。状態は「確認待ち」になる。閉じるのは Main session）。成果の要約、完了条件ごとの結果（満たしたか・根拠）、詳しい報告のファイルがあればその場所を渡す。成果物もここで記録できる。",
                 json!({
                     "summary": s("成果の要約"),
                     "criteria": {
                         "type": "array",
-                        "description": "完了条件ごとの結果（見送り済みのもの以外すべて）",
+                        "description": "完了条件ごとの結果（見送り済みのもの以外すべて。ただし、covers で覆う Task がすべて done の条件は、書かなければ Task の結果で埋まる）",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -306,6 +322,15 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
         ],
     }
+}
+
+/// Task が覆う Epic の完了条件の番号の入力欄。
+fn covers_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "integer"},
+        "description": "この Task で満たす Epic の完了条件の番号（任意）。覆う Task がすべて done になると、その条件は Task の結果で満たしたことになる",
+    })
 }
 
 /// 完了条件のリストの入力欄。
@@ -367,6 +392,14 @@ pub(crate) fn arg_criteria(args: &Value) -> Result<Vec<String>, String> {
         return Err("criteria（完了条件）を 1 つ以上書いてください".into());
     }
     Ok(list)
+}
+
+/// Task が覆う Epic の完了条件の番号（`covers`）。
+fn arg_covers(args: &Value) -> Vec<i64> {
+    args["covers"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default()
 }
 
 fn arg_priority(args: &Value) -> Result<Option<Priority>, String> {
@@ -668,12 +701,26 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
             if t.state.is_finished() {
                 return Err(format!("Epic #{} は既に{}です", t.id, t.state.label()));
             }
-            let open = board
+            // Epic は Task がすべて終わったら完了。終わっていない Task は、理由を書いて取り下げないと閉じられない
+            let open: Vec<ccc2_board::Task> = board
                 .list_tasks(t.id)
                 .map_err(e)?
                 .into_iter()
                 .filter(|x| !x.state.is_closed())
-                .count();
+                .collect();
+            let drop_reason = args["drop_open_tasks"]
+                .as_str()
+                .map(str::trim)
+                .filter(|r| !r.is_empty());
+            if !open.is_empty() && drop_reason.is_none() {
+                return Err(format!(
+                    "終わっていない Task があります: {}。epic_instruct で続けさせるか、drop_open_tasks に理由を書いて取り下げてください。",
+                    open.iter()
+                        .map(|x| format!("{}「{}」（{}）", x.label(), x.title, x.state.label()))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
             // 満たしていない完了条件は、見送る理由が要る（理由を先に確かめ、揃っていれば書く）
             let waive: Vec<(i64, String)> = args["waive"]
                 .as_array()
@@ -712,6 +759,21 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
             for (n, reason) in &waive {
                 board.waive_criterion(t.id, *n, reason).map_err(e)?;
             }
+            if let Some(reason) = drop_reason {
+                for x in &open {
+                    board
+                        .update_task(
+                            t.id,
+                            x.seq,
+                            &ccc2_board::TaskUpdate {
+                                state: Some(TaskState::Dropped),
+                                result: Some(format!("Epic を閉じるときに取り下げ: {reason}")),
+                                ..Default::default()
+                            },
+                        )
+                        .map_err(e)?;
+                }
+            }
             board.set_epic_state(t.id, EpicState::Done).map_err(e)?;
             let mut note = args["note"].as_str().unwrap_or("").trim().to_string();
             for (n, reason) in &waive {
@@ -724,10 +786,14 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                 &author,
                 &format!(
                     "Main session が Epic を閉じました。{note}{}",
-                    if open > 0 {
-                        format!("（終わっていない Task が {open} 件ありました）")
-                    } else {
+                    if open.is_empty() {
                         String::new()
+                    } else {
+                        format!(
+                            "（終わっていない Task {} 件を取り下げました: {}）",
+                            open.len(),
+                            drop_reason.unwrap_or("")
+                        )
                     }
                 ),
                 None,
@@ -759,11 +825,15 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                 return Err(format!("Epic #{} は{}です", t.id, t.state.label()));
             }
             let task = board
-                .add_task(
+                .add_task_with(
                     t.id,
-                    arg_str(args, "title")?,
-                    args["detail"].as_str().unwrap_or(""),
-                    &author,
+                    &NewTask {
+                        title: arg_str(args, "title")?.into(),
+                        detail: args["detail"].as_str().unwrap_or("").into(),
+                        goal: args["goal"].as_str().unwrap_or("").into(),
+                        covers: arg_covers(args),
+                        created_by: author.clone(),
+                    },
                 )
                 .map_err(e)?;
             board
@@ -909,12 +979,20 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
         // ---- Epic Agent ----
         (Role::Worker { epic_id }, "my_epic") => epic_detail(board, *epic_id),
         (Role::Worker { epic_id }, "task_add") => {
+            let goal = args["goal"].as_str().unwrap_or("").trim();
+            if goal.is_empty() {
+                return Err("Task の完了条件（goal）を、確かめられる形で書いてください".into());
+            }
             let t = board
-                .add_task(
+                .add_task_with(
                     *epic_id,
-                    arg_str(args, "title")?,
-                    args["detail"].as_str().unwrap_or(""),
-                    &author,
+                    &NewTask {
+                        title: arg_str(args, "title")?.into(),
+                        detail: args["detail"].as_str().unwrap_or("").into(),
+                        goal: goal.into(),
+                        covers: arg_covers(args),
+                        created_by: author,
+                    },
                 )
                 .map_err(e)?;
             Ok(format!("Task {} を足しました。", t.label()))
@@ -949,14 +1027,35 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                         wait_reason: opt("wait_reason"),
                         assignee: opt("assignee"),
                         handoff,
+                        goal: opt("goal"),
+                        result: opt("result"),
+                        covers: args["covers"].is_array().then(|| arg_covers(args)),
                     },
                 )
                 .map_err(e)?;
-            Ok(format!(
-                "Task {} を更新しました（{}）。",
-                t.label(),
-                t.state.label()
-            ))
+            let mut out = format!("Task {} を更新しました（{}）。", t.label(), t.state.label());
+            // 最後の Task が終わったら、完了の報告を促す（Epic は Task がすべて終われば完了）
+            if t.state.is_closed() && !old.state.is_closed() {
+                let tasks = board.list_tasks(*epic_id).map_err(e)?;
+                if tasks.iter().all(|x| x.state.is_closed()) {
+                    let auto = board.criteria_from_tasks(*epic_id).map_err(e)?;
+                    out.push_str(&format!(
+                        "すべての Task が終わりました。仕上げの確認をしたら report_done で報告してください{}。",
+                        if auto.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "（完了条件 {} は Task の結果から埋まるので、criteria に書かなくてよい）",
+                                auto.iter()
+                                    .map(|c| c.seq.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        }
+                    ));
+                }
+            }
+            Ok(out)
         }
         (Role::Worker { epic_id }, "epic_handoff") => {
             let old = board.get_epic(*epic_id).map_err(e)?.handoff;
@@ -1051,7 +1150,7 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                     open.join(", ")
                 ));
             }
-            let results: Vec<CriterionResult> = args["criteria"]
+            let mut results: Vec<CriterionResult> = args["criteria"]
                 .as_array()
                 .map(|a| {
                     a.iter()
@@ -1065,6 +1164,12 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                         .collect()
                 })
                 .unwrap_or_default();
+            // 書かれていない完了条件は、それを覆う Task の結果で埋める
+            for r in board.criteria_from_tasks(*epic_id).map_err(e)? {
+                if !results.iter().any(|x| x.seq == r.seq) {
+                    results.push(r);
+                }
+            }
             let artifacts: Vec<NewArtifact> = args["artifacts"]
                 .as_array()
                 .map(|a| {
@@ -1504,6 +1609,22 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
         out.push('\n');
         if !x.wait_reason.is_empty() {
             out.push_str(&format!("  - 待っているもの: {}\n", x.wait_reason));
+        }
+        if !x.goal.is_empty() {
+            out.push_str(&format!("  - 完了条件: {}\n", x.goal.replace('\n', " ")));
+        }
+        if !x.covers.is_empty() {
+            out.push_str(&format!(
+                "  - 満たす Epic の完了条件: {}\n",
+                x.covers
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !x.result.is_empty() {
+            out.push_str(&format!("  - 結果: {}\n", x.result.replace('\n', " ")));
         }
         if !x.detail.is_empty() {
             out.push_str(&format!("  - 内容: {}\n", x.detail.replace('\n', " ")));

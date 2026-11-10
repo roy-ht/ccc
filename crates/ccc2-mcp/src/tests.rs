@@ -1,6 +1,6 @@
 use super::*;
 use crate::Peers;
-use ccc2_board::{Board, EpicState, MessageKind, NewEpic, NewProject};
+use ccc2_board::{Board, EpicState, MessageKind, NewEpic, NewProject, TaskState};
 
 /// 連携の無いサーバー。
 fn server(board: Board, role: Role) -> Server {
@@ -444,23 +444,42 @@ fn epic_agent_manages_tasks_and_main_closes_the_epic() {
     };
 
     let (err, text) = call(&w, "task_add", json!({"title":"調べる"}));
+    assert!(err && text.contains("goal"), "完了条件が要る: {text}");
+    let (err, text) = call(
+        &w,
+        "task_add",
+        json!({"title":"調べる","goal":"原因が分かる"}),
+    );
     assert!(!err && text.contains(&format!("#{id}.1")), "{text}");
-    call(&w, "task_add", json!({"title":"直す","detail":"a.rs"}));
+    call(
+        &w,
+        "task_add",
+        json!({"title":"直す","detail":"a.rs","goal":"テストが通る"}),
+    );
     // 終わっていない Task があると完了を報告できない
     let (err, text) = call(&w, "report_done", json!({"summary":"x"}));
     assert!(err && text.contains(&format!("#{id}.1")), "{text}");
-    let (err, _) = call(
+    let (err, text) = call(
         &w,
         "task_update",
         json!({"task":"1","state":"done","handoff":"v2 を使う"}),
     );
-    assert!(!err);
+    assert!(err && text.contains("result"), "結果が要る: {text}");
     let (err, _) = call(
+        &w,
+        "task_update",
+        json!({"task":"1","state":"done","handoff":"v2 を使う","result":"原因は v1 の不具合"}),
+    );
+    assert!(!err);
+    let (err, text) = call(
         &w,
         "task_update",
         json!({"task": format!("{id}.2"), "state":"dropped"}),
     );
-    assert!(!err);
+    assert!(
+        !err && text.contains("report_done"),
+        "最後の Task で報告を促す: {text}"
+    );
     let (err, _) = call(&w, "task_update", json!({"task":"9.9","state":"done"}));
     assert!(err, "ほかの Epic の Task は触れない");
     let (err, _) = call(&w, "task_update", json!({"task":"1","state":"half"}));
@@ -525,9 +544,18 @@ fn epic_agent_manages_tasks_and_main_closes_the_epic() {
     );
     let (err, text) = call(&m, "task_add", json!({"epic_id": id, "title":"追加"}));
     assert!(!err && text.contains(&format!("#{id}.3")), "{text}");
-    // Main が閉じる
-    let (err, _) = call(&m, "epic_close", json!({"epic_id": id, "note":"確認した"}));
+    // Main が閉じる。終わっていない Task（#3）があると、取り下げの理由が要る
+    let (err, text) = call(&m, "epic_close", json!({"epic_id": id, "note":"確認した"}));
+    assert!(err && text.contains(&format!("#{id}.3")), "{text}");
+    let (err, _) = call(
+        &m,
+        "epic_close",
+        json!({"epic_id": id, "note":"確認した", "drop_open_tasks":"今回は不要"}),
+    );
     assert!(!err);
+    let t3 = m.board.get_task(id, 3).unwrap();
+    assert_eq!(t3.state, TaskState::Dropped);
+    assert!(t3.result.contains("今回は不要"));
     assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Done);
     let (err, _) = call(&m, "epic_close", json!({"epic_id": id}));
     assert!(err, "二度は閉じられない");
@@ -704,7 +732,7 @@ fn tasks_wait_with_reason_and_artifacts_warn_inside_worktree() {
     w.board
         .set_epic_workdir(id, &wt.display().to_string(), Some("b"), Some("r"))
         .unwrap();
-    call(&w, "task_add", json!({"title":"調べる"}));
+    call(&w, "task_add", json!({"title":"調べる","goal":"g"}));
     let (err, _) = call(&w, "task_update", json!({"task":"1","state":"waiting"}));
     assert!(err, "待ちには理由が要る");
     let (err, text) = call(
@@ -749,7 +777,11 @@ fn tasks_wait_with_reason_and_artifacts_warn_inside_worktree() {
 #[test]
 fn epic_agent_requests_a_review_and_main_relays_the_result() {
     let (w, id) = epic_with(json!(["画面ができている"]));
-    let (err, text) = call(&w, "task_add", json!({"title":"一覧の画面"}));
+    let (err, text) = call(
+        &w,
+        "task_add",
+        json!({"title":"一覧の画面","goal":"一覧が出る"}),
+    );
     assert!(!err, "{text}");
     // web: http(s) の URL だけ
     let (err, text) = call(
@@ -868,4 +900,77 @@ fn bundle_propose_chooses_pr_or_merge() {
         text.contains("mode=merge") && text.contains("/src/web: main"),
         "{text}"
     );
+}
+
+/// Task の covers で Epic の完了条件を覆うと、report_done で書かなくても Task の結果で埋まる
+#[test]
+fn task_results_fill_the_report() {
+    let (w, id) = epic_with(json!(["A が動く", "B が動く"]));
+    let (err, text) = call(
+        &w,
+        "task_add",
+        json!({"title":"A","goal":"A のテストが通る","covers":[1]}),
+    );
+    assert!(!err, "{text}");
+    let (err, _) = call(&w, "task_add", json!({"title":"x","goal":"g","covers":[5]}));
+    assert!(err, "無い完了条件");
+    let (_, detail) = call(&w, "my_epic", json!({}));
+    assert!(
+        detail.contains("完了条件: A のテストが通る")
+            && detail.contains("満たす Epic の完了条件: 1"),
+        "{detail}"
+    );
+    let (err, text) = call(
+        &w,
+        "task_update",
+        json!({"task":"1","state":"done","result":"cargo test a が通った"}),
+    );
+    assert!(
+        !err && text.contains("完了条件 1 は Task の結果から埋まる"),
+        "{text}"
+    );
+    // 条件 2 は覆う Task が無いので書く必要がある
+    let (err, text) = call(&w, "report_done", json!({"summary":"できた"}));
+    assert!(err && text.contains('2'), "{text}");
+    let (err, text) = call(
+        &w,
+        "report_done",
+        json!({"summary":"できた","criteria":[{"criterion":2,"met":true,"note":"手で確かめた"}]}),
+    );
+    assert!(!err, "{text}");
+    let c = w.board.list_criteria(id).unwrap();
+    assert_eq!(c[0].state, ccc2_board::CriterionState::Met);
+    assert!(c[0].note.contains("cargo test a が通った"), "{}", c[0].note);
+}
+
+/// Main 向けの指示とツール説明に、Epic をまとめる方針が書いてある。Epic Agent 向けには Task を大きめに切る方針
+#[test]
+fn instructions_ask_for_coarse_epics_and_tasks() {
+    let main = Role::Main.instructions();
+    assert!(
+        main.contains("同じ Project の内容なら基本 1 つの Epic にまとめ"),
+        "{main}"
+    );
+    let worker = Role::Worker { epic_id: 1 }.instructions();
+    assert!(
+        worker.contains("Task は大きめに切ります") && worker.contains("goal"),
+        "{worker}"
+    );
+    let tools = crate::tools::list(&Role::Main);
+    let create = tools.iter().find(|t| t["name"] == "epic_create").unwrap();
+    assert!(
+        create["description"]
+            .as_str()
+            .unwrap()
+            .contains("基本 1 つの Epic にまとめる")
+    );
+    let tools = crate::tools::list(&Role::Worker { epic_id: 1 });
+    let add = tools.iter().find(|t| t["name"] == "task_add").unwrap();
+    assert!(
+        add["description"]
+            .as_str()
+            .unwrap()
+            .contains("大きめに切る")
+    );
+    assert_eq!(add["inputSchema"]["required"], json!(["title", "goal"]));
 }
