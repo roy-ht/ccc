@@ -97,6 +97,14 @@ impl Client {
         self.call("terminal.send", json!({"terminal": terminal, "text": text}))
     }
 
+    /// 止まっていても（確認の画面でも）貼り付けて Enter。確認の自由入力の欄に答えるときだけ使う。
+    pub fn send_force(&self, terminal: &str, text: &str) -> Result<Value, RpcError> {
+        self.call(
+            "terminal.send",
+            json!({"terminal": terminal, "text": text, "force": true}),
+        )
+    }
+
     pub fn keys(&self, terminal: &str, keys: &[&str]) -> Result<Value, RpcError> {
         self.call("terminal.keys", json!({"terminal": terminal, "keys": keys}))
     }

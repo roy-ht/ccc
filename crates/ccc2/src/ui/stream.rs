@@ -3,8 +3,8 @@
 //! エージェントごとに受け取りのスレッドを 1 つ立て、中継の socket（`streams/<名前>.sock`）につなぐ。
 //! つながらない・切れたときは少し待ってつなぎ直す（claude を起こし直すと socket も作り直されるため）。
 
-use ccc2_relay::Event;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use ccc2_relay::{Event, ToolDetail};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -28,7 +28,21 @@ pub struct Preview {
     pub active: BTreeMap<u64, Live>,
     /// 書き終わったが、まだ会話の履歴に取り込まれていないかもしれない返答（終わった時刻と文章）
     pub done: Option<(Instant, String)>,
+    /// 最近の道具の呼び出しの中身（古い順。人間への確認の中身を知るため）
+    pub tool_uses: VecDeque<ToolUse>,
 }
+
+/// 道具の呼び出し 1 つの中身。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolUse {
+    pub tool_id: String,
+    pub name: String,
+    pub detail: ToolDetail,
+    pub at: Instant,
+}
+
+/// 覚えておく道具の呼び出しの数。
+const KEEP_TOOL_USES: usize = 16;
 
 impl Preview {
     fn apply(&mut self, e: Event) {
@@ -41,6 +55,26 @@ impl Preview {
                 self.active.entry(id).or_default().thinking.push_str(&text)
             }
             Event::Tool { id, name } => self.active.entry(id).or_default().tools.push(name),
+            Event::ToolUse {
+                tool_id,
+                name,
+                detail,
+                ..
+            } => {
+                // つなぎ直したときに同じものがもう一度届く
+                if self.tool_uses.iter().any(|t| t.tool_id == tool_id) {
+                    return;
+                }
+                if self.tool_uses.len() >= KEEP_TOOL_USES {
+                    self.tool_uses.pop_front();
+                }
+                self.tool_uses.push_back(ToolUse {
+                    tool_id,
+                    name,
+                    detail,
+                    at: Instant::now(),
+                });
+            }
             Event::Stop { id } => {
                 if let Some(l) = self.active.remove(&id)
                     && !l.text.trim().is_empty()
@@ -114,6 +148,17 @@ impl Streams {
                     std::thread::sleep(Duration::from_secs(1));
                 }
             });
+    }
+
+    /// 画面確認用: 道具の呼び出しの中身を受け取ったことにする（`prompt-demo`）。
+    pub fn inject(&mut self, agent: &str, e: Event) {
+        self.started.insert(agent.to_string());
+        self.state
+            .lock()
+            .unwrap()
+            .entry(agent.to_string())
+            .or_default()
+            .apply(e);
     }
 
     pub fn get(&self, agent: &str) -> Preview {

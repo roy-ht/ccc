@@ -180,61 +180,15 @@ impl BoardApp {
                 d.child(meta_row("利用量", usage_text(&u)))
             });
 
-        if let Some(s) = blocked {
-            let msg = s
-                .msg
-                .clone()
-                .unwrap_or_else(|| s.kind.clone().unwrap_or_else(|| "確認".into()));
-            let an = agent_name.clone();
-            let an2 = agent_name.clone();
-            let (what, what2) = (msg.clone(), msg.clone());
-            d = d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme::warn())
-                    .bg(theme::warn_bg())
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::warn())
-                            .child("権限の確認で止まっています"),
-                    )
-                    .child(div().child(msg))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(button(
-                                "allow",
-                                "許可する",
-                                theme::ok(),
-                                cx.listener(move |this, _, _, _| {
-                                    this.judge(&an, Some(id), true, &what)
-                                }),
-                            ))
-                            .child(button(
-                                "deny",
-                                "拒否する",
-                                theme::danger(),
-                                cx.listener(move |this, _, _, _| {
-                                    this.judge(&an2, Some(id), false, &what2)
-                                }),
-                            ))
-                            .child(button(
-                                "peek",
-                                "画面を見る（直接話す）",
-                                theme::dim(),
-                                cx.listener(move |this, _, window, cx| {
-                                    this.talk_to_agent(id, None, window, cx)
-                                }),
-                            )),
-                    ),
-            );
+        if blocked.is_some()
+            && let Some(card) = self.prompt_card(&agent_name, Some(id), "detail", cx)
+        {
+            d = d.child(card).child(div().flex().child(button(
+                "peek",
+                "会話と画面を見る（直接話す）",
+                theme::dim(),
+                cx.listener(move |this, _, window, cx| this.talk_to_agent(id, None, window, cx)),
+            )));
         }
 
         // 人間の番のもの（レビュー依頼）は、目的より上に出す
