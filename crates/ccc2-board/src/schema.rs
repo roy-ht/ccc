@@ -5,7 +5,10 @@ pub(crate) const LAYOUT: Layout = Layout {
     name: "Task Board",
     base_version: 6,
     base: BASE,
-    steps: &[],
+    steps: &[
+        // 7: Bundle を承認したときに行うこと（pr: PR 用ブランチを作る / merge: 分岐元のブランチへマージする）
+        "ALTER TABLE bundles ADD COLUMN mode TEXT NOT NULL DEFAULT 'pr';",
+    ],
 };
 
 pub(crate) const VERSION: i64 = LAYOUT.latest();

@@ -258,9 +258,21 @@ text_enum!(BundleState {
     Proposed => "proposed", "提案中";
     Approved => "approved", "承認済み";
     Created => "created", "ブランチ作成済み";
+    Merged => "merged", "マージ済み";
     Rejected => "rejected", "却下";
     Failed => "failed", "失敗";
 });
+
+text_enum!(BundleMode {
+    Pr => "pr", "PR 用ブランチを作る";
+    Merge => "merge", "分岐元のブランチへマージする";
+});
+
+impl Default for BundleMode {
+    fn default() -> Self {
+        BundleMode::Pr
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewEpic {
@@ -742,6 +754,9 @@ pub struct NewBundle {
     #[serde(default)]
     pub note: String,
     pub change_ids: Vec<i64>,
+    /// 承認されたときに行うこと（PR 用ブランチを作るか、分岐元のブランチへマージするか）
+    #[serde(default)]
+    pub mode: BundleMode,
     /// 人間の事前の指示により、承認を待たずに進めてよいもの。
     #[serde(default)]
     pub auto: bool,
@@ -757,7 +772,9 @@ pub struct Bundle {
     pub note: String,
     pub change_ids: Vec<i64>,
     pub state: BundleState,
+    pub mode: BundleMode,
     pub auto: bool,
+    /// PR 用ブランチ（mode = pr）か、マージした先のブランチ（mode = merge）
     pub branch: Option<String>,
     pub result: Option<String>,
     pub created_by: String,
@@ -766,7 +783,7 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    pub(crate) const COLUMNS: &'static str = "id, repo, title, note, change_ids, state, auto, branch, result, created_by, created_at, updated_at";
+    pub(crate) const COLUMNS: &'static str = "id, repo, title, note, change_ids, state, auto, branch, result, created_by, created_at, updated_at, mode";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let ids: String = r.get(4)?;
@@ -784,6 +801,7 @@ impl Bundle {
             created_by: r.get(9)?,
             created_at: r.get(10)?,
             updated_at: r.get(11)?,
+            mode: BundleMode::parse(&r.get::<_, String>(12)?).unwrap_or_default(),
         })
     }
 }

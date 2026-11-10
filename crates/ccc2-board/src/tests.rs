@@ -118,15 +118,25 @@ fn bundles_require_same_repo() {
         title: "t".into(),
         note: String::new(),
         change_ids: vec![c1.id],
+        mode: BundleMode::Pr,
         auto: false,
         created_by: "main".into(),
     });
     assert!(ok.is_ok());
+    // 承認したときに行うことは、提案中なら変えられる。済んだものは変えられない
+    let ok = ok.unwrap();
+    assert_eq!(ok.mode, BundleMode::Pr);
+    b.set_bundle_mode(ok.id, BundleMode::Merge).unwrap();
+    assert_eq!(b.get_bundle(ok.id).unwrap().mode, BundleMode::Merge);
+    b.set_bundle_state(ok.id, BundleState::Merged, Some("main"), None)
+        .unwrap();
+    assert!(b.set_bundle_mode(ok.id, BundleMode::Pr).is_err());
     let bad = b.propose_bundle(&NewBundle {
         repo: "/r1".into(),
         title: "t".into(),
         note: String::new(),
         change_ids: vec![c1.id, c2.id],
+        mode: BundleMode::Pr,
         auto: false,
         created_by: "main".into(),
     });

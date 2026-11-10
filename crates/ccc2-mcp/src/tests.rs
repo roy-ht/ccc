@@ -821,3 +821,51 @@ fn epic_agent_requests_a_review_and_main_relays_the_result() {
     let t = main.board.get_task(id, 1).unwrap();
     assert_eq!(t.state, ccc2_board::TaskState::Doing);
 }
+
+/// bundle_propose は mode（pr / merge）を選べる。既定は pr。stack_status に mode と基準のブランチが出る
+#[test]
+fn bundle_propose_chooses_pr_or_merge() {
+    let s = with_projects();
+    let c = s
+        .board
+        .add_change(&ccc2_board::NewChange {
+            epic_id: None,
+            repo: "/src/web".into(),
+            branch: "ccc/b/epic-1".into(),
+            base_rev: "a".into(),
+            head_rev: "b".into(),
+            change_id: "cid".into(),
+            title: "x".into(),
+        })
+        .unwrap();
+    s.board.set_meta("stack.base:/src/web", "main").unwrap();
+    let (err, text) = call(
+        &s,
+        "bundle_propose",
+        json!({"repo":"/src/web","change_ids":[c.id],"title":"t"}),
+    );
+    assert!(!err && text.contains("PR 用のブランチ"), "{text}");
+    let (err, text) = call(
+        &s,
+        "bundle_propose",
+        json!({"repo":"/src/web","change_ids":[c.id],"title":"t","mode":"merge"}),
+    );
+    assert!(
+        !err && text.contains("マージ") && text.contains("承認を待ちます"),
+        "{text}"
+    );
+    let bs = s.board.list_bundles().unwrap();
+    assert_eq!(bs[0].mode, ccc2_board::BundleMode::Merge);
+    assert_eq!(bs[1].mode, ccc2_board::BundleMode::Pr);
+    let (err, _) = call(
+        &s,
+        "bundle_propose",
+        json!({"repo":"/src/web","change_ids":[c.id],"title":"t","mode":"push"}),
+    );
+    assert!(err);
+    let (_, text) = call(&s, "stack_status", json!({}));
+    assert!(
+        text.contains("mode=merge") && text.contains("/src/web: main"),
+        "{text}"
+    );
+}

@@ -393,7 +393,22 @@ impl Repo {
         branch: &str,
         changes: &[StackItem],
     ) -> Result<String> {
-        let mut acc = self.rev(base)?;
+        let acc = match self.replay(&self.rev(base)?, changes)? {
+            Ok(acc) => acc,
+            Err(c) => return Err(GitError(c.to_string())),
+        };
+        self.update_ref(&format!("refs/heads/{branch}"), &acc)?;
+        Ok(acc)
+    }
+
+    /// 選んだ Change を `base_rev` の上に 1 コミットずつ積み直す（trailer 付き）。
+    /// 積めたら先頭の commit、衝突したらその場所を返す（どちらも参照は動かさない）。
+    fn replay(
+        &self,
+        base_rev: &str,
+        changes: &[StackItem],
+    ) -> Result<std::result::Result<String, ReplayConflict>> {
+        let mut acc = base_rev.to_string();
         for c in changes {
             let mb = self.rev(&c.base_rev)?;
             for commit in self.commits(&mb, &c.head_rev)? {
@@ -401,12 +416,12 @@ impl Repo {
                 let tree = match self.merge_tree(&parent, &acc, &commit.rev)? {
                     Merged::Clean(t) => t,
                     Merged::Conflict(files) => {
-                        return Err(GitError(format!(
-                            "「{}」の {} を積み直せません（衝突: {}）",
-                            c.title,
-                            &commit.rev[..8],
-                            files.join(", ")
-                        )));
+                        return Ok(Err(ReplayConflict {
+                            change: c.id,
+                            title: c.title.clone(),
+                            commit: commit.rev[..8].to_string(),
+                            files,
+                        }));
                     }
                 };
                 if tree == self.tree_of(&acc)? {
@@ -417,8 +432,73 @@ impl Repo {
                 acc = self.commit_tree(&tree, &[&acc], &msg, Some(&author))?;
             }
         }
-        self.update_ref(&format!("refs/heads/{branch}"), &acc)?;
-        Ok(acc)
+        Ok(Ok(acc))
+    }
+
+    /// 選んだ Change を、ブランチ `branch`（worktree の分岐元のブランチ）へ直接マージする。
+    ///
+    /// - Change を `branch` の先頭の上に積み直し（PR 用ブランチと同じ commit）、それを合わせるマージの commit を作る
+    /// - 衝突したら何も変えずに `MergeOutcome::Conflict` を返す
+    /// - `branch` がどこかの worktree で開かれていれば、その作業ディレクトリに未コミットの変更が無いときだけ
+    ///   `git merge --ff-only` で進める（変更があれば何も変えずに `Dirty`）。開かれていなければ参照だけを進める
+    pub fn merge_into_branch(
+        &self,
+        branch: &str,
+        changes: &[StackItem],
+        message: &str,
+    ) -> Result<MergeOutcome> {
+        let full = format!("refs/heads/{branch}");
+        let base_rev = self
+            .try_rev(&full)
+            .ok_or_else(|| GitError(format!("ブランチ {branch} がありません")))?;
+        let acc = match self.replay(&base_rev, changes)? {
+            Ok(acc) => acc,
+            Err(c) => return Ok(MergeOutcome::Conflict(c)),
+        };
+        if acc == base_rev {
+            return Ok(MergeOutcome::AlreadyMerged);
+        }
+        let tree = self.tree_of(&acc)?;
+        let merge = self.commit_tree(&tree, &[&base_rev, &acc], message, None)?;
+        match self.worktree_of(&full)? {
+            Some(dir) => {
+                let wt = Repo { root: dir.clone() };
+                if !wt
+                    .git(&["status", "--porcelain", "--untracked-files=no"])?
+                    .trim()
+                    .is_empty()
+                {
+                    return Ok(MergeOutcome::Dirty(dir));
+                }
+                let out = wt.run(&["merge", "--ff-only", "-q", &merge], &[])?;
+                if !out.ok {
+                    return Err(GitError(format!(
+                        "{} で {branch} を進められません: {}",
+                        dir.display(),
+                        out.stderr.trim()
+                    )));
+                }
+            }
+            None => {
+                // 途中でほかの誰かが進めていたら失敗させる（古い値を確かめて書き換える）
+                self.git(&["update-ref", &full, &merge, &base_rev])?;
+            }
+        }
+        Ok(MergeOutcome::Merged(merge))
+    }
+
+    /// ブランチ（`refs/heads/...`）を開いている worktree の場所。
+    pub fn worktree_of(&self, full_ref: &str) -> Result<Option<PathBuf>> {
+        let out = self.git(&["worktree", "list", "--porcelain"])?;
+        let mut path: Option<PathBuf> = None;
+        for line in out.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                path = Some(PathBuf::from(p));
+            } else if line.strip_prefix("branch ") == Some(full_ref) {
+                return Ok(path);
+            }
+        }
+        Ok(None)
     }
 
     /// Change の内容がすでに `base` に入っているか（squash merge でも判定できる）。
@@ -505,6 +585,42 @@ struct Author {
     name: String,
     email: String,
     date: String,
+}
+
+/// 積み直しで衝突した場所。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayConflict {
+    /// StackItem の id
+    pub change: i64,
+    pub title: String,
+    /// 積み直せなかった commit（短い形）
+    pub commit: String,
+    pub files: Vec<String>,
+}
+
+impl std::fmt::Display for ReplayConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "「{}」の {} を積み直せません（衝突: {}）",
+            self.title,
+            self.commit,
+            self.files.join(", ")
+        )
+    }
+}
+
+/// 分岐元のブランチへのマージの結果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum MergeOutcome {
+    /// マージした（マージの commit）
+    Merged(String),
+    /// 中身はすでにブランチに入っていた（何もしていない）
+    AlreadyMerged,
+    /// 衝突したので何も変えていない
+    Conflict(ReplayConflict),
+    /// ブランチを開いている worktree に未コミットの変更があるので何も変えていない
+    Dirty(PathBuf),
 }
 
 /// 統合ツリーや PR ブランチの材料になる Change。

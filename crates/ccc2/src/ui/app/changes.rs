@@ -41,7 +41,7 @@ impl BoardApp {
                     .border_1()
                     .border_color(theme::border())
                     .text_color(theme::dim())
-                    .child("変更スタックは空です。worktree を使った Epic が完了すると、その成果が Change としてここに積まれます。Main session が PR の単位（Bundle）を提案したら、ここで承認します。"),
+                    .child("変更スタックは空です。worktree を使った Epic が完了すると、その成果が Change としてここに積まれます。Main session が PR・マージの単位（Bundle）を提案したら、ここで承認します（PR 用ブランチを作るか、分岐元のブランチへマージするかを選べます）。"),
             );
         }
         for rs in &self.stacks {
@@ -109,7 +109,7 @@ impl BoardApp {
                 let color = match b.state {
                     BundleState::Proposed => theme::warn(),
                     BundleState::Approved => theme::accent(),
-                    BundleState::Created => theme::ok(),
+                    BundleState::Created | BundleState::Merged => theme::ok(),
                     BundleState::Rejected | BundleState::Failed => theme::danger(),
                 };
                 bundles = bundles.child(
@@ -145,6 +145,9 @@ impl BoardApp {
                                 .child(format!("Bundle #{id}")),
                         )
                         .child(chip(b.state.label(), color))
+                        .when(b.mode == BundleMode::Merge, |d| {
+                            d.child(chip("マージ", theme::violet()))
+                        })
                         .child(div().flex_1().truncate().child(b.title.clone()))
                         .child(div().text_xs().text_color(theme::dim()).child(format!(
                                 "Change {}",
@@ -184,7 +187,7 @@ impl BoardApp {
                     )
                     .child(section_title("Change（Epic の成果）"))
                     .child(changes)
-                    .child(section_title("Bundle（PR の単位）"))
+                    .child(section_title("Bundle（PR・マージの単位）"))
                     .child(if rs.bundles.is_empty() {
                         div()
                             .text_xs()
@@ -272,6 +275,8 @@ impl BoardApp {
     pub(super) fn bundle_detail(&self, b: &Bundle, cx: &mut Context<Self>) -> AnyElement {
         let id = b.id;
         let proposed = b.state == BundleState::Proposed;
+        // 失敗したもの（衝突・未コミットの変更でマージを中止したなど）は、直してからもう一度承認できる
+        let decidable = proposed || b.state == BundleState::Failed;
         div()
             .flex()
             .flex_col()
@@ -288,14 +293,34 @@ impl BoardApp {
                     )
                     .child(chip(b.state.label(), theme::warn()))
                     .child(div().flex_1())
-                    .when(proposed, |d| {
+                    .when(decidable, |d| {
                         d.child(button(
-                            "approve",
+                            "approve-pr",
                             "承認して PR 用ブランチを作る",
-                            theme::ok(),
-                            cx.listener(move |this, _, _, cx| this.decide_bundle(id, true, cx)),
+                            if b.mode == BundleMode::Pr {
+                                theme::ok()
+                            } else {
+                                theme::dim()
+                            },
+                            cx.listener(move |this, _, _, cx| {
+                                this.approve_bundle(id, BundleMode::Pr, cx)
+                            }),
                         ))
                         .child(button(
+                            "approve-merge",
+                            "承認して分岐元へマージ",
+                            if b.mode == BundleMode::Merge {
+                                theme::ok()
+                            } else {
+                                theme::dim()
+                            },
+                            cx.listener(move |this, _, _, cx| {
+                                this.approve_bundle(id, BundleMode::Merge, cx)
+                            }),
+                        ))
+                    })
+                    .when(proposed, |d| {
+                        d.child(button(
                             "reject",
                             "却下",
                             theme::danger(),
@@ -327,7 +352,26 @@ impl BoardApp {
                     if b.auto { "・自動" } else { "" }
                 ),
             ))
-            .when_some(b.branch.clone(), |d, br| d.child(meta_row("ブランチ", br)))
+            .child(meta_row(
+                "承認したら",
+                match b.mode {
+                    BundleMode::Pr => "PR 用ブランチを作る（push と PR の作成は人間の許可を得て Main session が行う）".to_string(),
+                    BundleMode::Merge => format!(
+                        "分岐元のブランチ（{}）へ直接マージする。衝突したら何も変えずに中止する",
+                        stack::base_name(&self.board, &b.repo)
+                    ),
+                },
+            ))
+            .when_some(b.branch.clone(), |d, br| {
+                d.child(meta_row(
+                    if b.mode == BundleMode::Merge {
+                        "マージ先"
+                    } else {
+                        "ブランチ"
+                    },
+                    br,
+                ))
+            })
             .when(!b.note.is_empty(), |d| {
                 d.child(section_title("説明"))
                     .child(div().child(b.note.clone()))

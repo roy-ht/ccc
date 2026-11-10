@@ -68,7 +68,11 @@ impl BoardApp {
             ("main", _) => self.submit_main(format!("{b} {c}").trim().to_string(), cx),
             ("accounts", _) => self.accounts_open = !self.accounts_open,
             ("key", _) => self.keys(b, &[c]),
-            ("approve", _) => self.decide_bundle(b.parse().unwrap_or(0), true, cx),
+            // approve <番号> [pr|merge]
+            ("approve", _) => match BundleMode::parse(c) {
+                Some(m) => self.approve_bundle(b.parse().unwrap_or(0), m, cx),
+                None => self.decide_bundle(b.parse().unwrap_or(0), true, cx),
+            },
             ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), cx),
             ("reopen", _) => self.reopen_epic(b.parse().unwrap_or(0), c.to_string(), cx),
             ("human-only", _) => self.human_only = !self.human_only,

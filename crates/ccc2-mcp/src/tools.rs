@@ -1,7 +1,7 @@
 use ccc2_board::{
-    ArtifactKind, Board, ChangeState, CriterionResult, CriterionState, Epic, EpicState, Handoff,
-    Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage, NewReview, Priority,
-    Project, ReviewKind, TaskState,
+    ArtifactKind, Board, BundleMode, ChangeState, CriterionResult, CriterionState, Epic, EpicState,
+    Handoff, Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage, NewReview,
+    Priority, Project, ReviewKind, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -188,18 +188,19 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "stack_status",
-                "変更スタック（Epic の成果の Change と、PR 単位の Bundle）を読む。",
+                "変更スタック（Epic の成果の Change と、PR・マージの単位の Bundle）と、リポジトリごとの基準のブランチ（worktree の分岐元）を読む。",
                 json!({}),
                 &[],
             ),
             tool(
                 "bundle_propose",
-                "Change の組を PR の単位（Bundle）として提案する。人間が承認すると PR 用のブランチが作られる。人間が事前に許可している場合だけ auto=true にしてよい。",
+                "Change の組を 1 つの単位（Bundle）として提案する。人間が承認すると、mode=pr なら PR 用のブランチが作られ、mode=merge なら PR を作らずに worktree の分岐元のブランチ（基準のブランチ）へ直接マージされる。どちらにするかは人間の指示に従う（指示が無ければ pr）。人間は承認するときに変えられる。マージで衝突したとき・分岐元のブランチを開いている作業ディレクトリに未コミットの変更があるときは、何も変えずに失敗として知らせが届く。人間が事前に許可している場合だけ auto=true にしてよい。",
                 json!({
                     "repo": s("リポジトリ（stack_status の repo）"),
                     "change_ids": {"type": "array", "items": {"type": "integer"}},
-                    "title": s("PR のタイトル"),
+                    "title": s("PR のタイトル（マージのときはマージの commit の見出し）"),
                     "note": s("PR の説明"),
+                    "mode": {"type": "string", "enum": ["pr", "merge"], "description": "pr（PR 用ブランチを作る。既定）/ merge（分岐元のブランチへ直接マージする）"},
                     "auto": {"type": "boolean"},
                 }),
                 &["repo", "change_ids", "title"],
@@ -882,17 +883,26 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                         .as_array()
                         .map(|a| a.iter().filter_map(Value::as_i64).collect())
                         .unwrap_or_default(),
+                    mode: match args["mode"].as_str() {
+                        None => BundleMode::Pr,
+                        Some(m) => BundleMode::parse(m)
+                            .ok_or_else(|| format!("mode は pr か merge です（{m}）"))?,
+                    },
                     auto: args["auto"].as_bool().unwrap_or(false),
                     created_by: author,
                 })
                 .map_err(e)?;
+            let what = match b.mode {
+                BundleMode::Pr => "PR 用のブランチを作ります",
+                BundleMode::Merge => "分岐元のブランチへマージします",
+            };
             Ok(if b.auto {
+                format!("Bundle #{} を作成しました。承認なしで{what}。", b.id)
+            } else {
                 format!(
-                    "Bundle #{} を作成しました。承認なしで PR 用のブランチを作ります。",
+                    "Bundle #{} を提案しました。人間の承認を待ちます（承認されたら{what}）。",
                     b.id
                 )
-            } else {
-                format!("Bundle #{} を提案しました。人間の承認を待ちます。", b.id)
             })
         }
 
@@ -1565,13 +1575,30 @@ fn stack(board: &Board) -> Result<String, String> {
             conflict
         ));
     }
+    let mut repos: Vec<String> = board
+        .list_changes()
+        .map_err(e)?
+        .into_iter()
+        .map(|c| c.repo)
+        .collect();
+    repos.sort();
+    repos.dedup();
+    out.push_str("\n## 基準のブランチ（mode=merge のマージ先）\n");
+    for r in repos {
+        let base = board
+            .get_meta(&format!("stack.base:{r}"))
+            .map_err(e)?
+            .unwrap_or_else(|| "?".into());
+        out.push_str(&format!("- {r}: {base}\n"));
+    }
     out.push_str("\n## Bundle\n");
     for b in board.list_bundles().map_err(e)? {
         out.push_str(&format!(
-            "- bundle #{} [{}] {} changes={:?} branch={}\n",
+            "- bundle #{} [{}] {} mode={} changes={:?} branch={}\n",
             b.id,
             b.state.label(),
             b.title,
+            b.mode.as_str(),
             b.change_ids,
             b.branch.as_deref().unwrap_or("-")
         ));

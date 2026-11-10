@@ -1460,30 +1460,47 @@ impl Orchestrator {
             if !go {
                 continue;
             }
-            let (state, branch, body) = match stack::build_bundle(&self.board, &b) {
-                Ok(branch) => (
-                    BundleState::Created,
-                    Some(branch.clone()),
-                    format!(
-                        "Bundle #{}「{}」の PR 用ブランチ {branch} を作りました（リポジトリ {}）。push と PR の作成は、人間の許可を得てから行ってください。",
-                        b.id, b.title, b.repo
+            let (state, branch, body) = match b.mode {
+                BundleMode::Pr => match stack::build_bundle(&self.board, &b) {
+                    Ok(branch) => (
+                        BundleState::Created,
+                        Some(branch.clone()),
+                        format!(
+                            "Bundle #{}「{}」の PR 用ブランチ {branch} を作りました（リポジトリ {}）。push と PR の作成は、人間の許可を得てから行ってください。",
+                            b.id, b.title, b.repo
+                        ),
                     ),
-                ),
-                Err(e) => (
-                    BundleState::Failed,
-                    None,
-                    format!(
-                        "Bundle #{}「{}」のブランチを作れませんでした: {e}",
-                        b.id, b.title
+                    Err(e) => (
+                        BundleState::Failed,
+                        None,
+                        format!(
+                            "Bundle #{}「{}」のブランチを作れませんでした: {e}",
+                            b.id, b.title
+                        ),
                     ),
-                ),
+                },
+                BundleMode::Merge => match stack::merge_bundle(&self.board, &b) {
+                    Ok((branch, text)) => (
+                        BundleState::Merged,
+                        Some(branch),
+                        format!(
+                            "Bundle #{}「{}」を{text}（リポジトリ {}）。",
+                            b.id, b.title, b.repo
+                        ),
+                    ),
+                    Err(e) => (
+                        BundleState::Failed,
+                        None,
+                        format!("Bundle #{}「{}」: {e}", b.id, b.title),
+                    ),
+                },
             };
             let _ = self
                 .board
                 .set_bundle_state(b.id, state, branch.as_deref(), Some(&body));
             self.check(self.board.add_message(&NewMessage {
                 epic_id: None,
-                kind: if state == BundleState::Created {
+                kind: if state != BundleState::Failed {
                     MessageKind::Report
                 } else {
                     MessageKind::Failure

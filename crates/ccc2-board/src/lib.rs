@@ -1464,8 +1464,8 @@ impl Board {
         }
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO bundles (repo, title, note, change_ids, state, auto, created_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'proposed', ?5, ?6, ?7, ?7)",
+            "INSERT INTO bundles (repo, title, note, change_ids, state, auto, created_by, created_at, updated_at, mode)
+             VALUES (?1, ?2, ?3, ?4, 'proposed', ?5, ?6, ?7, ?7, ?8)",
             params![
                 b.repo,
                 b.title,
@@ -1473,7 +1473,8 @@ impl Board {
                 serde_json::to_string(&b.change_ids).unwrap(),
                 b.auto as i64,
                 b.created_by,
-                now
+                now,
+                b.mode.as_str()
             ],
         )?;
         self.get_bundle(self.conn.last_insert_rowid())
@@ -1497,6 +1498,22 @@ impl Board {
         ))?;
         let rows = st.query_map([], Bundle::from_row)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// 承認したときに行うことを変える（提案中・失敗したものだけ）。
+    pub fn set_bundle_mode(&self, id: i64, mode: BundleMode) -> Result<()> {
+        let b = self.get_bundle(id)?;
+        if !matches!(b.state, BundleState::Proposed | BundleState::Failed) {
+            return Err(Error::Invalid(format!(
+                "bundle #{id} is already {}",
+                b.state.as_str()
+            )));
+        }
+        self.conn.execute(
+            "UPDATE bundles SET mode = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, mode.as_str(), now_ms()],
+        )?;
+        Ok(())
     }
 
     pub fn set_bundle_state(

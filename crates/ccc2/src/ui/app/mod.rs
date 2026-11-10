@@ -829,6 +829,16 @@ impl BoardApp {
         cx.notify();
     }
 
+    /// 行うこと（PR 用ブランチ / 分岐元へのマージ）を選んで承認する。
+    fn approve_bundle(&mut self, id: i64, mode: BundleMode, cx: &mut Context<Self>) {
+        if let Err(e) = self.board.set_bundle_mode(id, mode) {
+            self.flash(format!("Bundle #{id} を承認できません: {e}"));
+            cx.notify();
+            return;
+        }
+        self.decide_bundle(id, true, cx);
+    }
+
     fn decide_bundle(&mut self, id: i64, approve: bool, cx: &mut Context<Self>) {
         let state = if approve {
             BundleState::Approved
@@ -842,7 +852,11 @@ impl BoardApp {
             author: "human".into(),
             body: format!(
                 "Bundle #{id} を{}しました。",
-                if approve { "承認" } else { "却下" }
+                match (approve, self.board.get_bundle(id).map(|b| b.mode)) {
+                    (false, _) => "却下",
+                    (true, Ok(BundleMode::Merge)) => "承認（分岐元へマージ）",
+                    (true, _) => "承認（PR 用ブランチ）",
+                }
             ),
             reference: Some(format!("bundle:{id}")),
             notify_main: !approve,

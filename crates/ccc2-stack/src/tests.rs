@@ -128,3 +128,83 @@ fn main_root_from_worktree() {
         tmp.path().canonicalize().unwrap()
     );
 }
+
+/// 開かれているブランチへのマージ: 作業ディレクトリごと進む。commit には trailer が残り、取り込み済みと判定できる
+#[test]
+fn merge_into_checked_out_branch() {
+    let (tmp, repo) = setup("merge");
+    let a = task_change(&repo, &tmp, 1, "a.txt", "1\n2\n3\n4\n");
+    let b = task_change(&repo, &tmp, 2, "b.txt", "y\n");
+    let before = repo.rev("main").unwrap();
+    let out = repo
+        .merge_into_branch("main", &[a.clone(), b.clone()], "merge bundle")
+        .unwrap();
+    let MergeOutcome::Merged(rev) = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(repo.rev("main").unwrap(), rev);
+    assert_eq!(repo.rev("main^1").unwrap(), before, "1 つ目の親は元の main");
+    // 作業ディレクトリも進んでいる
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+        "1\n2\n3\n4\n"
+    );
+    assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "y\n");
+    // （テストの worktree は中に置いてあるので、管理しているファイルだけを見る）
+    let st = repo
+        .git(&["status", "--porcelain", "--untracked-files=no"])
+        .unwrap();
+    assert!(st.trim().is_empty(), "{st}");
+    assert!(repo.is_merged_into("main", &a).unwrap());
+    assert!(repo.is_merged_into("main", &b).unwrap());
+    // もう一度は何もしない
+    assert_eq!(
+        repo.merge_into_branch("main", &[a], "again").unwrap(),
+        MergeOutcome::AlreadyMerged
+    );
+}
+
+/// 衝突するときと、作業ディレクトリに未コミットの変更があるときは、何も変えない
+#[test]
+fn merge_stops_on_conflict_or_dirty_worktree() {
+    let (tmp, repo) = setup("merge-stop");
+    let a = task_change(&repo, &tmp, 1, "b.txt", "y\n");
+    // main 側でも同じ行を変える
+    fs::write(tmp.path().join("b.txt"), "main\n").unwrap();
+    git(tmp.path(), &["commit", "-q", "-am", "main side"]);
+    let before = repo.rev("main").unwrap();
+    match repo.merge_into_branch("main", &[a], "m").unwrap() {
+        MergeOutcome::Conflict(c) => {
+            assert_eq!(c.change, 1);
+            assert_eq!(c.files, vec!["b.txt".to_string()]);
+        }
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(repo.rev("main").unwrap(), before);
+
+    let c = task_change(&repo, &tmp, 2, "a.txt", "1\n2\n3\n4\n");
+    fs::write(tmp.path().join("a.txt"), "dirty\n").unwrap();
+    assert!(matches!(
+        repo.merge_into_branch("main", &[c.clone()], "m").unwrap(),
+        MergeOutcome::Dirty(_)
+    ));
+    assert_eq!(repo.rev("main").unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+        "dirty\n"
+    );
+}
+
+/// どこでも開かれていないブランチは、参照だけを進める
+#[test]
+fn merge_into_branch_not_checked_out() {
+    let (tmp, repo) = setup("merge-ref");
+    git(tmp.path(), &["branch", "dev"]);
+    let a = task_change(&repo, &tmp, 1, "a.txt", "1\n2\n3\n4\n");
+    let main = repo.rev("main").unwrap();
+    let out = repo.merge_into_branch("dev", &[a.clone()], "m").unwrap();
+    assert!(matches!(out, MergeOutcome::Merged(_)));
+    assert_eq!(repo.rev("main").unwrap(), main, "main は変わらない");
+    assert!(repo.is_merged_into("dev", &a).unwrap());
+    assert!(repo.merge_into_branch("nope", &[a], "m").is_err());
+}

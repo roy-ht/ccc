@@ -28,6 +28,15 @@ pub fn base_of(board: &Board, repo: &Repo) -> Result<String, String> {
     Ok(b)
 }
 
+/// 画面に出す、リポジトリの基準のブランチの名前（まだ決まっていなければ「?」）。
+pub fn base_name(board: &Board, repo: &str) -> String {
+    board
+        .get_meta(&base_key(repo))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "?".into())
+}
+
 /// Epic の作業場所（worktree）を用意した結果。
 pub struct Workplace {
     /// エージェントが作業するディレクトリ（worktree の中で、Epic の作業ディレクトリにあたる場所）
@@ -532,14 +541,10 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Bundle の PR 用ブランチを作る。
-pub fn build_bundle(board: &Board, b: &Bundle) -> Result<String, String> {
-    let repo = Repo {
-        root: PathBuf::from(&b.repo),
-    };
-    let base = base_of(board, &repo)?;
+/// Bundle に選ばれた、まだ取り込まれていない Change（積んだ順）。
+fn bundle_changes(board: &Board, b: &Bundle) -> Result<Vec<Change>, String> {
     let all = board.list_changes().map_err(|e| e.to_string())?;
-    let mut chosen: Vec<&Change> = Vec::new();
+    let mut chosen: Vec<Change> = Vec::new();
     for id in &b.change_ids {
         let c = all
             .iter()
@@ -548,16 +553,25 @@ pub fn build_bundle(board: &Board, b: &Bundle) -> Result<String, String> {
         if c.state == ChangeState::Merged {
             continue;
         }
-        chosen.push(c);
+        chosen.push(c.clone());
     }
-    // 積んだ順に並べる
     chosen.sort_by_key(|c| c.id);
+    Ok(chosen)
+}
+
+/// Bundle の PR 用ブランチを作る。
+pub fn build_bundle(board: &Board, b: &Bundle) -> Result<String, String> {
+    let repo = Repo {
+        root: PathBuf::from(&b.repo),
+    };
+    let base = base_of(board, &repo)?;
+    let chosen = bundle_changes(board, b)?;
     let branch = format!(
         "ccc/{}/pr-{}",
         board.board_id().map_err(|e| e.to_string())?,
         b.id
     );
-    repo.build_bundle_branch(&base, &branch, &items(&chosen))
+    repo.build_bundle_branch(&base, &branch, &items(&chosen.iter().collect::<Vec<_>>()))
         .map_err(|e| e.to_string())?;
     for c in chosen {
         board
@@ -565,6 +579,69 @@ pub fn build_bundle(board: &Board, b: &Bundle) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(branch)
+}
+
+/// Bundle の Change を、worktree の分岐元のブランチ（基準のブランチ）へ直接マージする。
+/// マージしたら、ブランチ名と説明を返す。Change は取り込み済みにし、統合ツリーを作り直す。
+/// 衝突したとき・ブランチを開いている作業ディレクトリに未コミットの変更があるときは、何も変えずに理由を返す。
+pub fn merge_bundle(board: &Board, b: &Bundle) -> Result<(String, String), String> {
+    let repo = Repo {
+        root: PathBuf::from(&b.repo),
+    };
+    let base = base_of(board, &repo)?;
+    if base == "HEAD" {
+        return Err("基準のブランチが分からない（ブランチを開いていない状態で始めた）ため、マージできません".into());
+    }
+    let chosen = bundle_changes(board, b)?;
+    let ids = chosen
+        .iter()
+        .map(|c| format!("#{}", c.id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let msg = format!("ccc2: Bundle #{} {}\n\nChange {ids}\n", b.id, b.title);
+    let text = match repo
+        .merge_into_branch(&base, &items(&chosen.iter().collect::<Vec<_>>()), &msg)
+        .map_err(|e| e.to_string())?
+    {
+        ccc2_stack::MergeOutcome::Merged(rev) => {
+            format!("{base} にマージしました（{}）", &rev[..rev.len().min(8)])
+        }
+        ccc2_stack::MergeOutcome::AlreadyMerged => {
+            format!("中身はすでに {base} に入っていました（何も変えていません）")
+        }
+        ccc2_stack::MergeOutcome::Conflict(c) => {
+            return Err(format!(
+                "{base} の今の内容と衝突するため、マージを中止しました（何も変えていません）。{c}。change_resolve で Change #{} の競合を解消してから、もう一度提案してください",
+                c.change
+            ));
+        }
+        ccc2_stack::MergeOutcome::Dirty(dir) => {
+            return Err(format!(
+                "{base} を開いている {} に未コミットの変更があるため、マージを中止しました（何も変えていません）。変更をコミットするか片付けてから、もう一度承認してください",
+                dir.display()
+            ));
+        }
+    };
+    for c in &chosen {
+        board
+            .set_change_state(c.id, ChangeState::Merged, None)
+            .map_err(|e| e.to_string())?;
+        board
+            .add_message(&NewMessage {
+                epic_id: c.epic_id,
+                kind: MessageKind::System,
+                author: "ccc".into(),
+                body: format!(
+                    "Change #{}「{}」は Bundle #{} で {base} にマージされました",
+                    c.id, c.title, b.id
+                ),
+                reference: Some(format!("change:{}", c.id)),
+                notify_main: false,
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    rebuild_repo(board, &repo.root)?;
+    Ok((base, text))
 }
 
 /// 取り込み済みになった Change を外す。外したものの説明を返す。
@@ -632,11 +709,7 @@ pub fn overview(board: &Board) -> Vec<RepoStack> {
     repos
         .into_iter()
         .map(|r| RepoStack {
-            base: board
-                .get_meta(&base_key(&r))
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "?".into()),
+            base: base_name(board, &r),
             changes: changes.iter().filter(|c| c.repo == r).cloned().collect(),
             bundles: bundles.iter().filter(|b| b.repo == r).cloned().collect(),
             repo: r,
@@ -727,6 +800,7 @@ mod tests {
                 title: "PR".into(),
                 note: String::new(),
                 change_ids: vec![changes[0].id],
+                mode: BundleMode::Pr,
                 auto: false,
                 created_by: "main".into(),
             })
@@ -741,6 +815,61 @@ mod tests {
         let msgs = refresh_merged(&board).unwrap();
         assert_eq!(msgs.len(), 1);
         assert_eq!(board.list_changes().unwrap()[0].state, ChangeState::Merged);
+    }
+
+    /// mode=merge の Bundle: 分岐元のブランチ（main）へ直接マージし、Change は取り込み済みになる。
+    /// 衝突するときは何も変えず、理由を返す
+    #[test]
+    fn bundle_merges_into_the_base_branch() {
+        let (_t, repo, board, paths) = setup();
+        let mk = |title: &str, file: &'static str, body: &'static str| {
+            let new = NewEpic {
+                cwd: repo.display().to_string(),
+                ..NewEpic::new(title, "g")
+            };
+            run_epic(&board, &paths, new, None, move |wd| {
+                std::fs::write(wd.join(file), body).unwrap()
+            });
+            board.list_changes().unwrap().last().unwrap().clone()
+        };
+        let a = mk("a", "a.txt", "1\n2\n");
+        let propose = |ids: Vec<i64>| {
+            board
+                .propose_bundle(&NewBundle {
+                    repo: a.repo.clone(),
+                    title: "取り込み".into(),
+                    note: String::new(),
+                    change_ids: ids,
+                    mode: BundleMode::Merge,
+                    auto: false,
+                    created_by: "main".into(),
+                })
+                .unwrap()
+        };
+        let before = git(&repo, &["rev-parse", "main"]);
+        let (branch, text) = merge_bundle(&board, &propose(vec![a.id])).unwrap();
+        assert_eq!(branch, "main");
+        assert!(text.contains("main にマージしました"), "{text}");
+        assert_ne!(git(&repo, &["rev-parse", "main"]), before);
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "1\n2\n"
+        );
+        assert_eq!(board.get_change(a.id).unwrap().state, ChangeState::Merged);
+        assert!(
+            refresh_merged(&board).unwrap().is_empty(),
+            "二重に知らせない"
+        );
+
+        // main 側で同じ所を変えてから、衝突する Change をマージしようとする
+        let b = mk("b", "sub/x.txt", "b\n");
+        std::fs::write(repo.join("sub/x.txt"), "main\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "main side"]);
+        let head = git(&repo, &["rev-parse", "main"]);
+        let e = merge_bundle(&board, &propose(vec![b.id])).unwrap_err();
+        assert!(e.contains("衝突") && e.contains("change_resolve"), "{e}");
+        assert_eq!(git(&repo, &["rev-parse", "main"]), head);
+        assert_eq!(board.get_change(b.id).unwrap().state, ChangeState::Stacked);
     }
 
     /// 開き直した Epic の成果: 前の Change が積み上げ中なら同じ Change を伸ばし、
