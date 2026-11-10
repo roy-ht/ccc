@@ -208,6 +208,14 @@ impl BoardApp {
         let stat = self.diff_stats.get(&c.id).cloned().unwrap_or_default();
         let repo = c.repo.clone();
         let epic = c.epic_id;
+        let id = c.id;
+        // 取り下げられるのは積み上げ中の Change だけ（Bundle などの条件は取り下げるときに確かめる）
+        let droppable = c.state == ChangeState::Stacked;
+        let form = self
+            .drop_form
+            .as_ref()
+            .filter(|(open, _)| *open == id && droppable)
+            .map(|(_, r)| r.clone());
         div()
             .flex()
             .flex_col()
@@ -216,14 +224,34 @@ impl BoardApp {
                 div()
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         div()
                             .text_color(theme::dim())
                             .child(format!("Change #{}", c.id)),
                     )
-                    .child(chip(c.state.label(), theme::accent()))
+                    .child(chip(
+                        c.state.label(),
+                        if c.state == ChangeState::Dropped {
+                            theme::dim()
+                        } else {
+                            theme::accent()
+                        },
+                    ))
                     .child(div().flex_1())
+                    .when(droppable, |d| {
+                        d.child(button(
+                            "drop-change",
+                            if form.is_some() {
+                                "取り下げをやめる"
+                            } else {
+                                "取り下げ…"
+                            },
+                            theme::danger(),
+                            cx.listener(move |this, _, _, cx| this.toggle_drop_form(id, cx)),
+                        ))
+                    })
                     .child(button(
                         "explorer",
                         "Explorer",
@@ -265,11 +293,86 @@ impl BoardApp {
                         .child(format!("統合ツリーで衝突しています: {f}")),
                 )
             })
+            .when(c.state == ChangeState::Dropped, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child("取り下げた Change です。統合ツリーには入りません。ブランチは残してあります（理由はやり取りの記録にあります）"),
+                )
+            })
+            .when_some(form, |d, reason| {
+                d.child(self.drop_section(id, reason, cx))
+            })
             .child(section_title("変更の量"))
             .child(screen_box(&stat, 30))
             .child(section_title("質問と回答"))
             .child(self.timeline())
             .into_any_element()
+    }
+
+    /// 取り下げの欄。理由を書いたら、確認してから取り下げる。
+    fn drop_section(&self, id: i64, reason: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme::danger())
+            .child(section_title("取り下げる"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("取り下げた Change は統合ツリーから外れ、後ろの Change の衝突がこれによるものなら解けます。ブランチは消しません。提案中の Bundle からは外します。"),
+            );
+        match reason {
+            None => {
+                d = d
+                    .child(div().flex().child(self.drop_input.clone()))
+                    .child(div().flex().child(button(
+                        "drop-next",
+                        "確認へ",
+                        theme::danger(),
+                        cx.listener(move |this, _, _, cx| {
+                            let r = this.drop_input.read(cx).text();
+                            this.ask_drop(id, r, cx)
+                        }),
+                    )));
+            }
+            Some(r) => {
+                d = d
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Change #{id} を取り下げます。よろしいですか？")),
+                    )
+                    .child(meta_row("理由", r))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(button(
+                                "drop-confirm",
+                                "取り下げる",
+                                theme::danger(),
+                                cx.listener(|this, _, _, cx| this.confirm_drop(cx)),
+                            ))
+                            .child(button(
+                                "drop-back",
+                                "理由を書き直す",
+                                theme::dim(),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.drop_form = Some((id, None));
+                                    cx.notify();
+                                }),
+                            )),
+                    );
+            }
+        }
+        d.into_any_element()
     }
 
     pub(super) fn bundle_detail(&self, b: &Bundle, cx: &mut Context<Self>) -> AnyElement {

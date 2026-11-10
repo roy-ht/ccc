@@ -184,6 +184,10 @@ pub struct BoardApp {
     /// やり取りを、人間が関わったものだけに絞る
     human_only: bool,
     reopen_input: Entity<TextInput>,
+    /// Change を取り下げる理由
+    drop_input: Entity<TextInput>,
+    /// 取り下げの欄を開いている Change（と、確認を待っている理由）
+    drop_form: Option<(i64, Option<String>)>,
     /// 詳細の欄のスクロール（画面確認の命令で下まで送るため）
     detail_scroll: ScrollHandle,
     /// アカウントの保存場所（中継の状態・配信の socket）
@@ -257,6 +261,13 @@ impl BoardApp {
             )
             .multiline()
         });
+        let drop_input = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                "取り下げる理由（例: Change #5 で同じ内容が取り込み済み。Shift+Enter で確認へ）",
+            )
+            .multiline()
+        });
         let review_input = cx.new(|cx| {
             TextInput::new(
                 cx,
@@ -307,6 +318,11 @@ impl BoardApp {
             }),
             cx.subscribe(&review_input, |this, _, ev: &Submitted, cx| {
                 this.submit_review_comment(ev.0.clone(), cx)
+            }),
+            cx.subscribe(&drop_input, |this, _, ev: &Submitted, cx| {
+                if let Sel::Change(id) = this.sel {
+                    this.ask_drop(id, ev.0.clone(), cx)
+                }
             }),
             cx.subscribe(&reopen_input, |this, _, ev: &Submitted, cx| {
                 if let Sel::Epic(id) = this.sel
@@ -385,6 +401,8 @@ impl BoardApp {
             reachable: HashMap::new(),
             human_only: false,
             reopen_input,
+            drop_input,
+            drop_form: None,
             detail_scroll: ScrollHandle::new(),
             paths_dir: paths.dir.clone(),
             chat: ChatStore::open(&paths.chat_db()).ok(),
@@ -843,6 +861,45 @@ impl BoardApp {
     fn cleanup_worktree(&mut self, id: i64, cx: &mut Context<Self>) {
         let _ = self.board.set_cleanup_requested(id, true);
         self.flash(format!("Epic #{id} の worktree を片付けます"));
+        cx.notify();
+    }
+
+    /// Change の取り下げの欄を開く・閉じる。
+    fn toggle_drop_form(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.drop_form = match self.drop_form {
+            Some((open, _)) if open == id => None,
+            _ => Some((id, None)),
+        };
+        cx.notify();
+    }
+
+    /// 書いた理由で取り下げてよいか確かめる（すぐには取り下げない）。
+    fn ask_drop(&mut self, id: i64, reason: String, cx: &mut Context<Self>) {
+        let reason = reason.trim().to_string();
+        if reason.is_empty() {
+            self.flash("取り下げる理由を書いてください");
+        } else {
+            self.drop_form = Some((id, Some(reason)));
+        }
+        cx.notify();
+    }
+
+    /// 確かめた理由で Change を取り下げる（人間の判断。Main session にも知らせる）。
+    fn confirm_drop(&mut self, cx: &mut Context<Self>) {
+        let Some((id, Some(reason))) = self.drop_form.clone() else {
+            return;
+        };
+        match self.board.drop_change(id, &reason, "human") {
+            Ok(_) => {
+                self.flash(format!(
+                    "Change #{id} を取り下げました（統合ツリーを作り直します）"
+                ));
+                self.drop_form = None;
+                self.drop_input.update(cx, |i, cx| i.clear(cx));
+            }
+            Err(e) => self.flash(format!("取り下げられません: {e}")),
+        }
+        self.reload();
         cx.notify();
     }
 

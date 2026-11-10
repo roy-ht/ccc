@@ -83,6 +83,14 @@ impl BoardApp {
             },
             ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), cx),
             ("reopen", _) => self.reopen_epic(b.parse().unwrap_or(0), c.to_string(), cx),
+            // drop-form 2（取り下げの欄を開く）/ drop 2 理由（理由を書いて確認を出す）/ drop-confirm（取り下げる）
+            ("drop-form", _) => self.toggle_drop_form(b.parse().unwrap_or(0), cx),
+            ("drop", _) => {
+                let id = b.parse().unwrap_or(0);
+                self.drop_input.update(cx, |i, cx| i.set_text(c, cx));
+                self.ask_drop(id, c.to_string(), cx)
+            }
+            ("drop-confirm", _) => self.confirm_drop(cx),
             ("human-only", _) => self.human_only = !self.human_only,
             // review <番号> approve|changes <コメント>
             ("review", _) => {

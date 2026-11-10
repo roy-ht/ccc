@@ -520,6 +520,8 @@ impl Orchestrator {
         self.track_runs();
         self.ingest_chat();
         self.watch_config();
+        // 統合ツリーの作り直しは実行基盤を使わないので、つながっていなくても行う
+        self.rebuild_requested();
         let Some(c) = self.connect() else { return };
         self.check_profile();
         self.ensure_auth(&c);
@@ -539,7 +541,6 @@ impl Orchestrator {
             self.notify_main(&c);
         }
         self.process_bundles();
-        self.rebuild_requested();
         self.check_merged(false);
         self.sync_links();
         self.tidy_worktrees();
