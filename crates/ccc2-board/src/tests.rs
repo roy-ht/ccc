@@ -1102,3 +1102,36 @@ fn an_epic_cannot_be_retried_without_its_worktree() {
             .any(|m| m.body.contains("やり直しました"))
     );
 }
+
+#[test]
+fn open_changes_exclude_merged_and_dropped() {
+    let b = Board::open_in_memory().unwrap();
+    let mk = |id: &str| NewChange {
+        epic_id: None,
+        repo: "/r".into(),
+        branch: format!("br-{id}"),
+        base_rev: "a".into(),
+        head_rev: "c".into(),
+        change_id: id.into(),
+        title: id.into(),
+    };
+    let c1 = b.add_change(&mk("x1")).unwrap();
+    let c2 = b.add_change(&mk("x2")).unwrap();
+    // 取り込み済みと取り下げだけなら 0 件（ヘッダーの「変更スタック N」の不具合）
+    b.set_change_state(c1.id, ChangeState::Merged, None)
+        .unwrap();
+    b.drop_change(c2.id, "要らなくなった", "main").unwrap();
+    assert_eq!(count_open_changes(&b.list_changes().unwrap()), 0);
+    // 積み上げ中と PR 準備済みは数える
+    let c3 = b.add_change(&mk("x3")).unwrap();
+    let c4 = b.add_change(&mk("x4")).unwrap();
+    b.set_change_state(c4.id, ChangeState::Bundled, None)
+        .unwrap();
+    assert_eq!(b.get_change(c3.id).unwrap().state, ChangeState::Stacked);
+    assert_eq!(count_open_changes(&b.list_changes().unwrap()), 2);
+    // 判定の表
+    for s in ChangeState::ALL {
+        let want = matches!(s, ChangeState::Stacked | ChangeState::Bundled);
+        assert_eq!(s.is_open(), want, "{s:?}");
+    }
+}

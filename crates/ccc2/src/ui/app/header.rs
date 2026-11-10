@@ -96,14 +96,7 @@ impl BoardApp {
             .child(tab(
                 format!(
                     "変更スタック {}",
-                    self.stacks
-                        .iter()
-                        .map(|s| s
-                            .changes
-                            .iter()
-                            .filter(|c| c.state != ChangeState::Merged)
-                            .count())
-                        .sum::<usize>()
+                    ccc2_board::count_open_changes(self.stacks.iter().flat_map(|s| &s.changes))
                 ),
                 View::Stack,
                 cx,

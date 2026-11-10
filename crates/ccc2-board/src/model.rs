@@ -254,6 +254,19 @@ text_enum!(ChangeState {
     Dropped => "dropped", "取り下げ";
 });
 
+impl ChangeState {
+    /// まだ片付いていない（積み上げ中か PR 準備済みの）Change か。
+    /// 取り込み済みと取り下げは片付いたものとして扱う。
+    pub fn is_open(self) -> bool {
+        matches!(self, ChangeState::Stacked | ChangeState::Bundled)
+    }
+}
+
+/// まだ片付いていない Change の数（ヘッダーの「変更スタック N」・board_overview で使う）。
+pub fn count_open_changes<'a>(changes: impl IntoIterator<Item = &'a Change>) -> usize {
+    changes.into_iter().filter(|c| c.state.is_open()).count()
+}
+
 text_enum!(BundleState {
     Proposed => "proposed", "提案中";
     Approved => "approved", "承認済み";
