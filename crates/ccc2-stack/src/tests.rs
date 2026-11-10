@@ -184,11 +184,19 @@ fn merge_stops_on_conflict_or_dirty_worktree() {
 
     let c = task_change(&repo, &tmp, 2, "a.txt", "1\n2\n3\n4\n");
     fs::write(tmp.path().join("a.txt"), "dirty\n").unwrap();
-    assert!(matches!(
-        repo.merge_into_branch("main", std::slice::from_ref(&c), "m")
-            .unwrap(),
-        MergeOutcome::Dirty(_)
-    ));
+    match repo
+        .merge_into_branch("main", std::slice::from_ref(&c), "m")
+        .unwrap()
+    {
+        MergeOutcome::Dirty(dir, files) => {
+            assert_eq!(
+                dir.canonicalize().unwrap(),
+                tmp.path().canonicalize().unwrap()
+            );
+            assert_eq!(files, vec!["a.txt".to_string()]);
+        }
+        o => panic!("{o:?}"),
+    }
     assert_eq!(repo.rev("main").unwrap(), before);
     assert_eq!(
         fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
@@ -210,4 +218,126 @@ fn merge_into_branch_not_checked_out() {
     assert_eq!(repo.rev("main").unwrap(), main, "main は変わらない");
     assert!(repo.is_merged_into("dev", &a).unwrap());
     assert!(repo.merge_into_branch("nope", &[a], "m").is_err());
+}
+
+/// マージで新しく入るファイルと同じ場所に、管理していないファイル（ignore されたものも）があるときも、
+/// 上書きせずに未コミットの変更として止める
+#[test]
+fn merge_stops_on_untracked_file_in_the_way() {
+    let (tmp, repo) = setup("merge-untracked");
+    fs::write(tmp.path().join(".gitignore"), "NOTES.md\n").unwrap();
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-q", "-m", "ignore"]);
+    let wt = tmp.path().join("wt-1");
+    let w = repo.create_worktree(&wt, "ccc/task-1", "main").unwrap();
+    fs::write(wt.join("NOTES.md"), "from change\n").unwrap();
+    git(&wt, &["add", "-f", "NOTES.md"]);
+    git(&wt, &["commit", "-q", "-m", "notes"]);
+    let a = StackItem {
+        id: 1,
+        change_id: "c1".into(),
+        title: "notes".into(),
+        base_rev: w.base_rev,
+        head_rev: "ccc/task-1".into(),
+    };
+    // 人間が本体の作業ディレクトリに同じ名前のファイルを置いている（ignore されている）
+    fs::write(tmp.path().join("NOTES.md"), "human\n").unwrap();
+    let before = repo.rev("main").unwrap();
+    match repo.merge_into_branch("main", &[a], "m").unwrap() {
+        MergeOutcome::Dirty(_, files) => assert_eq!(files, vec!["NOTES.md".to_string()]),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(repo.rev("main").unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("NOTES.md")).unwrap(),
+        "human\n"
+    );
+}
+
+/// 競合の解消の Epic のブランチ（統合ツリーの上で元の Change を合わせたマージの commit）は、
+/// 第 2 親側の元の commit を積まずに、マージの commit の差分だけを積む（衝突しない）
+#[test]
+fn resolved_change_replays_without_conflict() {
+    let (tmp, repo) = setup("resolved");
+    let a = task_change(&repo, &tmp, 1, "b.txt", "one\n");
+    let b = task_change(&repo, &tmp, 2, "b.txt", "two\n");
+    let integ = repo
+        .build_integration("main", &[a.clone(), b.clone()], &integration_ref("t"))
+        .unwrap();
+    assert!(integ.results[1].1.is_err(), "b は a と衝突する");
+    // 解消の worktree: 統合ツリーから始めて b を合わせ、直してコミットする
+    let wt = tmp.path().join("wt-resolve");
+    let w = repo
+        .create_worktree(&wt, "ccc/resolve-2", &integration_ref("t"))
+        .unwrap();
+    let r = Repo::discover(&wt).unwrap();
+    assert_eq!(
+        r.start_merge("ccc/task-2").unwrap(),
+        vec!["b.txt".to_string()]
+    );
+    fs::write(wt.join("b.txt"), "one\ntwo\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "resolve"]);
+    let b2 = StackItem {
+        base_rev: w.base_rev,
+        head_rev: "ccc/resolve-2".into(),
+        ..b
+    };
+    let integ = repo
+        .build_integration("main", &[a.clone(), b2.clone()], &integration_ref("t"))
+        .unwrap();
+    assert!(integ.results.iter().all(|r| r.1.is_ok()));
+    // 同じ組を基準のブランチへ積み直しても衝突しない
+    assert_eq!(
+        repo.replay_conflict("main", &[a.clone(), b2.clone()])
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        repo.merge_into_branch("main", &[a, b2], "m").unwrap(),
+        MergeOutcome::Merged(_)
+    ));
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("b.txt")).unwrap(),
+        "one\ntwo\n"
+    );
+}
+
+/// 途中の commit が基準のブランチと衝突しても、Change 全体では衝突しないなら 1 つにまとめて積む
+#[test]
+fn stepwise_conflict_falls_back_to_whole_change() {
+    let (tmp, repo) = setup("whole");
+    let wt = tmp.path().join("wt-1");
+    let w = repo.create_worktree(&wt, "ccc/task-1", "main").unwrap();
+    fs::write(wt.join("b.txt"), "tmp\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "try"]);
+    fs::write(wt.join("b.txt"), "x\n").unwrap();
+    fs::write(wt.join("a.txt"), "1\n2\n3\n4\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "undo and add"]);
+    let a = StackItem {
+        id: 1,
+        change_id: "c1".into(),
+        title: "task 1".into(),
+        base_rev: w.base_rev,
+        head_rev: "ccc/task-1".into(),
+    };
+    fs::write(tmp.path().join("b.txt"), "main\n").unwrap();
+    git(tmp.path(), &["commit", "-q", "-am", "main side"]);
+    assert_eq!(
+        repo.replay_conflict("main", std::slice::from_ref(&a))
+            .unwrap(),
+        None
+    );
+    let head = repo
+        .build_bundle_branch("main", "pr-1", std::slice::from_ref(&a))
+        .unwrap();
+    assert_eq!(
+        repo.commits("main", &head).unwrap().len(),
+        1,
+        "1 つにまとめる"
+    );
+    let show = |p: &str| repo.git(&["show", &format!("pr-1:{p}")]).unwrap();
+    assert_eq!(show("b.txt"), "main\n");
+    assert_eq!(show("a.txt"), "1\n2\n3\n4\n");
+    let msg = repo.git(&["log", "-1", "--format=%B", "pr-1"]).unwrap();
+    assert!(msg.contains("Ccc-Change: c1"), "{msg}");
 }

@@ -1104,3 +1104,79 @@ fn instructions_ask_for_coarse_epics_and_tasks() {
     );
     assert_eq!(add["inputSchema"]["required"], json!(["title", "goal"]));
 }
+
+/// stack_status は Bundle を先に並べ、含まれる Change をその下に入れ子にする。Change 側には所属する Bundle が出る。
+/// bundle_retry は失敗した Bundle を同じ番号のまま承認待ちに戻す（新しい Bundle は作らない）
+#[test]
+fn stack_status_nests_changes_under_bundles_and_retries_failed_bundles() {
+    let s = with_projects();
+    let mk = |id: &str, title: &str| {
+        s.board
+            .add_change(&ccc2_board::NewChange {
+                epic_id: None,
+                repo: "/src/web".into(),
+                branch: format!("ccc/b/{id}"),
+                base_rev: "a".into(),
+                head_rev: "b".into(),
+                change_id: id.into(),
+                title: title.into(),
+            })
+            .unwrap()
+    };
+    let c1 = mk("c1", "一つ目");
+    let c2 = mk("c2", "二つ目");
+    let _c3 = mk("c3", "三つ目");
+    let (err, _) = call(
+        &s,
+        "bundle_propose",
+        json!({"repo":"/src/web","change_ids":[c1.id, c2.id],"title":"まとめ","mode":"merge"}),
+    );
+    assert!(!err);
+    let (_, text) = call(&s, "stack_status", json!({}));
+    let bundle_at = text.find("bundle #1").unwrap();
+    let change_head = text.find("## Change").unwrap();
+    assert!(bundle_at < change_head, "Bundle が先: {text}");
+    assert!(
+        text.contains(
+            "bundle #1 [提案中] まとめ mode=merge branch=-\n  - change #1 [積み上げ中] 一つ目"
+        ) && text.contains("\n  - change #2 [積み上げ中] 二つ目"),
+        "{text}"
+    );
+    assert!(
+        text.contains("一つ目 (repo /src/web, branch ccc/b/c1) bundles=#1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("三つ目 (repo /src/web, branch ccc/b/c3) bundles=なし"),
+        "{text}"
+    );
+
+    // 失敗していないものは再挑戦できない
+    let (err, _) = call(&s, "bundle_retry", json!({"bundle_id": 1}));
+    assert!(err);
+    s.board
+        .fail_bundle(
+            1,
+            ccc2_board::BundleFailure::Dirty,
+            "未コミットの変更で中止",
+        )
+        .unwrap();
+    let (_, text) = call(&s, "stack_status", json!({}));
+    assert!(text.contains("失敗の理由=未コミットの変更"), "{text}");
+    let (err, text) = call(&s, "bundle_retry", json!({"bundle_id": 1}));
+    assert!(!err && text.contains("承認待ちに戻しました"), "{text}");
+    let bs = s.board.list_bundles().unwrap();
+    assert_eq!(bs.len(), 1, "新しい Bundle は作らない");
+    assert_eq!(bs[0].id, 1);
+    assert_eq!(bs[0].state, ccc2_board::BundleState::Proposed);
+    let (_, text) = call(&s, "stack_status", json!({}));
+    assert!(text.contains("前回の失敗の理由=未コミットの変更"), "{text}");
+
+    // 衝突したままの Change を含むと断る
+    s.board
+        .fail_bundle(1, ccc2_board::BundleFailure::Conflict, "衝突")
+        .unwrap();
+    s.board.set_change_conflict(c2.id, Some("a.txt")).unwrap();
+    let (err, text) = call(&s, "bundle_retry", json!({"bundle_id": 1}));
+    assert!(err && text.contains("change_resolve"), "{text}");
+}

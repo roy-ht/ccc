@@ -1,7 +1,7 @@
 use ccc2_board::{
-    ArtifactKind, Board, BundleMode, CriterionResult, CriterionState, Epic, EpicState, Handoff,
-    Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage, NewReview, NewTask,
-    Priority, Project, ReviewKind, TaskState,
+    ArtifactKind, Board, BundleMode, BundleState, Change, CriterionResult, CriterionState, Epic,
+    EpicState, Handoff, Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage,
+    NewReview, NewTask, Priority, Project, ReviewKind, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -214,8 +214,14 @@ pub fn list(role: &Role) -> Vec<Value> {
                 &[],
             ),
             tool(
+                "bundle_retry",
+                "失敗した Bundle を、同じ Bundle のまま再挑戦する（新しい Bundle は作らない）。承認待ち（提案中）に戻り、人間がもう一度承認すると作り直す（auto=true の Bundle は承認を待たずに作り直す）。衝突で失敗したときは、先に change_resolve で衝突している Change を解消する（衝突したままの Change を含む Bundle は再挑戦できない）。未コミットの変更で失敗したときは、人間が作業ディレクトリを片付けてから使う。失敗の理由は stack_status で分かる。",
+                json!({"bundle_id": int("Bundle の番号")}),
+                &["bundle_id"],
+            ),
+            tool(
                 "bundle_propose",
-                "Change の組を 1 つの単位（Bundle）として提案する。人間が承認すると、mode=pr なら PR 用のブランチが作られ、mode=merge なら PR を作らずに worktree の分岐元のブランチ（基準のブランチ）へ直接マージされる。どちらにするかは人間の指示に従う（指示が無ければ pr）。人間は承認するときに変えられる。マージで衝突したとき・分岐元のブランチを開いている作業ディレクトリに未コミットの変更があるときは、何も変えずに失敗として知らせが届く。人間が事前に許可している場合だけ auto=true にしてよい。",
+                "Change の組を 1 つの単位（Bundle）として提案する。人間が承認すると、mode=pr なら PR 用のブランチが作られ、mode=merge なら PR を作らずに worktree の分岐元のブランチ（基準のブランチ）へ直接マージされる。どちらにするかは人間の指示に従う（指示が無ければ pr）。人間は承認するときに変えられる。マージで衝突したとき・分岐元のブランチを開いている作業ディレクトリに未コミットの変更があるときは、何も変えずに失敗として知らせが届く（理由は衝突 / 未コミットの変更 / その他で区別される）。直したら bundle_retry で同じ Bundle のまま再挑戦する（新しく提案し直さない）。人間が事前に許可している場合だけ auto=true にしてよい。",
                 json!({
                     "repo": s("リポジトリ（stack_status の repo）"),
                     "change_ids": {"type": "array", "items": {"type": "integer"}},
@@ -982,6 +988,22 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                 t.id
             ))
         }
+        (Role::Main, "bundle_retry") => {
+            let b = board
+                .retry_bundle(arg_i64(args, "bundle_id")?, &author)
+                .map_err(e)?;
+            Ok(if b.auto {
+                format!(
+                    "Bundle #{} を再挑戦にしました。事前の許可があるため、承認を待たずに作り直します。",
+                    b.id
+                )
+            } else {
+                format!(
+                    "Bundle #{} を承認待ちに戻しました（同じ Bundle のまま再挑戦）。人間が承認すると作り直します。",
+                    b.id
+                )
+            })
+        }
         (Role::Main, "bundle_propose") => {
             let b = board
                 .propose_bundle(&NewBundle {
@@ -1711,15 +1733,17 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
 }
 
 fn stack(board: &Board) -> Result<String, String> {
-    let mut out = String::from("## Change\n");
-    for c in board.list_changes().map_err(e)? {
+    let changes = board.list_changes().map_err(e)?;
+    let mut bundles = board.list_bundles().map_err(e)?;
+    bundles.sort_by_key(|b| b.id);
+    let change_line = |c: &Change| {
         let conflict = c
             .conflict
             .as_deref()
             .map(|x| format!(" ⚠ 衝突: {x}"))
             .unwrap_or_default();
-        out.push_str(&format!(
-            "- change #{} [{}] {} ({}repo {}, branch {}){}\n",
+        format!(
+            "change #{} [{}] {} ({}repo {}, branch {}){}",
             c.id,
             c.state.label(),
             c.title,
@@ -1729,14 +1753,54 @@ fn stack(board: &Board) -> Result<String, String> {
             c.repo,
             c.branch,
             conflict
+        )
+    };
+    // Bundle を先に、含まれる Change をその下に入れ子にして並べる
+    let mut out = String::from("## Bundle（PR・マージの単位。含まれる Change を下に並べる）\n");
+    if bundles.is_empty() {
+        out.push_str("- （まだありません）\n");
+    }
+    for b in &bundles {
+        let failure = match (b.state, b.failure) {
+            (BundleState::Failed, Some(f)) => format!(" 失敗の理由={}", f.label()),
+            (_, Some(f)) => format!(" 前回の失敗の理由={}", f.label()),
+            _ => String::new(),
+        };
+        out.push_str(&format!(
+            "- bundle #{} [{}] {} mode={} branch={}{failure}\n",
+            b.id,
+            b.state.label(),
+            b.title,
+            b.mode.as_str(),
+            b.branch.as_deref().unwrap_or("-"),
+        ));
+        for id in &b.change_ids {
+            match changes.iter().find(|c| c.id == *id) {
+                Some(c) => out.push_str(&format!("  - {}\n", change_line(c))),
+                None => out.push_str(&format!("  - change #{id}（見つかりません）\n")),
+            }
+        }
+        if let (BundleState::Failed, Some(r)) = (b.state, &b.result) {
+            out.push_str(&format!("  結果: {r}\n"));
+        }
+    }
+    out.push_str("\n## Change（Epic の成果。所属する Bundle を bundles= に示す）\n");
+    for c in &changes {
+        let mut in_bundles: Vec<String> = bundles
+            .iter()
+            .filter(|b| b.change_ids.contains(&c.id))
+            .map(|b| format!("#{}", b.id))
+            .collect();
+        if in_bundles.is_empty() {
+            in_bundles.push("なし".into());
+        }
+        out.push_str(&format!(
+            "- {} bundles={}\n",
+            change_line(c),
+            in_bundles.join(",")
         ));
     }
-    let mut repos: Vec<String> = board
-        .list_changes()
-        .map_err(e)?
-        .into_iter()
-        .map(|c| c.repo)
-        .collect();
+    let mut repos: Vec<String> = changes.iter().map(|c| c.repo.clone()).collect();
     repos.sort();
     repos.dedup();
     out.push_str("\n## 基準のブランチ（mode=merge のマージ先）\n");
@@ -1746,18 +1810,6 @@ fn stack(board: &Board) -> Result<String, String> {
             .map_err(e)?
             .unwrap_or_else(|| "?".into());
         out.push_str(&format!("- {r}: {base}\n"));
-    }
-    out.push_str("\n## Bundle\n");
-    for b in board.list_bundles().map_err(e)? {
-        out.push_str(&format!(
-            "- bundle #{} [{}] {} mode={} changes={:?} branch={}\n",
-            b.id,
-            b.state.label(),
-            b.title,
-            b.mode.as_str(),
-            b.change_ids,
-            b.branch.as_deref().unwrap_or("-")
-        ));
     }
     Ok(out)
 }

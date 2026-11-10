@@ -12,6 +12,11 @@ fn base_key(repo: &str) -> String {
     format!("stack.base:{repo}")
 }
 
+/// 統合ツリーを作ったときの基準のブランチの commit（基準のブランチが進んだかを見るため）。
+fn integ_base_key(repo: &str) -> String {
+    format!("stack.integ_base:{repo}")
+}
+
 /// リポジトリの基準のブランチ（無ければ今のブランチを記録する）。
 pub fn base_of(board: &Board, repo: &Repo) -> Result<String, String> {
     let root = repo.root.display().to_string();
@@ -87,6 +92,12 @@ pub fn prepare_worktree(
     };
     // 基準のブランチを先に決めておく（最初の Epic を作った時点のブランチ）
     let base_branch = base_of(board, &main)?;
+    let path = paths.worktree_for(&main.root, epic.id);
+    let fresh = !path.join(".git").exists();
+    if resolve.is_some() && fresh {
+        // 基準のブランチが進んでいれば、その上で衝突を再現させる（古い統合ツリーから始めない）
+        rebuild_repo(board, &main.root)?;
+    }
     let start = if base == "HEAD" {
         repo_head(&repo)
     } else if resolve.is_some() && main.try_rev(&base).is_none() {
@@ -95,8 +106,6 @@ pub fn prepare_worktree(
     } else {
         base
     };
-    let path = paths.worktree_for(&main.root, epic.id);
-    let fresh = !path.join(".git").exists();
     let wt = main
         .create_worktree(&path, &epic_branch(board, epic.id)?, &start)
         .map_err(|e| e.to_string())?;
@@ -508,6 +517,9 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
     let integ = repo
         .build_integration(&base, &items(&active), &integration_ref(board))
         .map_err(|e| e.to_string())?;
+    board
+        .set_meta(&integ_base_key(&root_s), &integ.base_rev)
+        .map_err(|e| e.to_string())?;
     for (id, res) in integ.results {
         let before = all
             .iter()
@@ -555,6 +567,41 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 基準のブランチが、統合ツリーを作ったときより進んでいたら作り直す。作り直したリポジトリを返す。
+/// （あとからコミットされた分を反映しないと、統合ツリーでは衝突しないのにマージで衝突する、という食い違いが起きる）
+pub fn rebuild_if_base_moved(board: &Board) -> Result<Vec<String>, String> {
+    let mut repos: Vec<String> = board
+        .list_changes()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|c| c.state.is_open())
+        .map(|c| c.repo)
+        .collect();
+    repos.sort();
+    repos.dedup();
+    let mut out = Vec::new();
+    for r in repos {
+        let repo = Repo {
+            root: PathBuf::from(&r),
+        };
+        if !repo.root.is_dir() {
+            continue;
+        }
+        let base = base_of(board, &repo)?;
+        let Some(now) = repo.try_rev(&base) else {
+            continue;
+        };
+        let built = board
+            .get_meta(&integ_base_key(&r))
+            .map_err(|e| e.to_string())?;
+        if built.as_deref() != Some(now.as_str()) {
+            rebuild_repo(board, &repo.root)?;
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
 /// 頼まれた統合ツリーの作り直し（Change の取り下げなど）を行う。作り直したリポジトリを返す。
 pub fn rebuild_requested(board: &Board) -> Result<Vec<String>, String> {
     let repos = board.take_stack_rebuilds().map_err(|e| e.to_string())?;
@@ -584,40 +631,118 @@ fn bundle_changes(board: &Board, b: &Bundle) -> Result<Vec<Change>, String> {
     Ok(chosen)
 }
 
+/// Bundle を作れなかった理由。
+#[derive(Debug, Clone, PartialEq)]
+pub struct BundleError {
+    pub kind: BundleFailure,
+    pub text: String,
+}
+
+impl BundleError {
+    fn other(text: impl Into<String>) -> Self {
+        BundleError {
+            kind: BundleFailure::Other,
+            text: text.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for BundleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// Bundle の Change を基準のブランチの上に積み直せなかったときの理由。
+/// - 作り直した統合ツリーで衝突の印が付いた Change が Bundle にあれば、それを挙げて change_resolve を案内する
+///   （印を付けたときに `rebuild_repo` が Main session に知らせている）
+/// - 印が無ければ、Bundle に入っていない先の Change に依存していることが多いので、それを含めるよう案内する
+fn conflict_failure(
+    base: &str,
+    chosen: &[Change],
+    rc: &ccc2_stack::ReplayConflict,
+    what: &str,
+) -> BundleError {
+    let bad: Vec<String> = chosen
+        .iter()
+        .filter_map(|c| {
+            c.conflict
+                .as_ref()
+                .map(|f| format!("Change #{}「{}」（{f}）", c.id, c.title))
+        })
+        .collect();
+    let text = match chosen.iter().find(|c| c.conflict.is_some()) {
+        Some(first) => format!(
+            "{base} の今の内容と衝突するため、{what}（何も変えていません）。衝突している Change: {}。change_resolve({}) で競合を解消してから、bundle_retry で同じ Bundle のまま再挑戦してください",
+            bad.join("・"),
+            first.id
+        ),
+        None => format!(
+            "{base} の上に Bundle の Change だけを積み直すと衝突するため、{what}（何も変えていません）。{rc}。統合ツリーでは衝突していないので、Bundle に入っていない先の Change に依存している可能性があります。その Change も含めて提案し直してください"
+        ),
+    };
+    BundleError {
+        kind: BundleFailure::Conflict,
+        text,
+    }
+}
+
 /// Bundle の PR 用ブランチを作る。
-pub fn build_bundle(board: &Board, b: &Bundle) -> Result<String, String> {
+/// 作る前に統合ツリーを作り直す（基準のブランチが進んでいれば反映し、衝突する Change に印を付ける）。
+pub fn build_bundle(board: &Board, b: &Bundle) -> Result<String, BundleError> {
     let repo = Repo {
         root: PathBuf::from(&b.repo),
     };
-    let base = base_of(board, &repo)?;
-    let chosen = bundle_changes(board, b)?;
+    let base = base_of(board, &repo).map_err(BundleError::other)?;
+    rebuild_repo(board, &repo.root).map_err(BundleError::other)?;
+    let chosen = bundle_changes(board, b).map_err(BundleError::other)?;
+    let chosen_items = items(&chosen.iter().collect::<Vec<_>>());
+    if let Some(rc) = repo
+        .replay_conflict(&base, &chosen_items)
+        .map_err(|e| BundleError::other(e.to_string()))?
+    {
+        return Err(conflict_failure(
+            &base,
+            &chosen,
+            &rc,
+            "PR 用ブランチを作れません",
+        ));
+    }
     let branch = format!(
         "ccc/{}/pr-{}",
-        board.board_id().map_err(|e| e.to_string())?,
+        board
+            .board_id()
+            .map_err(|e| BundleError::other(e.to_string()))?,
         b.id
     );
-    repo.build_bundle_branch(&base, &branch, &items(&chosen.iter().collect::<Vec<_>>()))
-        .map_err(|e| e.to_string())?;
+    repo.build_bundle_branch(&base, &branch, &chosen_items)
+        .map_err(|e| BundleError::other(e.to_string()))?;
     for c in chosen {
         board
             .set_change_state(c.id, ChangeState::Bundled, c.conflict.as_deref())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| BundleError::other(e.to_string()))?;
     }
     Ok(branch)
 }
 
 /// Bundle の Change を、worktree の分岐元のブランチ（基準のブランチ）へ直接マージする。
 /// マージしたら、ブランチ名と説明を返す。Change は取り込み済みにし、統合ツリーを作り直す。
-/// 衝突したとき・ブランチを開いている作業ディレクトリに未コミットの変更があるときは、何も変えずに理由を返す。
-pub fn merge_bundle(board: &Board, b: &Bundle) -> Result<(String, String), String> {
+/// - マージの前に統合ツリーを作り直す（基準のブランチが進んでいれば反映する）
+/// - 衝突したときは何も変えずに理由（`BundleFailure::Conflict`）を返す。統合ツリーを作り直したので、
+///   基準のブランチと衝突する Change には衝突の印が付いており、change_resolve で解消できる
+/// - ブランチを開いている作業ディレクトリに未コミットの変更があるときは、何も変えずに理由（`BundleFailure::Dirty`）を返す
+pub fn merge_bundle(board: &Board, b: &Bundle) -> Result<(String, String), BundleError> {
     let repo = Repo {
         root: PathBuf::from(&b.repo),
     };
-    let base = base_of(board, &repo)?;
+    let base = base_of(board, &repo).map_err(BundleError::other)?;
     if base == "HEAD" {
-        return Err("基準のブランチが分からない（ブランチを開いていない状態で始めた）ため、マージできません".into());
+        return Err(BundleError::other(
+            "基準のブランチが分からない（ブランチを開いていない状態で始めた）ため、マージできません",
+        ));
     }
-    let chosen = bundle_changes(board, b)?;
+    rebuild_repo(board, &repo.root).map_err(BundleError::other)?;
+    let chosen = bundle_changes(board, b).map_err(BundleError::other)?;
     let ids = chosen
         .iter()
         .map(|c| format!("#{}", c.id))
@@ -626,7 +751,7 @@ pub fn merge_bundle(board: &Board, b: &Bundle) -> Result<(String, String), Strin
     let msg = format!("ccc2: Bundle #{} {}\n\nChange {ids}\n", b.id, b.title);
     let text = match repo
         .merge_into_branch(&base, &items(&chosen.iter().collect::<Vec<_>>()), &msg)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| BundleError::other(e.to_string()))?
     {
         ccc2_stack::MergeOutcome::Merged(rev) => {
             format!("{base} にマージしました（{}）", &rev[..rev.len().min(8)])
@@ -634,23 +759,29 @@ pub fn merge_bundle(board: &Board, b: &Bundle) -> Result<(String, String), Strin
         ccc2_stack::MergeOutcome::AlreadyMerged => {
             format!("中身はすでに {base} に入っていました（何も変えていません）")
         }
-        ccc2_stack::MergeOutcome::Conflict(c) => {
-            return Err(format!(
-                "{base} の今の内容と衝突するため、マージを中止しました（何も変えていません）。{c}。change_resolve で Change #{} の競合を解消してから、もう一度提案してください",
-                c.change
+        ccc2_stack::MergeOutcome::Conflict(rc) => {
+            return Err(conflict_failure(
+                &base,
+                &chosen,
+                &rc,
+                "マージを中止しました",
             ));
         }
-        ccc2_stack::MergeOutcome::Dirty(dir) => {
-            return Err(format!(
-                "{base} を開いている {} に未コミットの変更があるため、マージを中止しました（何も変えていません）。変更をコミットするか片付けてから、もう一度承認してください",
-                dir.display()
-            ));
+        ccc2_stack::MergeOutcome::Dirty(dir, files) => {
+            return Err(BundleError {
+                kind: BundleFailure::Dirty,
+                text: format!(
+                    "{base} を開いている {} に未コミットの変更があるため、マージを中止しました（衝突ではありません。何も変えていません）。未コミットのファイル: {}。変更をコミットするか片付けてから、同じ Bundle のまま再挑戦してください（画面の「再挑戦」か bundle_retry）",
+                    dir.display(),
+                    shorten_list(&files, 10)
+                ),
+            });
         }
     };
     for c in &chosen {
         board
             .set_change_state(c.id, ChangeState::Merged, None)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| BundleError::other(e.to_string()))?;
         board
             .add_message(&NewMessage {
                 epic_id: c.epic_id,
@@ -663,10 +794,19 @@ pub fn merge_bundle(board: &Board, b: &Bundle) -> Result<(String, String), Strin
                 reference: Some(format!("change:{}", c.id)),
                 notify_main: false,
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| BundleError::other(e.to_string()))?;
     }
-    rebuild_repo(board, &repo.root)?;
+    rebuild_repo(board, &repo.root).map_err(BundleError::other)?;
     Ok((base, text))
+}
+
+/// 長い一覧を、先頭の `n` 件と残りの件数にまとめる。
+fn shorten_list(v: &[String], n: usize) -> String {
+    if v.len() <= n {
+        v.join(", ")
+    } else {
+        format!("{} ほか {} 件", v[..n].join(", "), v.len() - n)
+    }
 }
 
 /// 取り込み済みになった Change を外す。外したものの説明を返す。
@@ -889,7 +1029,13 @@ mod tests {
         git(&repo, &["commit", "-q", "-am", "main side"]);
         let head = git(&repo, &["rev-parse", "main"]);
         let e = merge_bundle(&board, &propose(vec![b.id])).unwrap_err();
-        assert!(e.contains("衝突") && e.contains("change_resolve"), "{e}");
+        assert_eq!(e.kind, BundleFailure::Conflict);
+        assert!(
+            e.text.contains("衝突") && e.text.contains("change_resolve"),
+            "{}",
+            e.text
+        );
+        assert!(board.get_change(b.id).unwrap().conflict.is_some());
         assert_eq!(git(&repo, &["rev-parse", "main"]), head);
         assert_eq!(board.get_change(b.id).unwrap().state, ChangeState::Stacked);
     }
@@ -1154,5 +1300,192 @@ mod tests {
         assert_ne!(m.notify_main, 0);
         // 頼みは一度だけ
         assert!(rebuild_requested(&board).unwrap().is_empty());
+    }
+
+    /// 統合ツリーを作った後に基準のブランチが進み、マージが衝突する。
+    /// その Change は衝突として扱われ、change_resolve（Main session の道具）で解消の Epic を作れる。
+    /// 解消したら、失敗した同じ Bundle のまま再挑戦してマージできる（新しい Bundle は作らない）
+    #[test]
+    fn merge_conflict_after_base_moved_is_resolvable_and_retried() {
+        let t = tempfile::tempdir().unwrap();
+        let tmp = canonical(t.path());
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        let paths = Paths {
+            dir: tmp.join("acct"),
+        };
+        // MCP の道具と同じ Task Board を使うため、ファイルの DB にする
+        let db = tmp.join("board.db");
+        let board = Board::open(&db).unwrap();
+        let project = board
+            .create_project(&NewProject {
+                name: "p".into(),
+                host: None,
+                dir: repo.display().to_string(),
+                shared: vec![],
+                copied: vec![],
+            })
+            .unwrap();
+        let new = NewEpic {
+            cwd: repo.display().to_string(),
+            project_id: Some(project.id),
+            ..NewEpic::new("追記", "g")
+        };
+        run_epic(&board, &paths, new, Some(&project), |wd| {
+            std::fs::write(wd.join("a.txt"), "1\nfrom-change\n").unwrap()
+        });
+        let c = board.list_changes().unwrap()[0].clone();
+        assert!(c.conflict.is_none());
+
+        // 基準のブランチが進む（統合ツリーはまだ古い）
+        std::fs::write(repo.join("a.txt"), "1\nfrom-main\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "main side"]);
+        let head = git(&repo, &["rev-parse", "main"]);
+        assert!(
+            board.get_change(c.id).unwrap().conflict.is_none(),
+            "古いままでは衝突が分からない"
+        );
+        assert_eq!(
+            rebuild_if_base_moved(&board).unwrap(),
+            vec![repo.display().to_string()],
+            "基準のブランチが進んだので作り直す"
+        );
+        assert!(
+            rebuild_if_base_moved(&board).unwrap().is_empty(),
+            "進んでいなければ作り直さない"
+        );
+        // 作り直しの前の状態に戻して、マージの前に作り直すことを確かめる
+        board.set_change_conflict(c.id, None).unwrap();
+
+        let bundle = board
+            .propose_bundle(&NewBundle {
+                repo: c.repo.clone(),
+                title: "取り込み".into(),
+                note: String::new(),
+                change_ids: vec![c.id],
+                mode: BundleMode::Merge,
+                auto: false,
+                created_by: "main".into(),
+            })
+            .unwrap();
+        let e = merge_bundle(&board, &bundle).unwrap_err();
+        assert_eq!(e.kind, BundleFailure::Conflict, "{}", e.text);
+        assert_eq!(git(&repo, &["rev-parse", "main"]), head, "何も変えない");
+        board.fail_bundle(bundle.id, e.kind, &e.text).unwrap();
+        assert_eq!(
+            board.get_change(c.id).unwrap().conflict.as_deref(),
+            Some("a.txt"),
+            "マージで衝突した Change は衝突として扱う"
+        );
+        // 衝突したままでは再挑戦できない
+        assert!(board.retry_bundle(bundle.id, "main").is_err());
+
+        // Main session の change_resolve で解消の Epic を作れる
+        let main = ccc2_mcp::Server {
+            board: Board::open(&db).unwrap(),
+            role: ccc2_mcp::Role::Main,
+            peers: None,
+        };
+        let resp = main
+            .handle(&serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "change_resolve", "arguments": {"change_id": c.id}}
+            }))
+            .unwrap();
+        assert!(resp["result"]["isError"].is_null(), "{resp}");
+        let resolver = board
+            .list_epics()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.base.as_deref() == Some(format!("resolve:{}", c.id).as_str()))
+            .expect("解消の Epic ができる");
+        let notes = assign_worktree(&board, &paths, &resolver, Some(&project)).unwrap();
+        assert!(notes.iter().any(|n| n.contains("a.txt")), "{notes:?}");
+        let resolver = board.get_epic(resolver.id).unwrap();
+        let wd = PathBuf::from(resolver.workdir.as_deref().unwrap());
+        assert!(
+            std::fs::read_to_string(wd.join("a.txt"))
+                .unwrap()
+                .contains("<<<<<<<")
+        );
+        std::fs::write(wd.join("a.txt"), "1\nfrom-main\nfrom-change\n").unwrap();
+        board.set_epic_state(resolver.id, EpicState::Done).unwrap();
+        let resolver = board.get_epic(resolver.id).unwrap();
+        register_change(&board, &resolver).unwrap().unwrap();
+        rebuild_for_epic(&board, &resolver).unwrap();
+        assert!(board.get_change(c.id).unwrap().conflict.is_none());
+
+        // 同じ Bundle のまま再挑戦する（人間のボタン＝承認済みにしてすぐ作り直す）
+        let again = board.retry_bundle(bundle.id, "human").unwrap();
+        assert_eq!(again.id, bundle.id);
+        assert_eq!(again.state, BundleState::Approved);
+        let (branch, text) = merge_bundle(&board, &again).unwrap();
+        assert_eq!(branch, "main");
+        assert!(text.contains("マージしました"), "{text}");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "1\nfrom-main\nfrom-change\n"
+        );
+        assert_eq!(
+            board.list_bundles().unwrap().len(),
+            1,
+            "新しい Bundle は作らない"
+        );
+    }
+
+    /// 分岐元のブランチを開いている作業ディレクトリに未コミットの変更があるときは、衝突とは区別して知らせる
+    /// （Change に衝突の印は付けない）。片付ければ同じ Bundle のまま再挑戦できる
+    #[test]
+    fn dirty_worktree_is_reported_apart_from_conflicts() {
+        let (_t, repo, board, paths) = setup();
+        let new = NewEpic {
+            cwd: repo.display().to_string(),
+            ..NewEpic::new("追記", "g")
+        };
+        run_epic(&board, &paths, new, None, |wd| {
+            std::fs::write(wd.join("a.txt"), "1\n2\n").unwrap()
+        });
+        let c = board.list_changes().unwrap()[0].clone();
+        std::fs::write(repo.join("sub/x.txt"), "human editing\n").unwrap();
+        let bundle = board
+            .propose_bundle(&NewBundle {
+                repo: c.repo.clone(),
+                title: "取り込み".into(),
+                note: String::new(),
+                change_ids: vec![c.id],
+                mode: BundleMode::Merge,
+                auto: false,
+                created_by: "main".into(),
+            })
+            .unwrap();
+        let e = merge_bundle(&board, &bundle).unwrap_err();
+        assert_eq!(e.kind, BundleFailure::Dirty);
+        assert!(
+            e.text.contains("未コミットの変更")
+                && e.text.contains("衝突ではありません")
+                && e.text.contains("sub/x.txt"),
+            "{}",
+            e.text
+        );
+        assert!(board.get_change(c.id).unwrap().conflict.is_none());
+        board.fail_bundle(bundle.id, e.kind, &e.text).unwrap();
+        // 片付けて再挑戦（Main session は承認待ちに戻す）
+        git(&repo, &["checkout", "--", "sub/x.txt"]);
+        let again = board.retry_bundle(bundle.id, "main").unwrap();
+        assert_eq!(again.state, BundleState::Proposed);
+        assert_eq!(again.failure, Some(BundleFailure::Dirty));
+        board
+            .set_bundle_state(bundle.id, BundleState::Approved, None, None)
+            .unwrap();
+        let again = board.get_bundle(bundle.id).unwrap();
+        merge_bundle(&board, &again).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "1\n2\n"
+        );
     }
 }

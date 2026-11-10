@@ -903,6 +903,7 @@ fn v6_database_keeps_tasks_and_bundles() {
     assert_eq!((t.goal.as_str(), t.result.as_str()), ("", ""));
     assert!(t.covers.is_empty());
     assert_eq!(b.list_bundles().unwrap()[0].mode, BundleMode::Pr);
+    assert_eq!(b.list_bundles().unwrap()[0].failure, None);
     // 完了条件の無い古い Task は、結果なしで done にできる
     b.update_task(
         1,
@@ -1134,4 +1135,78 @@ fn open_changes_exclude_merged_and_dropped() {
         let want = matches!(s, ChangeState::Stacked | ChangeState::Bundled);
         assert_eq!(s.is_open(), want, "{s:?}");
     }
+}
+
+/// 失敗した Bundle は同じ Bundle 番号のまま再挑戦できる。人間は承認済みに、Main session は承認待ちに戻す。
+/// 失敗の理由は前回の理由として残り、作り終えたら消える。衝突したままの Change を含むときは断る
+#[test]
+fn failed_bundle_is_retried_as_the_same_bundle() {
+    let b = Board::open_in_memory().unwrap();
+    let c = b
+        .add_change(&NewChange {
+            epic_id: None,
+            repo: "/r".into(),
+            branch: "b".into(),
+            base_rev: "a".into(),
+            head_rev: "c".into(),
+            change_id: "x".into(),
+            title: "x".into(),
+        })
+        .unwrap();
+    let bundle = b
+        .propose_bundle(&NewBundle {
+            repo: "/r".into(),
+            title: "t".into(),
+            note: String::new(),
+            change_ids: vec![c.id],
+            mode: BundleMode::Merge,
+            auto: false,
+            created_by: "main".into(),
+        })
+        .unwrap();
+    assert!(
+        b.retry_bundle(bundle.id, "main").is_err(),
+        "失敗していないものは再挑戦しない"
+    );
+
+    b.fail_bundle(bundle.id, BundleFailure::Dirty, "未コミットの変更")
+        .unwrap();
+    let got = b.get_bundle(bundle.id).unwrap();
+    assert_eq!(got.state, BundleState::Failed);
+    assert_eq!(got.failure, Some(BundleFailure::Dirty));
+
+    // Main session は承認待ちに戻す
+    let r = b.retry_bundle(bundle.id, "main").unwrap();
+    assert_eq!(r.id, bundle.id);
+    assert_eq!(r.state, BundleState::Proposed);
+    assert_eq!(
+        r.failure,
+        Some(BundleFailure::Dirty),
+        "前回の理由として残す"
+    );
+    assert_eq!(
+        b.list_bundles().unwrap().len(),
+        1,
+        "新しい Bundle は作らない"
+    );
+
+    // 衝突の印が残る Change を含むときは断る
+    b.fail_bundle(bundle.id, BundleFailure::Conflict, "衝突")
+        .unwrap();
+    b.set_change_conflict(c.id, Some("a.txt")).unwrap();
+    let e = b.retry_bundle(bundle.id, "human").unwrap_err().to_string();
+    assert!(e.contains("change_resolve"), "{e}");
+    // 解消したら、人間は承認済みにできる（ボタンを押すこと自体が承認）
+    b.set_change_conflict(c.id, None).unwrap();
+    let r = b.retry_bundle(bundle.id, "human").unwrap();
+    assert_eq!(r.state, BundleState::Approved);
+    assert_eq!(b.list_bundles().unwrap().len(), 1);
+    let m = b
+        .messages_for_reference(&format!("bundle:{}", bundle.id))
+        .unwrap();
+    assert!(m.iter().any(|m| m.body.contains("再挑戦を承認")), "{m:?}");
+
+    b.set_bundle_state(bundle.id, BundleState::Merged, Some("main"), Some("ok"))
+        .unwrap();
+    assert_eq!(b.get_bundle(bundle.id).unwrap().failure, None);
 }

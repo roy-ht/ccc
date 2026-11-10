@@ -30,5 +30,7 @@ gpui_macos = { package = "gpui-pre-macos", version = "=0.3.8", features = ["rend
 objc = "0.2.7"
 
 [dev-dependencies]
+# 変更スタックのテストで、Main session の道具（change_resolve など）を本物の経路で呼ぶ
+ccc2-mcp = { path = "../ccc2-mcp" }
 # テストの一時ディレクトリ（失敗しても片付く・名前が重ならない）
 tempfile = "3.27.0"

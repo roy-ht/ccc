@@ -913,6 +913,21 @@ impl BoardApp {
         self.decide_bundle(id, true, cx);
     }
 
+    /// 失敗した Bundle を、行うことを選んで同じ Bundle のまま再挑戦する。
+    /// 人間がボタンを押すこと自体が承認なので、承認済みとしてすぐに作り直す（`Board::retry_bundle`）。
+    fn retry_bundle(&mut self, id: i64, mode: BundleMode, cx: &mut Context<Self>) {
+        let done = self
+            .board
+            .set_bundle_mode(id, mode)
+            .and_then(|_| self.board.retry_bundle(id, "human"));
+        match done {
+            Ok(_) => self.flash(format!("Bundle #{id} を同じ Bundle のまま再挑戦します")),
+            Err(e) => self.flash(format!("Bundle #{id} を再挑戦できません: {e}")),
+        }
+        self.reload();
+        cx.notify();
+    }
+
     fn decide_bundle(&mut self, id: i64, approve: bool, cx: &mut Context<Self>) {
         let state = if approve {
             BundleState::Approved

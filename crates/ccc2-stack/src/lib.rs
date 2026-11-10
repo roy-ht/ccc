@@ -401,8 +401,14 @@ impl Repo {
         Ok(acc)
     }
 
-    /// 選んだ Change を `base_rev` の上に 1 コミットずつ積み直す（trailer 付き）。
+    /// 選んだ Change を `base_rev` の上に積み直す（trailer 付き）。
     /// 積めたら先頭の commit、衝突したらその場所を返す（どちらも参照は動かさない）。
+    ///
+    /// - Change の commit は first-parent をたどって 1 つずつ積む。競合の解消の Epic のブランチは
+    ///   「統合ツリーの上で元の Change を合わせたマージの commit」なので、マージの commit の
+    ///   第 1 親からの差分（元の変更＋解消）だけを積み、第 2 親側の元の commit は積まない
+    /// - 1 つずつでは積めないとき（途中の commit が衝突するなど）は、Change 全体を 1 つの commit にまとめて
+    ///   3-way merge で積む（統合ツリーと同じ判定）。それでも衝突したら、衝突として返す
     fn replay(
         &self,
         base_rev: &str,
@@ -410,29 +416,90 @@ impl Repo {
     ) -> Result<std::result::Result<String, ReplayConflict>> {
         let mut acc = base_rev.to_string();
         for c in changes {
-            let mb = self.rev(&c.base_rev)?;
-            for commit in self.commits(&mb, &c.head_rev)? {
-                let parent = self.rev(&format!("{}^", commit.rev))?;
-                let tree = match self.merge_tree(&parent, &acc, &commit.rev)? {
-                    Merged::Clean(t) => t,
-                    Merged::Conflict(files) => {
-                        return Ok(Err(ReplayConflict {
-                            change: c.id,
-                            title: c.title.clone(),
-                            commit: commit.rev[..8].to_string(),
-                            files,
-                        }));
-                    }
-                };
-                if tree == self.tree_of(&acc)? {
-                    continue; // 既に入っている変更
-                }
-                let (author, body) = self.author_of(&commit.rev)?;
-                let msg = with_trailer(&body, &c.change_id);
-                acc = self.commit_tree(&tree, &[&acc], &msg, Some(&author))?;
+            match self.replay_one(&acc, c)? {
+                Ok(next) => acc = next,
+                Err(conflict) => return Ok(Err(conflict)),
             }
         }
         Ok(Ok(acc))
+    }
+
+    /// 1 つの Change を `onto` の上に積む（`replay` を参照）。
+    fn replay_one(
+        &self,
+        onto: &str,
+        c: &StackItem,
+    ) -> Result<std::result::Result<String, ReplayConflict>> {
+        let head = self.rev(&c.head_rev)?;
+        let mb = self.rev(&c.base_rev)?;
+        let mut acc = onto.to_string();
+        let mut stepwise = true;
+        for commit in self.first_parent_commits(&mb, &head)? {
+            let parent = self.rev(&format!("{}^", commit.rev))?;
+            let tree = match self.merge_tree(&parent, &acc, &commit.rev)? {
+                Merged::Clean(t) => t,
+                Merged::Conflict(_) => {
+                    stepwise = false;
+                    break;
+                }
+            };
+            if tree == self.tree_of(&acc)? {
+                continue; // 既に入っている変更
+            }
+            let (author, body) = self.author_of(&commit.rev)?;
+            let msg = with_trailer(&body, &c.change_id);
+            acc = self.commit_tree(&tree, &[&acc], &msg, Some(&author))?;
+        }
+        if stepwise {
+            return Ok(Ok(acc));
+        }
+        // Change 全体を 1 つにまとめて積む
+        match self.merge_tree(&mb, onto, &head)? {
+            Merged::Clean(tree) => {
+                if tree == self.tree_of(onto)? {
+                    return Ok(Ok(onto.to_string()));
+                }
+                let (author, _) = self.author_of(&head)?;
+                let msg = with_trailer(&c.title, &c.change_id);
+                Ok(Ok(self.commit_tree(&tree, &[onto], &msg, Some(&author))?))
+            }
+            Merged::Conflict(files) => Ok(Err(ReplayConflict {
+                change: c.id,
+                title: c.title.clone(),
+                commit: head[..8].to_string(),
+                files,
+            })),
+        }
+    }
+
+    /// `changes` を `base` の先頭の上に積み直したときに衝突するか（参照は動かさない）。
+    /// 衝突しなければ None。統合ツリーで衝突が解けたように見えるときに、マージで衝突した Change の印を
+    /// 消してよいかを確かめるのに使う。
+    pub fn replay_conflict(
+        &self,
+        base: &str,
+        changes: &[StackItem],
+    ) -> Result<Option<ReplayConflict>> {
+        Ok(self.replay(&self.rev(base)?, changes)?.err())
+    }
+
+    /// `base..head` の first-parent の commit（古い順）。
+    pub fn first_parent_commits(&self, base: &str, head: &str) -> Result<Vec<Commit>> {
+        let out = self.git(&[
+            "log",
+            "--reverse",
+            "--first-parent",
+            "--format=%H%x1f%s",
+            &format!("{base}..{head}"),
+        ])?;
+        Ok(out
+            .lines()
+            .filter_map(|l| l.split_once('\x1f'))
+            .map(|(h, s)| Commit {
+                rev: h.to_string(),
+                subject: s.to_string(),
+            })
+            .collect())
     }
 
     /// 選んだ Change を、ブランチ `branch`（worktree の分岐元のブランチ）へ直接マージする。
@@ -440,7 +507,8 @@ impl Repo {
     /// - Change を `branch` の先頭の上に積み直し（PR 用ブランチと同じ commit）、それを合わせるマージの commit を作る
     /// - 衝突したら何も変えずに `MergeOutcome::Conflict` を返す
     /// - `branch` がどこかの worktree で開かれていれば、その作業ディレクトリに未コミットの変更が無いときだけ
-    ///   `git merge --ff-only` で進める（変更があれば何も変えずに `Dirty`）。開かれていなければ参照だけを進める
+    ///   `git merge --ff-only` で進める（変更があれば何も変えずに `Dirty`。進めると上書きされる管理していないファイルも含む）。
+    ///   開かれていなければ参照だけを進める
     pub fn merge_into_branch(
         &self,
         branch: &str,
@@ -463,12 +531,9 @@ impl Repo {
         match self.worktree_of(&full)? {
             Some(dir) => {
                 let wt = Repo { root: dir.clone() };
-                if !wt
-                    .git(&["status", "--porcelain", "--untracked-files=no"])?
-                    .trim()
-                    .is_empty()
-                {
-                    return Ok(MergeOutcome::Dirty(dir));
+                let dirty = wt.blocking_changes(&base_rev, &merge)?;
+                if !dirty.is_empty() {
+                    return Ok(MergeOutcome::Dirty(dir, dirty));
                 }
                 let out = wt.run(&["merge", "--ff-only", "-q", &merge], &[])?;
                 if !out.ok {
@@ -485,6 +550,43 @@ impl Repo {
             }
         }
         Ok(MergeOutcome::Merged(merge))
+    }
+
+    /// この作業ディレクトリを `from` から `to` へ進める妨げになる、コミットされていない変更（パスの一覧）。
+    /// - 管理しているファイルの未コミットの変更（どのファイルでも。人間の作業を壊さないため）
+    /// - `from..to` で変わるファイルと同じ場所にある、管理していないファイル・ignore されたファイル
+    ///   （進めると上書きされるか、git が進めるのを拒むもの）
+    fn blocking_changes(&self, from: &str, to: &str) -> Result<Vec<String>> {
+        let mut out: Vec<String> = self
+            .git(&["status", "--porcelain", "--untracked-files=no"])?
+            .lines()
+            .filter_map(|l| l.get(3..))
+            .map(|p| p.trim_matches('"').to_string())
+            .collect();
+        let touched: Vec<String> = self
+            .git(&["diff", "--name-only", "--no-renames", from, to])?
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if !touched.is_empty() {
+            let mut args = vec![
+                "status",
+                "--porcelain",
+                "--ignored=matching",
+                "--untracked-files=all",
+                "--",
+            ];
+            args.extend(touched.iter().map(String::as_str));
+            for l in self.git(&args)?.lines() {
+                if let Some(p) = l.strip_prefix("?? ").or_else(|| l.strip_prefix("!! ")) {
+                    let p = p.trim_matches('"').to_string();
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// ブランチ（`refs/heads/...`）を開いている worktree の場所。
@@ -619,8 +721,9 @@ pub enum MergeOutcome {
     AlreadyMerged,
     /// 衝突したので何も変えていない
     Conflict(ReplayConflict),
-    /// ブランチを開いている worktree に未コミットの変更があるので何も変えていない
-    Dirty(PathBuf),
+    /// ブランチを開いている worktree（場所）に未コミットの変更（パス）があるので何も変えていない。
+    /// 進めると上書きされる、管理していないファイル・ignore されたファイルも含む
+    Dirty(PathBuf, Vec<String>),
 }
 
 /// 統合ツリーや PR ブランチの材料になる Change。
