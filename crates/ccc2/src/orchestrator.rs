@@ -9,6 +9,7 @@
 use crate::auth::{self, AuthState};
 use crate::config::{Account, Paths};
 use crate::launch;
+use crate::screen_reader::ScreenReader;
 use crate::stack;
 use crate::statusline::{self, AgentInfo};
 use ccc2_board::*;
@@ -112,6 +113,8 @@ pub struct Orchestrator {
     chat: Option<ChatStore>,
     last_ingest: Option<Instant>,
     client: Option<Arc<Client>>,
+    /// 画面に出すための読み直し（別のスレッド）
+    screens: ScreenReader,
     shared: SharedRef,
     tx: Sender<Cmd>,
     rx: Receiver<Cmd>,
@@ -151,6 +154,8 @@ pub struct Orchestrator {
 }
 
 const NOTIFY_INTERVAL: Duration = Duration::from_secs(2);
+/// 操作が続いても、定期処理はこの間隔で回す。
+const TICK_EVERY: Duration = Duration::from_millis(400);
 
 impl Orchestrator {
     pub fn new(
@@ -162,6 +167,7 @@ impl Orchestrator {
         let (tx, rx) = std::sync::mpsc::channel();
         let board = Board::open(&paths.board_db()).expect("open board");
         let chat = ChatStore::open(&paths.chat_db()).ok();
+        let screens = ScreenReader::spawn(runtime.socket(), shared.clone(), &account.name);
         let o = Orchestrator {
             account,
             paths,
@@ -170,6 +176,7 @@ impl Orchestrator {
             chat,
             last_ingest: None,
             client: None,
+            screens,
             shared,
             tx: tx.clone(),
             rx,
@@ -217,12 +224,16 @@ impl Orchestrator {
 
     pub fn run(mut self) {
         loop {
-            match self.rx.recv_timeout(Duration::from_millis(400)) {
+            match self.rx.recv_timeout(TICK_EVERY) {
                 Ok(Cmd::Shutdown) => return,
                 Ok(cmd) => {
+                    let started = Instant::now();
                     self.handle(cmd);
-                    // 溜まっているものはまとめて処理する
-                    while let Ok(cmd) = self.rx.try_recv() {
+                    // 溜まっているものはまとめて処理する。ただし定期処理（送信待ちの配達など）を止めないよう、
+                    // 一定時間で区切る（残りは次の回に）
+                    while started.elapsed() < TICK_EVERY
+                        && let Ok(cmd) = self.rx.try_recv()
+                    {
                         if matches!(cmd, Cmd::Shutdown) {
                             return;
                         }
@@ -351,7 +362,7 @@ impl Orchestrator {
                     if let Err(e) = c.keys(&agent, &k) {
                         self.log(format!("{agent} にキーを送れません: {e}"));
                     }
-                    self.read_screen(&agent);
+                    self.screens.request(&agent);
                 }
             }
             Cmd::Interrupt { agent } => {
@@ -361,7 +372,7 @@ impl Orchestrator {
                     self.log(format!("{agent} を止められません: {e}"));
                 }
             }
-            Cmd::Read { agent } => self.read_screen(&agent),
+            Cmd::Read { agent } => self.screens.request(&agent),
             Cmd::RestartMain => {
                 if let Some(c) = self.connect() {
                     let _ = c.kill(launch::MAIN);
@@ -378,7 +389,7 @@ impl Orchestrator {
                     if let Err(e) = c.send(&agent, &text) {
                         self.log(format!("{agent} に送れません: {e}"));
                     }
-                    self.read_screen(&agent);
+                    self.screens.request(&agent);
                 }
             }
             Cmd::Login => {
@@ -393,16 +404,6 @@ impl Orchestrator {
                 self.log("設定を読み直しました（次に起動するエージェントから反映）");
                 self.check_auth();
             }
-        }
-    }
-
-    fn read_screen(&mut self, agent: &str) {
-        let Some(c) = self.client.clone() else { return };
-        if let Ok(text) = c.read(agent, 300) {
-            let mut s = self.shared.lock().unwrap();
-            let a = s.agents.entry(agent.to_string()).or_default();
-            a.screen = Some(text);
-            a.screen_at = Some(Instant::now());
         }
     }
 
@@ -1085,11 +1086,7 @@ impl Orchestrator {
             return;
         }
         self.main_started_at = Some(Instant::now());
-        let cwd = self
-            .account
-            .main_cwd
-            .clone()
-            .unwrap_or_else(|| crate::config::home().display().to_string());
+        let cwd = launch::main_cwd(&self.account, &self.paths);
         if self.prepare(&cwd, None).is_err() {
             return;
         }

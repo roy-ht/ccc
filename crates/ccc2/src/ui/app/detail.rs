@@ -321,7 +321,7 @@ impl BoardApp {
             .child(self.timeline());
         if t.state == EpicState::Done {
             d = d
-                .child(section_title("開き直す（理由を書いて Enter）"))
+                .child(section_title("開き直す（理由を書いて Shift+Enter）"))
                 .child(div().flex().child(self.reopen_input.clone()));
         }
         if !t.state.is_finished() {

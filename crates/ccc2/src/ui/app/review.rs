@@ -281,7 +281,7 @@ impl BoardApp {
         cx.notify();
     }
 
-    /// コメント欄で Enter: 答えていない依頼が 1 件なら「直してほしい」として送る。
+    /// コメント欄で Shift+Enter（送信）: 答えていない依頼が 1 件なら「直してほしい」として送る。
     pub(super) fn submit_review_comment(&mut self, text: String, cx: &mut Context<Self>) {
         let open: Vec<i64> = self
             .sel_reviews

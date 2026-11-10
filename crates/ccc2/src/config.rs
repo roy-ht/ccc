@@ -46,7 +46,7 @@ pub struct Account {
     /// ウィンドウの見分け用の色（0xRRGGBB）。
     #[serde(default = "default_color")]
     pub color: u32,
-    /// Main session の作業ディレクトリ。None ならホームディレクトリ。
+    /// Main session の作業ディレクトリ。None ならアカウント専用の空のディレクトリ（`Paths::main_dir`）。
     #[serde(default)]
     pub main_cwd: Option<String>,
     /// Main session に使うモデル（None なら claude の既定）。
@@ -256,6 +256,11 @@ impl Paths {
     /// エージェントごとの状態（statusLine から受け取る）。
     pub fn status(&self) -> PathBuf {
         self.dir.join("status")
+    }
+    /// Main session とログインの既定の作業ディレクトリ（空のまま使う）。
+    /// ホームにすると、claude が中を調べるときに「書類」などの保護されたフォルダに触れ、macOS が許可を求めるため。
+    pub fn main_dir(&self) -> PathBuf {
+        self.dir.join("main")
     }
     pub fn board_db(&self) -> PathBuf {
         self.dir.join("board.db")

@@ -1,6 +1,7 @@
 //! 入力欄。GPUI の examples/input.rs（Apache-2.0）をもとに、
-//! Enter での送信（`Submitted` イベント）と配色を加えたもの。日本語入力（IME）の変換中は送信しない。
-//! `multiline()` を付けると複数行を受け付ける（Shift+Enter で改行、貼り付けた改行も残す）。
+//! 送信（`Submitted` イベント）と配色を加えたもの。日本語入力（IME）の変換中は送信しない。
+//! `multiline()` を付けると複数行を受け付ける（Enter で改行・Shift+Enter で送信、貼り付けた改行も残す）。
+//! 1 行の欄は Enter で送信する。
 
 use super::theme;
 use gpui::{
@@ -28,6 +29,7 @@ actions!(
         Cut,
         Copy,
         Submit,
+        EnterKey,
         Clear,
         Newline,
         Up,
@@ -54,8 +56,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", End, ctx),
         KeyBinding::new("cmd-left", Home, ctx),
         KeyBinding::new("cmd-right", End, ctx),
-        KeyBinding::new("enter", Submit, ctx),
-        KeyBinding::new("shift-enter", Newline, ctx),
+        // 複数行の欄は Enter で改行・Shift+Enter で送信（日本語の入力に合わせる）。1 行の欄は Enter でも送信
+        KeyBinding::new("enter", EnterKey, ctx),
+        KeyBinding::new("shift-enter", Submit, ctx),
         KeyBinding::new("up", Up, ctx),
         KeyBinding::new("down", Down, ctx),
         KeyBinding::new("shift-up", SelectUp, ctx),
@@ -64,7 +67,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Enter で確定された文字列。
+/// 送信された文字列（複数行の欄は Shift+Enter、1 行の欄は Enter）。
 pub struct Submitted(pub String);
 
 pub struct TextInput {
@@ -169,6 +172,15 @@ impl TextInput {
         self.marked_range = None;
         self.scroll_row = 0;
         cx.notify();
+    }
+
+    /// Enter: 複数行の欄なら改行、1 行の欄なら送信。
+    fn enter_key(&mut self, _: &EnterKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.multiline {
+            self.newline(&Newline, window, cx);
+        } else {
+            self.submit(&Submit, window, cx);
+        }
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
@@ -435,7 +447,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
+        let range = edit::clamp_range(&self.content, self.range_from_utf16(&range_utf16));
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
     }
@@ -464,6 +476,7 @@ impl EntityInputHandler for TextInput {
 
     fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
         self.marked_range = None;
+        self.selected_range = edit::clamp_range(&self.content, self.selected_range.clone());
     }
 
     fn replace_text_in_range(
@@ -473,11 +486,14 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 日本語入力から来る範囲・覚えている範囲がずれていても落ちないよう、文字列の中に収めてから使う
+        // （ここで panic すると OS との境目を越えられずにアプリごと落ちる）
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let range = edit::clamp_range(&self.content, range);
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -499,6 +515,7 @@ impl EntityInputHandler for TextInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let range = edit::clamp_range(&self.content, range);
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -507,11 +524,10 @@ impl EntityInputHandler for TextInput {
         } else {
             Some(range.start..range.start + new_text.len())
         };
-        self.selected_range = new_selected_range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .map(|new_range| new_range.start + range.start..new_range.end + range.end)
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+        // 変換中の選択は new_text の中の位置（UTF-16）。置き換えた範囲の「始まり」からの位置にする
+        // （元にした gpui の例は終わりを end に足しており、カーソルが文字列の外を指して後で落ちていた）
+        let selected = edit::marked_selection(range.start, new_text, new_selected_range_utf16);
+        self.selected_range = edit::clamp_range(&self.content, selected);
         cx.notify();
     }
 
@@ -826,6 +842,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::on_clear))
             .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::enter_key))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::select_up))
@@ -936,10 +953,38 @@ mod edit {
         }
     }
 
-    /// Enter で確定する文字列。伏せ字（secret の値）は前後の空白も含めてそのまま。空なら None。
+    /// 送信する文字列。伏せ字（secret の値）は前後の空白も含めてそのまま。空なら None。
     pub fn submitted(content: &str, masked: bool) -> Option<String> {
         let text = if masked { content } else { content.trim() };
         (!text.is_empty()).then(|| text.to_string())
+    }
+
+    /// 変換中の文字を `start` に置いたときの選択（`sel_utf16` は変換中の文字の中の位置。無ければ末尾）。
+    pub fn marked_selection(
+        start: usize,
+        new_text: &str,
+        sel_utf16: Option<std::ops::Range<usize>>,
+    ) -> std::ops::Range<usize> {
+        match sel_utf16 {
+            Some(r) => {
+                start + offset_from_utf16(new_text, r.start)
+                    ..start + offset_from_utf16(new_text, r.end)
+            }
+            None => start + new_text.len()..start + new_text.len(),
+        }
+    }
+
+    /// 範囲を、文字列の中・文字の区切りに収める（始まりが終わりより後ろなら入れ替える）。
+    pub fn clamp_range(content: &str, r: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        let fit = |mut i: usize| {
+            i = i.min(content.len());
+            while !content.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let (a, b) = (fit(r.start), fit(r.end));
+        a.min(b)..a.max(b)
     }
 
     pub fn offset_from_utf16(content: &str, offset: usize) -> usize {
@@ -987,6 +1032,24 @@ mod edit {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn ranges_are_kept_inside_the_text() {
+            let s = "あい"; // 6 バイト
+            assert_eq!(clamp_range(s, 0..3), 0..3);
+            assert_eq!(clamp_range(s, 6..9), 6..6, "末尾より後ろ");
+            assert_eq!(clamp_range(s, 1..4), 0..3, "文字の途中は手前の区切りへ");
+            assert_eq!(clamp_range(s, 6..3), 3..6, "逆向きは入れ替える");
+            assert_eq!(clamp_range("", 2..5), 0..0);
+        }
+
+        #[test]
+        fn selection_while_composing_stays_inside_the_marked_text() {
+            // 「x」の後ろで「あ」→「あい」と変換中。カーソルは変換中の文字の末尾（UTF-16 で 2）
+            assert_eq!(marked_selection(1, "あい", Some(2..2)), 7..7);
+            assert_eq!(marked_selection(1, "あい", Some(0..1)), 1..4);
+            assert_eq!(marked_selection(1, "あい", None), 7..7);
+        }
 
         #[test]
         fn masked_positions_round_trip() {

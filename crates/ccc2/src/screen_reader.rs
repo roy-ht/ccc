@@ -1,0 +1,105 @@
+//! 画面の読み直し（画面に出すためのもの）を、オーケストレーターとは別のスレッド・別の接続で行う。
+//!
+//! 履歴の長い画面は読むのに数秒かかることがある。オーケストレーターで読むと、
+//! 読み直しの依頼（1 秒ごと）が処理より速く溜まり、送信待ちの配達などの定期処理が回らなくなる。
+//! 同じエージェントへの依頼は、まだ読んでいなければ 1 つにまとめる。
+
+use crate::orchestrator::SharedRef;
+use ccc2_rt::Client;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+/// 画面と一緒に読む履歴の行数。
+const HISTORY_LINES: u32 = 300;
+
+#[derive(Default)]
+struct Queue {
+    /// 読む順（同じ名前は 1 つだけ）
+    pending: Vec<String>,
+    stop: bool,
+}
+
+pub struct ScreenReader {
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+}
+
+impl ScreenReader {
+    pub fn spawn(socket: PathBuf, shared: SharedRef, account: &str) -> Self {
+        let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
+        let q = queue.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("ccc2-screens-{account}"))
+            .spawn(move || run(&q, &socket, &shared));
+        ScreenReader { queue }
+    }
+
+    /// 読み直しを頼む（すぐ戻る）。
+    pub fn request(&self, agent: &str) {
+        let (m, cv) = &*self.queue;
+        let mut q = m.lock().unwrap();
+        if !q.pending.iter().any(|a| a == agent) {
+            q.pending.push(agent.to_string());
+        }
+        cv.notify_one();
+    }
+}
+
+impl Drop for ScreenReader {
+    fn drop(&mut self) {
+        let (m, cv) = &*self.queue;
+        m.lock().unwrap().stop = true;
+        cv.notify_one();
+    }
+}
+
+fn run(queue: &(Mutex<Queue>, Condvar), socket: &Path, shared: &SharedRef) {
+    let mut client: Option<Client> = None;
+    loop {
+        let agent = {
+            let (m, cv) = queue;
+            let mut q = m.lock().unwrap();
+            loop {
+                if q.stop {
+                    return;
+                }
+                if !q.pending.is_empty() {
+                    break q.pending.remove(0);
+                }
+                q = cv.wait(q).unwrap();
+            }
+        };
+        if client.is_none() {
+            // つながらなければこの依頼は捨てる（画面は 1 秒ごとに頼み直す）
+            client = Client::connect(socket).ok();
+        }
+        let Some(c) = &client else { continue };
+        match c.read(&agent, HISTORY_LINES) {
+            Ok(text) => {
+                let mut s = shared.lock().unwrap();
+                let a = s.agents.entry(agent).or_default();
+                a.screen = Some(text);
+                a.screen_at = Some(Instant::now());
+            }
+            Err(e) if e.kind == "io" => client = None, // 次の依頼でつなぎ直す
+            Err(_) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_agent_is_read_once() {
+        // スレッドを起こさずに、溜まり方だけ確かめる
+        let r = ScreenReader {
+            queue: Arc::default(),
+        };
+        for a in ["main", "epic-1", "main", "epic-1", "main"] {
+            r.request(a);
+        }
+        assert_eq!(r.queue.0.lock().unwrap().pending, ["main", "epic-1"]);
+    }
+}

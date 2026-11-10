@@ -15,6 +15,7 @@ mod links;
 mod orchestrator;
 mod profile;
 mod relay_exec;
+mod screen_reader;
 mod stack;
 mod statusline;
 mod tray;
@@ -30,6 +31,7 @@ fn main() {
     if let Some(code) = cli::dispatch(&args) {
         std::process::exit(code);
     }
+    record_panics();
     launch::import_login_path();
     let wanted = args
         .iter()
@@ -138,6 +140,38 @@ fn main() {
         dev_loop(cx);
         cx.activate(true);
     });
+}
+
+/// panic の内容を `~/.ccc2/logs/panic.log` に足す（所有者だけが読める）。
+/// Finder から起動すると標準エラーは捨てられ、落ちた理由が残らないため。
+fn record_panics() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let dir = config::root().join("logs");
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(dir.join("panic.log"))
+        {
+            let thread = std::thread::current();
+            let _ = writeln!(
+                f,
+                "---- {} ccc2 {} thread={}\n{info}\n{}",
+                ccc2_board::now_ms(),
+                env!("CARGO_PKG_VERSION"),
+                thread.name().unwrap_or("?"),
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
+        prev(info);
+    }));
 }
 
 /// 開発・画面確認用。

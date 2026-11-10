@@ -10,7 +10,7 @@ use crate::config::{Account, Paths};
 use ccc2_board::{Epic, Project};
 use ccc2_rt::{RunRequest, Size};
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const MAIN: &str = "main";
 /// ログイン（`claude auth login`）を動かす端末の名前。
@@ -260,11 +260,24 @@ pub fn main_session(account: &Account, paths: &Paths) -> std::io::Result<RunRequ
     if let Some(m) = &account.main_model {
         argv.extend(["--model".into(), m.clone()]);
     }
-    let cwd = account
-        .main_cwd
-        .clone()
-        .unwrap_or_else(|| crate::config::home().display().to_string());
-    Ok(base_request(account, paths, MAIN, cwd, argv, "main"))
+    Ok(base_request(
+        account,
+        paths,
+        MAIN,
+        main_cwd(account, paths),
+        argv,
+        "main",
+    ))
+}
+
+/// Main session の作業ディレクトリ。設定が無ければアカウント専用の空のディレクトリ（無ければ作る）。
+pub fn main_cwd(account: &Account, paths: &Paths) -> String {
+    if let Some(c) = &account.main_cwd {
+        return c.clone();
+    }
+    let d = paths.main_dir();
+    let _ = std::fs::create_dir_all(&d);
+    d.display().to_string()
 }
 
 /// 中継の URL を書いた設定（`ccc2 exec --relay` が起動の直前に書く）を claude に読ませる引数。
@@ -284,8 +297,16 @@ pub fn login(account: &Account, paths: &Paths) -> RunRequest {
     let mut argv = claude_cmd();
     argv.extend(["auth".into(), "login".into()]);
     argv.extend(account.login_args.iter().cloned());
-    let home = crate::config::home().display().to_string();
-    let mut req = base_request(account, paths, LOGIN, home, argv, "login");
+    let dir = paths.main_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let mut req = base_request(
+        account,
+        paths,
+        LOGIN,
+        dir.display().to_string(),
+        argv,
+        "login",
+    );
     req.size = Some(Size {
         cols: 120,
         rows: 30,
@@ -316,6 +337,9 @@ pub fn worker(
     let mut argv = claude_cmd();
     argv.extend(relay_settings(paths, &name));
     argv.extend(mcp_args(paths, cfg));
+    for d in project.map(shared_dirs).unwrap_or_default() {
+        argv.extend(["--add-dir".into(), d]);
+    }
     argv.extend([
         "--allowedTools".into(),
         "mcp__ccc2".into(),
@@ -348,6 +372,22 @@ pub fn worker(
         argv,
         "worker",
     ))
+}
+
+/// Project の「共有するディレクトリ」の本来の場所（実体のパス）。
+/// worktree にはそこへのシンボリックリンクを置くが、claude はリンクの先を作業ディレクトリの外とみなして
+/// 毎回確認を求めるので、使ってよいディレクトリとして渡す。
+fn shared_dirs(p: &Project) -> Vec<String> {
+    if p.is_remote() {
+        return vec![];
+    }
+    p.shared
+        .iter()
+        .map(|e| Path::new(&p.dir).join(e))
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .filter(|d| d.is_dir())
+        .map(|d| d.display().to_string())
+        .collect()
 }
 
 /// Epic Agent を起こし直したときの最初の入力。
@@ -505,6 +545,11 @@ mod tests {
         assert_eq!(flag(&args, "--role").as_deref(), Some("main"));
         assert_eq!(flag(&args, "--account").as_deref(), Some("acct"));
         assert!(flag(&args, "--root").is_some());
+        // 作業ディレクトリは既定でアカウント専用の空のディレクトリ（ホームではない）
+        assert_eq!(req.cwd, Some(p.main_dir().display().to_string()));
+        assert!(p.main_dir().is_dir());
+        a.main_cwd = Some("/src".into());
+        assert_eq!(main_session(&a, &p).unwrap().cwd.as_deref(), Some("/src"));
 
         let t = epic(None);
         worker(&a, &p, &t, None).unwrap();
@@ -515,6 +560,38 @@ mod tests {
             flag(&args, "--account").is_none(),
             "Epic Agent に連携の道具は渡さない"
         );
+    }
+
+    #[test]
+    fn worker_may_use_the_shared_directories() {
+        let (t, p) = paths();
+        let a = Account::new("acct", 0);
+        let pdir = t.path().join("proj");
+        std::fs::create_dir_all(pdir.join("data/out")).unwrap();
+        let project = Project {
+            id: 1,
+            name: "p".into(),
+            host: None,
+            dir: pdir.display().to_string(),
+            color: 0,
+            created_at: 0,
+            updated_at: 0,
+            // 無いものは渡さない
+            shared: vec!["data/out".into(), "missing".into()],
+            copied: vec![],
+        };
+        let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
+        let real = std::fs::canonicalize(pdir.join("data/out")).unwrap();
+        let dirs: Vec<&String> = req
+            .argv
+            .windows(2)
+            .filter(|w| w[0] == "--add-dir")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(dirs, [&real.display().to_string()]);
+        // 最初の入力（最後の引数）を --add-dir が取り込まない位置に置く
+        let at = req.argv.iter().position(|x| x == "--add-dir").unwrap();
+        assert_eq!(req.argv[at + 2], "--allowedTools");
     }
 
     #[test]

@@ -55,14 +55,14 @@ impl Settings {
     pub fn new(focus: Option<String>, cx: &mut Context<Self>) -> Self {
         let new_name = cx.new(|cx| TextInput::new(cx, "名前（例: github-token）"));
         let new_value = cx.new(|cx| {
-            TextInput::new(cx, "値（伏せ字で入力。Enter で保存・Shift+Enter で改行）")
+            TextInput::new(cx, "値（伏せ字で入力。Shift+Enter で保存・Enter で改行）")
                 .masked()
                 .multiline()
         });
         let assign_env = cx.new(|cx| TextInput::new(cx, "環境変数の名前（例: GITHUB_TOKEN）"));
         let env_key = cx.new(|cx| TextInput::new(cx, "名前（例: AWS_PROFILE）"));
         let env_value =
-            cx.new(|cx| TextInput::new(cx, "値（Enter で追加・Shift+Enter で改行）").multiline());
+            cx.new(|cx| TextInput::new(cx, "値（Shift+Enter で追加・Enter で改行）").multiline());
         let subs = vec![
             cx.subscribe(&new_value, |this, _, ev: &Submitted, cx| {
                 this.save_secret(Some(ev.0.clone()), cx)

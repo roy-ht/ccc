@@ -220,31 +220,39 @@ impl BoardApp {
     ) -> Self {
         let board = Board::open(&paths.board_db()).expect("open board");
         let instr_input = cx.new(|cx| {
-            TextInput::new(cx, "担当の Epic Agent に指示する…（Enter で送信）").multiline()
+            TextInput::new(
+                cx,
+                "担当の Epic Agent に指示する…（Shift+Enter で送信・Enter で改行）",
+            )
+            .multiline()
         });
         let main_input = cx.new(|cx| {
             TextInput::new(
                 cx,
-                "Main session に話しかける（Enter で送信・Shift+Enter で改行）",
+                "Main session に話しかける（Shift+Enter で送信・Enter で改行）",
             )
             .multiline()
         });
         let agent_input = cx.new(|cx| {
             TextInput::new(
                 cx,
-                "Epic Agent に直接話しかける（Enter で送信・Shift+Enter で改行）",
+                "Epic Agent に直接話しかける（Shift+Enter で送信・Enter で改行）",
             )
             .multiline()
         });
         let login_input =
             cx.new(|cx| TextInput::new(cx, "コードを求められたら、ここに貼り付けて Enter"));
         let reopen_input = cx.new(|cx| {
-            TextInput::new(cx, "開き直す理由と、続けてやること（Enter で開き直す）").multiline()
+            TextInput::new(
+                cx,
+                "開き直す理由と、続けてやること（Shift+Enter で開き直す）",
+            )
+            .multiline()
         });
         let review_input = cx.new(|cx| {
             TextInput::new(
                 cx,
-                "レビューのコメント（Enter で「直してほしい」として送る）",
+                "レビューのコメント（Shift+Enter で「直してほしい」として送る）",
             )
             .multiline()
         });
@@ -255,10 +263,18 @@ impl BoardApp {
         let pf_dir = cx.new(|cx| TextInput::new(cx, "ディレクトリ（絶対パス）"));
         // 1 行に 1 つ（Shift+Enter で改行）。Enter は保存
         let pf_shared = cx.new(|cx| {
-            TextInput::new(cx, "例: data（1 行に 1 つ。Shift+Enter で改行）").multiline()
+            TextInput::new(
+                cx,
+                "例: data（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
+            )
+            .multiline()
         });
         let pf_copied = cx.new(|cx| {
-            TextInput::new(cx, "例: .env（1 行に 1 つ。Shift+Enter で改行）").multiline()
+            TextInput::new(
+                cx,
+                "例: .env（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
+            )
+            .multiline()
         });
         let mut subs = vec![];
         for i in [&pf_name, &pf_host, &pf_dir, &pf_shared, &pf_copied] {
