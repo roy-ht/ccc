@@ -428,17 +428,45 @@ impl Board {
         Ok(())
     }
 
-    /// 完了した Epic を開き直す。待機に戻し、worktree の後始末と変更スタックへの登録をやり直す。
-    /// この Epic の最後の Change がまだ積み上げ中なら、この後の成果はその Change に足す。
-    /// 既に PR になっている（取り込み済み・取り下げを含む）なら、新しい Change として積むために
-    /// 成果の起点をその Change の先頭まで進める。
+    /// 終わった Epic（完了・失敗）を開き直す。待機に戻し、ccc2 が Epic Agent を起こし直す
+    /// （同時に動かせる数を超えていれば、優先度の順に待ってから起動する）。Task はそのまま残す。
+    ///
+    /// - 完了: worktree の後始末と変更スタックへの登録をやり直す。この Epic の最後の Change が
+    ///   まだ積み上げ中なら、この後の成果はその Change に足す。既に PR になっている（取り込み済み・
+    ///   取り下げを含む）なら、新しい Change として積むために成果の起点をその Change の先頭まで進める。
+    /// - 失敗: 同じ worktree・ブランチのまま続ける。worktree が片付けられていれば開き直せない。
+    /// - 中止・終わっていない Epic は開き直せない。
     pub fn reopen_epic(&self, id: i64) -> Result<Epic> {
         let e = self.get_epic(id)?;
-        if e.state != EpicState::Done {
-            return Err(Error::Invalid(format!(
-                "Epic #{id} は{}です（開き直せるのは完了した Epic だけ）",
-                e.state.label()
-            )));
+        match e.state {
+            EpicState::Done => {}
+            EpicState::Failed => {
+                if let Some(w) = e.workdir.as_deref()
+                    && (e.worktree_done || !Path::new(w).is_dir())
+                {
+                    return Err(Error::Invalid(format!(
+                        "Epic #{id} の worktree（{w}）は片付けられているため、開き直せません（途中の成果はブランチ {} に残っています。続けるなら、それを base にした新しい Epic を作ってください）",
+                        e.branch.as_deref().unwrap_or("-")
+                    )));
+                }
+                if e.workdir.is_none() && !Path::new(&e.cwd).is_dir() {
+                    return Err(Error::Invalid(format!(
+                        "Epic #{id} の作業ディレクトリ（{}）が無いため、開き直せません",
+                        e.cwd
+                    )));
+                }
+            }
+            EpicState::Cancelled => {
+                return Err(Error::Invalid(format!(
+                    "Epic #{id} は中止されたため、開き直せません（開き直せるのは完了か失敗の Epic だけ。続けるなら新しい Epic を作ってください）"
+                )));
+            }
+            st => {
+                return Err(Error::Invalid(format!(
+                    "Epic #{id} は{}です（開き直せるのは完了か失敗の Epic だけ）",
+                    st.label()
+                )));
+            }
         }
         let last = self
             .list_changes()?
@@ -470,16 +498,44 @@ impl Board {
         self.get_epic(id)
     }
 
-    /// Epic を開き直し、その記録を残して、起こし直した Epic Agent に理由を届ける。
-    /// 人間が開き直したときは Main session にも知らせる。
+    /// Epic が失敗した理由（最後の「失敗」のやり取り。無ければ Epic Agent が書いた結果）。
+    pub fn failure_reason(&self, id: i64) -> Result<Option<String>> {
+        let last = self
+            .messages_for_epic(id)?
+            .into_iter()
+            .rev()
+            .find(|m| m.kind == MessageKind::Failure)
+            .map(|m| m.body);
+        Ok(last.or(self.get_epic(id)?.summary).filter(|s| !s.trim().is_empty()))
+    }
+
+    /// Epic を開き直し、その記録（誰が・理由と追加の指示・失敗なら失敗の理由）を残して、
+    /// 起こし直した Epic Agent に届ける。人間が開き直したときは Main session にも知らせる。
     pub fn reopen_epic_by(&self, id: i64, by: &str, reason: &str) -> Result<Epic> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(Error::Invalid(
+                "開き直す理由（と続けてやること）を書いてください".into(),
+            ));
+        }
+        let before = self.get_epic(id)?;
+        let failed = before.state == EpicState::Failed;
+        let failure = if failed {
+            self.failure_reason(id)?
+        } else {
+            None
+        };
         let e = self.reopen_epic(id)?;
         let who = if by == "human" {
             "人間"
         } else {
             "Main session"
         };
-        let reason = reason.trim();
+        let what = if failed { "失敗した Epic" } else { " Epic" };
+        let failure_note = failure
+            .as_deref()
+            .map(|f| format!("\n失敗の理由: {f}"))
+            .unwrap_or_default();
         self.add_message(&NewMessage {
             epic_id: Some(id),
             kind: if by == "human" {
@@ -489,7 +545,7 @@ impl Board {
             },
             author: by.into(),
             body: format!(
-                "{who}が Epic を開き直しました。{reason}{}",
+                "{who}が{what} を開き直しました。理由と追加の指示: {reason}{}{failure_note}",
                 if e.change_round > 0 {
                     "（前の Change は PR になっているので、追加の成果は新しい Change にします）"
                 } else {
@@ -499,10 +555,14 @@ impl Board {
             reference: None,
             notify_main: by == "human",
         })?;
-        self.enqueue(
-            &e.agent_name(),
-            &format!("[ccc] {who}が Epic #{id} を開き直しました。理由と続けてやること: {reason}"),
-        )?;
+        let text = if failed {
+            format!(
+                "[ccc] {who}が、失敗した Epic #{id} を開き直しました。同じ worktree・ブランチのまま続けてください。終わった Task は済んだままです。my_epic で Task の状態と再開の情報を確かめ、失敗の原因を踏まえて、失敗や途中の Task から続けてください。{failure_note}\n理由と追加の指示: {reason}"
+            )
+        } else {
+            format!("[ccc] {who}が Epic #{id} を開き直しました。理由と続けてやること: {reason}")
+        };
+        self.enqueue(&e.agent_name(), &text)?;
         Ok(e)
     }
 

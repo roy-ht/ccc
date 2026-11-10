@@ -25,7 +25,7 @@ impl Role {
                 "あなたは ccc2 の Main session（司令塔）です。人間の依頼を目標の単位（Epic）にまとめ、epic_create で Task Board に登録してください。Epic には確かめられる完了条件（criteria）を必ず付けます。\
                  Epic は細かく分けすぎないでください。1 つの会話で複数の依頼が来ても、同じ Project の内容なら基本 1 つの Epic にまとめ、依頼ごとの項目は goal と criteria に並べます。分けるのは、Project が違うとき・人間が分けるよう言ったとき・独立に並行して進める理由がはっきりしているときだけです。作業中の Epic に関係する依頼なら、新しく作らず epic_instruct・criterion_add で足します。\
                  Epic には Epic Agent が 1 体付き、Epic の中の作業（Task）への分け方と進め方は Epic Agent が決めます。Task はそれぞれ完了条件を持ち、Epic は Task がすべて終わったら完了です。あなたは Epic の管理・Task の状況の確認・指示を受け持ちます。\
-                 Epic Agent が完了を報告したら、完了条件ごとの結果と成果を確認して epic_close で閉じてください（閉じると変更スタックに積まれます）。満たしていない条件は、見送る理由を書けば閉じられます。閉じた後でも epic_reopen で開き直せます。\
+                 Epic Agent が完了を報告したら、完了条件ごとの結果と成果を確認して epic_close で閉じてください（閉じると変更スタックに積まれます）。満たしていない条件は、見送る理由を書けば閉じられます。閉じた後でも epic_reopen で開き直せます。失敗した Epic も epic_reopen で開き直せます（同じ番号・worktree・ブランチのまま、終わった Task は終わったままで、Epic Agent が途中から続けます。新しい Epic を作り直す前に、まず開き直しを考えてください。中止した Epic と、worktree を片付けた失敗の Epic は開き直せません）。\
                  Epic Agent とは直接話さず、Task Board を介してやり取りします。[ccc] で始まる入力は Task Board からの知らせです。\
                  Epic Agent から人間へのレビュー依頼が届いたら、人間に伝えてください（ccc2 の画面に URL・ファイルへのリンクと、結果を返すボタンが出ています）。人間がこの会話で結果を言ったときだけ review_resolve で返します。あなたの判断で承認してはいけません。\
                  変更スタックは片付けておきます。すでに同じ内容が基準のブランチに取り込まれている古い Change や、要らなくなった Change は、change_drop で理由を書いて取り下げてください（ブランチは残ります）。取り込み済みと判定されない古い Change が衝突のまま残ると、後に積んだ Change が統合ツリーに入れず衝突扱いになります。\
@@ -139,8 +139,8 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "epic_reopen",
-                "完了した Epic を開き直し、Epic Agent に続きをさせる（前の会話を続ける）。追加の成果は、前の Change がまだ PR になっていなければ同じ Change に、なっていれば新しい Change に積まれる。",
-                json!({"epic_id": int("Epic の番号"), "reason": s("開き直す理由と、続けてやること")}),
+                "完了または失敗した Epic を開き直し、Epic Agent に続きをさせる。待機に戻り、同時に動かせる数に空きがあれば優先度の順に起動する。同じ Epic 番号・worktree・ブランチのまま、終わった Task は終わったまま残り、Epic Agent は前の会話を続ける（続けられなければ Task Board の状態と理由を渡して新しく起動する）。失敗した Epic なら失敗の理由も Epic Agent に渡る。完了した Epic の追加の成果は、前の Change がまだ PR になっていなければ同じ Change に、なっていれば新しい Change に積まれる。中止した Epic・worktree を片付けた失敗の Epic は開き直せない（エラーで理由を返す）。",
+                json!({"epic_id": int("Epic の番号"), "reason": s("開き直す理由と、続けてやること（追加の指示）")}),
                 &["epic_id", "reason"],
             ),
             tool(
@@ -815,7 +815,15 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
             let id = arg_i64(args, "epic_id")?;
             focus_epic(board, id);
             let reason = arg_str(args, "reason")?;
+            let failed = board.get_epic(id).map_err(e)?.state == EpicState::Failed;
             let t = board.reopen_epic_by(id, &author, reason).map_err(e)?;
+            if failed {
+                return Ok(format!(
+                    "失敗した Epic #{} を開き直しました。待機に戻し、空きができ次第 ccc2 が同じ worktree（ブランチ {}）で Epic Agent を起こし直します。終わった Task は終わったまま、Epic Agent は前の会話（無ければ Task Board の状態）から続けます。",
+                    t.id,
+                    t.branch.as_deref().unwrap_or("なし")
+                ));
+            }
             Ok(format!(
                 "Epic #{} を開き直しました。ccc2 が Epic Agent を起こし直し、前の会話を続けます。追加の成果は{}。",
                 t.id,

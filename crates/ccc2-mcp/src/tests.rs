@@ -780,6 +780,52 @@ fn closing_checks_criteria_and_waives_with_reason() {
 }
 
 #[test]
+fn main_reopens_a_failed_epic_in_the_same_worktree() {
+    let (w, id) = epic_with(json!(["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let wt = dir.path().display().to_string();
+    w.board
+        .set_epic_workdir(id, &wt, Some("ccc/x/epic-1"), Some("r"))
+        .unwrap();
+    call(&w, "task_add", json!({"title":"済んだ","goal":"g"}));
+    call(&w, "task_add", json!({"title":"途中","goal":"g"}));
+    let (err, text) = call(
+        &w,
+        "task_update",
+        json!({"task":"1","state":"done","result":"確かめた"}),
+    );
+    assert!(!err, "{text}");
+    let (err, _) = call(&w, "report_failed", json!({"reason":"依存が入らない"}));
+    assert!(!err);
+    let m = as_main(w);
+    assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Failed);
+    let (err, text) = call(
+        &m,
+        "epic_reopen",
+        json!({"epic_id": id, "reason":"依存は入れたので続けて"}),
+    );
+    assert!(!err && text.contains("失敗した Epic"), "{text}");
+    assert!(text.contains("ccc/x/epic-1"), "{text}");
+    let e = m.board.get_epic(id).unwrap();
+    assert_eq!(e.state, EpicState::Pending);
+    assert_eq!(e.workdir.as_deref(), Some(wt.as_str()));
+    let tasks = m.board.list_tasks(id).unwrap();
+    assert_eq!(tasks[0].state, ccc2_board::TaskState::Done);
+    assert_eq!(tasks[1].state, ccc2_board::TaskState::Todo);
+    let out = m.board.pending_outbox().unwrap();
+    let sent = out.last().unwrap();
+    assert!(
+        sent.text.contains("依存が入らない") && sent.text.contains("依存は入れたので続けて"),
+        "{}",
+        sent.text
+    );
+    // 中止した Epic は開き直せない（理由を返す）
+    m.board.set_epic_state(id, EpicState::Cancelled).unwrap();
+    let (err, text) = call(&m, "epic_reopen", json!({"epic_id": id, "reason":"x"}));
+    assert!(err && text.contains("中止"), "{text}");
+}
+
+#[test]
 fn tasks_wait_with_reason_and_artifacts_warn_inside_worktree() {
     let (w, id) = epic_with(json!(["c"]));
     let dir = tempfile::tempdir().unwrap();
