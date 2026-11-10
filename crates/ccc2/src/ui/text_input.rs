@@ -40,8 +40,13 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+/// 入力欄のキーの割り当て（`TextInput` の中だけで効く）。
+fn key_bindings() -> Vec<KeyBinding> {
     let ctx = Some("TextInput");
-    cx.bind_keys([
+    vec![
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
         KeyBinding::new("left", Left, ctx),
@@ -64,7 +69,31 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-up", SelectUp, ctx),
         KeyBinding::new("shift-down", SelectDown, ctx),
         KeyBinding::new("escape", Clear, ctx),
-    ]);
+    ]
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use gpui::{Action, KeyContext, Keymap, Keystroke};
+
+    /// `TextInput` の中で `key` を押したときに選ばれる動作。
+    fn action_for(key: &str) -> Box<dyn Action> {
+        let keymap = Keymap::new(key_bindings());
+        let ctx = [KeyContext::parse("TextInput").unwrap()];
+        let (found, _) = keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], &ctx);
+        found.first().expect(key).action().boxed_clone()
+    }
+
+    #[test]
+    fn enter_is_newline_key_and_shift_enter_submits() {
+        // Enter は EnterKey（複数行の欄では改行・1 行の欄では送信）、Shift+Enter は送信
+        assert!(action_for("enter").partial_eq(&EnterKey));
+        assert!(action_for("shift-enter").partial_eq(&Submit));
+        // 折り返した行の間を上下で動ける
+        assert!(action_for("up").partial_eq(&Up));
+        assert!(action_for("shift-down").partial_eq(&SelectDown));
+    }
 }
 
 /// 送信された文字列（複数行の欄は Shift+Enter、1 行の欄は Enter）。
@@ -1133,6 +1162,48 @@ mod edit {
             assert_eq!(marked_selection(1, "あい", Some(2..2)), 7..7);
             assert_eq!(marked_selection(1, "あい", Some(0..1)), 1..4);
             assert_eq!(marked_selection(1, "あい", None), 7..7);
+        }
+
+        #[test]
+        fn composing_inside_wrapped_text() {
+            // 折り返す長さの文の途中で日本語を変換する（replace_and_mark_text_in_range と同じ手順）
+            let x = |i: usize| i as f32; // 1 バイトを幅 1 とする
+            let before = "あいうえお かきくけこ さしすせそ";
+            let at = clamp_range(before, 7..7).start; // 文字の途中は手前の区切りへ
+            assert_eq!(at, 6);
+            let marked = "たち";
+            let content = format!("{}{marked}{}", &before[..at], &before[at..]);
+            let range = at..at + marked.len();
+            let sel = clamp_range(&content, marked_selection(at, marked, Some(1..1)));
+            assert_eq!(sel, at + 3..at + 3, "変換中の 1 文字目の後ろ");
+            // 折り返しの行の始まりはどれも文字の区切りで、変換中の範囲・カーソルは文の中にある
+            let starts = wrap_starts(&content, 10.0, x);
+            assert!(starts.len() > 2, "{starts:?}");
+            assert!(starts.iter().all(|i| content.is_char_boundary(*i)));
+            assert!(range.end <= content.len() && sel.end <= content.len());
+            // 変換中の下線の範囲を、折り返した行ごとに切り分けても長さは変わらない
+            let run = |len| TextRun {
+                len,
+                font: gpui::font("x"),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let runs = [
+                run(range.start),
+                run(marked.len()),
+                run(content.len() - range.end),
+            ];
+            let mut total = 0;
+            for (k, a) in starts.iter().enumerate() {
+                let b = starts.get(k + 1).copied().unwrap_or(content.len());
+                total += slice_runs(&runs, *a, b)
+                    .iter()
+                    .map(|r| r.len)
+                    .sum::<usize>();
+            }
+            assert_eq!(total, content.len());
         }
 
         #[test]
