@@ -344,7 +344,7 @@ impl BoardApp {
         if matches!(t.state, EpicState::Failed | EpicState::Cancelled) {
             d = d
                 .child(section_title(
-                    "やり直す（理由・追加の指示は任意。書いて Shift+Enter か、上の「やり直す」）",
+                    "やり直す（理由・追加の指示は任意。Shift+Enter か上のボタンで）",
                 ))
                 .child(div().flex().child(self.retry_input.clone()));
         }
