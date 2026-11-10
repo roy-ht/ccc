@@ -372,7 +372,7 @@ fn take_from_lower_and_same_level() {
 #[test]
 fn change_resolve_and_worktree_cleanup() {
     let s = with_projects();
-    let (_, text) = call(
+    let (_, _text) = call(
         &s,
         "epic_create",
         json!({"project":"web","title":"x","goal":"g","criteria":["c"]}),

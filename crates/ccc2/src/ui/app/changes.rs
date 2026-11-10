@@ -285,6 +285,7 @@ impl BoardApp {
                 div()
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         div()

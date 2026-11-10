@@ -271,7 +271,7 @@ pub mod theme {
     }
 }
 
-use ccc2_board::{EpicState, MessageKind};
+use ccc2_board::{EpicState, MessageKind, TaskState};
 use gpui::Rgba;
 
 pub fn state_color(s: EpicState) -> Rgba {
@@ -283,6 +283,17 @@ pub fn state_color(s: EpicState) -> Rgba {
         EpicState::Done => theme::ok(),
         EpicState::Failed => theme::danger(),
         EpicState::Cancelled => theme::dim(),
+    }
+}
+
+/// Task の状態の色。
+pub fn task_color(s: TaskState) -> Rgba {
+    match s {
+        TaskState::Todo => theme::dim(),
+        TaskState::Doing => theme::accent(),
+        TaskState::Waiting => theme::warn(),
+        TaskState::Done => theme::ok(),
+        TaskState::Dropped => theme::dim(),
     }
 }
 

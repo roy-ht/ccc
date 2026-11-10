@@ -135,9 +135,138 @@ impl BoardApp {
     }
 
     /// Epic 1 つを 1 行で表す（ボードとサマリーで使う）。
-    /// 左端の色の帯と状態の文字で状態を、続けて番号・タイトル・今していること・印・場所・更新を並べる。
-    /// クリックで右に詳細を開き、右クリックでメニューを出す。
+    /// 左端の展開アイコンを押すと、行の下に Epic の中の Task の一覧を開く・閉じる（アコーディオン）。
+    /// 行のほかの部分の操作（クリックで詳細・右クリックでメニュー）は変わらない。
     pub(super) fn epic_row(&self, t: &Epic, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = t.id;
+        let open = self.expanded.contains(&id);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(self.epic_line(t, open, cx))
+            .when(open, |d| d.child(self.task_rows(t, cx)))
+    }
+
+    /// 展開した Epic の下に並べる Task の行。押すと右に Task の詳細を開く。
+    fn task_rows(&self, e: &Epic, cx: &mut Context<Self>) -> AnyElement {
+        let tasks = self.subtasks.get(&e.id).cloned().unwrap_or_default();
+        let mut d = div()
+            .id(("epic-tasks", e.id as u64))
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            // 展開アイコンの幅だけ字下げし、どの Epic の Task かを見て分かるようにする
+            .ml(px(22.))
+            .pl_2()
+            .border_l_1()
+            .border_color(theme::border());
+        if tasks.is_empty() {
+            return d
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child("Task はまだありません（Epic Agent が作業を分けると並びます）"),
+                )
+                .into_any_element();
+        }
+        for t in tasks {
+            let (e_id, n) = (t.epic_id, t.seq);
+            let selected = self.sel == Sel::Task(e_id, n);
+            let dropped = t.state == TaskState::Dropped;
+            d = d.child(
+                div()
+                    .id(SharedString::from(format!("board-task-{e_id}-{n}")))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(3.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if selected {
+                        theme::accent().into()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(selected, |d| d.bg(theme::card_selected()))
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.select(Sel::Task(e_id, n), cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.open_menu(Sel::Task(e_id, n), ev.position, cx)
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(44.))
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(t.label()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(56.))
+                            .flex()
+                            .child(chip(t.state.label(), task_color(t.state))),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .max_w(px(320.))
+                            .min_w(px(60.))
+                            .truncate()
+                            .text_sm()
+                            .when(dropped, |d| d.text_color(theme::dim()))
+                            .child(t.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(if t.state == TaskState::Waiting {
+                                theme::warn()
+                            } else {
+                                theme::dim()
+                            })
+                            .child(if !t.wait_reason.is_empty() {
+                                format!("待っているもの: {}", t.wait_reason)
+                            } else if !t.goal.is_empty() {
+                                format!("完了条件: {}", t.goal)
+                            } else {
+                                String::new()
+                            }),
+                    )
+                    .when(!t.assignee.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme::muted())
+                                .child(t.assignee.clone()),
+                        )
+                    }),
+            );
+        }
+        d.into_any_element()
+    }
+
+    /// Epic の行そのもの。左端に展開アイコン、続けて色の帯と状態の文字で状態を、
+    /// 番号・タイトル・今していること・印・場所・更新を並べる。クリックで右に詳細を開き、右クリックでメニューを出す。
+    fn epic_line(&self, t: &Epic, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let id = t.id;
         let selected = self.sel == Sel::Epic(id);
         let agent = self.agents.get(&t.agent_name());
@@ -173,6 +302,26 @@ impl BoardApp {
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     this.open_menu(Sel::Epic(id), e.position, cx)
                 }),
+            )
+            // 展開アイコン: ここを押したときだけ Task の一覧を開く・閉じる（行の詳細は開かない）
+            .child(
+                div()
+                    .id(("epic-expand", id as u64))
+                    .flex_shrink_0()
+                    .w(px(18.))
+                    .h(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .hover(|d| d.bg(theme::card_hover()).text_color(theme::text()))
+                    .child(if open { "▾" } else { "▸" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_expanded(id, cx)
+                    })),
             )
             .child(
                 div()

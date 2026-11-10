@@ -27,7 +27,7 @@ mod side;
 use super::components::{button, chip, screen_box, section_title};
 use super::text_input::{Submitted, TextInput};
 use super::workspace;
-use super::{ago, kind_color, short_path, state_color, theme};
+use super::{ago, kind_color, short_path, state_color, task_color, theme};
 use crate::auth::AuthState;
 use crate::config::{Account, Paths};
 use crate::launch;
@@ -40,7 +40,7 @@ use gpui::{
     rgb,
 };
 use side::side_frame;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -165,6 +165,8 @@ pub struct BoardApp {
     agent_input: Entity<TextInput>,
     /// Epic の中の作業（Epic の番号ごと）
     subtasks: HashMap<i64, Vec<Task>>,
+    /// ボードで Task の一覧を開いている Epic
+    expanded: HashSet<i64>,
     /// Epic の完了条件（Epic の番号ごと）
     criteria: HashMap<i64, Vec<Criterion>>,
     /// Epic ごとの利用量の合計
@@ -372,6 +374,7 @@ impl BoardApp {
             agent_task: None,
             agent_input,
             subtasks: HashMap::new(),
+            expanded: HashSet::new(),
             criteria: HashMap::new(),
             usage: HashMap::new(),
             sel_artifacts: vec![],
@@ -581,6 +584,14 @@ impl BoardApp {
     }
 
     // ---- Project ---------------------------------------------------------
+
+    /// ボードの Epic の行の下に、Task の一覧を開く・閉じる。
+    fn toggle_expanded(&mut self, id: i64, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id);
+        }
+        cx.notify();
+    }
 
     fn select(&mut self, sel: Sel, cx: &mut Context<Self>) {
         self.sel = sel;

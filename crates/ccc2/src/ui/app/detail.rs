@@ -7,7 +7,21 @@ impl BoardApp {
     pub(super) fn detail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         match self.sel {
             Sel::None | Sel::Project(_) => None,
-            Sel::Epic(id) | Sel::Task(id, _) => self.epic(id).map(|t| self.epic_detail(t, cx)),
+            Sel::Epic(id) => self.epic(id).map(|t| self.epic_detail(t, cx)),
+            // Task の詳細（消えていれば Epic の詳細）
+            Sel::Task(id, n) => {
+                let e = self.epic(id)?;
+                Some(
+                    match self
+                        .subtasks
+                        .get(&id)
+                        .and_then(|v| v.iter().find(|t| t.seq == n))
+                    {
+                        Some(t) => self.task_detail(e, t, cx),
+                        None => self.epic_detail(e, cx),
+                    },
+                )
+            }
             Sel::Change(id) => self
                 .board
                 .get_change(id)
@@ -361,13 +375,7 @@ impl BoardApp {
         }
         for t in tasks {
             let (e_id, n) = (t.epic_id, t.seq);
-            let color = match t.state {
-                TaskState::Todo => theme::dim(),
-                TaskState::Doing => theme::accent(),
-                TaskState::Waiting => theme::warn(),
-                TaskState::Done => theme::ok(),
-                TaskState::Dropped => theme::dim(),
-            };
+            let color = task_color(t.state);
             d = d.child(
                 div()
                     .id(SharedString::from(format!("task-{e_id}-{n}")))
@@ -379,6 +387,10 @@ impl BoardApp {
                     .rounded_md()
                     .bg(theme::card())
                     .hover(|d| d.bg(theme::card_hover()))
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.select(Sel::Task(e_id, n), cx)),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -411,6 +423,14 @@ impl BoardApp {
                                 )
                             }),
                     )
+                    .when(!t.goal.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child(format!("完了条件: {}", t.goal)),
+                        )
+                    })
                     .when(!t.wait_reason.is_empty(), |d| {
                         d.child(
                             div()
@@ -420,6 +440,212 @@ impl BoardApp {
                         )
                     })
                     .when(!t.handoff.is_empty(), |d| d.child(handoff_view(&t.handoff))),
+            );
+        }
+        d.into_any_element()
+    }
+
+    /// Task の詳細（タイトル・状態・完了条件・満たす Epic の完了条件・結果・再開の情報・成果物・やり取り）。
+    pub(super) fn task_detail(&self, e: &Epic, t: &Task, cx: &mut Context<Self>) -> AnyElement {
+        let (eid, n) = (e.id, t.seq);
+        let criteria = self.criteria.get(&eid).cloned().unwrap_or_default();
+        let text_or = |s: &str, none: &str| {
+            if s.trim().is_empty() {
+                div().text_color(theme::dim()).child(none.to_string())
+            } else {
+                div().text_color(theme::text()).child(s.to_string())
+            }
+        };
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(theme::dim())
+                            .child(format!("Task {}", t.label())),
+                    )
+                    .child(chip(t.state.label(), task_color(t.state)))
+                    .child(div().flex_1())
+                    .child(button(
+                        "task-open-epic",
+                        &format!("Epic #{eid} を開く"),
+                        theme::dim(),
+                        cx.listener(move |this, _, _, cx| this.select(Sel::Epic(eid), cx)),
+                    ))
+                    .when(!e.state.is_finished(), |d| {
+                        d.child(button(
+                            "task-talk",
+                            "Epic Agent に言う",
+                            theme::accent(),
+                            cx.listener(move |this, _, window, cx| {
+                                this.talk_to_agent(eid, Some(n), window, cx)
+                            }),
+                        ))
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t.title.clone()),
+            )
+            .child(meta_row("Epic", format!("#{eid} {}", e.title)))
+            .when(!t.assignee.is_empty(), |d| {
+                d.child(meta_row("担当", t.assignee.clone()))
+            })
+            .child(meta_row(
+                "作成",
+                format!("{}（{}）", ago(t.created_at), t.created_by),
+            ))
+            .child(meta_row("更新", ago(t.updated_at)))
+            .when(!t.wait_reason.is_empty(), |d| {
+                d.child(
+                    div()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme::warn())
+                        .text_color(theme::warn())
+                        .child(format!("待っているもの: {}", t.wait_reason)),
+                )
+            })
+            .child(section_title("完了条件"))
+            .child(text_or(&t.goal, "設定されていません"));
+        if !t.covers.is_empty() {
+            d = d.child(section_title("この Task で満たす Epic の完了条件"));
+            for seq in &t.covers {
+                let c = criteria.iter().find(|c| c.seq == *seq);
+                d = d.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(div().flex_1().child(format!(
+                            "{seq}. {}",
+                            c.map(|c| c.text.as_str()).unwrap_or("（見つかりません）")
+                        )))
+                        .when_some(c.filter(|c| c.state != CriterionState::Open), |d, c| {
+                            d.child(chip(
+                                c.state.label(),
+                                match c.state {
+                                    CriterionState::Met => theme::ok(),
+                                    CriterionState::Unmet => theme::danger(),
+                                    _ => theme::warn(),
+                                },
+                            ))
+                        }),
+                );
+            }
+        }
+        d = d
+            .child(section_title(if t.state == TaskState::Dropped {
+                "取り下げた理由"
+            } else {
+                "結果（完了条件を確かめた結果）"
+            }))
+            .child(text_or(&t.result, "まだありません"));
+        if !t.detail.trim().is_empty() {
+            d = d
+                .child(section_title("内容"))
+                .child(div().child(t.detail.clone()));
+        }
+        if !t.handoff.is_empty() {
+            d = d
+                .child(section_title("再開のための情報"))
+                .child(handoff_view(&t.handoff));
+        }
+        let arts: Vec<&Artifact> = self
+            .sel_artifacts
+            .iter()
+            .filter(|a| a.task_seq == Some(n))
+            .collect();
+        if !arts.is_empty() {
+            d = d.child(section_title(&format!("成果物（{}）", arts.len())));
+            for a in arts {
+                d = d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .child(chip(a.kind.label(), theme::dim()))
+                        .child(div().min_w_0().truncate().child(a.location.clone()))
+                        .when(!a.note.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme::dim())
+                                    .child(a.note.clone()),
+                            )
+                        }),
+                );
+            }
+        }
+        let reviews: Vec<&Review> = self
+            .sel_reviews
+            .iter()
+            .filter(|r| r.task_seq == n)
+            .collect();
+        if !reviews.is_empty() {
+            d = d.child(section_title("レビュー依頼"));
+            for r in reviews {
+                d = d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .child(chip(r.state.label(), theme::warn()))
+                        .child(div().min_w_0().truncate().child(r.target()))
+                        .child(div().text_color(theme::muted()).child(ago(r.created_at))),
+                );
+            }
+        }
+        // やり取りのうち、この Task を指したもの
+        let reference = format!("task:{eid}.{n}");
+        let msgs: Vec<&Message> = self
+            .thread
+            .iter()
+            .filter(|m| m.reference.as_deref() == Some(reference.as_str()))
+            .collect();
+        d = d.child(section_title("この Task についてのやり取り"));
+        if msgs.is_empty() {
+            d = d.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("まだありません"),
+            );
+        }
+        for m in msgs {
+            d = d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .bg(theme::card())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(chip(m.kind.label(), kind_color(m.kind)))
+                            .child(div().text_color(theme::dim()).child(m.author.clone()))
+                            .child(div().flex_1())
+                            .child(div().text_color(theme::muted()).child(ago(m.created_at))),
+                    )
+                    .child(div().child(m.body.clone())),
             );
         }
         d.into_any_element()

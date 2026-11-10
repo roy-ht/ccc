@@ -19,6 +19,14 @@ impl BoardApp {
             ("select", "epic") => self.select(Sel::Epic(c.parse().unwrap_or(0)), cx),
             ("select", "change") => self.select(Sel::Change(c.parse().unwrap_or(0)), cx),
             ("select", "bundle") => self.select(Sel::Bundle(c.parse().unwrap_or(0)), cx),
+            // select task 7.2
+            ("select", "task") => {
+                if let Some((e, n)) = Board::parse_task_ref(c) {
+                    self.select(Sel::Task(e, n), cx)
+                }
+            }
+            // expand <Epic の番号>: ボードの行の Task の一覧を開く・閉じる
+            ("expand", _) => self.toggle_expanded(b.parse().unwrap_or(0), cx),
             ("talk", _) => {
                 let (e, n) = match Board::parse_task_ref(b) {
                     Some((e, n)) => (e, Some(n)),

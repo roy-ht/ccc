@@ -268,6 +268,8 @@ text_enum!(BundleMode {
     Merge => "merge", "分岐元のブランチへマージする";
 });
 
+// text_enum! の derive には #[default] を付けられないため、手で書く
+#[allow(clippy::derivable_impls)]
 impl Default for BundleMode {
     fn default() -> Self {
         BundleMode::Pr

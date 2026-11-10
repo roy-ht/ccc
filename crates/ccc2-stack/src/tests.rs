@@ -185,7 +185,8 @@ fn merge_stops_on_conflict_or_dirty_worktree() {
     let c = task_change(&repo, &tmp, 2, "a.txt", "1\n2\n3\n4\n");
     fs::write(tmp.path().join("a.txt"), "dirty\n").unwrap();
     assert!(matches!(
-        repo.merge_into_branch("main", &[c.clone()], "m").unwrap(),
+        repo.merge_into_branch("main", std::slice::from_ref(&c), "m")
+            .unwrap(),
         MergeOutcome::Dirty(_)
     ));
     assert_eq!(repo.rev("main").unwrap(), before);
@@ -202,7 +203,9 @@ fn merge_into_branch_not_checked_out() {
     git(tmp.path(), &["branch", "dev"]);
     let a = task_change(&repo, &tmp, 1, "a.txt", "1\n2\n3\n4\n");
     let main = repo.rev("main").unwrap();
-    let out = repo.merge_into_branch("dev", &[a.clone()], "m").unwrap();
+    let out = repo
+        .merge_into_branch("dev", std::slice::from_ref(&a), "m")
+        .unwrap();
     assert!(matches!(out, MergeOutcome::Merged(_)));
     assert_eq!(repo.rev("main").unwrap(), main, "main は変わらない");
     assert!(repo.is_merged_into("dev", &a).unwrap());
