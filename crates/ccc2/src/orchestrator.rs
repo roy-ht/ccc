@@ -37,6 +37,8 @@ pub enum Cmd {
     RestartMain,
     /// 変更スタックを読み直す
     RefreshStack,
+    /// 確認・質問に、画面のボタンで選んだ答えを送る（確かめながら。answer.rs）
+    Answer(Box<crate::answer::Job>),
     /// 文字を貼り付けて Enter（ログインのコードなど）
     Send {
         agent: String,
@@ -89,6 +91,8 @@ pub struct Shared {
     pub auth_stalled: Vec<String>,
     /// claude の設定に問題があり、エージェントを起動できない理由
     pub profile_error: Option<String>,
+    /// 画面のボタンで選んだ答えを送っている・送れなかったこと（エージェントごと）
+    pub answers: HashMap<String, crate::answer::AnswerState>,
 }
 
 impl Shared {
@@ -383,6 +387,10 @@ impl Orchestrator {
             }
             Cmd::RefreshStack => {
                 self.check_merged(true);
+            }
+            Cmd::Answer(job) => {
+                self.screens.request(&job.agent);
+                crate::answer::spawn(self.runtime.socket(), self.shared.clone(), *job);
             }
             Cmd::Send { agent, text } => {
                 if let Some(c) = self.connect() {

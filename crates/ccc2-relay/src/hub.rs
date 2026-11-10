@@ -5,12 +5,17 @@
 //!
 //! イベント:
 //! `{"type":"start","id":1,"model":"…"}` / `{"type":"text","id":1,"text":"…"}` /
-//! `{"type":"thinking","id":1,"text":"…"}` / `{"type":"tool","id":1,"name":"…"}` / `{"type":"stop","id":1}`
+//! `{"type":"thinking","id":1,"text":"…"}` / `{"type":"tool","id":1,"name":"…"}` / `{"type":"stop","id":1}` /
+//! `{"type":"tool_use","id":1,"tool_id":"toolu_…","name":"Bash","detail":{"kind":"target",…}}`
+//!
+//! 道具の呼び出しの中身（`tool_use`）は、応答が終わった後に人間への確認として出ることがあるので、
+//! 応答の終わりでは消さず、最近のものをいくつか覚えておいて、あとからつないだ画面にも送る。
 
 use crate::proxy::Sink;
 use crate::sse::Delta;
+use crate::tool::ToolDetail;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tokio::io::AsyncWriteExt;
@@ -25,8 +30,17 @@ pub enum Event {
     Text { id: u64, text: String },
     Thinking { id: u64, text: String },
     Tool { id: u64, name: String },
+    ToolUse {
+        id: u64,
+        tool_id: String,
+        name: String,
+        detail: ToolDetail,
+    },
     Stop { id: u64 },
 }
+
+/// あとからつないだ画面に送る、最近の道具の呼び出しの数。
+const RECENT_TOOLS: usize = 16;
 
 #[derive(Default)]
 struct Active {
@@ -39,6 +53,7 @@ struct Active {
 pub struct Hub {
     tx: broadcast::Sender<Event>,
     active: Mutex<BTreeMap<u64, Active>>,
+    recent: Mutex<VecDeque<Event>>,
 }
 
 impl Default for Hub {
@@ -46,6 +61,7 @@ impl Default for Hub {
         Hub {
             tx: broadcast::channel(4096).0,
             active: Mutex::new(BTreeMap::new()),
+            recent: Mutex::new(VecDeque::new()),
         }
     }
 }
@@ -53,8 +69,8 @@ impl Default for Hub {
 impl Hub {
     /// 書いている途中の応答を、つないだばかりの画面に送るためのイベント列。
     fn snapshot(&self) -> Vec<Event> {
+        let mut out: Vec<Event> = self.recent.lock().unwrap().iter().cloned().collect();
         let a = self.active.lock().unwrap();
-        let mut out = vec![];
         for (id, s) in a.iter() {
             out.push(Event::Start {
                 id: *id,
@@ -143,6 +159,24 @@ impl Sink for Hub {
                 Delta::Tool(n) => {
                     a.entry(id).or_default().tools.push(n.clone());
                     Some(Event::Tool { id, name: n })
+                }
+                Delta::ToolInput {
+                    tool_id,
+                    name,
+                    detail,
+                } => {
+                    let e = Event::ToolUse {
+                        id,
+                        tool_id,
+                        name,
+                        detail,
+                    };
+                    let mut r = self.recent.lock().unwrap();
+                    if r.len() >= RECENT_TOOLS {
+                        r.pop_front();
+                    }
+                    r.push_back(e.clone());
+                    Some(e)
                 }
                 Delta::Output(_) => None,
                 Delta::Stop => a.remove(&id).map(|_| Event::Stop { id }),
@@ -238,5 +272,28 @@ mod tests {
         );
         assert_eq!(next().await, Event::Stop { id: 1 });
         assert!(hub.snapshot().is_empty());
+    }
+
+    #[test]
+    fn recent_tool_uses_outlive_their_response() {
+        let hub = Hub::default();
+        for n in 0..(RECENT_TOOLS as u64 + 2) {
+            hub.on_delta(
+                n,
+                Delta::ToolInput {
+                    tool_id: format!("t{n}"),
+                    name: "Bash".into(),
+                    detail: ToolDetail::Target {
+                        target: "ls".into(),
+                        description: String::new(),
+                    },
+                },
+            );
+            hub.on_delta(n, Delta::Stop);
+        }
+        // 応答が終わっても（人間への確認はその後に出る）、最近のものは残る
+        let snap = hub.snapshot();
+        assert_eq!(snap.len(), RECENT_TOOLS);
+        assert!(matches!(&snap[0], Event::ToolUse { tool_id, .. } if tool_id == "t2"));
     }
 }

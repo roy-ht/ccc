@@ -4,6 +4,7 @@
 //! - `proxy`: TLS で待ち受けて上流へ流し、応答の SSE を写し取る
 //! - `sse`: 応答から文章とトークン数だけを読み取る
 //! - `hub`: 読み取った文章を ccc2 の画面へ配る（unix socket）
+//! - `tool`: 道具の呼び出しの入力から、人間に答えてもらうときに出す中身だけを取り出す
 //!
 //! `ccc2 exec --relay …` が claude の親プロセスとしてこれを動かす。中継は claude と同じだけ生き、
 //! claude が終われば一緒に終わる。中継が壊れたら claude も止める。
@@ -12,10 +13,12 @@ pub mod cert;
 pub mod hub;
 pub mod proxy;
 pub mod sse;
+pub mod tool;
 
 pub use hub::{Event, Hub, socket_path};
 pub use proxy::{Relay, Roots, Sink, Upstream, start};
 pub use sse::Delta;
+pub use tool::{Choice, Question, ToolDetail};
 
 /// `n` バイトの乱数を 16 進の文字列にする。
 pub fn random_hex(n: usize) -> Result<String, &'static str> {
