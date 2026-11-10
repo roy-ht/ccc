@@ -502,9 +502,7 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
     let all = board.list_changes().map_err(|e| e.to_string())?;
     let active: Vec<&Change> = all
         .iter()
-        .filter(|c| {
-            c.repo == root_s && matches!(c.state, ChangeState::Stacked | ChangeState::Bundled)
-        })
+        .filter(|c| c.repo == root_s && c.state.is_open())
         .collect();
     let base = base_of(board, &repo)?;
     let integ = repo
@@ -676,10 +674,7 @@ pub fn refresh_merged(board: &Board) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let all = board.list_changes().map_err(|e| e.to_string())?;
     let mut touched: Vec<String> = Vec::new();
-    for c in all
-        .iter()
-        .filter(|c| matches!(c.state, ChangeState::Stacked | ChangeState::Bundled))
-    {
+    for c in all.iter().filter(|c| c.state.is_open()) {
         let repo = Repo {
             root: PathBuf::from(&c.repo),
         };

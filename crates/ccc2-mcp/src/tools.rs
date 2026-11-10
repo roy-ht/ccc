@@ -1,6 +1,6 @@
 use ccc2_board::{
-    ArtifactKind, Board, BundleMode, ChangeState, CriterionResult, CriterionState, Epic, EpicState,
-    Handoff, Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage, NewReview, NewTask,
+    ArtifactKind, Board, BundleMode, CriterionResult, CriterionState, Epic, EpicState, Handoff,
+    Message, MessageKind, NewArtifact, NewBundle, NewEpic, NewMessage, NewReview, NewTask,
     Priority, Project, ReviewKind, TaskState,
 };
 use serde_json::{Value, json};
@@ -1569,13 +1569,9 @@ pub(crate) fn overview(board: &Board) -> Result<String, String> {
         }
     }
     let changes = board.list_changes().map_err(e)?;
-    let stacked = changes
-        .iter()
-        .filter(|c| c.state == ChangeState::Stacked)
-        .count();
     out.push_str(&format!(
-        "\n## 変更スタック: 積み上げ中の Change {} 件（詳細は stack_status）\n",
-        stacked
+        "\n## 変更スタック: 片付いていない Change {} 件（積み上げ中・PR 準備済み。詳細は stack_status）\n",
+        ccc2_board::count_open_changes(&changes)
     ));
     Ok(out)
 }
