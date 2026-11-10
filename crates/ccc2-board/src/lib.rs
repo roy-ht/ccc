@@ -431,15 +431,22 @@ impl Board {
     /// 完了した Epic を開き直す。待機に戻し、worktree の後始末と変更スタックへの登録をやり直す。
     /// この Epic の最後の Change がまだ積み上げ中なら、この後の成果はその Change に足す。
     /// 既に PR になっている（取り込み済み・取り下げを含む）なら、新しい Change として積むために
-    /// 成果の起点をその Change の先頭まで進める。
+    /// 成果の起点をその Change の先頭まで進める。失敗・中止の Epic は `retry_epic_by`（やり直す）を使う。
     pub fn reopen_epic(&self, id: i64) -> Result<Epic> {
         let e = self.get_epic(id)?;
         if e.state != EpicState::Done {
             return Err(Error::Invalid(format!(
-                "Epic #{id} は{}です（開き直せるのは完了した Epic だけ）",
+                "Epic #{id} は{}です（開き直せるのは完了した Epic だけ。失敗・中止の Epic はやり直せます）",
                 e.state.label()
             )));
         }
+        self.reset_to_pending(id)?;
+        self.get_epic(id)
+    }
+
+    /// 終わった Epic を待機に戻す（開き直し・やり直しで共通）。Task はそのまま残す。
+    /// この Epic の最後の Change が既に PR になっていれば、次の成果は新しい Change にする。
+    fn reset_to_pending(&self, id: i64) -> Result<()> {
         let last = self
             .list_changes()?
             .into_iter()
@@ -467,18 +474,14 @@ impl Board {
             params![id, now_ms()],
         )?;
         tx.commit()?;
-        self.get_epic(id)
+        Ok(())
     }
 
     /// Epic を開き直し、その記録を残して、起こし直した Epic Agent に理由を届ける。
     /// 人間が開き直したときは Main session にも知らせる。
     pub fn reopen_epic_by(&self, id: i64, by: &str, reason: &str) -> Result<Epic> {
         let e = self.reopen_epic(id)?;
-        let who = if by == "human" {
-            "人間"
-        } else {
-            "Main session"
-        };
+        let who = who_label(by);
         let reason = reason.trim();
         self.add_message(&NewMessage {
             epic_id: Some(id),
@@ -504,6 +507,106 @@ impl Board {
             &format!("[ccc] {who}が Epic #{id} を開き直しました。理由と続けてやること: {reason}"),
         )?;
         Ok(e)
+    }
+
+    /// Epic が失敗・中止した理由（最後の「失敗」のやり取り。無ければ Epic Agent が書いた結果）。
+    pub fn failure_reason(&self, id: i64) -> Result<Option<String>> {
+        let e = self.get_epic(id)?;
+        let last = self
+            .messages_for_epic(id)?
+            .into_iter()
+            .rev()
+            .find(|m| {
+                m.kind == MessageKind::Failure
+                    || (e.state == EpicState::Cancelled
+                        && matches!(m.kind, MessageKind::Judgment | MessageKind::System)
+                        && m.body.contains("中止しました"))
+            })
+            .map(|m| m.body);
+        Ok(last
+            .or(if e.state == EpicState::Failed {
+                e.summary
+            } else {
+                None
+            })
+            .filter(|s| !s.trim().is_empty()))
+    }
+
+    /// 失敗・中止した Epic をやり直す。同じ Epic 番号・worktree・ブランチのまま待機に戻し、
+    /// ccc2 が Epic Agent を起こし直す（同時に動かせる数を超えていれば、優先度の順に待つ）。
+    /// Task は終わったものも途中のものもそのまま残す。理由・追加の指示は任意で、書けば記録に残す。
+    /// 起こし直した Epic Agent には、まず止まった箇所を調べるよう起動時の入力で伝える（`retry_brief`）。
+    /// worktree が片付けられているなど、続けられないときはエラーで理由を返す。
+    pub fn retry_epic_by(&self, id: i64, by: &str, reason: &str) -> Result<Epic> {
+        let e = self.get_epic(id)?;
+        let from = match e.state {
+            EpicState::Failed => "失敗",
+            EpicState::Cancelled => "中止",
+            st => {
+                return Err(Error::Invalid(format!(
+                    "Epic #{id} は{}です（やり直せるのは失敗・中止した Epic だけ{}）",
+                    st.label(),
+                    if st == EpicState::Done {
+                        "。完了した Epic は開き直せます"
+                    } else {
+                        ""
+                    }
+                )));
+            }
+        };
+        if let Some(w) = e.workdir.as_deref()
+            && (e.worktree_done || !Path::new(w).is_dir())
+        {
+            return Err(Error::Invalid(format!(
+                "Epic #{id} の worktree（{w}）は片付けられているため、やり直せません（途中の成果はブランチ {} に残っています。続けるなら、それを base にした新しい Epic を作ってください）",
+                e.branch.as_deref().unwrap_or("-")
+            )));
+        }
+        if e.workdir.is_none() && !Path::new(&e.cwd).is_dir() {
+            return Err(Error::Invalid(format!(
+                "Epic #{id} の作業ディレクトリ（{}）が無いため、やり直せません",
+                e.cwd
+            )));
+        }
+        let failure = self.failure_reason(id)?;
+        let reason = reason.trim();
+        let mut brief = format!("この Epic は{from}した後、やり直しになりました。");
+        if let Some(f) = &failure {
+            brief.push_str(&format!("\n{from}の理由: {f}"));
+        }
+        if !reason.is_empty() {
+            brief.push_str(&format!("\nやり直しの理由と追加の指示: {reason}"));
+        }
+        self.reset_to_pending(id)?;
+        self.conn.execute(
+            "UPDATE epics SET retry_brief = ?2 WHERE id = ?1",
+            params![id, brief],
+        )?;
+        let who = who_label(by);
+        let mut body = format!("{who}が{from}した Epic をやり直しました。");
+        if !reason.is_empty() {
+            body.push_str(&format!("理由と追加の指示: {reason}"));
+        }
+        self.add_message(&NewMessage {
+            epic_id: Some(id),
+            kind: if by == "human" {
+                MessageKind::Judgment
+            } else {
+                MessageKind::System
+            },
+            author: by.into(),
+            body,
+            reference: None,
+            notify_main: by == "human",
+        })?;
+        self.get_epic(id)
+    }
+
+    /// やり直しの説明を起動時の入力で渡し終えた。
+    pub fn clear_retry_brief(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE epics SET retry_brief = NULL WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     /// 依存がすべて完了している待機中の Epic（優先度の高い順、同じなら番号順）。
@@ -1800,3 +1903,12 @@ impl Board {
 
 #[cfg(test)]
 mod tests;
+
+/// やり取りに書く、操作した人の呼び名。
+fn who_label(by: &str) -> &'static str {
+    if by == "human" {
+        "人間"
+    } else {
+        "Main session"
+    }
+}

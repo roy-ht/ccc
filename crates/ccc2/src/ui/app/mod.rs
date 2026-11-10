@@ -184,6 +184,8 @@ pub struct BoardApp {
     /// やり取りを、人間が関わったものだけに絞る
     human_only: bool,
     reopen_input: Entity<TextInput>,
+    /// 失敗・中止した Epic をやり直す理由と追加の指示（任意）
+    retry_input: Entity<TextInput>,
     /// Change を取り下げる理由
     drop_input: Entity<TextInput>,
     /// 取り下げの欄を開いている Change（と、確認を待っている理由）
@@ -261,6 +263,13 @@ impl BoardApp {
             )
             .multiline()
         });
+        let retry_input = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                "やり直す理由と追加の指示（任意。Shift+Enter でやり直す）",
+            )
+            .multiline()
+        });
         let drop_input = cx.new(|cx| {
             TextInput::new(
                 cx,
@@ -322,6 +331,11 @@ impl BoardApp {
             cx.subscribe(&drop_input, |this, _, ev: &Submitted, cx| {
                 if let Sel::Change(id) = this.sel {
                     this.ask_drop(id, ev.0.clone(), cx)
+                }
+            }),
+            cx.subscribe(&retry_input, |this, _, ev: &Submitted, cx| {
+                if let Sel::Epic(id) = this.sel {
+                    this.retry_epic(id, ev.0.clone(), cx)
                 }
             }),
             cx.subscribe(&reopen_input, |this, _, ev: &Submitted, cx| {
@@ -401,6 +415,7 @@ impl BoardApp {
             reachable: HashMap::new(),
             human_only: false,
             reopen_input,
+            retry_input,
             drop_input,
             drop_form: None,
             detail_scroll: ScrollHandle::new(),
@@ -840,19 +855,16 @@ impl BoardApp {
         cx.notify();
     }
 
-    fn retry_epic(&mut self, id: i64, cx: &mut Context<Self>) {
-        let _ = self.board.set_epic_agent(id, None);
-        let _ = self.board.set_epic_state(id, EpicState::Pending);
-        let _ = self.board.set_change_registered(id, false);
-        let _ = self.board.set_worktree_done(id, false);
-        let _ = self.board.add_message(&NewMessage {
-            epic_id: Some(id),
-            kind: MessageKind::Judgment,
-            author: "human".into(),
-            body: "人間がやり直しを指示しました。".into(),
-            reference: None,
-            notify_main: true,
-        });
+    /// 失敗・中止した Epic をやり直す（人間の判断。理由・追加の指示は任意。Main session にも知らせる）。
+    /// 同じ worktree のまま待機に戻し、起こし直した Epic Agent はまず止まった箇所を調べる。
+    fn retry_epic(&mut self, id: i64, reason: String, cx: &mut Context<Self>) {
+        match self.board.retry_epic_by(id, "human", &reason) {
+            Ok(_) => {
+                self.retry_input.update(cx, |i, cx| i.clear(cx));
+                self.flash(format!("Epic #{id} をやり直します"));
+            }
+            Err(e) => self.flash(format!("やり直せません: {e}")),
+        }
         self.reload();
         cx.notify();
     }

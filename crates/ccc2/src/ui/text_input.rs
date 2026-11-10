@@ -1152,7 +1152,11 @@ mod edit {
             assert_eq!(clamp_range(s, 0..3), 0..3);
             assert_eq!(clamp_range(s, 6..9), 6..6, "末尾より後ろ");
             assert_eq!(clamp_range(s, 1..4), 0..3, "文字の途中は手前の区切りへ");
-            assert_eq!(clamp_range(s, 6..3), 3..6, "逆向きは入れ替える");
+            assert_eq!(
+                clamp_range(s, std::ops::Range { start: 6, end: 3 }),
+                3..6,
+                "逆向きは入れ替える"
+            );
             assert_eq!(clamp_range("", 2..5), 0..0);
         }
 

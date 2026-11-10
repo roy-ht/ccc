@@ -81,7 +81,8 @@ impl BoardApp {
                 Some(m) => self.approve_bundle(b.parse().unwrap_or(0), m, cx),
                 None => self.decide_bundle(b.parse().unwrap_or(0), true, cx),
             },
-            ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), cx),
+            // retry 3 [理由と追加の指示]
+            ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), c.to_string(), cx),
             ("reopen", _) => self.reopen_epic(b.parse().unwrap_or(0), c.to_string(), cx),
             // drop-form 2（取り下げの欄を開く）/ drop 2 理由（理由を書いて確認を出す）/ drop-confirm（取り下げる）
             ("drop-form", _) => self.toggle_drop_form(b.parse().unwrap_or(0), cx),

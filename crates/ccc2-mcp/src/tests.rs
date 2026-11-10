@@ -780,6 +780,64 @@ fn closing_checks_criteria_and_waives_with_reason() {
 }
 
 #[test]
+fn main_retries_a_failed_or_cancelled_epic_in_the_same_worktree() {
+    let (w, id) = epic_with(json!(["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let wt = dir.path().display().to_string();
+    w.board
+        .set_epic_workdir(id, &wt, Some("ccc/x/epic-1"), Some("r"))
+        .unwrap();
+    call(&w, "task_add", json!({"title":"済んだ","goal":"g"}));
+    call(&w, "task_add", json!({"title":"途中","goal":"g"}));
+    let (err, text) = call(
+        &w,
+        "task_update",
+        json!({"task":"1","state":"done","result":"確かめた"}),
+    );
+    assert!(!err, "{text}");
+    let (err, _) = call(&w, "report_failed", json!({"reason":"依存が入らない"}));
+    assert!(!err);
+    let m = as_main(w);
+    assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Failed);
+    // 失敗は開き直しではなくやり直し
+    let (err, text) = call(&m, "epic_reopen", json!({"epic_id": id, "reason":"x"}));
+    assert!(err && text.contains("やり直せます"), "{text}");
+    let (err, text) = call(
+        &m,
+        "epic_retry",
+        json!({"epic_id": id, "reason":"依存は入れたので続けて"}),
+    );
+    assert!(!err && text.contains("ccc/x/epic-1"), "{text}");
+    let e = m.board.get_epic(id).unwrap();
+    assert_eq!(e.state, EpicState::Pending);
+    assert_eq!(e.workdir.as_deref(), Some(wt.as_str()));
+    let brief = e.retry_brief.unwrap();
+    assert!(
+        brief.contains("依存が入らない") && brief.contains("依存は入れたので続けて"),
+        "{brief}"
+    );
+    let tasks = m.board.list_tasks(id).unwrap();
+    assert_eq!(tasks[0].state, ccc2_board::TaskState::Done);
+    assert_eq!(tasks[1].state, ccc2_board::TaskState::Todo);
+    // 中止した Epic も、理由なしでやり直せる
+    let (err, _) = call(&m, "epic_cancel", json!({"epic_id": id}));
+    assert!(!err);
+    let (err, text) = call(&m, "epic_retry", json!({"epic_id": id}));
+    assert!(!err, "{text}");
+    assert!(
+        m.board
+            .get_epic(id)
+            .unwrap()
+            .retry_brief
+            .unwrap()
+            .contains("中止")
+    );
+    // 待機中（終わっていない）の Epic はやり直せない
+    let (err, text) = call(&m, "epic_retry", json!({"epic_id": id}));
+    assert!(err && text.contains("待機"), "{text}");
+}
+
+#[test]
 fn tasks_wait_with_reason_and_artifacts_warn_inside_worktree() {
     let (w, id) = epic_with(json!(["c"]));
     let dir = tempfile::tempdir().unwrap();

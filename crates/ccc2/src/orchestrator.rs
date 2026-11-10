@@ -1243,6 +1243,9 @@ impl Orchestrator {
         self.prepare(epic.effective_dir(), Some(epic.id))?;
         let name = epic.agent_name();
         let _ = c.rm(&name);
+        // 開き直した Epic で、前の回の片付けの予定が残っていれば消す
+        self.stop_at.remove(&epic.id);
+        let resumed = launch::can_resume(&self.paths, &epic);
         let project = epic.project_id.and_then(|p| self.board.get_project(p).ok());
         let req = launch::worker(&self.account, &self.paths, &epic, project.as_ref())
             .map_err(|e| e.to_string())?;
@@ -1260,12 +1263,23 @@ impl Orchestrator {
         self.board
             .set_epic_state(epic.id, EpicState::Running)
             .map_err(|e| e.to_string())?;
+        if epic.retry_brief.is_some() {
+            // やり直しの説明は起動時の入力で渡したので消す（次に起こし直すときは渡さない）
+            self.check(self.board.clear_retry_brief(epic.id));
+        }
         let mut body = format!(
             "Epic Agent（{name}）を起動しました。作業ディレクトリ: {}",
             epic.effective_dir()
         );
         if let Some(b) = &epic.branch {
             body.push_str(&format!("（ブランチ {b}）"));
+        }
+        if resumed {
+            body.push_str("。前の会話を続けます");
+        } else if epic.session_id.is_some() {
+            body.push_str(
+                "。前の会話が見つからないため、Task Board の状態から続けるよう新しく起動しました",
+            );
         }
         self.board
             .add_message(&NewMessage {

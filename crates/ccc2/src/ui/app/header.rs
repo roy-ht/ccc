@@ -463,6 +463,24 @@ impl BoardApp {
                                             window.focus(&fh, cx);
                                         })),
                                 ),
+                                Some((EpicState::Failed | EpicState::Cancelled, _))
+                                    if n.is_none() =>
+                                {
+                                    d.child(
+                                        entry(
+                                            "menu-retry",
+                                            "やり直す…（詳細で理由を書ける）".into(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.menu = None;
+                                                this.select(Sel::Epic(e), cx);
+                                                let fh = this.retry_input.read(cx).focus_handle(cx);
+                                                window.focus(&fh, cx);
+                                            }),
+                                        ),
+                                    )
+                                }
                                 Some((st, cur)) if !st.is_finished() && n.is_none() => d.children(
                                     Priority::ALL.iter().filter(|p| **p != cur).map(|p| {
                                         let p = *p;

@@ -79,7 +79,10 @@ impl BoardApp {
                                 "retry",
                                 "やり直す",
                                 theme::accent(),
-                                cx.listener(move |this, _, _, cx| this.retry_epic(id, cx)),
+                                cx.listener(move |this, _, _, cx| {
+                                    let reason = this.retry_input.read(cx).text();
+                                    this.retry_epic(id, reason, cx)
+                                }),
                             ))
                         },
                     ),
@@ -337,6 +340,13 @@ impl BoardApp {
             d = d
                 .child(section_title("開き直す（理由を書いて Shift+Enter）"))
                 .child(div().flex().child(self.reopen_input.clone()));
+        }
+        if matches!(t.state, EpicState::Failed | EpicState::Cancelled) {
+            d = d
+                .child(section_title(
+                    "やり直す（理由・追加の指示は任意。Shift+Enter か上のボタンで）",
+                ))
+                .child(div().flex().child(self.retry_input.clone()));
         }
         if !t.state.is_finished() {
             d = d

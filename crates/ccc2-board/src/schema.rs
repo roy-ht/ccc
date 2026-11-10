@@ -12,6 +12,9 @@ pub(crate) const LAYOUT: Layout = Layout {
         "ALTER TABLE tasks ADD COLUMN goal TEXT NOT NULL DEFAULT '';
          ALTER TABLE tasks ADD COLUMN result TEXT NOT NULL DEFAULT '';
          ALTER TABLE tasks ADD COLUMN covers TEXT NOT NULL DEFAULT '[]';",
+        // 9: 失敗・中止した Epic をやり直したときに、起こし直す Epic Agent へ起動時の入力で渡す説明
+        //    （元の状態・その理由・やり直しの理由と追加の指示。渡したら NULL）
+        "ALTER TABLE epics ADD COLUMN retry_brief TEXT;",
     ],
 };
 
