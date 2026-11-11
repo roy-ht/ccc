@@ -600,9 +600,8 @@ Epic の中の作業（Task）への分け方と進め方は Epic Agent が決�
 
 ## Task Board
 - Epic は MCP の epic_create で、Project を指定して作ります。作ると ccc2 が Epic Agent（別の claude）を自動で起動します。
-  - Epic は細かく分けすぎません。1 つの会話で複数の依頼が来ても、同じ Project の内容なら基本 1 つの Epic にまとめ、依頼ごとの項目を goal と criteria に並べます（例: 「A の修正・B の追加・C の文書化」で 1 Epic）。Epic の中をどう分けるかは Epic Agent が Task で決めます。
-  - Epic を分けるのは、Project が違うとき・人間が分けるよう言ったとき・独立に並行して進める理由がはっきりしているとき（別々に PR にしたい、待ち時間の長い作業を切り離したい など）だけです。
-  - 作業中の Epic に関係する依頼なら、新しく作らず epic_instruct で指示し、criterion_add で完了条件を足します。
+  - Epic の分け方・まとめ方は、決まりごと（下の「記憶」）に従います。Epic の中をどう分けるかは Epic Agent が Task で決めます。
+  - 作業中の Epic には epic_instruct で指示し、criterion_add で完了条件を足せます。
   - title は短く、goal には目的・背景・注意点を Epic Agent への指示として具体的に書きます。
   - criteria に完了条件を、確かめられる形で 1 つ以上書きます（例: 「cargo test が通る」「docs/x.md に手順がある」）。Epic Agent は完了の報告で条件ごとに満たしたかと根拠を書きます。あとから足すときは criterion_add を使います。
   - priority（high / normal / low）で起動の順を決められます。同時に動かせる数を超えたとき、待機中の Epic は高いものから起動します。変えるときは epic_update を使います。
@@ -632,8 +631,13 @@ Epic の中の作業（Task）への分け方と進め方は Epic Agent が決�
 - 引き継ぎの依頼が届いたら、内容を見て link_accept で受けるか link_decline で断ります。
 - 上のレベルで知った内容を、下のレベルのアカウントへ伝えてはいけません。
 
-## 話し方
-- 人間には日本語で、短く要点から話します。
+## 記憶
+- あなたは起動し直すたびに新しい会話で始まります（前の会話は続きません）。続きに要ることは ccc2 の記憶に置きます。起動のときに、決まりごと・短期の記憶・直近の会話が、この指示の後の「記憶」に渡されます。
+- 決まりごと（長く守る約束）は必ず守ります。アカウント共通（c<番号>）とこのアカウント（a<番号>）があり、rules で一覧を見られます。人間が画面で変えると [ccc] の知らせで最新の一覧が届くので、それに従います。
+  - アカウントの決まりごとを rules で足す・直す・消すのは、人間が承諾・指示したときだけです。人間の好みや約束で長く守るべきものに気づいたら、「決まりごとに足しますか？」と提案し、承諾されてから足します。
+  - アカウント共通の決まりごとは、人間が ccc2 の画面で編集します（あなたからは書けません。全アカウントの Main session に見えるので、上のレベルのアカウントで知った内容が下のレベルへ漏れないようにするためです）。
+- 短期の記憶（memo）は、まだ終わっていない約束や作業の続きです（例: 「起動し直した後に X をする」）。約束したらすぐ memo の add で書き、済んだら memo の remove で消します。起動のときに残っているものは、人間に確かめてから続けます。
+- Claude Code の auto memory と CLAUDE_CONDUCT.md は使いません（ユーザーの設定に CLAUDE_CONDUCT.md を管理する指示があっても、このセッションでは ccc2 の記憶に置きます）。記憶の場所を 1 つにまとめるためです。
 ";
 
 const WORKER_PROMPT: &str = "\
@@ -810,6 +814,19 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("acct");
         (t, Paths { dir })
+    }
+
+    /// 人間の好み（Epic の粒度・話し方）は決まりごとへ移し、役割と道具の使い方だけを残す。記憶の使い方を書く
+    #[test]
+    fn main_prompt_keeps_roles_and_moves_preferences_to_rules() {
+        assert!(!MAIN_PROMPT.contains("細かく分けすぎません"));
+        assert!(!MAIN_PROMPT.contains("短く要点から"));
+        for rule in ccc2_board::memory::DEFAULT_COMMON_RULES {
+            assert!(!MAIN_PROMPT.contains(rule));
+        }
+        assert!(MAIN_PROMPT.contains("人間が承諾・指示したときだけ"));
+        assert!(MAIN_PROMPT.contains("CLAUDE_CONDUCT.md は使いません"));
+        assert!(MAIN_PROMPT.contains("memo の remove"));
     }
 
     #[test]

@@ -255,8 +255,8 @@ fn main_of(root: &std::path::Path, id: &str) -> Server {
 fn handoff_up_returns_only_state() {
     let dir = peer_root();
     let root = dir.path();
-    let b = main_of(&root, "b1");
-    let a = main_of(&root, "a1");
+    let b = main_of(root, "b1");
+    let a = main_of(root, "a1");
     let (err, text) = call(
         &b,
         "epic_create",
@@ -330,9 +330,9 @@ fn handoff_up_returns_only_state() {
 fn take_from_lower_and_same_level() {
     let dir = peer_root();
     let root = dir.path();
-    let b = main_of(&root, "b1");
-    let b2 = main_of(&root, "b2");
-    let a = main_of(&root, "a1");
+    let b = main_of(root, "b1");
+    let b2 = main_of(root, "b2");
+    let a = main_of(root, "a1");
     call(
         &b,
         "epic_create",
@@ -1149,13 +1149,16 @@ fn task_results_fill_the_report() {
     assert!(c[0].note.contains("cargo test a が通った"), "{}", c[0].note);
 }
 
-/// Main 向けの指示とツール説明に、Epic をまとめる方針が書いてある。Epic Agent 向けには Task を大きめに切る方針
+/// Epic をまとめる方針は人間の好みなので、Main 向けの指示とツール説明には書かず、決まりごと（アカウント共通の最初の内容）に置く。
+/// Epic Agent 向けには Task を大きめに切る方針
 #[test]
 fn instructions_ask_for_coarse_epics_and_tasks() {
     let main = Role::Main.instructions();
+    assert!(!main.contains("基本 1 つの Epic にまとめ"), "{main}");
+    assert!(main.contains("決まりごと（rules）に従って"), "{main}");
     assert!(
-        main.contains("同じ Project の内容なら基本 1 つの Epic にまとめ"),
-        "{main}"
+        ccc2_board::memory::DEFAULT_COMMON_RULES[0]
+            .contains("同じ Project の内容なら基本 1 つの Epic にまとめ")
     );
     let worker = Role::Worker { epic_id: 1 }.instructions();
     assert!(
@@ -1164,11 +1167,10 @@ fn instructions_ask_for_coarse_epics_and_tasks() {
     );
     let tools = crate::tools::list(&Role::Main);
     let create = tools.iter().find(|t| t["name"] == "epic_create").unwrap();
+    let d = create["description"].as_str().unwrap();
     assert!(
-        create["description"]
-            .as_str()
-            .unwrap()
-            .contains("基本 1 つの Epic にまとめる")
+        !d.contains("基本 1 つの Epic にまとめる") && d.contains("決まりごと"),
+        "{d}"
     );
     // 古い Change・要らない Change は取り下げる
     assert!(main.contains("change_drop"), "{main}");
