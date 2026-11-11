@@ -49,6 +49,18 @@ just app          # target/release をまとめて dist/ccc2.app を作る（ad-
 - GPUI の画面そのものはテストしない（テスト用の仕組みがオフラインで使えないため）。判定や計算は描画から切り離した関数にして
   テストする（例: `ui/text_input.rs` の `edit`、`ui/app/links.rs` の `LinkView`）。見た目は `CCC2_SNAPSHOT` で確かめる
 
+### ghostty のソースが無い場所（Epic の worktree など）で実行基盤をビルドする
+
+`third_party/ghostty` が空でも、別の場所で一度作った `libghostty-vt.a` があれば、cargo の `links` の上書きで
+ghostty-vt のビルド（Zig）を飛ばして herdr-core・ccc2-runtime をビルド・テストできる（`<lib>` は作ったものがあるディレクトリ。
+例: 本来のディレクトリの `target/debug/build/ghostty-vt-*/out/lib`）。
+
+```sh
+cargo test --locked -p herdr-core \
+  --config 'target.aarch64-apple-darwin.ghostty-vt.rustc-link-search=["<lib>"]' \
+  --config 'target.aarch64-apple-darwin.ghostty-vt.rustc-link-lib=["static=ghostty-vt"]'
+```
+
 ## 4. 保存場所
 
 | 場所 | 中身 |
@@ -79,7 +91,7 @@ just app          # target/release をまとめて dist/ccc2.app を作る（ad-
 | `CCC2_RUNTIME_BIN` / `CCC2_MCP_BIN` / `CCC2_CLAUDE_BIN` | 各実行ファイルの場所 |
 | `CCC2_CLAUDE_CMD` | claude の起動コマンドの頭を差し替える（空白区切り。擬似 claude で画面を確かめるとき） |
 | `CCC2_SNAPSHOT=<png>` | 全ウィンドウの描画を定期的に PNG に書き出す（画面収録の権限が無くても使える） |
-| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select epic 3` / `side activity|links` / `talk 3` / `talk 3.2`（Epic Agent に直接話す欄を出す） / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu epic 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key epic-3 enter` / `reopen 3 理由`（完了した Epic を開き直す）/ `retry 3 [理由]`（失敗・中止した Epic をやり直す。理由は任意）/ `human-only`（やり取りを人間が関わったものに絞る・戻す）/ `detail-bottom`（詳細の欄を下まで送る）/ `tui`（左の欄の会話と TUI の画面を切り替える）/ `chat-drag x1 y1 x2 y2`（会話の欄をなぞったことにして、選んだ文字を標準エラーに出す）/ `main-input …`（Main session の入力欄に文字を入れる。`\n` は改行）/ `left-toggle` / `right-toggle`（左・右のサイドバーをたたむ・開く）/ `right projects|detail`（右のサイドバーで Project の一覧・詳細を開く）/ `left-width 600` / `right-width 500`（左右のサイドバーの幅を決める）/ `review 3 approve|changes コメント`（レビュー依頼に結果を返す） / `expand 3`（ボードの Epic の行の Task の一覧を開く・閉じる）/ `select task 3.2`（Task の詳細を開く）/ `approve 2 [pr|merge]`（Bundle を承認する。pr / merge で行うことを選ぶ） / `bundle-retry 2 [pr|merge]`（失敗した Bundle を同じ Bundle のまま再挑戦する。画面の「再挑戦」ボタンと同じ） / `drop-form 2`・`drop 2 理由`・`drop-confirm`（Change の取り下げの欄を開く・理由を書いて確認を出す・取り下げる） / `pick 3`・`pick-clear`（変更スタックの Change のチェックボックスを押す・選択を解除する）/ `bundle-form`・`bundle-title タイトル`・`bundle-mode pr|merge`・`bundle-create`（選んだ Change を Bundle にする欄を開く・タイトルを書く・行うことを選ぶ・作って承認する）/ `review-comment …`（レビューのコメント欄に書く）/ `view-file <root> <file>`（Explorer でファイルを選んで開く）/ `prompt-demo main|epic-1 question|permission|terminal|long`（確認・質問で止まったことにする。long は確認の文が長いとき）/ `notice main-blocked|main-chat-prompt-msg`（Main の欄の確認待ちの文・会話の欄の下の答える枠の文の「全文を見る / たたむ」を押す）/ `press-left main|activity|log|links`・`press-right projects|detail`（左右の端のアイコンを押す。開いている中身なら閉じる）/ `main-menu`（Main の欄の ☰ のメニューを開く・閉じる）/ `answer-pick main 0 1`（答える欄の選択肢を押す）/ `settings-bottom`（設定の画面を下まで送る）/ `settings-memory add …`・`add-common …`・`edit a3`・`del a3`・`recall 5000`（設定の画面の Main session の記憶を操作する）など）を実行する |
+| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select epic 3` / `side activity|links` / `talk 3` / `talk 3.2`（Epic Agent に直接話す欄を出す） / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu epic 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key epic-3 enter` / `reopen 3 理由`（完了した Epic を開き直す）/ `retry 3 [理由]`（失敗・中止した Epic をやり直す。理由は任意）/ `human-only`（やり取りを人間が関わったものに絞る・戻す）/ `detail-bottom`（詳細の欄を下まで送る）/ `tui`（左の欄の会話と TUI の画面を切り替える）/ `tui-focus`・`tui-blur`（TUI の画面を押した・外を押したことにする）/ `tui-key ctrl-c enter a`（TUI の画面にキーを押したことにする。gpui の表記で、本物のキーと同じ道筋で配る）/ `tui-commit 文字`・`tui-mark 文字`（日本語入力で確定した・変換中にしたことにする）/ `manual <Project 名>`（手動の Epic を作る）/ `chat-drag x1 y1 x2 y2`（会話の欄をなぞったことにして、選んだ文字を標準エラーに出す）/ `main-input …`（Main session の入力欄に文字を入れる。`\n` は改行）/ `left-toggle` / `right-toggle`（左・右のサイドバーをたたむ・開く）/ `right projects|detail`（右のサイドバーで Project の一覧・詳細を開く）/ `left-width 600` / `right-width 500`（左右のサイドバーの幅を決める）/ `review 3 approve|changes コメント`（レビュー依頼に結果を返す） / `expand 3`（ボードの Epic の行の Task の一覧を開く・閉じる）/ `select task 3.2`（Task の詳細を開く）/ `approve 2 [pr|merge]`（Bundle を承認する。pr / merge で行うことを選ぶ） / `bundle-retry 2 [pr|merge]`（失敗した Bundle を同じ Bundle のまま再挑戦する。画面の「再挑戦」ボタンと同じ） / `drop-form 2`・`drop 2 理由`・`drop-confirm`（Change の取り下げの欄を開く・理由を書いて確認を出す・取り下げる） / `pick 3`・`pick-clear`（変更スタックの Change のチェックボックスを押す・選択を解除する）/ `bundle-form`・`bundle-title タイトル`・`bundle-mode pr|merge`・`bundle-create`（選んだ Change を Bundle にする欄を開く・タイトルを書く・行うことを選ぶ・作って承認する）/ `review-comment …`（レビューのコメント欄に書く）/ `view-file <root> <file>`（Explorer でファイルを選んで開く）/ `prompt-demo main|epic-1 question|permission|terminal|long`（確認・質問で止まったことにする。long は確認の文が長いとき）/ `notice main-blocked|main-chat-prompt-msg`（Main の欄の確認待ちの文・会話の欄の下の答える枠の文の「全文を見る / たたむ」を押す）/ `press-left main|activity|log|links`・`press-right projects|detail`（左右の端のアイコンを押す。開いている中身なら閉じる）/ `main-menu`（Main の欄の ☰ のメニューを開く・閉じる）/ `answer-pick main 0 1`（答える欄の選択肢を押す）/ `settings-bottom`（設定の画面を下まで送る）/ `settings-memory add …`・`add-common …`・`edit a3`・`del a3`・`recall 5000`（設定の画面の Main session の記憶を操作する）など）を実行する |
 
 ## 6. 落ちたとき
 
