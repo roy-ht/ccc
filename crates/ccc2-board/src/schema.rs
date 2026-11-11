@@ -18,6 +18,8 @@ pub(crate) const LAYOUT: Layout = Layout {
         // 10: Bundle が失敗した理由の種類（conflict: 衝突 / dirty: 未コミットの変更 / other: その他）。
         //     成功したら NULL に戻す。再挑戦の間は前回の理由として残す
         "ALTER TABLE bundles ADD COLUMN failure TEXT;",
+        // 11: Project の「片付けで消してよいもの」（worktree の中のパターン。JSON 配列。既定は空）
+        "ALTER TABLE projects ADD COLUMN cleanup TEXT NOT NULL DEFAULT '[]';",
     ],
 };
 

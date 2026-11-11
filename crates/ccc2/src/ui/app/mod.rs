@@ -142,6 +142,7 @@ pub struct BoardApp {
     pf_dir: Entity<TextInput>,
     pf_shared: Entity<TextInput>,
     pf_copied: Entity<TextInput>,
+    pf_cleanup: Entity<TextInput>,
     recent: Vec<Message>,
     /// このアカウントが関わる、アカウントをまたぐ連携
     links: Vec<Link>,
@@ -319,8 +320,22 @@ impl BoardApp {
             )
             .multiline()
         });
+        let pf_cleanup = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                "例: target/（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
+            )
+            .multiline()
+        });
         let mut subs = vec![];
-        for i in [&pf_name, &pf_host, &pf_dir, &pf_shared, &pf_copied] {
+        for i in [
+            &pf_name,
+            &pf_host,
+            &pf_dir,
+            &pf_shared,
+            &pf_copied,
+            &pf_cleanup,
+        ] {
             subs.push(cx.subscribe(i, |this, _, _: &Submitted, cx| this.save_project(cx)));
         }
         subs.extend([
@@ -404,6 +419,7 @@ impl BoardApp {
             pf_dir,
             pf_shared,
             pf_copied,
+            pf_cleanup,
             recent: vec![],
             links: vec![],
             main_outbox: 0,

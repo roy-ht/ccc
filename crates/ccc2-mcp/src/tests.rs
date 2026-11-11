@@ -56,6 +56,7 @@ fn main_creates_worker_reports_main_is_notified() {
             dir: "/tmp".into(),
             shared: vec![],
             copied: vec![],
+            cleanup: vec![],
         })
         .unwrap();
     let (err, text) = call(
@@ -124,6 +125,7 @@ fn with_projects() -> Server {
             dir: "/src/web".into(),
             shared: vec![],
             copied: vec![],
+            cleanup: vec![],
         })
         .unwrap();
     board
@@ -133,6 +135,7 @@ fn with_projects() -> Server {
             dir: "~/infra".into(),
             shared: vec![],
             copied: vec![],
+            cleanup: vec![],
         })
         .unwrap();
     server(board, Role::Main)
@@ -228,6 +231,7 @@ fn peer_root() -> tempfile::TempDir {
             dir: "/tmp".into(),
             shared: vec![],
             copied: vec![],
+            cleanup: vec![],
         })
         .unwrap();
     }
@@ -367,6 +371,87 @@ fn take_from_lower_and_same_level() {
         json!({"account":"b1","epic_id":btask,"project":"p","title":"b2 側","goal":"g","criteria":["c"]}),
     );
     assert!(!err, "{text}");
+}
+
+#[test]
+fn project_cleanup_list_add_remove() {
+    let s = with_projects();
+    // 既定は空
+    let (err, text) = call(
+        &s,
+        "project_cleanup",
+        json!({"project":"web","action":"list"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("（なし"), "{text}");
+    let (err, text) = call(
+        &s,
+        "project_cleanup",
+        json!({"project":"web","action":"add","pattern":"target/"}),
+    );
+    assert!(
+        !err && text.contains("足しました") && text.contains("target/"),
+        "{text}"
+    );
+    let (err, text) = call(
+        &s,
+        "project_cleanup",
+        json!({"project":"web","action":"add","pattern":"*.log"}),
+    );
+    assert!(!err, "{text}");
+    let p = s.board.find_project("web").unwrap();
+    assert_eq!(p.cleanup, vec!["target/", "*.log"]);
+    // project_list にも出る
+    let (_, text) = call(&s, "project_list", json!({}));
+    assert!(
+        text.contains("片付けで消してよいもの") && text.contains("target/, *.log"),
+        "{text}"
+    );
+    // すべてに当たるもの・pattern の無い add は断る
+    let (err, _) = call(
+        &s,
+        "project_cleanup",
+        json!({"project":"web","action":"add","pattern":"*"}),
+    );
+    assert!(err);
+    let (err, _) = call(
+        &s,
+        "project_cleanup",
+        json!({"project":"web","action":"add"}),
+    );
+    assert!(err);
+    let (err, text) = call(
+        &s,
+        "project_cleanup",
+        json!({"project":"web","action":"remove","pattern":"target/"}),
+    );
+    assert!(!err && text.contains("消しました"), "{text}");
+    // 無いものは消せない
+    let (err, _) = call(
+        &s,
+        "project_cleanup",
+        json!({"project":"web","action":"remove","pattern":"target/"}),
+    );
+    assert!(err);
+    assert_eq!(s.board.find_project("web").unwrap().cleanup, vec!["*.log"]);
+    // 知らない Project・Epic Agent からは使えない
+    let (err, _) = call(
+        &s,
+        "project_cleanup",
+        json!({"project":"nope","action":"list"}),
+    );
+    assert!(err);
+    let names: Vec<String> = crate::tools::list(&Role::Worker { epic_id: 1 })
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.contains(&"project_cleanup".to_string()));
+    // 案内に「承諾されたら足す・承諾なしに足さない」流れが書いてある
+    let main = Role::Main.instructions();
+    assert!(
+        main.contains("自動で片付けますか") && main.contains("承諾なしに足してはいけません"),
+        "{main}"
+    );
 }
 
 #[test]

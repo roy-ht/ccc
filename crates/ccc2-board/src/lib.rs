@@ -5,6 +5,7 @@
 //! `data_version` の変化で気づく（`Board::data_version`）。
 
 pub mod chat;
+mod cleanup;
 pub mod exchange;
 pub mod files;
 mod level;
@@ -15,6 +16,7 @@ mod schema;
 pub mod text;
 
 pub use chat::{ChatMessage, ChatRole, ChatStore};
+pub use cleanup::{bad_cleanup_pattern, cleanup_matches, cleanup_matches_any};
 pub use exchange::{Exchange, Link, LinkOrigin};
 pub use level::Level;
 pub use model::*;
@@ -1257,6 +1259,13 @@ impl Board {
                 }
             }
         }
+        for e in p.cleanup.iter().filter(|e| !e.trim().is_empty()) {
+            if let Some(why) = bad_cleanup_pattern(e) {
+                return Err(Error::Invalid(format!(
+                    "片付けで消してよいもの「{e}」は使えません（{why}）"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -1284,8 +1293,8 @@ impl Board {
         let color = PROJECT_COLORS[n as usize % PROJECT_COLORS.len()];
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO projects (name, host, dir, color, created_at, updated_at, shared, copied)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
+            "INSERT INTO projects (name, host, dir, color, created_at, updated_at, shared, copied, cleanup)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)",
             params![
                 name,
                 p.host.as_deref().map(str::trim),
@@ -1293,7 +1302,8 @@ impl Board {
                 color as i64,
                 now,
                 json_list(&p.shared),
-                json_list(&p.copied)
+                json_list(&p.copied),
+                json_list(&p.cleanup)
             ],
         )?;
         self.get_project(self.conn.last_insert_rowid())
@@ -1307,8 +1317,8 @@ impl Board {
             return Err(Error::Invalid(format!("Project「{name}」は既にあります")));
         }
         self.conn.execute(
-            "UPDATE projects SET name = ?2, host = ?3, dir = ?4, updated_at = ?5, shared = ?6, copied = ?7
-             WHERE id = ?1",
+            "UPDATE projects SET name = ?2, host = ?3, dir = ?4, updated_at = ?5, shared = ?6, copied = ?7,
+             cleanup = ?8 WHERE id = ?1",
             params![
                 id,
                 name,
@@ -1316,10 +1326,54 @@ impl Board {
                 p.dir.trim(),
                 now_ms(),
                 json_list(&p.shared),
-                json_list(&p.copied)
+                json_list(&p.copied),
+                json_list(&p.cleanup)
             ],
         )?;
         self.get_project(id)
+    }
+
+    /// 「片付けで消してよいもの」にパターンを足す。足したら true（すでにあれば false）。
+    pub fn add_project_cleanup(&self, id: i64, pattern: &str) -> Result<bool> {
+        let p = self.get_project(id)?;
+        let pattern = cleanup::normalize_cleanup_pattern(pattern);
+        if let Some(why) = bad_cleanup_pattern(&pattern) {
+            return Err(Error::Invalid(format!(
+                "片付けで消してよいもの「{pattern}」は使えません（{why}）"
+            )));
+        }
+        if p.cleanup.contains(&pattern) {
+            return Ok(false);
+        }
+        let mut list = p.cleanup;
+        list.push(pattern);
+        self.set_project_cleanup(id, &list)?;
+        Ok(true)
+    }
+
+    /// 「片付けで消してよいもの」からパターンを除く。除いたら true（無ければ false）。
+    pub fn remove_project_cleanup(&self, id: i64, pattern: &str) -> Result<bool> {
+        let p = self.get_project(id)?;
+        let pattern = cleanup::normalize_cleanup_pattern(pattern);
+        let list: Vec<String> = p
+            .cleanup
+            .iter()
+            .filter(|e| **e != pattern)
+            .cloned()
+            .collect();
+        if list.len() == p.cleanup.len() {
+            return Ok(false);
+        }
+        self.set_project_cleanup(id, &list)?;
+        Ok(true)
+    }
+
+    fn set_project_cleanup(&self, id: i64, list: &[String]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE projects SET cleanup = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, json_list(list), now_ms()],
+        )?;
+        Ok(())
     }
 
     /// 消す。終わっていない Epic があれば消さない。終わった Epic は Project なしになる。

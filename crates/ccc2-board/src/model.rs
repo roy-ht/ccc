@@ -850,7 +850,7 @@ pub const PROJECT_COLORS: &[u32] = &[
     0x4f8cff, 0x2fbf71, 0xe5a50a, 0xc061cb, 0x26a5a4, 0xe66100, 0xd35d8c, 0x8f9cff,
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NewProject {
     pub name: String,
     /// 接続先（~/.ssh/config の Host 名）。None ならローカル
@@ -863,6 +863,9 @@ pub struct NewProject {
     /// 複製するファイル・ディレクトリ（同上）
     #[serde(default)]
     pub copied: Vec<String>,
+    /// 片付けで消してよいもの（worktree の中のパターン。cleanup.rs）
+    #[serde(default)]
+    pub cleanup: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -878,11 +881,14 @@ pub struct Project {
     pub shared: Vec<String>,
     /// 複製するファイル・ディレクトリ。worktree を作るときに複製する（.env など）
     pub copied: Vec<String>,
+    /// 片付けで消してよいもの（target/ など再生成できる生成物のパターン）。
+    /// 終わった Epic の worktree に残ったファイルがすべてこれに当たれば、知らせずに片付ける
+    pub cleanup: Vec<String>,
 }
 
 impl Project {
     pub(crate) const COLUMNS: &'static str =
-        "id, name, host, dir, color, created_at, updated_at, shared, copied";
+        "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Project {
@@ -895,6 +901,7 @@ impl Project {
             updated_at: r.get(6)?,
             shared: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
             copied: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
+            cleanup: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
         })
     }
 

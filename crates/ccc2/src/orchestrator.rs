@@ -611,7 +611,12 @@ impl Orchestrator {
             if asked {
                 self.check(self.board.set_cleanup_requested(t.id, false));
             }
-            let body = match stack::finish_worktree(t, asked) {
+            let project = t.project_id.and_then(|id| self.board.get_project(id).ok());
+            let cleanup = project
+                .as_ref()
+                .map(|p| p.cleanup.clone())
+                .unwrap_or_default();
+            let body = match stack::finish_worktree(t, &cleanup, asked) {
                 Ok(stack::Finished::NoWorktree) => None,
                 Ok(stack::Finished::Removed) => Some((
                     false,
@@ -620,16 +625,18 @@ impl Orchestrator {
                         t.branch.as_deref().unwrap_or("-")
                     ),
                 )),
-                Ok(stack::Finished::Kept(files)) => Some((
-                    true,
+                Ok(stack::Finished::Cleaned(files)) => Some((
+                    false,
                     format!(
-                        "worktree に、コミットされていないファイルが {} 件残っています: {}。生成物なら本来の場所へ移すか、Project の「共有するディレクトリ」に加えてください。片付けてよければ worktree_cleanup({}) を使ってください（worktree: {}）",
+                        "worktree を片付けました。残っていた {} 件はすべて Project の「片付けで消してよいもの」に当たるので消しました: {}（ブランチ {} と Change は残っています）",
                         files.len(),
                         files_summary(&files),
-                        t.id,
-                        t.workdir.as_deref().unwrap_or("")
+                        t.branch.as_deref().unwrap_or("-")
                     ),
                 )),
+                Ok(stack::Finished::Kept { files, cleanable }) => {
+                    Some((true, kept_notice(t, project.as_ref(), &files, &cleanable)))
+                }
                 Err(e) => Some((false, format!("worktree を片付けられません: {e}"))),
             };
             self.check(self.board.set_worktree_done(t.id, true));
@@ -1648,6 +1655,43 @@ pub fn compose_notification(board: &Board, msgs: &[Message]) -> String {
 }
 
 /// ファイルの一覧を短く（多ければ先頭だけ）。
+/// worktree に、コミットされていないファイルが残っていて片付けなかったときの、Main session への知らせ。
+/// `files` は「片付けで消してよいもの」に当たらないもの、`cleanable` は当たるもの。
+fn kept_notice(
+    t: &Epic,
+    project: Option<&ccc2_board::Project>,
+    files: &[String],
+    cleanable: &[String],
+) -> String {
+    let mut s = format!(
+        "worktree に、コミットされていないファイルが {} 件残っています: {}。",
+        files.len(),
+        files_summary(files)
+    );
+    if !cleanable.is_empty() {
+        s.push_str(&format!(
+            "（ほかに、Project の「片付けで消してよいもの」に当たるものが {} 件あります: {}。これは片付けるときに一緒に消えます）",
+            cleanable.len(),
+            files_summary(cleanable)
+        ));
+    }
+    s.push_str(
+        "生成物なら本来の場所へ移すか、Project の「共有するディレクトリ」に加えてください。",
+    );
+    if let Some(p) = project {
+        s.push_str(&format!(
+            "ビルド結果など再生成できるものなら、人間に「今度から Project「{}」では、これ（例: target/）を自動で片付けますか？」と提案してください。承諾されたら project_cleanup で「片付けで消してよいもの」に足します（承諾なしに足さない）。",
+            p.name
+        ));
+    }
+    s.push_str(&format!(
+        "片付けてよければ worktree_cleanup({}) を使ってください（worktree: {}）",
+        t.id,
+        t.workdir.as_deref().unwrap_or("")
+    ));
+    s
+}
+
 fn files_summary(files: &[String]) -> String {
     const N: usize = 8;
     let mut s = files.iter().take(N).cloned().collect::<Vec<_>>().join(", ");
@@ -1701,6 +1745,39 @@ mod tests {
     }
 
     #[test]
+    fn kept_notice_separates_cleanable_and_suggests_adding() {
+        let b = Board::open_in_memory().unwrap();
+        let p = b
+            .create_project(&NewProject {
+                name: "ccc".into(),
+                dir: "/tmp".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let t = b
+            .create_epic(&NewEpic {
+                cwd: "/tmp".into(),
+                ..NewEpic::new("x", "g")
+            })
+            .unwrap();
+        let s = kept_notice(
+            &t,
+            Some(&p),
+            &["data/".to_string()],
+            &["target/".to_string()],
+        );
+        // 当たらないものと当たるものを分けて示す
+        assert!(s.contains("1 件残っています: data/"), "{s}");
+        assert!(s.contains("当たるものが 1 件あります: target/"), "{s}");
+        // 再生成できるものなら、今度から自動で片付けるか人間に提案し、承諾されたら足すよう促す
+        assert!(
+            s.contains("自動で片付けますか") && s.contains("承諾なしに足さない"),
+            "{s}"
+        );
+        assert!(s.contains("project_cleanup") && s.contains("worktree_cleanup"));
+    }
+
+    #[test]
     fn notification_lists_each_message() {
         let b = Board::open_in_memory().unwrap();
         let t = b
@@ -1742,6 +1819,7 @@ mod tests {
                 dir: "/w".into(),
                 shared: vec![],
                 copied: vec![],
+                cleanup: vec![],
             })
             .unwrap();
         let t = b

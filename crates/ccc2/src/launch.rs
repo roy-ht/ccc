@@ -523,6 +523,8 @@ Epic の中の作業（Task）への分け方と進め方は Epic Agent が決�
   - 失敗・中止した Epic は、epic_retry でやり直せます（人間の画面の「やり直す」と同じ）。同じ Epic 番号・worktree・ブランチのまま、終わった Task は終わったまま残り、Epic Agent は止まった箇所（Task の状態・コミット・コミットしていない変更・前の会話・失敗や中止の理由）を調べて、その結果と再開の方針をやり取りに残してから続けます。失敗の知らせが来たら、まず epic_get で理由を確かめ、続ける価値があれば新しい Epic を作り直さずにやり直します。reason（任意）には理由と追加の指示（失敗の原因への対処など）を書きます。
   - worktree を片付けた Epic はやり直せません（理由が返ります）。続けるなら新しい Epic を作ります（途中の成果はブランチに残っているので、必要なら人間に確かめてから使います）。
 - 終わった Epic の worktree に、コミットされていないファイルが残っていると知らせが来ます。必要なものを取り出すか人間に確かめてから、worktree_cleanup で片付けます。
+  - 残ったものがすべて Project の「片付けで消してよいもの」（project_cleanup の list で見られます）に当たるときは、知らせずに自動で片付きます。知らせには当たらないものだけが並びます。
+  - 残ったものがビルド結果など再生成できるもの（target/・node_modules/・.venv/ など）で、まだ設定に無ければ、人間に「今度からこの Project では、これを自動で片付けますか？」と提案します。承諾されたら project_cleanup の add で足します。人間の承諾なしに足してはいけません（消えて困るデータかどうかは人間が決めます）。断られたら足さずに、今回の扱いだけ決めます。
 - 終わった Epic の成果は変更スタック（stack_status）に Change として積まれます。先に積まれた変更と衝突したら、change_resolve で解消の Epic を作ります（意味の判断が要るなら、先に人間に確かめます）。取り込む単位は bundle_propose で提案し、人間の承認を待ちます。人間が画面で Change を選んで Bundle を作ることもあります（承認済みで作られ、すぐに PR 用ブランチの作成かマージが行われます。作られたことは知らせで届きます）。mode=pr なら PR 用のブランチを作り、mode=merge なら PR を作らずに worktree の分岐元のブランチへ直接マージします（人間が「マージで」と言ったときに merge にします。人間は承認するときにも選べます）。失敗したら何も変わらずに、理由（衝突 / 未コミットの変更 / その他）付きの知らせが来ます。衝突なら change_resolve で解消し、未コミットの変更なら人間に作業ディレクトリの片付けを頼んでから、bundle_retry で同じ Bundle のまま再挑戦します（新しく提案し直しません）。人間が事前に許可したときだけ auto=true にします。
 - git push や PR の作成など外部に出す操作は、人間の許可を得てから行います。
 
@@ -569,6 +571,13 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("acct");
         (t, Paths { dir })
+    }
+
+    #[test]
+    fn main_prompt_explains_cleanup_suggestion() {
+        assert!(MAIN_PROMPT.contains("今度からこの Project では、これを自動で片付けますか？"));
+        assert!(MAIN_PROMPT.contains("人間の承諾なしに足してはいけません"));
+        assert!(MAIN_PROMPT.contains("project_cleanup"));
     }
 
     /// エージェントの MCP 設定（ccc2-mcp に渡す引数）。
@@ -649,6 +658,7 @@ mod tests {
             // 無いものは渡さない
             shared: vec!["data/out".into(), "missing".into()],
             copied: vec![],
+            cleanup: vec![],
         };
         let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
         let real = std::fs::canonicalize(pdir.join("data/out")).unwrap();
