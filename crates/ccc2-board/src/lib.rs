@@ -1777,30 +1777,90 @@ impl Board {
             .collect())
     }
 
-    pub fn propose_bundle(&self, b: &NewBundle) -> Result<Bundle> {
-        if b.change_ids.is_empty() {
-            return Err(Error::Invalid("bundle has no changes".into()));
+    /// Bundle に入れる Change を確かめる（Main session の提案と、人間が画面で作るときで共通）。
+    /// - 1 件以上で、同じ Change が重なっていない
+    /// - すべて Bundle と同じリポジトリ（Bundle はリポジトリごと）
+    /// - 取り込み済み・取り下げた Change を含まない（`ChangeState::unbundlable_reason`）
+    pub fn check_bundle_changes(&self, repo: &str, ids: &[i64]) -> Result<Vec<Change>> {
+        if ids.is_empty() {
+            return Err(Error::Invalid("Bundle に入れる Change を選んでください".into()));
         }
-        for id in &b.change_ids {
+        let mut out: Vec<Change> = Vec::new();
+        for id in ids {
+            if out.iter().any(|c| c.id == *id) {
+                return Err(Error::Invalid(format!("Change #{id} が重なっています")));
+            }
             let c = self.get_change(*id)?;
-            if c.repo != b.repo {
+            if c.repo != repo {
                 return Err(Error::Invalid(format!(
-                    "change #{id} is in another repository"
+                    "Change #{id} は別のリポジトリ（{}）の Change です（Bundle はリポジトリごとに作ります）",
+                    c.repo
                 )));
             }
-            if c.state == ChangeState::Dropped {
-                return Err(Error::Invalid(format!("change #{id} is dropped")));
+            if let Some(why) = c.state.unbundlable_reason() {
+                return Err(Error::Invalid(format!("Change #{id} は{why}")));
             }
+            out.push(c);
         }
+        Ok(out)
+    }
+
+    pub fn propose_bundle(&self, b: &NewBundle) -> Result<Bundle> {
+        self.check_bundle_changes(&b.repo, &b.change_ids)?;
+        self.insert_bundle(b, BundleState::Proposed)
+    }
+
+    /// 人間が変更スタックの画面で選んだ Change から Bundle を作る。
+    /// 画面で作ること自体が人間の判断なので、提案中を経ずに承認済みで作る
+    /// （オーケストレーターがすぐに PR 用ブランチを作るか、分岐元へマージする）。
+    /// やり取りに人間の判断として残し、Main session に知らせる。
+    pub fn create_bundle_by_human(&self, b: &NewBundle) -> Result<Bundle> {
+        let title = b.title.trim();
+        if title.is_empty() {
+            return Err(Error::Invalid("Bundle のタイトルを書いてください".into()));
+        }
+        self.check_bundle_changes(&b.repo, &b.change_ids)?;
+        let bundle = self.insert_bundle(
+            &NewBundle {
+                title: title.into(),
+                auto: false,
+                created_by: "human".into(),
+                ..b.clone()
+            },
+            BundleState::Approved,
+        )?;
+        let ids: Vec<String> = bundle.change_ids.iter().map(|i| format!("#{i}")).collect();
+        self.add_message(&NewMessage {
+            epic_id: None,
+            kind: MessageKind::Judgment,
+            author: "human".into(),
+            body: format!(
+                "人間が画面で Change {} を選んで Bundle #{}「{}」を作り、承認しました（{}）。",
+                ids.join("・"),
+                bundle.id,
+                bundle.title,
+                match bundle.mode {
+                    BundleMode::Pr => "PR 用ブランチを作る",
+                    BundleMode::Merge => "分岐元のブランチへマージする",
+                }
+            ),
+            reference: Some(format!("bundle:{}", bundle.id)),
+            notify_main: true,
+        })?;
+        Ok(bundle)
+    }
+
+    fn insert_bundle(&self, b: &NewBundle, state: BundleState) -> Result<Bundle> {
         let now = now_ms();
         self.conn.execute(
             "INSERT INTO bundles (repo, title, note, change_ids, state, auto, created_by, created_at, updated_at, mode)
-             VALUES (?1, ?2, ?3, ?4, 'proposed', ?5, ?6, ?7, ?7, ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
             params![
                 b.repo,
                 b.title,
                 b.note,
                 serde_json::to_string(&b.change_ids).unwrap(),
+                state.as_str(),
                 b.auto as i64,
                 b.created_by,
                 now,

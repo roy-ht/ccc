@@ -153,6 +153,94 @@ fn bundles_require_same_repo() {
 }
 
 #[test]
+fn human_creates_an_approved_bundle_from_selected_changes() {
+    let b = Board::open_in_memory().unwrap();
+    let mk = |repo: &str, id: &str| NewChange {
+        epic_id: None,
+        repo: repo.into(),
+        branch: format!("b-{id}"),
+        base_rev: "a".into(),
+        head_rev: "c".into(),
+        change_id: id.into(),
+        title: id.into(),
+    };
+    let c1 = b.add_change(&mk("/r1", "x1")).unwrap();
+    let c2 = b.add_change(&mk("/r1", "x2")).unwrap();
+    let merged = b.add_change(&mk("/r1", "x3")).unwrap();
+    let dropped = b.add_change(&mk("/r1", "x4")).unwrap();
+    let other = b.add_change(&mk("/r2", "y1")).unwrap();
+    let pr_ready = b.add_change(&mk("/r1", "x5")).unwrap();
+    b.set_change_state(merged.id, ChangeState::Merged, None).unwrap();
+    b.drop_change(dropped.id, "要らない", "human").unwrap();
+    b.set_change_state(pr_ready.id, ChangeState::Bundled, None)
+        .unwrap();
+    let new = |ids: Vec<i64>, title: &str, mode: BundleMode| NewBundle {
+        repo: "/r1".into(),
+        title: title.into(),
+        note: String::new(),
+        change_ids: ids,
+        mode,
+        auto: true,
+        created_by: "main".into(),
+    };
+    let before = b.list_bundles().unwrap().len();
+    // Bundle にできない組み合わせは、どれも作らずに理由を返す
+    let err = |r: Result<Bundle>| r.unwrap_err().to_string();
+    assert!(err(b.create_bundle_by_human(&new(vec![], "t", BundleMode::Pr))).contains("選んで"));
+    assert!(
+        err(b.create_bundle_by_human(&new(vec![c1.id], "  ", BundleMode::Pr)))
+            .contains("タイトル")
+    );
+    assert!(
+        err(b.create_bundle_by_human(&new(vec![c1.id, merged.id], "t", BundleMode::Pr)))
+            .contains("取り込み済み")
+    );
+    assert!(
+        err(b.create_bundle_by_human(&new(vec![c1.id, dropped.id], "t", BundleMode::Pr)))
+            .contains("取り下げ")
+    );
+    assert!(
+        err(b.create_bundle_by_human(&new(vec![c1.id, other.id], "t", BundleMode::Pr)))
+            .contains("別のリポジトリ")
+    );
+    assert!(
+        err(b.create_bundle_by_human(&new(vec![c1.id, c1.id], "t", BundleMode::Pr)))
+            .contains("重なって")
+    );
+    // Main session の提案も同じ判定で断る
+    assert!(b.propose_bundle(&new(vec![merged.id], "t", BundleMode::Pr)).is_err());
+    assert!(b.propose_bundle(&new(vec![dropped.id], "t", BundleMode::Pr)).is_err());
+    assert_eq!(b.list_bundles().unwrap().len(), before);
+
+    // 積み上げ中と PR 準備済みの Change からは作れる。人間が作ったものは承認済み
+    let made = b
+        .create_bundle_by_human(&new(
+            vec![c1.id, c2.id, pr_ready.id],
+            " 画面で作った ",
+            BundleMode::Merge,
+        ))
+        .unwrap();
+    assert_eq!(made.state, BundleState::Approved);
+    assert_eq!(made.mode, BundleMode::Merge);
+    assert_eq!(made.title, "画面で作った");
+    assert_eq!(made.created_by, "human");
+    assert!(!made.auto);
+    assert_eq!(made.change_ids, vec![c1.id, c2.id, pr_ready.id]);
+    let pr = b
+        .create_bundle_by_human(&new(vec![c2.id], "PR", BundleMode::Pr))
+        .unwrap();
+    assert_eq!((pr.state, pr.mode), (BundleState::Approved, BundleMode::Pr));
+    // 人間の判断として残り、Main session に知らせる
+    let msgs = b.pending_main_notifications().unwrap();
+    let m = msgs
+        .iter()
+        .find(|m| m.reference.as_deref() == Some(&format!("bundle:{}", made.id)))
+        .expect("人間が作った記録");
+    assert_eq!(m.kind, MessageKind::Judgment);
+    assert!(m.body.contains("承認しました"), "{}", m.body);
+}
+
+#[test]
 fn dropping_a_change_needs_a_reason_and_leaves_a_record() {
     let b = Board::open_in_memory().unwrap();
     let e = b.create_epic(&epic("会話欄")).unwrap();
