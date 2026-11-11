@@ -41,7 +41,7 @@ impl BoardApp {
                     .border_1()
                     .border_color(theme::border())
                     .text_color(theme::dim())
-                    .child("変更スタックは空です。worktree を使った Epic が完了すると、その成果が Change としてここに積まれます。Main session が PR・マージの単位（Bundle）を提案したら、ここで承認します（PR 用ブランチを作るか、分岐元のブランチへマージするかを選べます）。"),
+                    .child("変更スタックは空です。worktree を使った Epic が完了すると、その成果が Change としてここに積まれます。Main session が PR・マージの単位（Bundle）を提案したら、ここで承認します（PR 用ブランチを作るか、分岐元のブランチへマージするかを選べます）。Change をチェックボックスで選んで、自分で Bundle を作ることもできます。"),
             );
         }
         for rs in &self.stacks {
@@ -237,7 +237,11 @@ impl BoardApp {
         let id = c.id;
         let on = self.picked.contains(&id);
         let blocked = !on && pick_block_reason(c, self.picked_repo()).is_some();
-        let color = if blocked { theme::border() } else { theme::accent() };
+        let color = if blocked {
+            theme::border()
+        } else {
+            theme::accent()
+        };
         div()
             .id(("pick", id as u64))
             .flex_shrink_0()
@@ -833,9 +837,17 @@ mod tests {
         assert_eq!(pick_block_reason(&stacked, None), None);
         assert_eq!(pick_block_reason(&pr_ready, Some("/r1")), None);
         let merged = change(3, "/r1", ChangeState::Merged);
-        assert!(pick_block_reason(&merged, None).unwrap().contains("取り込み済み"));
+        assert!(
+            pick_block_reason(&merged, None)
+                .unwrap()
+                .contains("取り込み済み")
+        );
         let dropped = change(4, "/r1", ChangeState::Dropped);
-        assert!(pick_block_reason(&dropped, None).unwrap().contains("取り下げ"));
+        assert!(
+            pick_block_reason(&dropped, None)
+                .unwrap()
+                .contains("取り下げ")
+        );
         // 別のリポジトリの Change を選んでいるときは選べない
         assert!(
             pick_block_reason(&stacked, Some("/r2"))

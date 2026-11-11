@@ -170,7 +170,8 @@ fn human_creates_an_approved_bundle_from_selected_changes() {
     let dropped = b.add_change(&mk("/r1", "x4")).unwrap();
     let other = b.add_change(&mk("/r2", "y1")).unwrap();
     let pr_ready = b.add_change(&mk("/r1", "x5")).unwrap();
-    b.set_change_state(merged.id, ChangeState::Merged, None).unwrap();
+    b.set_change_state(merged.id, ChangeState::Merged, None)
+        .unwrap();
     b.drop_change(dropped.id, "要らない", "human").unwrap();
     b.set_change_state(pr_ready.id, ChangeState::Bundled, None)
         .unwrap();
@@ -188,8 +189,7 @@ fn human_creates_an_approved_bundle_from_selected_changes() {
     let err = |r: Result<Bundle>| r.unwrap_err().to_string();
     assert!(err(b.create_bundle_by_human(&new(vec![], "t", BundleMode::Pr))).contains("選んで"));
     assert!(
-        err(b.create_bundle_by_human(&new(vec![c1.id], "  ", BundleMode::Pr)))
-            .contains("タイトル")
+        err(b.create_bundle_by_human(&new(vec![c1.id], "  ", BundleMode::Pr))).contains("タイトル")
     );
     assert!(
         err(b.create_bundle_by_human(&new(vec![c1.id, merged.id], "t", BundleMode::Pr)))
@@ -208,8 +208,14 @@ fn human_creates_an_approved_bundle_from_selected_changes() {
             .contains("重なって")
     );
     // Main session の提案も同じ判定で断る
-    assert!(b.propose_bundle(&new(vec![merged.id], "t", BundleMode::Pr)).is_err());
-    assert!(b.propose_bundle(&new(vec![dropped.id], "t", BundleMode::Pr)).is_err());
+    assert!(
+        b.propose_bundle(&new(vec![merged.id], "t", BundleMode::Pr))
+            .is_err()
+    );
+    assert!(
+        b.propose_bundle(&new(vec![dropped.id], "t", BundleMode::Pr))
+            .is_err()
+    );
     assert_eq!(b.list_bundles().unwrap().len(), before);
 
     // 積み上げ中と PR 準備済みの Change からは作れる。人間が作ったものは承認済み

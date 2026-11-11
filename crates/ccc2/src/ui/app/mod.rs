@@ -286,9 +286,8 @@ impl BoardApp {
             )
             .multiline()
         });
-        let bundle_title = cx.new(|cx| {
-            TextInput::new(cx, "Bundle のタイトル（例: 変更スタックの見直し）")
-        });
+        let bundle_title =
+            cx.new(|cx| TextInput::new(cx, "Bundle のタイトル（例: 変更スタックの見直し）"));
         let review_input = cx.new(|cx| {
             TextInput::new(
                 cx,
@@ -937,7 +936,11 @@ impl BoardApp {
                 self.bundle_form = None;
             }
         } else {
-            let all: Vec<&Change> = self.stacks.iter().flat_map(|rs| rs.changes.iter()).collect();
+            let all: Vec<&Change> = self
+                .stacks
+                .iter()
+                .flat_map(|rs| rs.changes.iter())
+                .collect();
             match all.iter().find(|c| c.id == id) {
                 None => self.flash(format!("Change #{id} が見つかりません")),
                 Some(c) => match changes::pick_block_reason(c, self.picked_repo()) {

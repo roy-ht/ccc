@@ -1783,7 +1783,9 @@ impl Board {
     /// - 取り込み済み・取り下げた Change を含まない（`ChangeState::unbundlable_reason`）
     pub fn check_bundle_changes(&self, repo: &str, ids: &[i64]) -> Result<Vec<Change>> {
         if ids.is_empty() {
-            return Err(Error::Invalid("Bundle に入れる Change を選んでください".into()));
+            return Err(Error::Invalid(
+                "Bundle に入れる Change を選んでください".into(),
+            ));
         }
         let mut out: Vec<Change> = Vec::new();
         for id in ids {
