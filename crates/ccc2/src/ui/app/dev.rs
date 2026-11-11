@@ -184,7 +184,8 @@ impl BoardApp {
             (cmd, _) if cmd.starts_with("settings-") => {
                 if let Some(h) = cx.global::<workspace::Workspace>().settings {
                     let sub = cmd.trim_start_matches("settings-").to_string();
-                    let _ = h.update(cx, |v, _, cx| v.dev_command(&sub, b, cx));
+                    let arg = format!("{b} {c}").trim().to_string();
+                    let _ = h.update(cx, |v, _, cx| v.dev_command(&sub, &arg, cx));
                 }
             }
             ("restart-main", _) => {

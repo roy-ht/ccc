@@ -9,6 +9,7 @@ mod cleanup;
 pub mod exchange;
 pub mod files;
 mod level;
+pub mod memory;
 mod migrate;
 mod model;
 mod review;
@@ -19,6 +20,7 @@ pub use chat::{ChatMessage, ChatRole, ChatStore};
 pub use cleanup::{bad_cleanup_pattern, cleanup_matches, cleanup_matches_any};
 pub use exchange::{Exchange, Link, LinkOrigin};
 pub use level::Level;
+pub use memory::{CommonRules, MemoryItem, RuleScope};
 pub use model::*;
 pub use review::valid_review_url;
 

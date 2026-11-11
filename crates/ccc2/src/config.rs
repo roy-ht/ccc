@@ -52,6 +52,9 @@ pub struct Account {
     /// Main session に使うモデル（None なら claude の既定）。
     #[serde(default)]
     pub main_model: Option<String>,
+    /// Main session を起動するときに渡す直近の会話の文字数の上限（specs/ccc2/memory.md）。
+    #[serde(default = "default_recall_chars")]
+    pub main_recall_chars: usize,
     /// Epic Agent に使うモデル（None なら claude の既定）。
     #[serde(default)]
     pub worker_model: Option<String>,
@@ -84,6 +87,11 @@ fn default_level() -> Level {
 fn default_color() -> u32 {
     0x4c8bf5
 }
+/// 直近の会話の文字数の既定（約 10k トークンの目安。トークンは厳密に数えられないため文字数にする）。
+pub const DEFAULT_RECALL_CHARS: usize = 7000;
+fn default_recall_chars() -> usize {
+    DEFAULT_RECALL_CHARS
+}
 fn default_linger() -> u64 {
     120
 }
@@ -102,6 +110,7 @@ impl Account {
             color: default_color(),
             main_cwd: None,
             main_model: None,
+            main_recall_chars: default_recall_chars(),
             worker_model: None,
             worker_permission_mode: None,
             finished_agent_grace_secs: default_linger(),

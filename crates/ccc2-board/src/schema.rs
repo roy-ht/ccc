@@ -20,6 +20,19 @@ pub(crate) const LAYOUT: Layout = Layout {
         "ALTER TABLE bundles ADD COLUMN failure TEXT;",
         // 11: Project の「片付けで消してよいもの」（worktree の中のパターン。JSON 配列。既定は空）
         "ALTER TABLE projects ADD COLUMN cleanup TEXT NOT NULL DEFAULT '[]';",
+        // 12: Main session の記憶（memory.rs）。rules: このアカウントの決まりごと / memos: 短期の記憶
+        "CREATE TABLE rules (
+             id          INTEGER PRIMARY KEY,
+             text        TEXT NOT NULL,
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );
+         CREATE TABLE memos (
+             id          INTEGER PRIMARY KEY,
+             text        TEXT NOT NULL,
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );",
     ],
 };
 

@@ -8,6 +8,7 @@ fn server(board: Board, role: Role) -> Server {
         board,
         role,
         peers: None,
+        root: None,
     }
 }
 
@@ -246,6 +247,7 @@ fn main_of(root: &std::path::Path, id: &str) -> Server {
             me: id.into(),
             root: root.to_path_buf(),
         }),
+        root: Some(root.to_path_buf()),
     }
 }
 
@@ -253,8 +255,8 @@ fn main_of(root: &std::path::Path, id: &str) -> Server {
 fn handoff_up_returns_only_state() {
     let dir = peer_root();
     let root = dir.path();
-    let b = main_of(&root, "b1");
-    let a = main_of(&root, "a1");
+    let b = main_of(root, "b1");
+    let a = main_of(root, "a1");
     let (err, text) = call(
         &b,
         "epic_create",
@@ -328,9 +330,9 @@ fn handoff_up_returns_only_state() {
 fn take_from_lower_and_same_level() {
     let dir = peer_root();
     let root = dir.path();
-    let b = main_of(&root, "b1");
-    let b2 = main_of(&root, "b2");
-    let a = main_of(&root, "a1");
+    let b = main_of(root, "b1");
+    let b2 = main_of(root, "b2");
+    let a = main_of(root, "a1");
     call(
         &b,
         "epic_create",
@@ -673,6 +675,7 @@ fn epic_agent_manages_tasks_and_main_closes_the_epic() {
         board: w.board,
         role: Role::Main,
         peers: None,
+        root: None,
     };
     let (err, _) = call(
         &m,
@@ -720,6 +723,7 @@ fn epic_with(criteria: Value) -> (Server, i64) {
             board: s.board,
             role: Role::Worker { epic_id: id },
             peers: None,
+            root: None,
         },
         id,
     )
@@ -1145,13 +1149,16 @@ fn task_results_fill_the_report() {
     assert!(c[0].note.contains("cargo test a が通った"), "{}", c[0].note);
 }
 
-/// Main 向けの指示とツール説明に、Epic をまとめる方針が書いてある。Epic Agent 向けには Task を大きめに切る方針
+/// Epic をまとめる方針は人間の好みなので、Main 向けの指示とツール説明には書かず、決まりごと（アカウント共通の最初の内容）に置く。
+/// Epic Agent 向けには Task を大きめに切る方針
 #[test]
 fn instructions_ask_for_coarse_epics_and_tasks() {
     let main = Role::Main.instructions();
+    assert!(!main.contains("基本 1 つの Epic にまとめ"), "{main}");
+    assert!(main.contains("決まりごと（rules）に従って"), "{main}");
     assert!(
-        main.contains("同じ Project の内容なら基本 1 つの Epic にまとめ"),
-        "{main}"
+        ccc2_board::memory::DEFAULT_COMMON_RULES[0]
+            .contains("同じ Project の内容なら基本 1 つの Epic にまとめ")
     );
     let worker = Role::Worker { epic_id: 1 }.instructions();
     assert!(
@@ -1160,11 +1167,10 @@ fn instructions_ask_for_coarse_epics_and_tasks() {
     );
     let tools = crate::tools::list(&Role::Main);
     let create = tools.iter().find(|t| t["name"] == "epic_create").unwrap();
+    let d = create["description"].as_str().unwrap();
     assert!(
-        create["description"]
-            .as_str()
-            .unwrap()
-            .contains("基本 1 つの Epic にまとめる")
+        !d.contains("基本 1 つの Epic にまとめる") && d.contains("決まりごと"),
+        "{d}"
     );
     // 古い Change・要らない Change は取り下げる
     assert!(main.contains("change_drop"), "{main}");
@@ -1264,4 +1270,101 @@ fn stack_status_nests_changes_under_bundles_and_retries_failed_bundles() {
     s.board.set_change_conflict(c2.id, Some("a.txt")).unwrap();
     let (err, text) = call(&s, "bundle_retry", json!({"bundle_id": 1}));
     assert!(err && text.contains("change_resolve"), "{text}");
+}
+
+/// 決まりごと: 共通とアカウントの両方を一覧でき、書けるのはアカウントの分だけ。短期の記憶は足して消せる
+#[test]
+fn rules_and_memos_for_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let common =
+        ccc2_board::CommonRules::open(&ccc2_board::memory::common_rules_path(root)).unwrap();
+    common.add("共通の約束").unwrap();
+    let s = Server {
+        board: Board::open_in_memory().unwrap(),
+        role: Role::Main,
+        peers: None,
+        root: Some(root.to_path_buf()),
+    };
+    let (err, text) = call(
+        &s,
+        "rules",
+        json!({"action": "add", "text": "target/ は片付けてよい"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("a1") && text.contains("共通の約束"), "{text}");
+    // 自分で変えた分は知らせない印
+    let fp = s.board.get_meta(ccc2_board::memory::RULES_ACK_KEY).unwrap();
+    let want = ccc2_board::memory::rules_fingerprint(
+        &common.list().unwrap(),
+        &s.board.list_rules().unwrap(),
+    );
+    assert_eq!(fp, Some(want.to_string()));
+    let (err, text) = call(
+        &s,
+        "rules",
+        json!({"action": "edit", "id": "a1", "text": "target/ と node_modules/"}),
+    );
+    assert!(!err && text.contains("node_modules"), "{text}");
+    // 共通は書けない
+    let c1 = format!("c{}", common.list().unwrap()[0].id);
+    let (err, text) = call(&s, "rules", json!({"action": "remove", "id": c1}));
+    assert!(err && text.contains("画面"), "{text}");
+    assert_eq!(
+        common.list().unwrap().len(),
+        ccc2_board::memory::DEFAULT_COMMON_RULES.len() + 1
+    );
+    let (err, _) = call(&s, "rules", json!({"action": "remove", "id": 1}));
+    assert!(!err);
+    assert!(s.board.list_rules().unwrap().is_empty());
+
+    let (err, text) = call(
+        &s,
+        "memo",
+        json!({"action": "add", "text": "起動し直した後に X をする"}),
+    );
+    assert!(!err && text.contains("m1"), "{text}");
+    let (err, text) = call(&s, "memo", json!({"action": "remove", "id": "m1"}));
+    assert!(!err && text.contains("（なし）"), "{text}");
+
+    // 道具の説明と指示に、人間の承諾が要ることが書いてある
+    let r = s
+        .handle(&json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}))
+        .unwrap();
+    let rules = r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "rules")
+        .unwrap();
+    assert!(
+        rules["description"]
+            .as_str()
+            .unwrap()
+            .contains("人間が承諾・指示したときだけ")
+    );
+    let r = s
+        .handle(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}))
+        .unwrap();
+    assert!(
+        r["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("人間が承諾・指示したときだけ")
+    );
+    // Epic Agent には出さない
+    let w = server(
+        Board::open_in_memory().unwrap(),
+        Role::Worker { epic_id: 1 },
+    );
+    let r = w
+        .handle(&json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}))
+        .unwrap();
+    assert!(
+        !r["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "rules" || t["name"] == "memo")
+    );
 }

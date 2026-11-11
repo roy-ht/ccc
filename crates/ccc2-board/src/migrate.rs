@@ -144,6 +144,11 @@ mod tests {
             6295886787258770455,
             "連携の台帳"
         );
+        assert_eq!(
+            fingerprint(crate::memory::COMMON_LAYOUT.base),
+            6721358609120260681,
+            "共通の決まりごと"
+        );
     }
 
     #[test]
