@@ -583,11 +583,16 @@ impl EntityInputHandler for TextInput {
         if self.last_lines.is_empty() {
             return None;
         }
+        // OS（日本語入力の切り替え表示など）から呼ばれる。ここで panic すると OS との境目を越えられずに
+        // アプリごと落ちるので、前回描いた行（last_lines）より中身が伸びていても行の中に収める
         let range = self.range_from_utf16(&range_utf16);
-        let (s, e) = (self.to_display(range.start), self.to_display(range.end));
+        let (a, z) = (self.to_display(range.start), self.to_display(range.end));
+        let (s, e) = (a.min(z), a.max(z));
         let row = row_of(&self.last_lines, s);
         let l = &self.last_lines[row];
-        let end = e.clamp(s, l.start + l.line.len);
+        let line_end = l.start + l.line.len;
+        let s = s.clamp(l.start, line_end);
+        let end = e.clamp(s, line_end);
         let top = b.top() + self.last_line_height * row as f32;
         Some(Bounds::from_corners(
             point(b.left() + l.line.x_for_index(s - l.start), top),

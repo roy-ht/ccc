@@ -937,6 +937,7 @@ mod tests {
             updated_at: 0,
             shared: vec![],
             copied: vec![],
+            cleanup: vec![],
         };
         let projects = vec![
             project(1, "zeta", "/z"),
