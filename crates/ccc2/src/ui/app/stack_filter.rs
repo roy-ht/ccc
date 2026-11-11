@@ -154,8 +154,8 @@ impl StackFilter {
     }
 }
 
-/// すべてのリポジトリを通した、項目ごとの件数（`Kind::ALL` の順）。
-pub(super) fn counts(stacks: &[RepoStack]) -> [Count; 4] {
+/// 渡したリポジトリを通した、項目ごとの件数（`Kind::ALL` の順）。
+pub(super) fn counts<'a>(stacks: impl IntoIterator<Item = &'a RepoStack>) -> [Count; 4] {
     let mut n = [Count::default(); 4];
     for rs in stacks {
         for b in &rs.bundles {

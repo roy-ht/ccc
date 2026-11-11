@@ -105,6 +105,12 @@ impl BoardApp {
             // pick 3（Change のチェックボックスを押す）/ pick-clear（選択を解除）
             ("pick", _) => self.toggle_pick(b.parse().unwrap_or(0), cx),
             ("pick-clear", _) => self.clear_picked(cx),
+            ("stack-project", "none") => self.open_stack_for(None, cx),
+            ("stack-project", name) => {
+                if let Some(id) = self.projects.iter().find(|p| p.name == name).map(|p| p.id) {
+                    self.open_stack_for(Some(id), cx)
+                }
+            }
             ("stack-filter", "reset") => self.reset_stack_filter(cx),
             ("stack-filter", k) => match stack_filter::Kind::parse(k) {
                 Some(k) => self.toggle_stack_filter(k, cx),

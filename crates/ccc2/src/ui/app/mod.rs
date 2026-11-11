@@ -21,6 +21,7 @@ mod dev;
 mod header;
 mod layout;
 mod links;
+mod pending;
 mod projects;
 mod review;
 mod side;
@@ -200,6 +201,10 @@ pub struct BoardApp {
     picked: Vec<i64>,
     /// 変更スタックの画面の、状態による絞り込み（保存しない。開くたびに積み上げ中だけ）
     stack_filter: stack_filter::StackFilter,
+    /// 変更スタックの画面を、この Project で絞り込む（ボードの未取り込みのマークから開いたとき。保存しない）
+    stack_project: Option<i64>,
+    /// Project ごとの未取り込みの Change の数（変更スタックを読み直すたびに数え直す）
+    pending: HashMap<i64, pending::Pending>,
     /// 選んだ Change から Bundle を作る欄を開いているか、と選んでいる mode
     bundle_form: Option<BundleMode>,
     /// 選んだ Change から作る Bundle のタイトル
@@ -468,6 +473,8 @@ impl BoardApp {
             drop_form: None,
             picked: vec![],
             stack_filter: Default::default(),
+            stack_project: None,
+            pending: HashMap::new(),
             bundle_form: None,
             bundle_title,
             detail_scroll: ScrollHandle::new(),
@@ -540,6 +547,12 @@ impl BoardApp {
             .and_then(|x| x.for_account(&self.account.id))
             .unwrap_or_default();
         self.stacks = stack::overview(&self.board);
+        self.pending = pending::by_project(&self.stacks, &self.epics, &self.projects);
+        if let Some(pid) = self.stack_project
+            && !self.projects.iter().any(|p| p.id == pid)
+        {
+            self.stack_project = None;
+        }
         // 選んでいた Change が Bundle にできない状態になったら（取り込み・取り下げ）、選択から外す
         let stacks = &self.stacks;
         self.picked.retain(|id| {
