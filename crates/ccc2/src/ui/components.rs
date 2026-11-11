@@ -85,3 +85,100 @@ pub(crate) fn screen_box(text: &str, lines: usize) -> impl IntoElement {
         .overflow_hidden()
         .children(rows)
 }
+
+/// 省いた表示で出す行数（長い知らせの文）。
+pub(crate) const NOTICE_LINES: usize = 3;
+/// 知らせの文の 1 行の高さ（省いた表示の高さ = これ × NOTICE_LINES）。
+const NOTICE_LINE_H: f32 = 18.;
+/// 全文を広げたときの高さの上限（これを超える分は枠の中でスクロールする）。
+const NOTICE_OPEN_MAX_H: f32 = 240.;
+/// これより長い文（文字数）か改行を含む文には「全文を見る」を出す。
+const NOTICE_LONG_CHARS: usize = 60;
+
+/// 省いた表示の文: 改行と続く空白を 1 つの空白にまとめる（行数の上限を見た目の行数にそろえるため）。
+pub(crate) fn notice_preview(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 「全文を見る」で広げる必要がありそうな長さか。
+pub(crate) fn notice_is_long(text: &str) -> bool {
+    text.trim().contains('\n') || text.chars().count() > NOTICE_LONG_CHARS
+}
+
+/// 長くなりうる知らせの文（確認待ち・エラーなど）。
+///
+/// 置いた欄の幅で折り返し、ふだんは `NOTICE_LINES` 行で省く。
+/// 長い文には「全文を見る / たたむ」を付け、広げると全文を高さの上限つきでスクロールして見せる。
+/// 親が縦に並べる flex でも縮まないので、下の欄と重ならない（下の欄が枠の高さの分だけずれる）。
+pub(crate) fn notice_text(
+    id: &str,
+    text: &str,
+    open: bool,
+    on_toggle: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let long = notice_is_long(text);
+    let body = if open && long {
+        div()
+            .id(SharedString::from(format!("{id}-scroll")))
+            .w_full()
+            .max_h(px(NOTICE_OPEN_MAX_H))
+            .overflow_y_scroll()
+            .line_height(px(NOTICE_LINE_H))
+            .whitespace_normal()
+            .child(text.to_string())
+            .into_any_element()
+    } else {
+        // 行数の上限は高さで切る: gpui の line_clamp は最後の行に残りを折り返さずに詰めるので、
+        // 欄の右端で文字が切れる。全文を折り返したうえで NOTICE_LINES 行分の高さだけ見せる。
+        // 続きがあることは下の「全文を見る」で示す
+        div()
+            .w_full()
+            .min_w_0()
+            .max_h(px(NOTICE_LINE_H * NOTICE_LINES as f32))
+            .overflow_hidden()
+            .line_height(px(NOTICE_LINE_H))
+            .whitespace_normal()
+            .child(notice_preview(text))
+            .into_any_element()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .child(body)
+        .when(long, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("{id}-toggle")))
+                    .text_xs()
+                    .text_color(theme::accent())
+                    .cursor_pointer()
+                    .hover(|d| d.underline())
+                    .child(if open { "たたむ" } else { "全文を見る" })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(on_toggle),
+            )
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn preview_joins_lines() {
+        assert_eq!(notice_preview("a\n\n- 1. b\n  c "), "a - 1. b c");
+    }
+
+    #[test]
+    fn long_text_gets_toggle() {
+        assert!(!notice_is_long("確認待ち: approve Bash: cargo test"));
+        assert!(notice_is_long("一行目\n二行目"));
+        assert!(!notice_is_long("末尾だけ改行\n"));
+        assert!(notice_is_long(&"あ".repeat(61)));
+    }
+}

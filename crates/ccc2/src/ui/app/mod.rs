@@ -25,7 +25,7 @@ mod projects;
 mod review;
 mod side;
 
-use super::components::{button, chip, screen_box, section_title};
+use super::components::{button, chip, notice_text, screen_box, section_title};
 use super::text_input::{Submitted, TextInput};
 use super::workspace;
 use super::{ago, kind_color, short_path, state_color, task_color, theme};
@@ -147,6 +147,8 @@ pub struct BoardApp {
     links: Vec<Link>,
     /// Main session への送信待ちの数（描画のたびに DB を読まないよう reload で数える）
     main_outbox: usize,
+    /// 「全文を見る」で広げている知らせ（部品の id → 広げたときの文。文が変わったら省いた表示に戻す）
+    notice_open: HashMap<String, String>,
     level_alert_seen: u64,
     thread: Vec<Message>,
     stacks: Vec<RepoStack>,
@@ -403,6 +405,7 @@ impl BoardApp {
             recent: vec![],
             links: vec![],
             main_outbox: 0,
+            notice_open: HashMap::new(),
             level_alert_seen: 0,
             thread: vec![],
             stacks: vec![],
@@ -1131,6 +1134,7 @@ impl Render for BoardApp {
                 .w(px(right_w))
                 .flex_shrink_0()
                 .h_full()
+                .overflow_hidden()
                 .child(body)
         });
         let flash = self
@@ -1158,9 +1162,12 @@ impl Render for BoardApp {
                     .child(self.activity_bar(cx))
                     .when(!self.layout.left_collapsed(), |d| {
                         d.child(
+                            // 中身が長くても右の欄へはみ出して描かないよう、欄の外は切る
                             div()
                                 .w(px(left_w))
                                 .flex_shrink_0()
+                                .h_full()
+                                .overflow_hidden()
                                 .bg(theme::panel())
                                 .child(side),
                         )

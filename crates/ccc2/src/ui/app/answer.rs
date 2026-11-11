@@ -477,7 +477,8 @@ impl BoardApp {
             preview: false,
         };
         let (kind, detail, name, screen) = match what {
-            "permission" => (
+            // long: 確認待ちの文が長いとき（Main session 欄の確認待ちの枠の見た目を確かめる）
+            "permission" | "long" => (
                 "permission",
                 ToolDetail::Target {
                     target: "cargo test -p ccc2".into(),
@@ -517,6 +518,12 @@ impl BoardApp {
         };
         let msg = match (&detail, what) {
             (_, "terminal") => "answer: 別の質問 (x · y)".to_string(),
+            (_, "long") => format!(
+                "answer: Epic #11 で確認が要ります。#9 の記録では、A2 は「判定したモデルに直させず、\
+                 レビューの指摘をそのまま採る」フローでした。依頼の文{}\n\n\
+                 - 1. 判定の手順\n- 2. 直す範囲\n- 3. 終わりの条件\n",
+                "には、判定の手順・直す範囲・終わりの条件を書く必要があります。".repeat(40)
+            ),
             (ToolDetail::Questions { questions }, _) => prompt::question_msg(questions),
             _ => "approve Bash: cargo test -p ccc2".to_string(),
         };
@@ -540,6 +547,14 @@ impl BoardApp {
                     app: Some("claude-code".into()),
                 }),
                 screen: Some(screen.into()),
+                // 実際の Main session と同じく、確認待ちの枠の上に状態の行を出す
+                info: Some(crate::statusline::AgentInfo {
+                    model: Some("Opus 5.5".into()),
+                    context_pct: Some(8.0),
+                    cost_usd: Some(1.79),
+                    duration_ms: Some(56_520_000),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         );

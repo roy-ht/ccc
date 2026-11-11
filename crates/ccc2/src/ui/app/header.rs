@@ -205,7 +205,14 @@ impl BoardApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("claude の設定に問題があります"),
                 )
-                .child(div().flex_1().min_w_0().text_xs().child(e))
+                .child(
+                    // 長いエラー文でも帯が伸びきらないよう、数行で省いて「全文を見る」で広げる
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .child(self.notice("profile-error", &e, cx)),
+                )
                 .child(button(
                     "profile-open",
                     "設定を開く",

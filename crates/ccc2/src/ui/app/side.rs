@@ -307,9 +307,12 @@ impl BoardApp {
             })
             .when_some(blocked, |d, s| {
                 // 答えるボタンは会話の欄の下に出す（answer.rs）
+                // 長い文は欄の幅で折り返して数行で省き、「全文を見る」で広げる（components::notice_text）
                 let msg = s.msg.clone().unwrap_or_else(|| "確認".into());
                 d.child(
                     div()
+                        .flex_shrink_0()
+                        .min_w_0()
                         .mx_3()
                         .mb_2()
                         .p_2()
@@ -317,7 +320,12 @@ impl BoardApp {
                         .border_1()
                         .border_color(theme::warn())
                         .text_xs()
-                        .child(format!("確認待ち: {msg}（会話の欄の下で答えられます）")),
+                        .child(
+                            div()
+                                .text_color(theme::warn())
+                                .child("確認待ち（会話の欄の下で答えられます）"),
+                        )
+                        .child(self.notice("main-blocked", &msg, cx)),
                 )
             })
             .child(
@@ -431,4 +439,25 @@ pub(super) fn side_frame(title: &str, body: AnyElement) -> AnyElement {
                 .child(body),
         )
         .into_any_element()
+}
+
+impl BoardApp {
+    /// 長くなりうる知らせの文（`components::notice_text`）。広げたかどうかは id ごとに覚え、文が変わったら省いた表示に戻す。
+    pub(super) fn notice(&self, id: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.notice_open.get(id).is_some_and(|t| t == text);
+        let (key, value) = (id.to_string(), text.to_string());
+        notice_text(
+            id,
+            text,
+            open,
+            cx.listener(move |this, _, _, cx| {
+                if open {
+                    this.notice_open.remove(&key);
+                } else {
+                    this.notice_open.insert(key.clone(), value.clone());
+                }
+                cx.notify();
+            }),
+        )
+    }
 }

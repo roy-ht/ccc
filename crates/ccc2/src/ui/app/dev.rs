@@ -187,6 +187,21 @@ impl BoardApp {
             }
             // prompt-demo <エージェント> question|permission|terminal: 確認・質問で止まったことにする
             ("prompt-demo", agent) => self.prompt_demo(agent, c),
+            // notice main-blocked: Main session の確認待ちの文の「全文を見る / たたむ」を押す
+            ("notice", "main-blocked") => {
+                let msg = self
+                    .agents
+                    .get(launch::MAIN)
+                    .and_then(|a| a.status.as_ref())
+                    .and_then(|s| s.msg.clone());
+                match (self.notice_open.remove(b), msg) {
+                    (Some(_), _) | (None, None) => {}
+                    (None, Some(m)) => {
+                        self.notice_open.insert(b.into(), m);
+                    }
+                }
+                cx.notify();
+            }
             // answer-pick <エージェント> <質問の番号> <選択肢の番号>: 答える欄の選択肢を押す
             ("answer-pick", agent) => {
                 let mut n = c.split(' ').filter_map(|x| x.parse().ok());
