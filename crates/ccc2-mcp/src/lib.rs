@@ -4,6 +4,7 @@
 //! 道具は Task Board（SQLite）に直接書き込む。ccc2 本体がそれを読んで、
 //! Main session への知らせやエージェントへの指示の配送を行う。
 
+mod memory;
 mod peers;
 mod tools;
 
@@ -21,6 +22,8 @@ pub struct Server {
     pub role: Role,
     /// アカウントをまたぐ連携（Main session だけ。None なら連携の道具を出さない）
     pub peers: Option<Peers>,
+    /// ccc2 の保存場所の根（`~/.ccc2`。アカウント共通の決まりごとを読む。Main session だけ）
+    pub root: Option<std::path::PathBuf>,
 }
 
 impl Server {
@@ -30,6 +33,9 @@ impl Server {
 
     fn instructions(&self) -> String {
         let mut s = self.role.instructions().to_string();
+        if self.role == Role::Main {
+            s.push_str(memory::instructions());
+        }
         if self.peers().is_some() {
             s.push_str(peers::instructions());
         }
@@ -51,6 +57,9 @@ impl Server {
             "ping" => Ok(json!({})),
             "tools/list" => {
                 let mut t = tools::list(&self.role);
+                if self.role == Role::Main {
+                    t.extend(memory::list());
+                }
                 if self.peers().is_some() {
                     t.extend(peers::list());
                 }
@@ -59,9 +68,14 @@ impl Server {
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                let r = self
-                    .peers()
-                    .and_then(|p| peers::call(&self.board, p, name, &args))
+                let main = self.role == Role::Main;
+                let r = main
+                    .then(|| memory::call(&self.board, self.root.as_deref(), name, &args))
+                    .flatten()
+                    .or_else(|| {
+                        self.peers()
+                            .and_then(|p| peers::call(&self.board, p, name, &args))
+                    })
                     .unwrap_or_else(|| tools::call(&self.board, &self.role, name, &args));
                 Ok(match r {
                     Ok(text) => json!({"content": [{"type": "text", "text": text}]}),

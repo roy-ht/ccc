@@ -40,7 +40,13 @@ fn main() {
         }),
         _ => None,
     };
-    let server = Server { board, role, peers };
+    let root = peers.as_ref().map(|p| p.root.clone());
+    let server = Server {
+        board,
+        role,
+        peers,
+        root,
+    };
     let stdin = std::io::stdin();
     if let Err(e) = server.serve(stdin.lock(), std::io::stdout()) {
         eprintln!("ccc2-mcp: {e}");
