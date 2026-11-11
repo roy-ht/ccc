@@ -1745,6 +1745,39 @@ mod tests {
     }
 
     #[test]
+    fn kept_notice_separates_cleanable_and_suggests_adding() {
+        let b = Board::open_in_memory().unwrap();
+        let p = b
+            .create_project(&NewProject {
+                name: "ccc".into(),
+                dir: "/tmp".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let t = b
+            .create_epic(&NewEpic {
+                cwd: "/tmp".into(),
+                ..NewEpic::new("x", "g")
+            })
+            .unwrap();
+        let s = kept_notice(
+            &t,
+            Some(&p),
+            &["data/".to_string()],
+            &["target/".to_string()],
+        );
+        // 当たらないものと当たるものを分けて示す
+        assert!(s.contains("1 件残っています: data/"), "{s}");
+        assert!(s.contains("当たるものが 1 件あります: target/"), "{s}");
+        // 再生成できるものなら、今度から自動で片付けるか人間に提案し、承諾されたら足すよう促す
+        assert!(
+            s.contains("自動で片付けますか") && s.contains("承諾なしに足さない"),
+            "{s}"
+        );
+        assert!(s.contains("project_cleanup") && s.contains("worktree_cleanup"));
+    }
+
+    #[test]
     fn notification_lists_each_message() {
         let b = Board::open_in_memory().unwrap();
         let t = b

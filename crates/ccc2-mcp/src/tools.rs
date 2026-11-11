@@ -29,6 +29,7 @@ impl Role {
                  Epic Agent とは直接話さず、Task Board を介してやり取りします。[ccc] で始まる入力は Task Board からの知らせです。\
                  Epic Agent から人間へのレビュー依頼が届いたら、人間に伝えてください（ccc2 の画面に URL・ファイルへのリンクと、結果を返すボタンが出ています）。人間がこの会話で結果を言ったときだけ review_resolve で返します。あなたの判断で承認してはいけません。\
                  変更スタックは片付けておきます。すでに同じ内容が基準のブランチに取り込まれている古い Change や、要らなくなった Change は、change_drop で理由を書いて取り下げてください（ブランチは残ります）。取り込み済みと判定されない古い Change が衝突のまま残ると、後に積んだ Change が統合ツリーに入れず衝突扱いになります。\
+                 終わった Epic の worktree にコミットされていないファイルが残ると知らせが来ます。残ったものがビルド結果など再生成できるもの（target/・node_modules/ など）で、Project の「片付けで消してよいもの」に無ければ、人間に「今度からこの Project では自動で片付けますか？」と提案し、承諾されたら project_cleanup で足してください。人間の承諾なしに足してはいけません（消えて困るデータかどうかは人間が決めます）。\
                  作業はすべて Project（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）の中で行います。\
                  依頼を受けたら、まず対象の Project を決めて project_focus で宣言してください（project_list で一覧を見られます）。\
                  人間は「web の #11」（Epic）や「#11.3」（Epic 11 の 3 番目の Task）のように指すことがあります（Epic の番号は Project をまたいだ通し番号）。\
@@ -193,9 +194,19 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "worktree_cleanup",
-                "終わった Epic の worktree を片付ける（コミットされていないファイルが残っていても消す。ブランチと Change は残る）。残ったファイルの扱いを決めてから使う。",
+                "終わった Epic の worktree を片付ける（コミットされていないファイルが残っていても消す。ブランチと Change は残る）。残ったファイルの扱いを決めてから使う。残ったものがビルド結果など再生成できるもので、Project の「片付けで消してよいもの」に無ければ、人間に「今度から自動で片付けますか？」と提案し、承諾されたら project_cleanup で足す。",
                 json!({"epic_id": int("Epic 番号")}),
                 &["epic_id"],
+            ),
+            tool(
+                "project_cleanup",
+                "Project の「片付けで消してよいもの」（target/・node_modules/・*.log のような、worktree の中の再生成できる生成物のパターン）を一覧する・足す・消す。終わった Epic の worktree に残ったファイルがすべてこれに当たれば、ccc2 は知らせずに worktree を片付ける。足す・消すのは人間が承諾・指示したときだけ（自分の判断で足さない）。パターン: / で終わるとディレクトリだけ、途中に / が無ければどの深さの名前にも当たる、途中に / があればリポジトリの根から、* と ? が使える。",
+                json!({
+                    "project": s("Project の名前"),
+                    "action": {"type": "string", "enum": ["list", "add", "remove"], "description": "list（一覧）/ add（足す）/ remove（消す）"},
+                    "pattern": s("add / remove のときのパターン（例: target/）"),
+                }),
+                &["project", "action"],
             ),
             tool(
                 "review_resolve",
@@ -974,6 +985,54 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                 c.title, c.branch
             ))
         }
+        (Role::Main, "project_cleanup") => {
+            let p = find_project(board, arg_str(args, "project")?)?;
+            let action = arg_str(args, "action")?;
+            let pattern = || {
+                args["pattern"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("{action} には pattern が要ります"))
+            };
+            let msg = match action {
+                "list" => String::new(),
+                "add" => {
+                    let pat = pattern()?;
+                    if board.add_project_cleanup(p.id, pat).map_err(e)? {
+                        format!("「{pat}」を足しました。")
+                    } else {
+                        format!("「{pat}」はすでにあります。")
+                    }
+                }
+                "remove" => {
+                    let pat = pattern()?;
+                    if board.remove_project_cleanup(p.id, pat).map_err(e)? {
+                        format!("「{pat}」を消しました。")
+                    } else {
+                        return Err(format!(
+                            "「{pat}」は Project「{}」の片付けで消してよいものにありません",
+                            p.name
+                        ));
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "action は list / add / remove のどれかです（{other}）"
+                    ));
+                }
+            };
+            let p = board.get_project(p.id).map_err(e)?;
+            Ok(format!(
+                "{msg}Project「{}」の片付けで消してよいもの: {}",
+                p.name,
+                if p.cleanup.is_empty() {
+                    "（なし。残ったファイルはすべて知らせます）".to_string()
+                } else {
+                    p.cleanup.join(", ")
+                }
+            ))
+        }
         (Role::Main, "worktree_cleanup") => {
             let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
             if !t.state.is_finished() {
@@ -1508,6 +1567,12 @@ fn projects(board: &Board) -> Result<String, String> {
             out.push_str(&format!(
                 "  - 複製するファイル（worktree に複製する）: {}\n",
                 p.copied.join(", ")
+            ));
+        }
+        if !p.cleanup.is_empty() {
+            out.push_str(&format!(
+                "  - 片付けで消してよいもの（worktree に残っても知らせずに片付ける）: {}\n",
+                p.cleanup.join(", ")
             ));
         }
     }
