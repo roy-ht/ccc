@@ -121,24 +121,44 @@ impl BoardApp {
 
     /// ボードの上の、今の Project の見出し。
     pub(super) fn scope_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Scope::Project(id) = self.scope else {
-            return None;
-        };
-        let p = self.project(id)?.clone();
-        let pid = p.id;
-        Some(
+        // サマリー・Project・Project なしで同じ見た目（色の印・表題・補足・右端のボタン）にそろえる。
+        // サマリー以外は左端に ← を置き、押すとサマリーへ戻る
+        let frame = |color: Rgba, title: String, sub: String, back: bool| {
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap_2()
-                .px_3()
+                .mx_3()
                 .pt_3()
-                .child(div().w(px(4.)).h(px(18.)).rounded_sm().bg(rgb(p.color)))
+                .pb_2()
+                .border_b_1()
+                .border_color(theme::border())
+                .when(back, |d| {
+                    d.child(
+                        div()
+                            .id("scope-back")
+                            .flex_shrink_0()
+                            .px_2()
+                            .py(px(1.))
+                            .rounded_md()
+                            .text_size(px(15.))
+                            .text_color(theme::dim())
+                            .cursor_pointer()
+                            .hover(|d| d.bg(theme::card_hover()).text_color(theme::text()))
+                            .child("←")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.set_scope(Scope::Summary, cx)),
+                            ),
+                    )
+                })
+                .child(div().w(px(4.)).h(px(18.)).rounded_sm().bg(color))
                 .child(
                     div()
+                        .flex_shrink_0()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(15.))
-                        .child(p.name.clone()),
+                        .child(title),
                 )
                 .child(
                     div()
@@ -146,12 +166,43 @@ impl BoardApp {
                         .text_xs()
                         .text_color(theme::dim())
                         .truncate()
-                        .child(if p.is_remote() {
-                            p.location()
-                        } else {
-                            short_path(&p.dir)
-                        }),
+                        .child(sub),
                 )
+        };
+        let id = match self.scope {
+            Scope::Summary => {
+                return Some(
+                    frame(
+                        theme::accent(),
+                        "サマリー".into(),
+                        "Project ごとの、終わっていない Epic".into(),
+                        false,
+                    )
+                    .into_any_element(),
+                );
+            }
+            Scope::Unassigned => {
+                return Some(
+                    frame(
+                        theme::dim(),
+                        "Project なし".into(),
+                        "Project に属さない Epic".into(),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+            }
+            Scope::Project(id) => id,
+        };
+        let p = self.project(id)?.clone();
+        let pid = p.id;
+        let sub = if p.is_remote() {
+            p.location()
+        } else {
+            short_path(&p.dir)
+        };
+        Some(
+            frame(rgb(p.color), p.name.clone(), sub, true)
                 .when(p.is_remote(), |d| {
                     d.child(chip("リモート（実行は未対応）", theme::warn()))
                 })

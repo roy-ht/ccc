@@ -44,66 +44,109 @@ impl BoardApp {
                     .child("変更スタックは空です。worktree を使った Epic が完了すると、その成果が Change としてここに積まれます。Main session が PR・マージの単位（Bundle）を提案したら、ここで承認します（PR 用ブランチを作るか、分岐元のブランチへマージするかを選べます）。Change をチェックボックスで選んで、自分で Bundle を作ることもできます。"),
             );
         }
-        for rs in &self.stacks {
-            // Bundle を先に、含まれる Change をその下に入れ子にして並べる
-            let mut bundles = div().flex().flex_col().gap_2();
-            for b in &rs.bundles {
-                bundles = bundles.child(self.bundle_card(b, &rs.changes, cx));
+        // Project 名でまとめる（stack_groups。Bundle はリポジトリごとなので、まとまりの中はリポジトリの枠のまま）
+        for (pids, idx) in stack_groups(&self.stacks, &self.epics, &self.projects) {
+            root = root.child(self.stack_group_head(&pids));
+            for rs in idx.into_iter().map(|i| &self.stacks[i]) {
+                // Bundle を先に、含まれる Change をその下に入れ子にして並べる
+                let mut bundles = div().flex().flex_col().gap_2();
+                for b in &rs.bundles {
+                    bundles = bundles.child(self.bundle_card(b, &rs.changes, cx));
+                }
+                let mut changes = div().flex().flex_col().gap_1();
+                for c in &rs.changes {
+                    // Change 側には、所属する Bundle を出す
+                    let owners: Vec<&Bundle> = rs
+                        .bundles
+                        .iter()
+                        .filter(|b| b.change_ids.contains(&c.id))
+                        .collect();
+                    changes = changes.child(self.change_row(c, &owners, false, cx));
+                }
+                root = root.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(theme::panel())
+                        .border_1()
+                        .border_color(theme::border())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(theme::dim())
+                                        .child(format!("リポジトリ {}", short_path(&rs.repo))),
+                                )
+                                .child(chip(&format!("基準 {}", rs.base), theme::dim()))
+                                .child(div().text_xs().text_color(theme::muted()).child(format!(
+                                    "統合ツリー {}",
+                                    stack::integration_ref(&self.board)
+                                ))),
+                        )
+                        .child(section_title(
+                            "Bundle（PR・マージの単位）と、含まれる Change",
+                        ))
+                        .child(if rs.bundles.is_empty() {
+                            div()
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child("まだ提案はありません")
+                                .into_any_element()
+                        } else {
+                            bundles.into_any_element()
+                        })
+                        .child(section_title("Change（Epic の成果）"))
+                        .child(self.pick_bar(&rs.repo, cx))
+                        .child(changes),
+                );
             }
-            let mut changes = div().flex().flex_col().gap_1();
-            for c in &rs.changes {
-                // Change 側には、所属する Bundle を出す
-                let owners: Vec<&Bundle> = rs
-                    .bundles
-                    .iter()
-                    .filter(|b| b.change_ids.contains(&c.id))
-                    .collect();
-                changes = changes.child(self.change_row(c, &owners, false, cx));
-            }
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(theme::panel())
-                    .border_1()
-                    .border_color(theme::border())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(short_path(&rs.repo)),
-                            )
-                            .child(chip(&format!("基準 {}", rs.base), theme::dim()))
-                            .child(div().text_xs().text_color(theme::muted()).child(format!(
-                                "統合ツリー {}",
-                                stack::integration_ref(&self.board)
-                            ))),
-                    )
-                    .child(section_title(
-                        "Bundle（PR・マージの単位）と、含まれる Change",
-                    ))
-                    .child(if rs.bundles.is_empty() {
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child("まだ提案はありません")
-                            .into_any_element()
-                    } else {
-                        bundles.into_any_element()
-                    })
-                    .child(section_title("Change（Epic の成果）"))
-                    .child(self.pick_bar(&rs.repo, cx))
-                    .child(changes),
-            );
         }
         root
+    }
+
+    /// 変更スタックの、Project のまとまりの見出し（ボードの Project の見出しと同じ色の印と表題）。
+    fn stack_group_head(&self, pids: &[i64]) -> AnyElement {
+        let ps: Vec<&Project> = pids.iter().filter_map(|id| self.project(*id)).collect();
+        let color = ps.first().map_or(theme::dim(), |p| rgb(p.color));
+        let title = if ps.is_empty() {
+            "Project なし".to_string()
+        } else {
+            ps.iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" ・ ")
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .mt_1()
+            .child(div().w(px(4.)).h(px(18.)).rounded_sm().bg(color))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .child(title),
+            )
+            .when(ps.len() > 1, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child("（1 つのリポジトリを複数の Project が使っています）"),
+                )
+            })
+            .into_any_element()
     }
 
     /// Change の一覧の上の、選択の欄（選んでいる件数・選択の解除・選んだ Change への操作）。
@@ -809,6 +852,58 @@ fn failure_color(f: BundleFailure) -> Rgba {
     }
 }
 
+/// 変更スタックのリポジトリを Project でまとめる。返すのは（Project の id の並び, そのまとまりに入る stacks の添字）。
+///
+/// - リポジトリの Project は、その Change を作った Epic の Project で決める（複数あればすべて。名前の順）
+/// - Change から Project が分からないときは、Project のディレクトリがリポジトリと同じものを使う
+/// - どちらでも決まらないリポジトリは、最後の「Project なし」（空の並び）にまとめる
+/// - まとまりの順は Project の名前の順
+pub(super) fn stack_groups(
+    stacks: &[RepoStack],
+    epics: &[Epic],
+    projects: &[Project],
+) -> Vec<(Vec<i64>, Vec<usize>)> {
+    let name = |id: i64| {
+        projects
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
+    };
+    let trim = |s: &str| s.trim_end_matches('/').to_string();
+    let mut groups: Vec<(Vec<i64>, Vec<usize>)> = vec![];
+    for (i, rs) in stacks.iter().enumerate() {
+        let mut ids: Vec<i64> = rs
+            .changes
+            .iter()
+            .filter_map(|c| c.epic_id)
+            .filter_map(|e| epics.iter().find(|t| t.id == e))
+            .filter_map(|t| t.project_id)
+            .filter(|id| projects.iter().any(|p| p.id == *id))
+            .collect();
+        if ids.is_empty() {
+            ids = projects
+                .iter()
+                .filter(|p| !p.is_remote() && trim(&p.dir) == trim(&rs.repo))
+                .map(|p| p.id)
+                .collect();
+        }
+        ids.sort_by_key(|id| (name(*id), *id));
+        ids.dedup();
+        match groups.iter_mut().find(|g| g.0 == ids) {
+            Some(g) => g.1.push(i),
+            None => groups.push((ids, vec![i])),
+        }
+    }
+    groups.sort_by_key(|(ids, _)| {
+        (
+            ids.is_empty(),
+            ids.iter().map(|id| name(*id)).collect::<Vec<_>>(),
+        )
+    });
+    groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -828,6 +923,63 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn stacks_are_grouped_by_project_name() {
+        let project = |id: i64, name: &str, dir: &str| Project {
+            id,
+            name: name.into(),
+            host: None,
+            dir: dir.into(),
+            color: 0,
+            created_at: 0,
+            updated_at: 0,
+            shared: vec![],
+            copied: vec![],
+        };
+        let projects = vec![
+            project(1, "zeta", "/z"),
+            project(2, "alpha", "/a"),
+            project(3, "beta", "/b/"),
+        ];
+        let b = Board::open_in_memory().unwrap();
+        let epic = |id: i64, pid: i64| {
+            let mut t = b.create_epic(&NewEpic::new("t", "g")).unwrap();
+            t.id = id;
+            t.project_id = Some(pid);
+            t
+        };
+        let epics = vec![epic(10, 1), epic(11, 2), epic(12, 1)];
+        let with = |repo: &str, eids: &[i64]| RepoStack {
+            repo: repo.into(),
+            base: "main".into(),
+            changes: eids
+                .iter()
+                .map(|e| Change {
+                    epic_id: Some(*e),
+                    ..change(*e, repo, ChangeState::Stacked)
+                })
+                .collect(),
+            bundles: vec![],
+        };
+        let stacks = vec![
+            with("/z", &[10]),          // zeta
+            with("/shared", &[10, 11]), // zeta と alpha が使う
+            with("/other", &[]),        // どれにも当たらない
+            with("/b", &[]),            // Change からは分からないが、ディレクトリが beta と同じ
+            with("/z2", &[12]),         // zeta（2 つ目のリポジトリ）
+        ];
+        let g = stack_groups(&stacks, &epics, &projects);
+        assert_eq!(
+            g,
+            vec![
+                (vec![2, 1], vec![1]),
+                (vec![3], vec![3]),
+                (vec![1], vec![0, 4]),
+                (vec![], vec![2]),
+            ]
+        );
     }
 
     #[test]

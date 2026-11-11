@@ -205,7 +205,14 @@ impl BoardApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("claude の設定に問題があります"),
                 )
-                .child(div().flex_1().min_w_0().text_xs().child(e))
+                .child(
+                    // 長いエラー文でも帯が伸びきらないよう、数行で省いて「全文を見る」で広げる
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .child(self.notice("profile-error", &e, cx)),
+                )
                 .child(button(
                     "profile-open",
                     "設定を開く",
@@ -339,12 +346,8 @@ impl BoardApp {
                 active,
                 layout::Edge::Left,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.side = side;
-                // たたんでいるときは、アイコンを押すと元の幅に戻す
-                this.layout.set_left_collapsed(false);
-                cx.notify();
-            }))
+            // 開いている中身のアイコンをもう一度押すとたたむ（トグル）
+            .on_click(cx.listener(move |this, _, _, cx| this.press_left(side, cx)))
         };
         bar_column(layout::Edge::Left)
             .child(self.bar_toggle(layout::Edge::Left, cx))
@@ -365,8 +368,9 @@ impl BoardApp {
                 active,
                 layout::Edge::Right,
             )
+            // 開いているタブのアイコンをもう一度押すとたたむ（トグル）
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.layout.open_right(tab);
+                this.layout.press_right(tab);
                 cx.notify();
             }))
         };

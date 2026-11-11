@@ -75,6 +75,8 @@ impl BoardApp {
             ("instruct", _) => self.submit_instruction(format!("{b} {c}").trim().to_string(), cx),
             ("main", _) => self.submit_main(format!("{b} {c}").trim().to_string(), cx),
             ("accounts", _) => self.accounts_open = !self.accounts_open,
+            // main-menu: Main の欄のメニュー（☰）を開く・閉じる
+            ("main-menu", _) => self.main_menu_open = !self.main_menu_open,
             ("key", _) => self.keys(b, &[c]),
             // approve <番号> [pr|merge]
             ("approve", _) => match BundleMode::parse(c) {
@@ -154,6 +156,18 @@ impl BoardApp {
             }
             // 左のパネルをたたむ・開く / 幅を決める（left-width 600, right-width 500）
             ("left-toggle", _) => self.toggle_left(cx),
+            // press-left main|activity|log|links / press-right projects|detail: 端のアイコンを押す（トグル）
+            ("press-left", _) => {
+                let side = match b {
+                    "activity" => Side::Activity,
+                    "log" => Side::Log,
+                    "links" => Side::Links,
+                    _ => Side::Main,
+                };
+                self.press_left(side, cx)
+            }
+            ("press-right", "projects") => self.layout.press_right(layout::RightTab::Projects),
+            ("press-right", "detail") => self.layout.press_right(layout::RightTab::Detail),
             // 右のサイドバーをたたむ・開く / 右のアイコンを押したのと同じ（right projects|detail）
             ("right-toggle", _) => self.toggle_right(cx),
             ("right", "projects") => self.layout.open_right(layout::RightTab::Projects),
@@ -187,6 +201,22 @@ impl BoardApp {
             }
             // prompt-demo <エージェント> question|permission|terminal: 確認・質問で止まったことにする
             ("prompt-demo", agent) => self.prompt_demo(agent, c),
+            // notice <部品の id>: Main session の確認の文を出している知らせの「全文を見る / たたむ」を押す
+            // （main-blocked: 上の確認待ちの枠 / <prefix>-prompt-msg: 会話の欄の下の答える枠）
+            ("notice", _) => {
+                let msg = self
+                    .agents
+                    .get(launch::MAIN)
+                    .and_then(|a| a.status.as_ref())
+                    .and_then(|s| s.msg.clone());
+                match (self.notice_open.remove(b), msg) {
+                    (Some(_), _) | (None, None) => {}
+                    (None, Some(m)) => {
+                        self.notice_open.insert(b.into(), m);
+                    }
+                }
+                cx.notify();
+            }
             // answer-pick <エージェント> <質問の番号> <選択肢の番号>: 答える欄の選択肢を押す
             ("answer-pick", agent) => {
                 let mut n = c.split(' ').filter_map(|x| x.parse().ok());

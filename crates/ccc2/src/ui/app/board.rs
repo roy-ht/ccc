@@ -583,7 +583,13 @@ impl BoardApp {
             };
             root = root.child(div().flex().flex_col().gap_2().child(head).child(body));
         }
-        root
+        // 上に「サマリー」の見出し（Project を開いたときの見出しと同じ見た目）を置き、その下をスクロールさせる
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(self.scope_header(cx))
+            .child(div().flex_1().min_h_0().child(root))
     }
 
     pub(super) fn history_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
