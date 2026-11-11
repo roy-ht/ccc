@@ -7,7 +7,8 @@
 //!   （実行基盤は起動時の環境変数を状態ファイルに保存するため、値を直接渡さない）
 
 use crate::config::{Account, Paths};
-use ccc2_board::{Epic, Project};
+use ccc2_board::memory::{self, CommonRules, MemoryItem};
+use ccc2_board::{Board, ChatMessage, ChatRole, ChatStore, Epic, Project};
 use ccc2_rt::{RunRequest, Size};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -231,7 +232,103 @@ fn base_request(
     req
 }
 
-pub fn main_session(account: &Account, paths: &Paths) -> std::io::Result<RunRequest> {
+/// Main session に起動のときに渡す記憶（specs/ccc2/memory.md）。
+pub struct MainMemory {
+    /// アカウント共通の決まりごと
+    pub common: Vec<MemoryItem>,
+    /// このアカウントの決まりごと
+    pub rules: Vec<MemoryItem>,
+    /// まだ終わっていない短期の記憶
+    pub memos: Vec<MemoryItem>,
+    /// Main session の会話（古い順）
+    pub chat: Vec<ChatMessage>,
+}
+
+/// 直近の会話を探す件数の上限（文字数の上限に届けばそこで止める）。
+const RECALL_SCAN: i64 = 2000;
+
+impl MainMemory {
+    /// 保存場所から読む。読めないものは空にする（記憶が無くても Main は起動する）。
+    pub fn load(board: &Board, chat: Option<&ChatStore>) -> MainMemory {
+        MainMemory {
+            common: CommonRules::read(&memory::common_rules_path(&crate::config::root()))
+                .unwrap_or_default(),
+            rules: board.list_rules().unwrap_or_default(),
+            memos: board.list_memos().unwrap_or_default(),
+            chat: chat
+                .and_then(|c| c.messages(MAIN, RECALL_SCAN).ok())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn fingerprint(&self) -> u64 {
+        memory::rules_fingerprint(&self.common, &self.rules)
+    }
+
+    /// `--append-system-prompt` に足す文。直近の会話は新しい方から `limit` 文字まで詰める。
+    pub fn prompt(&self, limit: usize) -> String {
+        let mut s = String::from(
+            "# 記憶（ccc2 が起動のときに渡したもの）\n\
+             あなたは起動し直すたびに新しい会話で始まります。前の会話から続けられるよう、ccc2 が次を渡します。\n\n\
+             ## 決まりごと（長く守る約束。必ず守ってください）\n",
+        );
+        s.push_str(&memory::format_rules(&self.common, &self.rules));
+        s.push_str(
+            "\n## 短期の記憶（まだ終わっていないこと。済んだら memo の remove で消してください）\n",
+        );
+        s.push_str(&memory::format_memos(&self.memos));
+        let recent = recent_conversation(&self.chat, limit);
+        s.push_str(&format!(
+            "\n## 直近の会話（前の会話の終わり。新しい方から {limit} 文字まで）\n\
+             前の会話の記録です。ここにある依頼をそのまま実行し直さないでください。約束したまま終わっていないことがあれば、人間に確かめてから続けます。\n\n"
+        ));
+        if recent.is_empty() {
+            s.push_str("（なし）\n");
+        } else {
+            s.push_str(&recent);
+        }
+        s
+    }
+}
+
+/// 会話の本文を新しい方から `limit` 文字まで詰め、古い順に並べる。
+/// 道具は名前だけなので入れない。最後に入りきらない 1 件は、終わりの方だけを入れる。
+pub fn recent_conversation(chat: &[ChatMessage], limit: usize) -> String {
+    let mut picked: Vec<String> = vec![];
+    let mut left = limit;
+    for m in chat.iter().rev() {
+        let who = match m.role {
+            ChatRole::Human => "人間",
+            ChatRole::Ccc => "ccc2",
+            ChatRole::Assistant => "あなた",
+            ChatRole::Tool => continue,
+        };
+        let head = format!("**{who}**: ");
+        let text = m.text.trim();
+        let need = head.chars().count() + text.chars().count() + 2;
+        if need <= left {
+            picked.push(format!("{head}{text}\n\n"));
+            left -= need;
+            continue;
+        }
+        // 入りきらない: 終わりの方だけ（短すぎるなら入れない）
+        let room = left.saturating_sub(head.chars().count() + 3);
+        if room >= 40 {
+            let n = text.chars().count();
+            let tail: String = text.chars().skip(n - room).collect();
+            picked.push(format!("{head}…{tail}\n\n"));
+        }
+        break;
+    }
+    picked.reverse();
+    picked.concat()
+}
+
+pub fn main_session(
+    account: &Account,
+    paths: &Paths,
+    memory: &MainMemory,
+) -> std::io::Result<RunRequest> {
     let db = paths.board_db().display().to_string();
     let cfg = mcp_config(
         paths,
@@ -255,19 +352,19 @@ pub fn main_session(account: &Account, paths: &Paths) -> std::io::Result<RunRequ
         "--allowedTools".into(),
         "mcp__ccc2".into(),
         "--append-system-prompt".into(),
-        MAIN_PROMPT.into(),
+        format!(
+            "{MAIN_PROMPT}\n{}",
+            memory.prompt(account.main_recall_chars)
+        ),
     ]);
     if let Some(m) = &account.main_model {
         argv.extend(["--model".into(), m.clone()]);
     }
-    Ok(base_request(
-        account,
-        paths,
-        MAIN,
-        main_cwd(account, paths),
-        argv,
-        "main",
-    ))
+    let mut req = base_request(account, paths, MAIN, main_cwd(account, paths), argv, "main");
+    // 記憶の場所は ccc2 の決まりごと・短期の記憶の 1 つにまとめる（Claude Code の auto memory は使わない）
+    req.env
+        .insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
+    Ok(req)
 }
 
 /// Main session の作業ディレクトリ。設定が無ければアカウント専用の空のディレクトリ（無ければ作る）。
@@ -567,6 +664,148 @@ mod tests {
     use super::*;
     use ccc2_board::{Board, NewEpic};
 
+    fn empty_memory() -> MainMemory {
+        MainMemory {
+            common: vec![],
+            rules: vec![],
+            memos: vec![],
+            chat: vec![],
+        }
+    }
+
+    /// 会話の記録（transcript）の 1 行。
+    fn line(uuid: &str, kind: &str, text: &str) -> String {
+        let content = if kind == "user" {
+            serde_json::json!(text)
+        } else {
+            serde_json::json!([{"type": "text", "text": text}, {"type": "tool_use", "name": "board_overview", "input": {"secret": "引数は渡さない"}}])
+        };
+        serde_json::json!({"type": kind, "uuid": uuid, "sessionId": "s1", "timestamp": "2026-11-11T01:00:00.000Z", "message": {"role": kind, "content": content}}).to_string() + "\n"
+    }
+
+    /// 起動のときに、決まりごと（共通・アカウント）・短期の記憶・直近の会話（既定 7000 文字。新しい方から）を渡す
+    #[test]
+    fn main_session_gets_its_memory() {
+        let (t, p) = paths();
+        let board = Board::open_in_memory().unwrap();
+        board.add_rule("target/ は片付けてよい").unwrap();
+        board
+            .add_memo("起動し直した後に ccc の片付けの設定へ target/ を足す")
+            .unwrap();
+        // 古い会話（入りきらない）と新しい会話
+        let mut jsonl = String::new();
+        for i in 0..40 {
+            jsonl.push_str(&line(
+                &format!("old{i}"),
+                "user",
+                &format!("古い依頼{i} {}", "あ".repeat(300)),
+            ));
+        }
+        jsonl.push_str(&line(
+            "u1",
+            "user",
+            "起動し直したら target/ を足してください",
+        ));
+        jsonl.push_str(&line(
+            "a1",
+            "assistant",
+            "了解しました。起動し直した後に足します",
+        ));
+        jsonl.push_str(&line("c1", "user", "[ccc] Epic #3 が完了しました"));
+        let file = t.path().join("main.jsonl");
+        std::fs::write(&file, jsonl).unwrap();
+        let chat = ChatStore::open_in_memory().unwrap();
+        chat.watch(&file.display().to_string(), MAIN, None).unwrap();
+        chat.ingest_all().unwrap();
+        let mut mem = MainMemory::load(&board, Some(&chat));
+        // 共通の決まりごとは ~/.ccc2/rules.db から読む（ここでは直接入れる）
+        mem.common = vec![MemoryItem {
+            id: 1,
+            text: "人間には日本語で、短く要点から話す。".into(),
+            created_at: 0,
+            updated_at: 0,
+        }];
+        let a = Account::new("acct", 0);
+        assert_eq!(a.main_recall_chars, 7000);
+        let req = main_session(&a, &p, &mem).unwrap();
+        let sp = flag(&req.argv, "--append-system-prompt").unwrap();
+        assert!(sp.starts_with(MAIN_PROMPT), "役割の説明の後に記憶を足す");
+        assert!(sp.contains("- [c1] 人間には日本語で"), "{sp}");
+        assert!(sp.contains("- [a1] target/ は片付けてよい"), "{sp}");
+        assert!(
+            sp.contains("- [m1] 起動し直した後に ccc の片付けの設定へ target/ を足す"),
+            "{sp}"
+        );
+        assert!(
+            sp.contains("**人間**: 起動し直したら target/ を足してください"),
+            "{sp}"
+        );
+        assert!(
+            sp.contains("**あなた**: 了解しました。起動し直した後に足します"),
+            "{sp}"
+        );
+        assert!(
+            sp.contains("**ccc2**: [ccc] Epic #3 が完了しました"),
+            "{sp}"
+        );
+        // 道具は入れない（名前も引数も）
+        let recent_part = &sp[sp.find("## 直近の会話").unwrap()..];
+        assert!(!recent_part.contains("board_overview") && !sp.contains("引数は渡さない"));
+        // 新しい方から 7000 文字まで: 最新は入り、最も古いものは入らない
+        let recent = recent_conversation(&mem.chat, 7000);
+        assert!(recent.chars().count() <= 7000);
+        assert!(recent.chars().count() > 6500, "上限近くまで詰める");
+        assert!(!recent.contains("古い依頼0 ") && recent.contains("古い依頼39 "));
+        assert!(recent.ends_with("**ccc2**: [ccc] Epic #3 が完了しました\n\n"));
+        // 上限は設定で変えられる
+        let mut small = a.clone();
+        small.main_recall_chars = 120;
+        let sp = flag(
+            &main_session(&small, &p, &mem).unwrap().argv,
+            "--append-system-prompt",
+        )
+        .unwrap();
+        assert!(
+            sp.contains("新しい方から 120 文字まで") && !sp.contains("古い依頼39"),
+            "{sp}"
+        );
+        assert!(sp.contains("[ccc] Epic #3 が完了しました"));
+        // Claude Code の auto memory は使わない
+        assert_eq!(
+            req.env
+                .get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+                .map(String::as_str),
+            Some("1")
+        );
+        // 記憶が空でも起動できる
+        let sp = flag(
+            &main_session(&a, &p, &empty_memory()).unwrap().argv,
+            "--append-system-prompt",
+        )
+        .unwrap();
+        assert!(sp.contains("（なし）"));
+    }
+
+    #[test]
+    fn recent_conversation_keeps_the_end_of_a_long_message() {
+        let msg = |text: &str| ChatMessage {
+            id: 1,
+            agent: MAIN.into(),
+            epic_id: None,
+            role: ChatRole::Human,
+            text: text.into(),
+            created_at: 0,
+        };
+        let long = format!("はじめ{}おわり", "い".repeat(500));
+        let r = recent_conversation(&[msg(&long)], 100);
+        assert!(r.chars().count() <= 100, "{}", r.chars().count());
+        assert!(
+            r.starts_with("**人間**: …") && r.contains("おわり") && !r.contains("はじめ"),
+            "{r}"
+        );
+        assert_eq!(recent_conversation(&[], 100), "");
+    }
+
     fn paths() -> (tempfile::TempDir, Paths) {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("acct");
@@ -614,7 +853,7 @@ mod tests {
         let (_t, p) = paths();
         let mut a = Account::new("acct", 0);
         a.main_model = Some("opus".into());
-        let req = main_session(&a, &p).unwrap();
+        let req = main_session(&a, &p, &empty_memory()).unwrap();
         assert_eq!(flag(&req.argv, "--model").as_deref(), Some("opus"));
         assert_eq!(
             flag(&req.argv, "--allowedTools").as_deref(),
@@ -628,7 +867,13 @@ mod tests {
         assert_eq!(req.cwd, Some(p.main_dir().display().to_string()));
         assert!(p.main_dir().is_dir());
         a.main_cwd = Some("/src".into());
-        assert_eq!(main_session(&a, &p).unwrap().cwd.as_deref(), Some("/src"));
+        assert_eq!(
+            main_session(&a, &p, &empty_memory())
+                .unwrap()
+                .cwd
+                .as_deref(),
+            Some("/src")
+        );
 
         let t = epic(None);
         worker(&a, &p, &t, None).unwrap();
@@ -728,7 +973,7 @@ mod tests {
             "{settings}"
         );
         assert!(!v.iter().any(|x| x.contains("127.0.0.1")));
-        let req = main_session(&a, &p).unwrap();
+        let req = main_session(&a, &p, &empty_memory()).unwrap();
         assert_eq!(flag(&req.argv, "--agent").as_deref(), Some(MAIN));
         assert!(flag(&req.argv, "--epic").is_none());
         let req = login(&a, &p);

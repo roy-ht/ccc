@@ -133,6 +133,9 @@ pub struct Orchestrator {
     /// 終わった Epic のエージェントを止める予定時刻
     stop_at: HashMap<i64, Instant>,
     main_started_at: Option<Instant>,
+    /// 起動中の Main session が知っている決まりごとの指紋（変わったら [ccc] で知らせる）
+    rules_seen: Option<u64>,
+    last_rules_check: Option<Instant>,
     last_main_notify: Option<Instant>,
     last_merge_check: Option<Instant>,
     last_link_sync: Option<Instant>,
@@ -157,6 +160,35 @@ pub struct Orchestrator {
     branches: HashMap<String, (Option<String>, Instant)>,
 }
 
+/// 決まりごとが変わったかを確かめ、変わっていれば Main session への知らせを送信待ちに入れる。
+/// `seen` は起動中の Main が知っている指紋（None なら今のものを基準にするだけ）。
+/// Main が自分で変えた分（MCP が残した指紋と同じ）は知らせない。新しい指紋と、知らせたかを返す。
+pub fn check_rules(board: &Board, common: &[MemoryItem], seen: Option<u64>) -> (Option<u64>, bool) {
+    let Ok(mine) = board.list_rules() else {
+        return (seen, false);
+    };
+    let fp = memory::rules_fingerprint(common, &mine);
+    if seen.is_none_or(|s| s == fp) {
+        return (Some(fp), false);
+    }
+    let ack = board.get_meta(memory::RULES_ACK_KEY).ok().flatten();
+    if ack.as_deref() == Some(fp.to_string().as_str()) {
+        return (Some(fp), false);
+    }
+    let sent = board
+        .enqueue(launch::MAIN, &rules_notice(common, &mine))
+        .is_ok();
+    (Some(fp), sent)
+}
+
+/// 決まりごとが変わったときの、Main session への知らせ。
+pub fn rules_notice(common: &[MemoryItem], mine: &[MemoryItem]) -> String {
+    format!(
+        "[ccc] 人間が ccc2 の画面で決まりごとを変えました。これからは次の一覧に従ってください（起動のときに渡した一覧より、こちらが新しい内容です）。\n\n{}",
+        memory::format_rules(common, mine)
+    )
+}
+
 const NOTIFY_INTERVAL: Duration = Duration::from_secs(2);
 /// 操作が続いても、定期処理はこの間隔で回す。
 const TICK_EVERY: Duration = Duration::from_millis(400);
@@ -171,6 +203,10 @@ impl Orchestrator {
         let (tx, rx) = std::sync::mpsc::channel();
         let board = Board::open(&paths.board_db()).expect("open board");
         let chat = ChatStore::open(&paths.chat_db()).ok();
+        // アカウント共通の決まりごと（無ければ作り、最初の内容を入れる）
+        if let Err(e) = CommonRules::open(&memory::common_rules_path(&crate::config::root())) {
+            eprintln!("ccc2: アカウント共通の決まりごとを開けません: {e}");
+        }
         let screens = ScreenReader::spawn(runtime.socket(), shared.clone(), &account.name);
         let o = Orchestrator {
             account,
@@ -190,6 +226,8 @@ impl Orchestrator {
             trust_checked: HashMap::new(),
             stop_at: HashMap::new(),
             main_started_at: None,
+            rules_seen: None,
+            last_rules_check: None,
             last_main_notify: None,
             last_merge_check: None,
             last_link_sync: None,
@@ -532,6 +570,7 @@ impl Orchestrator {
         self.track_runs();
         self.ingest_chat();
         self.watch_config();
+        self.watch_rules();
         // 統合ツリーの作り直しは実行基盤を使わないので、つながっていなくても行う
         self.rebuild_requested();
         let Some(c) = self.connect() else { return };
@@ -813,6 +852,31 @@ impl Orchestrator {
             && n > 0
         {
             self.shared.lock().unwrap().chat_rev += 1;
+        }
+    }
+
+    /// 決まりごと（共通・このアカウント）が変わったら、起動中の Main session に最新の一覧を知らせる（2 秒ごと）。
+    /// Main が自分で変えた分（MCP が残した指紋と同じ）は知らせない。起動していなければ、次の起動で渡す。
+    fn watch_rules(&mut self) {
+        if self
+            .last_rules_check
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.last_rules_check = Some(Instant::now());
+        if !self.agent(launch::MAIN).is_some_and(|a| a.live) {
+            return;
+        }
+        // 読めないときは比べない（空とみなすと、変わったと誤って知らせるため）
+        let Ok(common) = CommonRules::read(&memory::common_rules_path(&crate::config::root()))
+        else {
+            return;
+        };
+        let (seen, notified) = check_rules(&self.board, &common, self.rules_seen);
+        self.rules_seen = seen;
+        if notified {
+            self.log("決まりごとが変わったので、Main session に知らせます");
         }
     }
 
@@ -1113,9 +1177,14 @@ impl Orchestrator {
         }
         // 終わった同名の端末が残っていると名前が使えないので消す
         let _ = c.rm(launch::MAIN);
+        // 起動の直前に会話を取り込み、決まりごと・短期の記憶・直近の会話を渡す
+        self.last_ingest = None;
+        self.ingest_chat();
+        let mem = launch::MainMemory::load(&self.board, self.chat.as_ref());
+        self.rules_seen = Some(mem.fingerprint());
         match launch::check_secrets(&self.account)
             .and_then(|()| {
-                launch::main_session(&self.account, &self.paths).map_err(|e| e.to_string())
+                launch::main_session(&self.account, &self.paths, &mem).map_err(|e| e.to_string())
             })
             .and_then(|req| c.run(&req).map_err(|e| e.to_string()))
         {
@@ -1735,6 +1804,48 @@ fn reference_label(board: &Board, r: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 画面で決まりごとを変えると、起動中の Main session に [ccc] の知らせ（最新の一覧）が届く。
+    /// Main が自分で変えた分は知らせない
+    #[test]
+    fn rule_changes_are_told_to_the_main_session() {
+        let board = Board::open_in_memory().unwrap();
+        let common = CommonRules::open_in_memory().unwrap();
+        let c = common.list().unwrap();
+        // 起動のときの基準
+        let (seen, sent) = check_rules(&board, &c, None);
+        assert!(!sent && seen.is_some());
+        let (seen, sent) = check_rules(&board, &c, seen);
+        assert!(!sent);
+        // 人間が画面でアカウントの決まりごとを足した
+        board.add_rule("target/ は片付けてよい").unwrap();
+        let (seen, sent) = check_rules(&board, &c, seen);
+        assert!(sent);
+        let out = board.pending_outbox().unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].target, launch::MAIN);
+        assert!(out[0].text.starts_with("[ccc] "), "{}", out[0].text);
+        assert!(out[0].text.contains("- [a1] target/ は片付けてよい"));
+        // 人間が画面で共通の決まりごとを変えた
+        common.add("共通の新しい約束").unwrap();
+        let c = common.list().unwrap();
+        let (seen, sent) = check_rules(&board, &c, seen);
+        assert!(sent);
+        assert!(
+            board.pending_outbox().unwrap()[1]
+                .text
+                .contains("共通の新しい約束")
+        );
+        // Main が MCP で変えた（指紋を残す）分は知らせない
+        board.add_rule("Main が承諾を得て足した").unwrap();
+        let fp = memory::rules_fingerprint(&c, &board.list_rules().unwrap());
+        board
+            .set_meta(memory::RULES_ACK_KEY, &fp.to_string())
+            .unwrap();
+        let (_, sent) = check_rules(&board, &c, seen);
+        assert!(!sent);
+        assert_eq!(board.pending_outbox().unwrap().len(), 2);
+    }
 
     #[test]
     fn usage_is_recorded_for_main_and_epic_agents_only() {

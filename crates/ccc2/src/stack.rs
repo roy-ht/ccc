@@ -1466,6 +1466,7 @@ mod tests {
             board: Board::open(&db).unwrap(),
             role: ccc2_mcp::Role::Main,
             peers: None,
+            root: None,
         };
         let resp = main
             .handle(&serde_json::json!({
