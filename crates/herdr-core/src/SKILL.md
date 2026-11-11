@@ -264,10 +264,8 @@ paths start at your current folder. Prefer explicit paths for remote work.
   Machine installs also preserve bundles. A standalone sender cannot replace a
   bundled remote core: run `hc update` there instead. Root remotes receive the
   standalone release.
-- On macOS, desktop starts use a one-shot launchd job so quitting the launching
-  app doesn't end terminals. SSH starts stay direct. If launchd fails, startup
-  falls back to a direct child and logs the reason in `core.log`; that core may
-  end with its launching app.
+- On macOS (ccc2 build), the core is started directly in its own session
+  (setsid), as on other Unix systems. No launchd job is created.
 - Never `hc server stop` or restart the user's core unless asked. It affects
   every terminal. Tests need their own `HC_SESSION` and scratch XDG paths.
 - Errors are `{error: {kind, message, hint}}` on stderr. Exit codes include

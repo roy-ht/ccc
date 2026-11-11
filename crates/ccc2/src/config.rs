@@ -146,6 +146,21 @@ impl Account {
     }
 }
 
+/// claude の認証に関わりうる環境変数か（Anthropic の API・Claude のトークン・Bedrock・Vertex）。
+/// 認証の確認（`claude auth status`）では、この環境変数に割り当てた secret だけを Keychain から読む。
+/// GitHub のトークンなど、認証に関係しない secret は、エージェントを起動するときにだけ読む。
+pub fn auth_related_env(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "ANTHROPIC_",
+        "CLAUDE_",
+        "AWS_",
+        "GOOGLE_",
+        "CLOUD_ML_",
+        "VERTEX_",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
     #[serde(default)]

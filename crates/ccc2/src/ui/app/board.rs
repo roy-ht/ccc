@@ -347,13 +347,18 @@ impl BoardApp {
                     .flex()
                     .child(chip(t.state.label(), state_color(t.state))),
             )
+            // 手動の Epic（人間が作って Epic Agent と対話で進める）の印
+            .when(t.manual, |d| {
+                d.child(div().flex_shrink_0().child(chip("手動", theme::violet())))
+            })
             .child(
                 div()
                     .flex_1()
                     .min_w(px(80.))
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(t.title.clone()),
+                    .when(t.title.trim().is_empty(), |d| d.text_color(theme::dim()))
+                    .child(t.display_title()),
             )
             // 今していること・印・場所。狭いときはここを右から切り詰め、タイトルと更新の時刻を残す
             .child(
@@ -642,7 +647,11 @@ impl BoardApp {
                                 .child(pname),
                         )
                     })
-                    .child(div().w(px(260.)).truncate().child(t.title.clone()))
+                    .child(div().w(px(260.)).truncate().child(if t.manual {
+                        format!("［手動］{}", t.display_title())
+                    } else {
+                        t.title.clone()
+                    }))
                     .child(
                         div()
                             .flex_1()

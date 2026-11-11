@@ -66,12 +66,14 @@ impl Runtime {
         let mut env = clean_env();
         env.push(("HC_SESSION".into(), self.session.clone()));
         env.push(("HC_SOCKET".into(), self.socket().display().to_string()));
+        // core の状態と設定の場所。XDG_* は書き換えない（エージェントは core の環境を引き継ぐので、
+        // 書き換えると git・gh などが利用者の設定（~/.config/git/config など）を読まなくなる）
         env.push((
-            "XDG_STATE_HOME".into(),
+            "HC_STATE_HOME".into(),
             self.home.join("state").display().to_string(),
         ));
         env.push((
-            "XDG_CONFIG_HOME".into(),
+            "HC_CONFIG_HOME".into(),
             self.home.join("config").display().to_string(),
         ));
         env.push(("TERM".into(), "xterm-256color".into()));

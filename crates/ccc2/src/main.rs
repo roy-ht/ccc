@@ -21,6 +21,7 @@ mod screen_reader;
 mod stack;
 mod statusline;
 mod tray;
+mod typer;
 mod ui;
 
 use gpui::{App, KeyBinding, Menu, MenuItem, actions, prelude::*};
@@ -34,7 +35,7 @@ fn main() {
         std::process::exit(code);
     }
     record_panics();
-    launch::import_login_path();
+    launch::import_login_env();
     let wanted = args
         .iter()
         .position(|a| a == "--account")
@@ -278,7 +279,11 @@ fn dev_command(line: &str, cx: &mut App) {
                 return;
             };
             let line = line.to_string();
-            let _ = w.update(cx, |view, _window, cx| view.dev_command(&line, cx));
+            let _ = w.update(cx, |view, window, cx| {
+                if !view.dev_window_command(&line, window, cx) {
+                    view.dev_command(&line, cx)
+                }
+            });
         }
     }
 }

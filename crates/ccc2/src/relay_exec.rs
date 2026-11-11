@@ -178,9 +178,14 @@ pub fn run(opts: RelayOpts, mut command: std::process::Command) -> i32 {
 
     let started = rt.block_on(async {
         let up = Upstream::parse(&upstream_url(config_dir.as_deref())).map_err(str::to_string)?;
-        let (relay, task) = ccc2_relay::start(up, Roots::Native, sink, now())
-            .await
-            .map_err(|_| "中継を起動できません".to_string())?;
+        let (relay, task) = ccc2_relay::start(
+            up,
+            Roots::Files(ccc2_relay::system_root_files(|k| std::env::var_os(k))),
+            sink,
+            now(),
+        )
+        .await
+        .map_err(|_| "中継を起動できません".to_string())?;
         hub.listen(&ccc2_relay::socket_path(&opts.account_dir, &opts.agent))
             .map_err(|_| "配信の socket を作れません".to_string())?;
         Ok::<_, String>((relay, task))

@@ -197,7 +197,8 @@ impl Board {
     // ---- Epic ----------------------------------------------------------
 
     pub fn create_epic(&self, t: &NewEpic) -> Result<Epic> {
-        if t.title.trim().is_empty() {
+        // 手動の Epic はタイトルが空でよい（Epic Agent が人間と決めて書く）
+        if t.title.trim().is_empty() && !t.manual {
             return Err(Error::Invalid("title is empty".into()));
         }
         for d in &t.depends_on {
@@ -211,8 +212,8 @@ impl Board {
         tx.execute(
             "INSERT INTO epics (title, goal, state, priority, machine, cwd, base, depends_on,
                                 permission_mode, created_by, created_at, updated_at, project_id,
-                                origin_account, origin_epic_id, origin_link_id)
-             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14)",
+                                origin_account, origin_epic_id, origin_link_id, manual)
+             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 t.title.trim(),
                 t.goal,
@@ -228,6 +229,7 @@ impl Board {
                 t.origin.as_ref().map(|o| o.account.clone()),
                 t.origin.as_ref().and_then(|o| o.epic_id),
                 t.origin.as_ref().map(|o| o.link_id),
+                t.manual,
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -249,11 +251,39 @@ impl Board {
             epic_id: Some(id),
             kind: MessageKind::System,
             author: t.created_by.clone(),
-            body: format!("Epic を作成しました: {}", t.title.trim()),
+            body: if t.manual {
+                "手動の Epic を作成しました（Epic Agent が人間と対話して、目的・完了条件を決めます）".into()
+            } else {
+                format!("Epic を作成しました: {}", t.title.trim())
+            },
             reference: None,
             notify_main: false,
         })?;
         self.get_epic(id)
+    }
+
+    /// 手動の Epic を作る（人間が画面で Project を選んだとき）。作業ディレクトリは Project のディレクトリ。
+    /// Main session には、作られたことを知らせる（Main session を通さずに作るため）。
+    pub fn create_manual_epic(&self, project_id: i64) -> Result<Epic> {
+        let p = self.get_project(project_id)?;
+        let new = NewEpic {
+            machine: p.host.clone(),
+            cwd: p.dir.clone(),
+            ..NewEpic::manual(p.id)
+        };
+        let t = self.create_epic(&new)?;
+        self.add_message(&NewMessage {
+            epic_id: Some(t.id),
+            kind: MessageKind::Judgment,
+            author: "human".into(),
+            body: format!(
+                "人間が {} に手動の Epic #{} を作りました。Epic Agent は人間と直接対話して進めます（目的・完了条件は Epic Agent が人間と決めて書きます）。指示や確認は求められたときだけで構いません。",
+                p.name, t.id
+            ),
+            reference: None,
+            notify_main: true,
+        })?;
+        Ok(t)
     }
 
     pub fn get_epic(&self, id: i64) -> Result<Epic> {
@@ -317,6 +347,19 @@ impl Board {
         self.conn.execute(
             "UPDATE epics SET title = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, title.trim(), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Epic の目的（goal）を書き換える（手動の Epic で、人間と合意した目的を Epic Agent が書く）。
+    pub fn set_epic_goal(&self, id: i64, goal: &str) -> Result<()> {
+        if goal.trim().is_empty() {
+            return Err(Error::Invalid("goal is empty".into()));
+        }
+        self.get_epic(id)?;
+        self.conn.execute(
+            "UPDATE epics SET goal = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, goal.trim(), now_ms()],
         )?;
         Ok(())
     }

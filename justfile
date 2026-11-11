@@ -66,16 +66,27 @@ icon:
     rm -rf "$tmp"
     echo "distribution/icon/ccc2.icns と crates/ccc2/assets/menubar.png を作りました"
 
-# dist/ccc2.app を作る（ad-hoc 署名）
+# 署名は scripts/sign-app.sh（安定した identifier と hardened runtime。既定は ad-hoc。
+# CCC2_SIGN_IDENTITY に identity を入れると、その証明書で署名する）
+# dist/ccc2.app を作る（署名は CCC2_SIGN_IDENTITY、無ければ ad-hoc）
 app: build
     rm -rf dist/ccc2.app
     mkdir -p dist/ccc2.app/Contents/MacOS dist/ccc2.app/Contents/Resources
     cp target/release/ccc2 target/release/ccc2-mcp target/release/ccc2-runtime dist/ccc2.app/Contents/MacOS/
     cp distribution/icon/ccc2.icns dist/ccc2.app/Contents/Resources/
     sed "s/@VERSION@/$(cargo metadata --offline --no-deps --format-version 1 | python3 -c 'import json,sys; print([p for p in json.load(sys.stdin)["packages"] if p["name"]=="ccc2"][0]["version"])')/" distribution/Info.plist > dist/ccc2.app/Contents/Info.plist
-    codesign --force --deep -s - dist/ccc2.app
+    bash scripts/sign-app.sh dist/ccc2.app
     @echo "dist/ccc2.app を作りました"
+
+# 動いている実行基盤（エージェント）は止めない。ccc2 を開き直すと新しい版になる
+# dist/ccc2.app を作り、~/Applications/ccc2.app に入れる（ここから起動するのを標準にする）
+install: app
+    mkdir -p "$HOME/Applications"
+    rm -rf "$HOME/Applications/ccc2.app"
+    ditto dist/ccc2.app "$HOME/Applications/ccc2.app"
+    codesign --verify --strict --deep "$HOME/Applications/ccc2.app"
+    @echo "$HOME/Applications/ccc2.app に入れました"
 
 # 実行基盤を止める（エージェントもすべて終わる）。ACCOUNT はアカウント名
 runtime-stop ACCOUNT:
-    HC_SESSION="ccc2-{{ACCOUNT}}" HC_SOCKET="${CCC2_HOME:-$HOME/.ccc2}/accounts/{{ACCOUNT}}/rt/core.sock" XDG_STATE_HOME="${CCC2_HOME:-$HOME/.ccc2}/accounts/{{ACCOUNT}}/rt/state" XDG_CONFIG_HOME="${CCC2_HOME:-$HOME/.ccc2}/accounts/{{ACCOUNT}}/rt/config" ./target/release/ccc2-runtime server stop
+    HC_SESSION="ccc2-{{ACCOUNT}}" HC_SOCKET="${CCC2_HOME:-$HOME/.ccc2}/accounts/{{ACCOUNT}}/rt/core.sock" HC_STATE_HOME="${CCC2_HOME:-$HOME/.ccc2}/accounts/{{ACCOUNT}}/rt/state" HC_CONFIG_HOME="${CCC2_HOME:-$HOME/.ccc2}/accounts/{{ACCOUNT}}/rt/config" ./target/release/ccc2-runtime server stop

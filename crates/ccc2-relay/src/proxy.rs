@@ -49,15 +49,18 @@ impl Upstream {
 
     /// URL を読む。エラーの文言に URL を含めない。
     pub fn parse(url: &str) -> Result<Upstream, &'static str> {
-        let uri: Uri = url
-            .trim()
-            .parse()
-            .map_err(|_| "上流の URL を読めません")?;
-        let scheme = uri.scheme().cloned().ok_or("上流の URL に https:// がありません")?;
+        let uri: Uri = url.trim().parse().map_err(|_| "上流の URL を読めません")?;
+        let scheme = uri
+            .scheme()
+            .cloned()
+            .ok_or("上流の URL に https:// がありません")?;
         if scheme != Scheme::HTTPS && scheme != Scheme::HTTP {
             return Err("上流の URL は https か http にしてください");
         }
-        let authority = uri.authority().cloned().ok_or("上流の URL にホストがありません")?;
+        let authority = uri
+            .authority()
+            .cloned()
+            .ok_or("上流の URL にホストがありません")?;
         if authority.as_str().contains('@') {
             return Err("上流の URL に利用者の情報（user@）を含めないでください");
         }
@@ -112,11 +115,38 @@ struct State {
 
 /// 上流の証明書を確かめる元。
 pub enum Roots {
-    /// OS の信頼する証明書（通常）
-    Native,
+    /// PEM のファイルから読む（通常は `system_root_files` の一覧）。
+    /// OS のキーチェーンは開かない（`rustls-native-certs` の OS の一覧はキーチェーンを開くため使わない）
+    Files(Vec<std::path::PathBuf>),
     /// 指定した CA だけ（試験用）
     Only(Vec<Vec<u8>>),
 }
+
+/// macOS に入っているルート証明書の一覧（PEM）。
+pub const SYSTEM_CERT_FILE: &str = "/etc/ssl/cert.pem";
+
+/// 上流を確かめるのに使う PEM のファイル: macOS のルート証明書の一覧と、利用者が
+/// `SSL_CERT_FILE`・`NODE_EXTRA_CA_CERTS` で指定したファイル（会社の TLS 検査の CA など）。
+/// claude（Node）も、同梱のルート証明書と `NODE_EXTRA_CA_CERTS` を使うので、信頼する先がそろう。
+pub fn system_root_files(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<std::path::PathBuf> {
+    let mut v = vec![std::path::PathBuf::from(SYSTEM_CERT_FILE)];
+    for k in ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"] {
+        if let Some(p) = var(k).filter(|p| !p.is_empty()) {
+            let p = std::path::PathBuf::from(p);
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+/// 上流の証明書を信頼できなかったときに claude へ返す文。
+pub const UNTRUSTED_UPSTREAM: &str = "ccc2 relay: the upstream TLS certificate is not trusted. \
+If your network inspects TLS (a company proxy), set NODE_EXTRA_CA_CERTS to a PEM file with its CA \
+certificate before starting ccc2 (see docs/ccc2-security.md).";
 
 /// 中継を始める。待ち受けは 127.0.0.1 の空いているポート。
 /// 戻り値の JoinHandle は待ち受けが終わる（壊れる）と終わる。
@@ -198,9 +228,12 @@ fn client(roots: Roots) -> std::io::Result<UpClient> {
         .map_err(|_| std::io::Error::other("TLS の設定を作れません"))?;
     let mut store = rustls::RootCertStore::empty();
     match roots {
-        Roots::Native => {
-            for c in rustls_native_certs::load_native_certs().certs {
-                let _ = store.add(c);
+        Roots::Files(files) => {
+            for f in files {
+                // 読めないファイル・PEM でない部分は飛ばす（ほかのファイルの証明書で確かめる）
+                for c in rustls_native_certs::load_certs_from_paths(Some(&f), None).certs {
+                    let _ = store.add(c);
+                }
             }
         }
         Roots::Only(list) => {
@@ -286,6 +319,25 @@ fn strip_secret<'a>(path: &'a str, secret: &str) -> Option<&'a str> {
     ok.then_some(if tail.is_empty() { "/" } else { tail })
 }
 
+/// 上流の証明書を信頼できなかったための失敗か（エラーの原因をたどって rustls の証明書のエラーを探す）。
+/// io::Error は中に別の io::Error を包むことがあるので、`get_ref` でも中へたどる。
+fn is_certificate_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    if matches!(
+        e.downcast_ref::<rustls::Error>(),
+        Some(rustls::Error::InvalidCertificate(_))
+    ) {
+        return true;
+    }
+    if let Some(inner) = e
+        .downcast_ref::<std::io::Error>()
+        .and_then(|io| io.get_ref())
+        && is_certificate_error(inner)
+    {
+        return true;
+    }
+    e.source().is_some_and(is_certificate_error)
+}
+
 async fn handle(state: &State, req: Request<Incoming>) -> Response<ProxyBody> {
     let (mut parts, body) = req.into_parts();
     let Some(rest) = strip_secret(parts.uri.path(), &state.secret) else {
@@ -306,6 +358,9 @@ async fn handle(state: &State, req: Request<Incoming>) -> Response<ProxyBody> {
     let up = Request::from_parts(parts, body.boxed());
     let res = match state.client.request(up).await {
         Ok(r) => r,
+        Err(e) if is_certificate_error(&e) => {
+            return plain(StatusCode::BAD_GATEWAY, UNTRUSTED_UPSTREAM);
+        }
         Err(_) => return plain(StatusCode::BAD_GATEWAY, "ccc2 relay: upstream error"),
     };
     let (mut parts, body) = res.into_parts();
@@ -395,7 +450,9 @@ mod tests {
     fn upstream_urls() {
         let u = Upstream::parse("https://proxy.example.com/base/").unwrap();
         assert_eq!(
-            u.uri("/v1/messages", Some("beta=true")).unwrap().to_string(),
+            u.uri("/v1/messages", Some("beta=true"))
+                .unwrap()
+                .to_string(),
             "https://proxy.example.com/base/v1/messages?beta=true"
         );
         let u = Upstream::parse(Upstream::DEFAULT).unwrap();
@@ -403,7 +460,13 @@ mod tests {
             u.uri("/v1/messages", None).unwrap().to_string(),
             "https://api.anthropic.com/v1/messages"
         );
-        for bad in ["ftp://x", "proxy.example.com", "https://u:p@x", "https://x/?k=v", ""] {
+        for bad in [
+            "ftp://x",
+            "proxy.example.com",
+            "https://u:p@x",
+            "https://x/?k=v",
+            "",
+        ] {
             let e = Upstream::parse(bad).err().unwrap();
             assert!(!e.contains("example") && !e.contains("u:p"), "{e}");
         }
@@ -423,7 +486,10 @@ mod tests {
     #[test]
     fn hop_by_hop_headers_are_removed_and_values_hidden() {
         let mut h = HeaderMap::new();
-        h.insert("connection", HeaderValue::from_static("keep-alive, x-trace"));
+        h.insert(
+            "connection",
+            HeaderValue::from_static("keep-alive, x-trace"),
+        );
         h.insert("x-trace", HeaderValue::from_static("1"));
         h.insert("keep-alive", HeaderValue::from_static("timeout=5"));
         h.insert("authorization", HeaderValue::from_static("Bearer CANARY"));

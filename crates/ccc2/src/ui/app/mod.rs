@@ -24,6 +24,8 @@ mod links;
 mod projects;
 mod review;
 mod side;
+mod stack_filter;
+mod tui;
 
 use super::components::{button, chip, notice_text, screen_box, section_title};
 use super::text_input::{Submitted, TextInput};
@@ -196,6 +198,8 @@ pub struct BoardApp {
     drop_form: Option<(i64, Option<String>)>,
     /// 変更スタックの画面のチェックボックスで選んでいる Change（選んだ順。同じリポジトリのものだけ）
     picked: Vec<i64>,
+    /// 変更スタックの画面の、状態による絞り込み（保存しない。開くたびに積み上げ中だけ）
+    stack_filter: stack_filter::StackFilter,
     /// 選んだ Change から Bundle を作る欄を開いているか、と選んでいる mode
     bundle_form: Option<BundleMode>,
     /// 選んだ Change から作る Bundle のタイトル
@@ -223,6 +227,13 @@ pub struct BoardApp {
     layout: layout::Layout,
     /// 左のパネルで、会話の代わりに TUI の画面を出す
     show_tui: bool,
+    /// TUI の画面のキーの受け口（フォーカスと日本語入力。tui.rs）
+    term: Entity<tui::TermKeys>,
+    /// TUI の画面にフォーカスがあるか（描くときに確かめる）
+    tui_focused: bool,
+    /// TUI の画面で選んでいる文字（⌘C でコピー）と、スクロール
+    tui_select: crate::ui::selectable::Selection,
+    tui_scroll: ScrollHandle,
     ticks: u64,
     accounts_open: bool,
     /// Main の欄のメニュー（☰）を開いているか
@@ -327,6 +338,7 @@ impl BoardApp {
             )
             .multiline()
         });
+        let term = cx.new(|cx| tui::TermKeys::new(shared.clone(), cx));
         let mut subs = vec![];
         for i in [
             &pf_name,
@@ -391,6 +403,7 @@ impl BoardApp {
                         v.tick(cx);
                     }
                     v.chat_tick(cx);
+                    v.tui_tick(cx);
                 });
                 if r.is_err() {
                     break;
@@ -454,6 +467,7 @@ impl BoardApp {
             drop_input,
             drop_form: None,
             picked: vec![],
+            stack_filter: Default::default(),
             bundle_form: None,
             bundle_title,
             detail_scroll: ScrollHandle::new(),
@@ -471,6 +485,10 @@ impl BoardApp {
             prompts: HashMap::new(),
             layout: layout::Layout::load(paths.ui_state()),
             show_tui: false,
+            term,
+            tui_focused: false,
+            tui_select: Default::default(),
+            tui_scroll: ScrollHandle::new(),
             ticks: 0,
             accounts_open: false,
             main_menu_open: false,
@@ -866,6 +884,24 @@ impl BoardApp {
         cx.notify();
     }
 
+    /// 手動の Epic を作る（Main session を通さない。Main session には作ったことを知らせる）。
+    /// ccc2 がすぐに Epic Agent を起動するので、左の欄をその Epic Agent に切り替えて話せるようにする。
+    fn create_manual_epic(&mut self, project_id: i64, cx: &mut Context<Self>) {
+        match self.board.create_manual_epic(project_id) {
+            Ok(e) => {
+                self.side = Side::Agent(e.id);
+                self.agent_task = None;
+                self.flash(format!(
+                    "手動の Epic #{} を作りました。Epic Agent が起動したら、左の欄で話しかけてください",
+                    e.id
+                ));
+            }
+            Err(e) => self.flash(format!("手動の Epic を作れません: {e}")),
+        }
+        self.reload();
+        cx.notify();
+    }
+
     /// 完了した Epic を開き直す（人間の判断。Main session にも知らせる）。
     fn reopen_epic(&mut self, id: i64, reason: String, cx: &mut Context<Self>) {
         match self.board.reopen_epic_by(id, "human", &reason) {
@@ -982,6 +1018,30 @@ impl BoardApp {
             .flat_map(|rs| rs.changes.iter())
             .find(|c| c.id == first)
             .map(|c| c.repo.as_str())
+    }
+
+    /// 変更スタックの絞り込みの項目を切り替える。隠れた Change は選択から外す
+    /// （見えないものを選んだまま Bundle を作らないため）。
+    fn toggle_stack_filter(&mut self, k: stack_filter::Kind, cx: &mut Context<Self>) {
+        self.stack_filter.toggle(k);
+        let n = self
+            .stack_filter
+            .retain_picked(&mut self.picked, &self.stacks);
+        if n > 0 {
+            self.flash(format!(
+                "絞り込みで隠れた Change {n} 件を選択から外しました"
+            ));
+        }
+        if self.picked.is_empty() {
+            self.bundle_form = None;
+        }
+        cx.notify();
+    }
+
+    /// 変更スタックの絞り込みを既定（積み上げ中だけ）に戻す。
+    fn reset_stack_filter(&mut self, cx: &mut Context<Self>) {
+        self.stack_filter = Default::default();
+        cx.notify();
     }
 
     /// 選択をすべて解除する（Bundle を作る欄も閉じる）。
@@ -1127,6 +1187,7 @@ impl BoardApp {
 
 impl Render for BoardApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tui_focused = self.term.read(cx).focus.is_focused(window);
         let content: AnyElement = match (self.project_form_view(cx), self.view, self.scope) {
             (Some(f), _, _) => f,
             (None, View::Board, Scope::Summary) => self.summary_view(cx).into_any_element(),

@@ -105,6 +105,11 @@ impl BoardApp {
             // pick 3（Change のチェックボックスを押す）/ pick-clear（選択を解除）
             ("pick", _) => self.toggle_pick(b.parse().unwrap_or(0), cx),
             ("pick-clear", _) => self.clear_picked(cx),
+            ("stack-filter", "reset") => self.reset_stack_filter(cx),
+            ("stack-filter", k) => match stack_filter::Kind::parse(k) {
+                Some(k) => self.toggle_stack_filter(k, cx),
+                None => eprintln!("ccc2: stack-filter の項目が分かりません: {k}"),
+            },
             // bundle-form（選んだ Change を Bundle にする欄を開く・閉じる）
             ("bundle-form", _) => self.toggle_bundle_form(cx),
             // bundle-title タイトル（欄に書くだけ）/ bundle-mode pr|merge / bundle-create（作って承認する）
@@ -134,6 +139,12 @@ impl BoardApp {
                 self.review_input.update(cx, |i, cx| i.set_text(&t, cx));
             }
             ("tui", _) => self.show_tui = !self.show_tui,
+            // manual <Project 名>: その Project に手動の Epic を作る（Project の画面の「＋ 手動の Epic」）
+            ("manual", name) => {
+                if let Some(id) = self.projects.iter().find(|p| p.name == name).map(|p| p.id) {
+                    self.create_manual_epic(id, cx)
+                }
+            }
             // 会話の欄をマウスでなぞったことにして、選んだ文字を標準エラーに出す（chat-drag x1 y1 x2 y2）
             ("chat-drag", _) => {
                 let v: Vec<f32> = format!("{b} {c}")

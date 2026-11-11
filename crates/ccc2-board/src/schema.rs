@@ -33,6 +33,8 @@ pub(crate) const LAYOUT: Layout = Layout {
              created_at  INTEGER NOT NULL,
              updated_at  INTEGER NOT NULL
          );",
+        // 13: 手動の Epic（人間が画面で Project を選んで作る、白紙の Epic。Epic Agent は人間と対話して進める）
+        "ALTER TABLE epics ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;",
     ],
 };
 

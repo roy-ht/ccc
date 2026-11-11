@@ -646,14 +646,28 @@ fn with_trailer(body: &str, change_id: &str) -> String {
     format!("{body}{sep}{line}\n")
 }
 
+/// ローカルだけで済む git の操作に使うコマンド（`git` の後ろに引数を足して使う）。
+///
+/// ccc2 が自分で走らせる git は、worktree・merge-tree・commit-tree・status などリポジトリの中で完結する
+/// 操作だけで、資格情報は要らない。そこで資格情報のヘルパー（osxkeychain など）を呼ばないようにする。
+/// - `-c credential.helper=`: 設定ファイルのヘルパーの一覧を空にする（キーチェーンに触れない）
+/// - `GIT_TERMINAL_PROMPT=0`: 端末で資格情報を尋ねない
+///
+/// エージェントが端末で動かす git（push など）には関わらない（その git はユーザーの設定どおりに動く）。
+pub fn local_git(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.current_dir(dir)
+        .args(["-c", "credential.helper="])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    c
+}
+
 fn raw(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Out> {
-    let out = Command::new("git")
-        .current_dir(dir)
+    let out = local_git(dir)
         .args(args)
         .envs(env.iter().copied())
-        .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
         .output()
         .map_err(|e| GitError(format!("git を実行できません: {e}")))?;
     Ok(Out {

@@ -12,6 +12,9 @@ impl BoardApp {
             .p_3()
             .gap_4()
             .overflow_y_scroll()
+            .when(!self.stacks.is_empty(), |d| {
+                d.child(self.stack_filter_bar(cx))
+            })
             .child(
                 div()
                     .flex()
@@ -45,16 +48,30 @@ impl BoardApp {
             );
         }
         // Project 名でまとめる（stack_groups。Bundle はリポジトリごとなので、まとまりの中はリポジトリの枠のまま）
+        // 絞り込みで何も見えなくなったリポジトリ・まとまりは出さない（隠れた件数は一番上の欄に出る）
+        let filter = self.stack_filter;
+        let mut shown_any = false;
         for (pids, idx) in stack_groups(&self.stacks, &self.epics, &self.projects) {
+            let repos: Vec<(&RepoStack, stack_filter::Visible)> = idx
+                .into_iter()
+                .map(|i| &self.stacks[i])
+                .map(|rs| (rs, filter.visible(rs)))
+                .filter(|(_, v)| !v.bundles.is_empty() || !v.changes.is_empty())
+                .collect();
+            if repos.is_empty() {
+                continue;
+            }
+            shown_any = true;
             root = root.child(self.stack_group_head(&pids));
-            for rs in idx.into_iter().map(|i| &self.stacks[i]) {
+            for (rs, v) in repos {
                 // Bundle を先に、含まれる Change をその下に入れ子にして並べる
+                // （入れ子の Change は Bundle に付いていく。Change 自身の状態では絞らない）
                 let mut bundles = div().flex().flex_col().gap_2();
-                for b in &rs.bundles {
+                for b in &v.bundles {
                     bundles = bundles.child(self.bundle_card(b, &rs.changes, cx));
                 }
                 let mut changes = div().flex().flex_col().gap_1();
-                for c in &rs.changes {
+                for c in &v.changes {
                     // Change 側には、所属する Bundle を出す
                     let owners: Vec<&Bundle> = rs
                         .bundles
@@ -95,22 +112,153 @@ impl BoardApp {
                         .child(section_title(
                             "Bundle（PR・マージの単位）と、含まれる Change",
                         ))
-                        .child(if rs.bundles.is_empty() {
+                        .child(if v.bundles.is_empty() {
                             div()
                                 .text_xs()
                                 .text_color(theme::dim())
-                                .child("まだ提案はありません")
+                                .child(if rs.bundles.is_empty() {
+                                    "まだ提案はありません".to_string()
+                                } else {
+                                    format!(
+                                        "絞り込みで見せる状態の Bundle はありません（{} 件が隠れています）",
+                                        v.hidden.bundles
+                                    )
+                                })
                                 .into_any_element()
                         } else {
                             bundles.into_any_element()
                         })
                         .child(section_title("Change（Epic の成果）"))
                         .child(self.pick_bar(&rs.repo, cx))
-                        .child(changes),
+                        .child(if v.changes.is_empty() {
+                            div()
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child(format!(
+                                    "絞り込みで見せる状態の Change はありません（{} 件が隠れています）",
+                                    v.hidden.changes
+                                ))
+                                .into_any_element()
+                        } else {
+                            changes.into_any_element()
+                        }),
                 );
             }
         }
+        if !self.stacks.is_empty() && !shown_any {
+            root = root.child(
+                div()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme::border())
+                    .text_color(theme::dim())
+                    .child("絞り込みで見せる状態のものはありません。一番上の欄で、見せる状態にチェックを入れてください。"),
+            );
+        }
         root
+    }
+
+    /// 変更スタックの一番上の、状態による絞り込みの欄。
+    /// 項目ごとにチェックボックスと件数（Bundle・Change）を出し、隠れている件数を右に出す。
+    /// Change を選ぶチェックボックス（行の左）と取り違えないよう、「表示する状態」の見出しを付けた枠にまとめ、
+    /// 丸みのある札の形にする。
+    fn stack_filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let f = self.stack_filter;
+        let counts = stack_filter::counts(&self.stacks);
+        let hidden: usize = stack_filter::Kind::ALL
+            .iter()
+            .zip(counts.iter())
+            .filter(|(k, _)| !f.shows(**k))
+            .map(|(_, n)| n.total())
+            .sum();
+        let mut bar = div()
+            .flex()
+            .flex_shrink_0()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .bg(theme::panel())
+            .border_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::dim())
+                    .child("表示する状態"),
+            );
+        for (k, n) in stack_filter::Kind::ALL.into_iter().zip(counts) {
+            let on = f.shows(k);
+            let detail = if n.bundles > 0 && n.changes > 0 {
+                format!("Bundle {}・Change {}", n.bundles, n.changes)
+            } else if n.bundles > 0 {
+                format!("Bundle {}", n.bundles)
+            } else {
+                format!("Change {}", n.changes)
+            };
+            bar = bar.child(
+                div()
+                    .id(("stack-filter", k as u64))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if on { theme::accent() } else { theme::border() })
+                    .when(on, |d| d.bg(theme::card_selected()))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_stack_filter(k, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(14.))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if on { theme::accent() } else { theme::dim() })
+                            .when(on, |d| d.bg(theme::accent()).text_color(theme::card()))
+                            .text_xs()
+                            .child(if on { "✓" } else { "" }),
+                    )
+                    .child(div().text_sm().child(k.label()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if n.total() == 0 {
+                                theme::muted()
+                            } else {
+                                theme::dim().into()
+                            })
+                            .child(detail),
+                    ),
+            );
+        }
+        bar = bar.child(div().flex_1());
+        if hidden > 0 {
+            bar = bar.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::warn())
+                    .child(format!("{hidden} 件が隠れています")),
+            );
+        }
+        if !f.is_default() {
+            bar = bar.child(button(
+                "stack-filter-reset",
+                "既定に戻す",
+                theme::dim(),
+                cx.listener(|this, _, _, cx| this.reset_stack_filter(cx)),
+            ));
+        }
+        bar.into_any_element()
     }
 
     /// 変更スタックの、Project のまとまりの見出し（ボードの Project の見出しと同じ色の印と表題）。

@@ -185,3 +185,15 @@ mod tests {
         assert_eq!(v["no_parent"], true);
     }
 }
+
+/// 人間の打鍵 1 つ（`terminal.type` の要素）。JSON では `{"key": "enter"}` / `{"text": "あ"}` / `{"paste": "…"}`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Typed {
+    /// キーの名前（`enter` / `shift+tab` / `ctrl+c` / `up` など。`terminal.keys` と同じ）
+    Key(String),
+    /// 打った文字（日本語入力で確定した文字を含む）
+    Text(String),
+    /// 貼り付け（claude が求めていればブラケットペーストになる）
+    Paste(String),
+}

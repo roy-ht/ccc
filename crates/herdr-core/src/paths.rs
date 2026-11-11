@@ -13,15 +13,22 @@ pub struct Paths {
     pub config: PathBuf,
 }
 
+/// ccc2: core の状態と設定の場所（`XDG_STATE_HOME` / `XDG_CONFIG_HOME` の代わり）。端末の中のプログラムには渡さない。
+pub const HOME_VARS: [&str; 2] = ["HC_STATE_HOME", "HC_CONFIG_HOME"];
+
 impl Paths {
     pub fn from_env() -> Result<Paths, RpcError> {
         let session = session(std::env::var("HC_SESSION").ok())?;
-        let xdg = |var: &str, fallback: PathBuf| {
-            std::env::var_os(var).filter(|v| !v.is_empty()).map_or(fallback, PathBuf::from)
+        // ccc2: HC_STATE_HOME / HC_CONFIG_HOME を XDG_* より先に見る。XDG_* を書き換えると、
+        // core の環境を引き継ぐエージェント（git・gh など）の設定の場所まで変わってしまうため
+        let xdg = |vars: &[&str], fallback: PathBuf| {
+            vars.iter()
+                .find_map(|var| std::env::var_os(var).filter(|v| !v.is_empty()))
+                .map_or(fallback, PathBuf::from)
         };
         let (state_home, config_home) = crate::platform::data_dirs();
-        let state = xdg("XDG_STATE_HOME", state_home).join("herdr-core").join(&session);
-        let config = xdg("XDG_CONFIG_HOME", config_home).join("herdr-core").join("config.toml");
+        let state = xdg(&[HOME_VARS[0], "XDG_STATE_HOME"], state_home).join("herdr-core").join(&session);
+        let config = xdg(&[HOME_VARS[1], "XDG_CONFIG_HOME"], config_home).join("herdr-core").join("config.toml");
         // Where sockets go (Windows: the named pipe namespace), and their name prefix.
         let (run, prefix) = crate::platform::endpoints(&state);
         // HC_SOCKET, else `socket` in config, else the runtime dir. The holder sits beside it.

@@ -36,13 +36,32 @@ impl ScreenReader {
 
     /// 読み直しを頼む（すぐ戻る）。
     pub fn request(&self, agent: &str) {
-        let (m, cv) = &*self.queue;
-        let mut q = m.lock().unwrap();
-        if !q.pending.iter().any(|a| a == agent) {
-            q.pending.push(agent.to_string());
-        }
-        cv.notify_one();
+        request(&self.queue, agent);
     }
+
+    /// 別のスレッドから読み直しを頼むための持ち手（持ち手を捨ててもスレッドは止まらない）。
+    pub fn requests(&self) -> ScreenRequests {
+        ScreenRequests(self.queue.clone())
+    }
+}
+
+/// 読み直しの依頼だけができる持ち手（人間の打鍵を送るスレッドが、送った直後に頼む）。
+#[derive(Clone)]
+pub struct ScreenRequests(Arc<(Mutex<Queue>, Condvar)>);
+
+impl ScreenRequests {
+    pub fn request(&self, agent: &str) {
+        request(&self.0, agent);
+    }
+}
+
+fn request(queue: &(Mutex<Queue>, Condvar), agent: &str) {
+    let (m, cv) = queue;
+    let mut q = m.lock().unwrap();
+    if !q.pending.iter().any(|a| a == agent) {
+        q.pending.push(agent.to_string());
+    }
+    cv.notify_one();
 }
 
 impl Drop for ScreenReader {

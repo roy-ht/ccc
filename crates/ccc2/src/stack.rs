@@ -369,7 +369,7 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
     let msg = format!(
         "ccc2: Epic #{} {}\n\n{}: {cid}\n",
         epic.id,
-        epic.title,
+        epic.display_title(),
         ccc2_stack::TRAILER
     );
     wt.commit_all(&msg, &epic.worktree_extras)
@@ -400,7 +400,7 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
             base_rev: base_rev.clone(),
             head_rev: head,
             change_id: cid,
-            title: epic.title.clone(),
+            title: epic.display_title(),
         })
         .map_err(|e| e.to_string())?;
     record_change_artifact(board, epic.id, &c)?;
@@ -460,7 +460,7 @@ pub fn checkpoint_change(board: &Board, epic: &Epic, title: &str) -> Result<Stri
     let msg = format!(
         "ccc2: Epic #{} {}（区切り {n}: {title}）\n\n{}: {cid}\n",
         epic.id,
-        epic.title,
+        epic.display_title(),
         ccc2_stack::TRAILER
     );
     wt.commit_all(&msg, &epic.worktree_extras)
@@ -484,7 +484,7 @@ pub fn checkpoint_change(board: &Board, epic: &Epic, title: &str) -> Result<Stri
             base_rev: base_rev.clone(),
             head_rev: head.clone(),
             change_id: cid,
-            title: format!("{}（{title}）", epic.title),
+            title: format!("{}（{title}）", epic.display_title()),
         })
         .map_err(|e| e.to_string())?;
     record_change_artifact(board, epic.id, &c)?;
@@ -1291,6 +1291,128 @@ mod tests {
             updated.epic_id, second.epic_id,
             "元の Epic の Change のまま"
         );
+    }
+
+    /// 手動の Epic: 人間が画面で作った白紙の Epic を、Epic Agent が人間と決めた内容で埋め、
+    /// 完了の報告 → Main session が閉じる → 変更スタックに積まれる、まで普通の Epic と同じ流れに乗る
+    #[test]
+    fn manual_epic_is_defined_in_dialogue_and_goes_to_the_stack() {
+        let (_t, repo, _mem, paths) = setup();
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        let db = paths.dir.join("board.db");
+        let board = Board::open(&db).unwrap();
+        let p = board
+            .create_project(&NewProject {
+                name: "web".into(),
+                host: None,
+                dir: repo.display().to_string(),
+                shared: vec![],
+                copied: vec![],
+                cleanup: vec![],
+            })
+            .unwrap();
+        let e = board.create_manual_epic(p.id).unwrap();
+        assert!(e.manual && e.title.is_empty() && e.goal.is_empty());
+        assert_eq!(e.cwd, repo.display().to_string());
+        // Main session に作られたことを知らせる
+        assert!(
+            board
+                .pending_main_notifications()
+                .unwrap()
+                .iter()
+                .any(|m| m.epic_id == Some(e.id) && m.body.contains("手動の Epic"))
+        );
+        assign_worktree(&board, &paths, &e, Some(&p)).unwrap();
+        board.set_epic_state(e.id, EpicState::Running).unwrap();
+
+        // MCP の道具を本物の経路で呼ぶ（同じ DB を開いた Epic Agent と Main session）
+        let server = |role| ccc2_mcp::Server {
+            board: Board::open(&db).unwrap(),
+            role,
+            peers: None,
+            root: None,
+        };
+        let call = |s: &ccc2_mcp::Server, name: &str, args: serde_json::Value| {
+            let r = s
+                .handle(&serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}
+                }))
+                .unwrap();
+            (
+                r["result"]["isError"].as_bool().unwrap_or(false),
+                r["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        };
+        let worker = server(ccc2_mcp::Role::Worker { epic_id: e.id });
+        let main = server(ccc2_mcp::Role::Main);
+        // 決まっていないうちは完了を報告できない
+        let (err, text) = call(
+            &worker,
+            "report_done",
+            serde_json::json!({"summary": "s", "criteria": []}),
+        );
+        assert!(
+            err && text.contains("タイトル") && text.contains("完了条件"),
+            "{text}"
+        );
+        // 人間と決めた内容を書く
+        let (err, text) = call(
+            &worker,
+            "epic_define",
+            serde_json::json!({"title": "README を直す", "goal": "誤字を直す", "criteria": ["README の誤字が無い"]}),
+        );
+        assert!(!err, "{text}");
+        let (err, text) = call(
+            &worker,
+            "task_add",
+            serde_json::json!({"title": "直す", "goal": "誤字が無い", "covers": [1]}),
+        );
+        assert!(!err, "{text}");
+        let wd = PathBuf::from(board.get_epic(e.id).unwrap().workdir.unwrap());
+        std::fs::write(wd.join("a.txt"), "1\nfixed\n").unwrap();
+        let (err, text) = call(
+            &worker,
+            "task_update",
+            serde_json::json!({"task": "1", "state": "done", "result": "直した"}),
+        );
+        assert!(!err, "{text}");
+        let (err, text) = call(
+            &worker,
+            "report_done",
+            serde_json::json!({"summary": "直した", "criteria": []}),
+        );
+        assert!(!err, "{text}");
+        assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Reported);
+        // Main session が閉じると、変更スタックに積まれる（オーケストレーターと同じ関数）
+        let (err, text) = call(
+            &main,
+            "epic_close",
+            serde_json::json!({"epic_id": e.id, "note": "確認した"}),
+        );
+        assert!(!err, "{text}");
+        let e = board.get_epic(e.id).unwrap();
+        assert_eq!(e.state, EpicState::Done);
+        register_change(&board, &e).unwrap().unwrap();
+        let changes = board.list_changes().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].title, "README を直す");
+        // 普通の Epic では epic_define は使えない
+        let n = board
+            .create_epic(&NewEpic {
+                cwd: repo.display().to_string(),
+                ..NewEpic::new("普通", "g")
+            })
+            .unwrap();
+        let (err, _) = call(
+            &server(ccc2_mcp::Role::Worker { epic_id: n.id }),
+            "epic_define",
+            serde_json::json!({"title": "x"}),
+        );
+        assert!(err);
     }
 
     #[test]

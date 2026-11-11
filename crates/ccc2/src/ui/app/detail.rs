@@ -91,8 +91,15 @@ impl BoardApp {
                 div()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(t.title.clone()),
+                    .child(t.display_title()),
             )
+            .when(t.manual, |d| {
+                d.child(meta_row(
+                    "種類",
+                    "手動の Epic（Epic Agent と対話して進める。目的・完了条件は対話で決まる）"
+                        .into(),
+                ))
+            })
             .child(meta_row("優先度", t.priority.label().to_string()))
             .when_some(t.origin.clone(), |d, o| {
                 d.child(meta_row(

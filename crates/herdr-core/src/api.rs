@@ -104,6 +104,9 @@ methods! { Ctx<'_>;
     "terminal.keys" => terminal_keys, KeysParams => KeysResult,
         "Press named keys, encoded for the program's current keyboard modes. Same quiet rule as send.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params"];
+    "terminal.type" => terminal_type, TypeParams => TypeResult,
+        "ccc2: Type as a person would, from a client that draws the screen itself: named keys (encoded for the program's keyboard modes), text and pastes go in at once, wait only while an agent's input is going in, and count as the person's draft.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params"];
     "terminal.interrupt" => terminal_interrupt, InterruptParams => InterruptResult,
         "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params"];
@@ -448,7 +451,12 @@ async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcEr
     let timeout = wait_timeout(core, p.timeout)?; // checked before anything is typed
     let id = resolve(core, &p.terminal)?;
     let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
-    let sent = core.send(id, &text, p.force, p.only_if.map(|w| word(&w)).as_deref()).await?;
+    let only_if = p.only_if.map(|w| word(&w));
+    let sent = if p.unless_typing {
+        core.send_unless_typing(id, &text, p.force, only_if.as_deref()).await?
+    } else {
+        core.send(id, &text, p.force, only_if.as_deref()).await?
+    };
     if let Some(child) = p.caller.as_deref().and_then(crate::terminals::parse_id) {
         let mut st = core.lock();
         if let Some(c) = st
@@ -550,6 +558,12 @@ async fn terminal_keys(core: Ctx<'_>, p: KeysParams) -> Result<KeysResult, RpcEr
     core.saw(p.caller.as_deref(), id);
     core.flush_saved().await?;
     Ok(KeysResult { status, turn })
+}
+
+async fn terminal_type(core: Ctx<'_>, p: TypeParams) -> Result<TypeResult, RpcError> {
+    let id = resolve(core, &p.terminal)?;
+    let held = core.type_as_person(id, &p.input)?;
+    Ok(TypeResult { held })
 }
 
 async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {

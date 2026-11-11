@@ -42,7 +42,8 @@ impl Role {
                  区切りでは epic_handoff に、作業を再開するのに必要十分な情報（済んだこと・次にやること・注意点・未解決）を書き残してください。\
                  作ったもの（ファイル・生成データの場所・PR など）は artifact_add で記録します。\
                  人間に見てもらう必要があるとき（指示でレビューを求められたときや、見た目・文章など人間の判断が要るとき）は review_request で依頼します。web で見せるならサービスを 127.0.0.1 でバックグラウンドに起動して URL を、ファイルで見せるならその場所を渡します。結果は入力として届きます。待つ間はほかの Task を進めてよく、web のサービスは結果が届くまで止めないでください。\
-                 区切りで report_progress、終わったら report_done（完了条件ごとに満たしたかと根拠を書く。報告するだけで、閉じるのは Main session）、続けられなければ report_failed、判断に迷ったら ask を使ってください。完了条件そのものを変えたいときも ask で相談します。"
+                 区切りで report_progress、終わったら report_done（完了条件ごとに満たしたかと根拠を書く。報告するだけで、閉じるのは Main session）、続けられなければ report_failed、判断に迷ったら ask を使ってください。完了条件そのものを変えたいときも ask で相談します。\
+                 ただし手動の Epic（my_epic に「種類: 手動の Epic」とある）では、人間の指示を待って人間と対話しながら進め、人間と合意したタイトル・目的・完了条件を epic_define で書きます（推測で書かない）。"
             }
         }
     }
@@ -249,6 +250,16 @@ pub fn list(role: &Role) -> Vec<Value> {
                 "my_epic",
                 "担当 Epic の内容と、これまでのやり取りを読む。",
                 json!({}),
+                &[],
+            ),
+            tool(
+                "epic_define",
+                "手動の Epic（人間が画面で作った白紙の Epic）だけで使う。人間と話して合意したタイトル・目的（goal）・完了条件を Task Board に書く。人間が合意していない内容を推測で書いてはいけない（書く前に、書く内容を人間に見せて確かめる）。title・goal は書き換え、criteria は足す（指定しない項目は変えない）。完了条件を後から変えたいときも人間と話して決める。",
+                json!({
+                    "title": s("短いタイトル"),
+                    "goal": s("目的・背景・注意点（人間と合意した内容）"),
+                    "criteria": {"type": "array", "items": {"type": "string"}, "description": "足す完了条件（確かめられる形で。人間と合意したもの）"},
+                }),
                 &[],
             ),
             tool(
@@ -1254,6 +1265,56 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
             )?;
             Ok("記録しました。".into())
         }
+        (Role::Worker { epic_id }, "epic_define") => {
+            let t = board.get_epic(*epic_id).map_err(e)?;
+            if !t.manual {
+                return Err(
+                    "epic_define は手動の Epic だけで使えます。完了条件を変えたいときは ask で Main session に相談してください。"
+                        .into(),
+                );
+            }
+            if t.state.is_finished() {
+                return Err(format!("Epic #{} は{}です", t.id, t.state.label()));
+            }
+            let mut done = vec![];
+            if let Some(title) = args["title"].as_str().filter(|x| !x.trim().is_empty()) {
+                board.set_epic_title(t.id, title).map_err(e)?;
+                done.push(format!("タイトル「{}」", title.trim()));
+            }
+            if let Some(goal) = args["goal"].as_str().filter(|x| !x.trim().is_empty()) {
+                board.set_epic_goal(t.id, goal).map_err(e)?;
+                done.push("目的".to_string());
+            }
+            let criteria: Vec<String> = args["criteria"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for c in &criteria {
+                let c = board.add_criterion(t.id, c, &author).map_err(e)?;
+                done.push(format!("完了条件 {}「{}」", c.seq, c.text));
+            }
+            if done.is_empty() {
+                return Err("書く項目（title / goal / criteria）がありません".into());
+            }
+            let body = format!("人間と決めた内容を書きました: {}", done.join("、"));
+            msg(
+                board,
+                Some(t.id),
+                MessageKind::System,
+                &author,
+                &body,
+                None,
+                false,
+            )?;
+            Ok(format!("{body}。"))
+        }
         (Role::Worker { epic_id }, "report_done") => {
             let summary = arg_str(args, "summary")?;
             let path = args["result_path"].as_str().filter(|s| !s.is_empty());
@@ -1269,6 +1330,18 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                     "終わっていない Task があります: {}。task_update で done か dropped にしてから報告してください。",
                     open.join(", ")
                 ));
+            }
+            // 手動の Epic は、人間と決めたタイトル・目的・完了条件が無いまま完了にしない
+            // （Main session が確かめる基準と、変更スタックの Change の名前になるため）
+            let t = board.get_epic(*epic_id).map_err(e)?;
+            if t.manual {
+                let missing = manual_missing(board, &t)?;
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "手動の Epic の{}がまだありません。人間と話して決め、epic_define で書いてから報告してください。",
+                        missing.join("・")
+                    ));
+                }
             }
             let mut results: Vec<CriterionResult> = args["criteria"]
                 .as_array()
@@ -1601,7 +1674,11 @@ pub(crate) fn overview(board: &Board) -> Result<String, String> {
             project_name(board, t),
             t.id,
             t.state.label(),
-            t.title,
+            if t.manual {
+                format!("[手動] {}", t.display_title())
+            } else {
+                t.title.clone()
+            },
             if t.priority == Priority::Normal {
                 String::new()
             } else {
@@ -1631,7 +1708,7 @@ pub(crate) fn overview(board: &Board) -> Result<String, String> {
             project_name(board, t),
             t.id,
             t.state.label(),
-            t.title,
+            t.display_title(),
             s
         ));
     }
@@ -1663,12 +1740,27 @@ pub(crate) fn overview(board: &Board) -> Result<String, String> {
     Ok(out)
 }
 
+/// 手動の Epic で、完了を報告する前に決まっていないもの（タイトル・目的・完了条件）。
+fn manual_missing(board: &Board, t: &Epic) -> Result<Vec<&'static str>, String> {
+    let mut out = vec![];
+    if t.title.trim().is_empty() {
+        out.push("タイトル");
+    }
+    if t.goal.trim().is_empty() {
+        out.push("目的（goal）");
+    }
+    if board.list_criteria(t.id).map_err(e)?.is_empty() {
+        out.push("完了条件");
+    }
+    Ok(out)
+}
+
 pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
     let t = board.get_epic(id).map_err(e)?;
     let mut out = format!(
         "# Epic #{} {}\n- Project: {}\n- 状態: {}\n- 優先度: {}\n- 作業ディレクトリ: {}{}\n- 担当: {}\n",
         t.id,
-        t.title,
+        t.display_title(),
         project_name(board, &t),
         t.state.label(),
         t.priority.label(),
@@ -1681,6 +1773,9 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
     );
     if let Some(b) = &t.branch {
         out.push_str(&format!("- ブランチ: {b}\n"));
+    }
+    if t.manual {
+        out.push_str("- 種類: 手動の Epic（人間が画面で作った。Epic Agent が人間と対話して目的・完了条件を決め、epic_define で書く）\n");
     }
     if !t.depends_on.is_empty() {
         out.push_str(&format!("- 依存: {:?}\n", t.depends_on));

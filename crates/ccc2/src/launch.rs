@@ -12,6 +12,7 @@ use ccc2_board::{Board, ChatMessage, ChatRole, ChatStore, Epic, Project};
 use ccc2_rt::{RunRequest, Size};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const MAIN: &str = "main";
 /// ログイン（`claude auth login`）を動かす端末の名前。
@@ -35,33 +36,85 @@ pub fn claude_bin() -> PathBuf {
     .unwrap_or_else(|| PathBuf::from("claude"))
 }
 
-/// Finder から起動すると PATH が最小限になり、claude や git が見つからない。
-/// ログインシェルの PATH を取り込んで、実行基盤とエージェントに引き継ぐ。
-pub fn import_login_path() {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let out = std::process::Command::new(shell)
-        .args(["-l", "-c", "printf %s \"$PATH\""])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    let Ok(out) = out else { return };
-    let login = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if login.is_empty() {
+/// Finder から起動すると、環境変数が launchd の最小限のもの（PATH も `/usr/bin:/bin:…` だけ）になり、
+/// 端末から使うときと違う環境でエージェントが動いてしまう（claude や git が見つからない、など）。
+/// そこで、ログインシェルが作る環境変数を取り込み、実行基盤とエージェントに引き継ぐ。
+///
+/// - 端末から起動したとき（`SHLVL` がある＝シェルの子）は、すでにシェルの環境なので何もしない
+/// - ログインシェルは GUI の起動のときに 1 回だけ走らせる。走らせるのは `$SHELL -l -c 'exec /usr/bin/env -0'`
+///   という決まった形だけで、文字列を組み立てない（環境変数の一覧を NUL 区切りで受け取る）
+/// - 応答が無ければ 10 秒であきらめ、今の環境のまま動く
+pub fn import_login_env() {
+    if !needs_login_env(|k| std::env::var_os(k)) {
         return;
     }
-    let current = std::env::var("PATH").unwrap_or_default();
-    let mut parts: Vec<String> = current
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    for p in login.split(':') {
-        if !p.is_empty() && !parts.iter().any(|x| x == p) {
-            parts.push(p.to_string());
+    let Some(out) = run_login_shell(login_shell_command(), Duration::from_secs(10)) else {
+        return;
+    };
+    for (k, v) in login_env_to_import(&out) {
+        // SAFETY: 起動直後、他のスレッドを作る前に呼ぶ
+        unsafe { std::env::set_var(k, v) };
+    }
+}
+
+/// ログインシェルの環境を取り込む必要があるか（シェルの子として起動したなら要らない）。
+fn needs_login_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    var("SHLVL").is_none()
+}
+
+/// 利用者のログインシェル（`$SHELL`。絶対パスでなければ `/bin/zsh`）で、環境変数の一覧を出すコマンド。
+fn login_shell_command() -> std::process::Command {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| "/bin/zsh".into());
+    let mut c = std::process::Command::new(shell);
+    c.args(["-l", "-c", "exec /usr/bin/env -0"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    c
+}
+
+fn run_login_shell(mut cmd: std::process::Command, limit: Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) if st.success() => return reader.join().ok(),
+            Ok(Some(_)) => return None,
+            Ok(None) if started.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return None,
         }
     }
-    // SAFETY: 起動直後、他のスレッドを作る前に呼ぶ
-    unsafe { std::env::set_var("PATH", parts.join(":")) };
+}
+
+/// `env -0` の出力から、取り込む環境変数を選ぶ。
+/// シェルそのものの状態（`SHLVL`・`PWD`・`OLDPWD`・`_`）と、起動したプロセスに固有のもの
+/// （`__CF*`・`XPC_*`）は取り込まない。
+fn login_env_to_import(out: &[u8]) -> Vec<(String, String)> {
+    const SKIP: &[&str] = &["SHLVL", "PWD", "OLDPWD", "_"];
+    const SKIP_PREFIXES: &[&str] = &["__CF", "XPC_"];
+    out.split(|b| *b == 0)
+        .filter_map(|e| std::str::from_utf8(e).ok())
+        .filter_map(|e| e.split_once('='))
+        .filter(|(k, _)| {
+            !k.is_empty() && !SKIP.contains(k) && !SKIP_PREFIXES.iter().any(|p| k.starts_with(p))
+        })
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 /// claude を起動するコマンドの頭。開発・画面確認用に `CCC2_CLAUDE_CMD`（空白区切り）で差し替えられる。
@@ -441,7 +494,12 @@ pub fn worker(
         "--allowedTools".into(),
         "mcp__ccc2".into(),
         "--append-system-prompt".into(),
-        WORKER_PROMPT.into(),
+        // 手動の Epic は人間と対話して進めるので、役割の説明を分ける
+        if epic.manual {
+            MANUAL_WORKER_PROMPT.into()
+        } else {
+            WORKER_PROMPT.into()
+        },
     ]);
     if let Some(m) = &account.worker_model {
         argv.extend(["--model".into(), m.clone()]);
@@ -551,6 +609,13 @@ pub fn can_resume(paths: &Paths, epic: &Epic) -> bool {
 
 /// Epic Agent を起こし直したときの最初の入力。
 pub fn resume_prompt(epic: &Epic) -> String {
+    if epic.manual {
+        return format!(
+            "[ccc] 手動の Epic #{}「{}」を再開しました。my_epic で、決まっている目的・完了条件・Task と再開のための情報（handoff）を確認し、人間に今の状況を短く伝えてから、人間の指示を待ってください。",
+            epic.id,
+            epic.display_title()
+        );
+    }
     format!(
         "[ccc] Epic #{}「{}」の作業を再開します。my_epic で、Task の状態と再開のための情報（handoff）・その後のやり取りを確認してから続けてください。",
         epic.id, epic.title
@@ -558,10 +623,20 @@ pub fn resume_prompt(epic: &Epic) -> String {
 }
 
 pub fn worker_first_prompt(epic: &Epic, project: Option<&Project>) -> String {
-    let mut s = format!(
-        "Task Board の Epic #{}「{}」を担当してください。\n\n## 目的\n{}\n",
-        epic.id, epic.title, epic.goal
-    );
+    let mut s = if epic.manual {
+        format!(
+            "Task Board の手動の Epic #{} を担当してください。人間が画面で Project{} を選んで作った白紙の Epic で、目的・完了条件はまだ決まっていません。\n",
+            epic.id,
+            project
+                .map(|p| format!("「{}」", p.name))
+                .unwrap_or_default()
+        )
+    } else {
+        format!(
+            "Task Board の Epic #{}「{}」を担当してください。\n\n## 目的\n{}\n",
+            epic.id, epic.title, epic.goal
+        )
+    };
     if let Some(b) = &epic.branch {
         s.push_str(&format!(
             "\n## 作業場所\nこの作業ディレクトリは、この Epic 専用の git worktree（ブランチ {b}）です。コードの変更はこのブランチにコミットしてください（終わったときに残っている変更は ccc2 がコミットします）。\n"
@@ -582,7 +657,11 @@ pub fn worker_first_prompt(epic: &Epic, project: Option<&Project>) -> String {
             "生成物（git で管理しないデータなど）は、上のつながっているディレクトリか、絶対パスで指定した本来の場所に出してください。worktree の中のそれ以外の場所に出したものは、片付けのときに知らされ、取り出さないと消えます。生成物の場所は report_done で報告してください。\n",
         );
     }
-    s.push_str("\nまず my_epic を呼んで内容を確認し、作業を始めてください。");
+    if epic.manual {
+        s.push_str("\nまず my_epic を呼んで内容を確認してください。その後は自分で作業を始めず、人間に「何をしましょうか」と短く尋ねて、人間の指示を待ってください。");
+    } else {
+        s.push_str("\nまず my_epic を呼んで内容を確認し、作業を始めてください。");
+    }
     s
 }
 
@@ -663,8 +742,69 @@ const WORKER_PROMPT: &str = "\
 - git push や PR の作成はしません。
 ";
 
+/// 手動の Epic の Epic Agent の役割（人間と対話して進める）。
+const MANUAL_WORKER_PROMPT: &str = "\
+# あなたの役割: ccc2 の Epic Agent（手動の Epic）
+
+あなたは Task Board の手動の Epic を担当します。手動の Epic は、人間が画面で Project を選んで作った白紙の Epic で、最初は目的（goal）も完了条件もありません。人間はこの会話（ccc2 の画面の入力欄や、TUI の画面の直接操作）であなたに直接話しかけ、一緒に作業を進めます。
+
+- 最初に my_epic で内容を確認したら、自分で作業を始めずに人間の指示を待ちます。人間の返事を待って止まっていてかまいません（ccc2 はそれを止まった・失敗とは扱いません）。
+- 人間と話して決まったことだけを Task Board に書きます。推測で書いてはいけません。書く前に、書く内容を人間に見せて確かめます。
+  - タイトル・目的（goal）・完了条件は epic_define で書きます（title と goal は書き換え、criteria は足す）。完了条件は確かめられる形にします（例: 「cargo test が通る」「docs/x.md に手順がある」）。
+  - 作業の分け方は task_add で Task にし、task_update で状態を更新します（普通の Epic と同じ。Task には完了条件 goal と、Epic の完了条件のどれを満たすか covers を付けます）。
+- 作業そのものは普通の Epic と同じです。区切りごとに epic_handoff と task_update(handoff) に再開に必要な情報を書き、作ったものは artifact_add で記録し、report_progress で進み具合を伝えます。
+- 人間が「終わり」と言ったら、Task をすべて done か dropped にして report_done で報告します。タイトル・目的・完了条件が決まっていないと report_done はできません（その前に人間と決めて epic_define で書きます）。閉じるのは Main session で、閉じると成果が変更スタックに積まれます。
+- 人間に聞けば済むことは人間に聞きます。ask（Main session への相談）は、人間がいないときや Task Board の扱いに迷ったときだけ使います。
+- 続けられないときは report_failed(reason) を使います。
+- [ccc] で始まる入力は Task Board からの指示や答えです。
+- git push や PR の作成はしません。
+";
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn login_env_is_imported_only_outside_a_shell() {
+        use std::ffi::OsString;
+        assert!(super::needs_login_env(|_| None), "Finder から起動");
+        assert!(!super::needs_login_env(
+            |k| (k == "SHLVL").then(|| OsString::from("1"))
+        ));
+    }
+
+    #[test]
+    fn login_shell_is_run_with_fixed_arguments() {
+        let c = super::login_shell_command();
+        assert!(std::path::Path::new(c.get_program()).is_absolute());
+        let args: Vec<_> = c.get_args().collect();
+        assert_eq!(args, ["-l", "-c", "exec /usr/bin/env -0"]);
+    }
+
+    #[test]
+    fn login_shell_gives_up_when_it_hangs() {
+        let mut c = std::process::Command::new("/bin/sleep");
+        c.arg("5").stdout(std::process::Stdio::piped());
+        let t = std::time::Instant::now();
+        assert_eq!(
+            super::run_login_shell(c, super::Duration::from_millis(200)),
+            None
+        );
+        assert!(t.elapsed() < super::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn login_env_keeps_values_and_skips_shell_state() {
+        let out = b"PATH=/nix/bin:/usr/bin\0SHLVL=1\0PWD=/x\0_=/usr/bin/env\0A=b=c\0MULTI=1\n2\0__CF_USER_TEXT_ENCODING=0x1\0";
+        let got = super::login_env_to_import(out);
+        assert_eq!(
+            got,
+            [
+                ("PATH".to_string(), "/nix/bin:/usr/bin".to_string()),
+                ("A".into(), "b=c".into()),
+                ("MULTI".into(), "1\n2".into()),
+            ]
+        );
+    }
+
     use super::*;
     use ccc2_board::{Board, NewEpic};
 
@@ -934,6 +1074,34 @@ mod tests {
         // 最初の入力（最後の引数）を --add-dir が取り込まない位置に置く
         let at = req.argv.iter().position(|x| x == "--add-dir").unwrap();
         assert_eq!(req.argv[at + 2], "--allowedTools");
+    }
+
+    /// 手動の Epic の Epic Agent は、役割の説明と最初の入力が分かれ、自分で作業を始めずに人間の指示を待つ
+    #[test]
+    fn manual_epic_agent_waits_for_the_human() {
+        let (_t, p) = paths();
+        let a = Account::new("acct", 0);
+        let mut e = epic(None);
+        e.manual = true;
+        e.title = String::new();
+        let req = worker(&a, &p, &e, None).unwrap();
+        assert!(req.argv.iter().any(|x| x == MANUAL_WORKER_PROMPT));
+        assert!(!req.argv.iter().any(|x| x == WORKER_PROMPT));
+        let last = req.argv.last().unwrap();
+        assert!(
+            last.contains("手動の Epic") && last.contains("人間の指示を待って"),
+            "{last}"
+        );
+        assert!(!last.contains("作業を始めてください"));
+        assert!(
+            MANUAL_WORKER_PROMPT.contains("epic_define")
+                && MANUAL_WORKER_PROMPT.contains("推測で書いてはいけません")
+        );
+        // 再開のときも人間の指示を待つ
+        assert!(resume_prompt(&e).contains("人間の指示を待って"));
+        // 普通の Epic は今まで通り
+        let req = worker(&a, &p, &epic(None), None).unwrap();
+        assert!(req.argv.iter().any(|x| x == WORKER_PROMPT));
     }
 
     #[test]
