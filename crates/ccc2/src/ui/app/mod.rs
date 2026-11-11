@@ -224,6 +224,8 @@ pub struct BoardApp {
     show_tui: bool,
     ticks: u64,
     accounts_open: bool,
+    /// Main の欄のメニュー（☰）を開いているか
+    main_menu_open: bool,
     instr_input: Entity<TextInput>,
     main_input: Entity<TextInput>,
     login_input: Entity<TextInput>,
@@ -455,6 +457,7 @@ impl BoardApp {
             show_tui: false,
             ticks: 0,
             accounts_open: false,
+            main_menu_open: false,
             instr_input,
             main_input,
             login_input,

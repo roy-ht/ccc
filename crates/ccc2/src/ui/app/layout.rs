@@ -146,6 +146,15 @@ impl Layout {
         self.restore = None;
     }
 
+    /// 右のアイコンを押したとき: そのタブを開いていればたたみ、そうでなければそのタブを開く（トグル）。
+    pub(super) fn press_right(&mut self, tab: RightTab) {
+        if !self.right.collapsed && self.right.tab == tab {
+            self.set_right_collapsed(true);
+        } else {
+            self.open_right(tab);
+        }
+    }
+
     /// 要素を選んだとき: 詳細を出していなければ自動で開き、前の状態を覚える。
     pub(super) fn show_detail(&mut self) {
         let detail = Right {
@@ -261,6 +270,18 @@ impl BoardApp {
     pub(super) fn toggle_left(&mut self, cx: &mut Context<Self>) {
         let c = !self.layout.left_collapsed();
         self.layout.set_left_collapsed(c);
+        cx.notify();
+    }
+
+    /// 左のアイコンを押したとき: その中身を開いていればたたみ、そうでなければその中身で開く（トグル）。
+    /// Epic Agent に直接話しているときに「Main」を押したら、たたまずに Main session へ戻す。
+    pub(super) fn press_left(&mut self, side: Side, cx: &mut Context<Self>) {
+        if !self.layout.left_collapsed() && self.side == side {
+            self.layout.set_left_collapsed(true);
+        } else {
+            self.side = side;
+            self.layout.set_left_collapsed(false);
+        }
         cx.notify();
     }
 
@@ -463,6 +484,24 @@ mod tests {
         let (lw, rw) = l.widths(1800.);
         assert!(lw + rw + 2. * ACTIVITY_W + 2. * HANDLE_W + CENTER_MIN <= 1800.);
         assert!(rw > RIGHT_DEFAULT);
+    }
+
+    #[test]
+    fn pressing_the_open_right_tab_collapses() {
+        let (_d, p) = tmp();
+        let mut l = Layout::load(p);
+        l.press_right(RightTab::Projects);
+        assert!(!l.right_collapsed());
+        assert_eq!(l.right_tab(), RightTab::Projects);
+        // 別のタブなら切り替える
+        l.press_right(RightTab::Detail);
+        assert!(!l.right_collapsed());
+        assert_eq!(l.right_tab(), RightTab::Detail);
+        // 同じタブならたたむ・もう一度で開く
+        l.press_right(RightTab::Detail);
+        assert!(l.right_collapsed());
+        l.press_right(RightTab::Detail);
+        assert!(!l.right_collapsed());
     }
 
     #[test]

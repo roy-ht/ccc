@@ -75,6 +75,8 @@ impl BoardApp {
             ("instruct", _) => self.submit_instruction(format!("{b} {c}").trim().to_string(), cx),
             ("main", _) => self.submit_main(format!("{b} {c}").trim().to_string(), cx),
             ("accounts", _) => self.accounts_open = !self.accounts_open,
+            // main-menu: Main の欄のメニュー（☰）を開く・閉じる
+            ("main-menu", _) => self.main_menu_open = !self.main_menu_open,
             ("key", _) => self.keys(b, &[c]),
             // approve <番号> [pr|merge]
             ("approve", _) => match BundleMode::parse(c) {
@@ -154,6 +156,18 @@ impl BoardApp {
             }
             // 左のパネルをたたむ・開く / 幅を決める（left-width 600, right-width 500）
             ("left-toggle", _) => self.toggle_left(cx),
+            // press-left main|activity|log|links / press-right projects|detail: 端のアイコンを押す（トグル）
+            ("press-left", _) => {
+                let side = match b {
+                    "activity" => Side::Activity,
+                    "log" => Side::Log,
+                    "links" => Side::Links,
+                    _ => Side::Main,
+                };
+                self.press_left(side, cx)
+            }
+            ("press-right", "projects") => self.layout.press_right(layout::RightTab::Projects),
+            ("press-right", "detail") => self.layout.press_right(layout::RightTab::Detail),
             // 右のサイドバーをたたむ・開く / 右のアイコンを押したのと同じ（right projects|detail）
             ("right-toggle", _) => self.toggle_right(cx),
             ("right", "projects") => self.layout.open_right(layout::RightTab::Projects),

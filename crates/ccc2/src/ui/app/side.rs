@@ -127,7 +127,14 @@ impl BoardApp {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Epic #{epic_id} の Epic Agent")),
+                            .min_w_0()
+                            .truncate()
+                            .child(agent_title(
+                                epic.as_ref()
+                                    .and_then(|e| self.epic_project(e))
+                                    .map(|p| p.name.as_str()),
+                                epic_id,
+                            )),
                     )
                     .child(chip(label, color))
                     .child(div().flex_1())
@@ -262,36 +269,15 @@ impl BoardApp {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Main session"),
-                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Main"))
                     .child(chip(label, color))
                     .child(focus_chip(self.focus.as_ref()))
                     .when(pending_out > 0, |d| {
                         d.child(chip(&format!("送信待ち {pending_out}"), theme::warn()))
                     })
                     .child(div().flex_1())
-                    .child(self.tui_toggle("main-tui", cx))
-                    .child(button(
-                        "main-esc",
-                        "中断（Esc）",
-                        theme::dim(),
-                        cx.listener(|this, _, _, _| {
-                            let _ = this.tx.send(Cmd::Interrupt {
-                                agent: launch::MAIN.into(),
-                            });
-                        }),
-                    ))
-                    .child(button(
-                        "main-restart",
-                        "再起動",
-                        theme::dim(),
-                        cx.listener(|this, _, _, _| {
-                            let _ = this.tx.send(Cmd::RestartMain);
-                        }),
-                    )),
+                    // TUI・中断・再起動はあまり使わないので、1 つのメニュー（☰）にまとめる
+                    .child(self.main_menu(cx)),
             )
             .when_some(main.as_ref().and_then(|a| a.info.clone()), |d, i| {
                 d.child(
@@ -459,5 +445,116 @@ impl BoardApp {
                 cx.notify();
             }),
         )
+    }
+}
+
+/// Epic Agent の欄の表題（「Project / Epic #n」。Project に属さない Epic は「Epic #n」）。
+pub(super) fn agent_title(project: Option<&str>, epic_id: i64) -> String {
+    match project {
+        Some(p) => format!("{p} / Epic #{epic_id}"),
+        None => format!("Epic #{epic_id}"),
+    }
+}
+
+impl BoardApp {
+    /// Main の欄の右上のメニュー（☰）。押すと TUI の表示の切り替え・中断（Esc を送る）・再起動を出す。
+    fn main_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.main_menu_open;
+        let show_tui = self.show_tui;
+        let entry = |id: &str, label: &str| {
+            div()
+                .id(SharedString::from(id.to_string()))
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .hover(|d| d.bg(theme::card_hover()))
+                .child(label.to_string())
+        };
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(button(
+                "main-menu",
+                "☰",
+                if open { theme::accent() } else { theme::dim() },
+                cx.listener(|this, _, _, cx| {
+                    this.main_menu_open = !this.main_menu_open;
+                    cx.notify();
+                }),
+            ))
+            .when(open, |d| {
+                // 下の会話の欄より後に描くよう deferred にする（そのままだと会話の欄の下に隠れる）
+                d.child(
+                    gpui::deferred(
+                        div()
+                            .absolute()
+                            .top(px(28.))
+                            .right_0()
+                            .w(px(220.))
+                            .p_1()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(theme::border())
+                            .bg(theme::panel())
+                            .shadow_lg()
+                            .occlude()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                entry(
+                                    "main-menu-tui",
+                                    if show_tui {
+                                        "会話を表示"
+                                    } else {
+                                        "TUI を表示"
+                                    },
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.main_menu_open = false;
+                                        this.show_tui = !show_tui;
+                                        this.chat_sig = (0, 0, 0, false);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(entry("main-menu-esc", "中断（Esc を送る）").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.main_menu_open = false;
+                                    let _ = this.tx.send(Cmd::Interrupt {
+                                        agent: launch::MAIN.into(),
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(entry("main-menu-restart", "再起動").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.main_menu_open = false;
+                                    let _ = this.tx.send(Cmd::RestartMain);
+                                    cx.notify();
+                                },
+                            )))
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.main_menu_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .with_priority(1),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_title;
+
+    #[test]
+    fn agent_title_shows_project_and_epic() {
+        assert_eq!(agent_title(Some("ccc"), 18), "ccc / Epic #18");
+        assert_eq!(agent_title(None, 3), "Epic #3");
     }
 }
