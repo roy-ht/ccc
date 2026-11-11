@@ -100,6 +100,24 @@ impl BoardApp {
                 self.ask_drop(id, c.to_string(), cx)
             }
             ("drop-confirm", _) => self.confirm_drop(cx),
+            // pick 3（Change のチェックボックスを押す）/ pick-clear（選択を解除）
+            ("pick", _) => self.toggle_pick(b.parse().unwrap_or(0), cx),
+            ("pick-clear", _) => self.clear_picked(cx),
+            // bundle-form（選んだ Change を Bundle にする欄を開く・閉じる）
+            ("bundle-form", _) => self.toggle_bundle_form(cx),
+            // bundle-title タイトル（欄に書くだけ）/ bundle-mode pr|merge / bundle-create（作って承認する）
+            ("bundle-title", _) => {
+                let t = format!("{b} {c}").trim().to_string();
+                self.bundle_title.update(cx, |i, cx| i.set_text(&t, cx));
+            }
+            ("bundle-mode", _) => {
+                if self.bundle_form.is_some()
+                    && let Some(m) = BundleMode::parse(b)
+                {
+                    self.bundle_form = Some(m);
+                }
+            }
+            ("bundle-create", _) => self.create_bundle_from_picked(cx),
             ("human-only", _) => self.human_only = !self.human_only,
             // review <番号> approve|changes <コメント>
             ("review", _) => {

@@ -260,6 +260,16 @@ impl ChangeState {
     pub fn is_open(self) -> bool {
         matches!(self, ChangeState::Stacked | ChangeState::Bundled)
     }
+
+    /// Bundle に入れられない理由（入れられるなら `None`）。
+    /// 積み上げ中と PR 準備済み（片付いていない Change）だけを Bundle に入れられる。
+    pub fn unbundlable_reason(self) -> Option<&'static str> {
+        match self {
+            ChangeState::Stacked | ChangeState::Bundled => None,
+            ChangeState::Merged => Some("取り込み済みなので Bundle にできません"),
+            ChangeState::Dropped => Some("取り下げたので Bundle にできません"),
+        }
+    }
 }
 
 /// まだ片付いていない Change の数（ヘッダーの「変更スタック N」・board_overview で使う）。

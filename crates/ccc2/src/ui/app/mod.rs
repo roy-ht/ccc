@@ -191,6 +191,12 @@ pub struct BoardApp {
     drop_input: Entity<TextInput>,
     /// 取り下げの欄を開いている Change（と、確認を待っている理由）
     drop_form: Option<(i64, Option<String>)>,
+    /// 変更スタックの画面のチェックボックスで選んでいる Change（選んだ順。同じリポジトリのものだけ）
+    picked: Vec<i64>,
+    /// 選んだ Change から Bundle を作る欄を開いているか、と選んでいる mode
+    bundle_form: Option<BundleMode>,
+    /// 選んだ Change から作る Bundle のタイトル
+    bundle_title: Entity<TextInput>,
     /// 詳細の欄のスクロール（画面確認の命令で下まで送るため）
     detail_scroll: ScrollHandle,
     /// アカウントの保存場所（中継の状態・配信の socket）
@@ -280,6 +286,8 @@ impl BoardApp {
             )
             .multiline()
         });
+        let bundle_title =
+            cx.new(|cx| TextInput::new(cx, "Bundle のタイトル（例: 変更スタックの見直し）"));
         let review_input = cx.new(|cx| {
             TextInput::new(
                 cx,
@@ -335,6 +343,9 @@ impl BoardApp {
                 if let Sel::Change(id) = this.sel {
                     this.ask_drop(id, ev.0.clone(), cx)
                 }
+            }),
+            cx.subscribe(&bundle_title, |this, _, _: &Submitted, cx| {
+                this.create_bundle_from_picked(cx)
             }),
             cx.subscribe(&retry_input, |this, _, ev: &Submitted, cx| {
                 if let Sel::Epic(id) = this.sel {
@@ -421,6 +432,9 @@ impl BoardApp {
             retry_input,
             drop_input,
             drop_form: None,
+            picked: vec![],
+            bundle_form: None,
+            bundle_title,
             detail_scroll: ScrollHandle::new(),
             paths_dir: paths.dir.clone(),
             chat: ChatStore::open(&paths.chat_db()).ok(),
@@ -486,6 +500,17 @@ impl BoardApp {
             .and_then(|x| x.for_account(&self.account.id))
             .unwrap_or_default();
         self.stacks = stack::overview(&self.board);
+        // 選んでいた Change が Bundle にできない状態になったら（取り込み・取り下げ）、選択から外す
+        let stacks = &self.stacks;
+        self.picked.retain(|id| {
+            stacks
+                .iter()
+                .flat_map(|rs| rs.changes.iter())
+                .any(|c| c.id == *id && c.state.unbundlable_reason().is_none())
+        });
+        if self.picked.is_empty() {
+            self.bundle_form = None;
+        }
         self.reload_thread();
         self.last_reload = Instant::now();
     }
@@ -900,6 +925,110 @@ impl BoardApp {
             Err(e) => self.flash(format!("取り下げられません: {e}")),
         }
         self.reload();
+        cx.notify();
+    }
+
+    /// Change のチェックボックスを押す（選ぶ・外す）。選べないときは理由を出す。
+    fn toggle_pick(&mut self, id: i64, cx: &mut Context<Self>) {
+        if let Some(i) = self.picked.iter().position(|x| *x == id) {
+            self.picked.remove(i);
+            if self.picked.is_empty() {
+                self.bundle_form = None;
+            }
+        } else {
+            let all: Vec<&Change> = self
+                .stacks
+                .iter()
+                .flat_map(|rs| rs.changes.iter())
+                .collect();
+            match all.iter().find(|c| c.id == id) {
+                None => self.flash(format!("Change #{id} が見つかりません")),
+                Some(c) => match changes::pick_block_reason(c, self.picked_repo()) {
+                    Some(why) => self.flash(format!("Change #{id} は選べません: {why}")),
+                    None => self.picked.push(id),
+                },
+            }
+        }
+        cx.notify();
+    }
+
+    /// 選んでいる Change のリポジトリ（選んでいなければ `None`）。
+    fn picked_repo(&self) -> Option<&str> {
+        let first = *self.picked.first()?;
+        self.stacks
+            .iter()
+            .flat_map(|rs| rs.changes.iter())
+            .find(|c| c.id == first)
+            .map(|c| c.repo.as_str())
+    }
+
+    /// 選択をすべて解除する（Bundle を作る欄も閉じる）。
+    fn clear_picked(&mut self, cx: &mut Context<Self>) {
+        self.picked.clear();
+        self.bundle_form = None;
+        cx.notify();
+    }
+
+    /// 選んだ Change から Bundle を作る欄を開く・閉じる。
+    fn toggle_bundle_form(&mut self, cx: &mut Context<Self>) {
+        self.bundle_form = match self.bundle_form {
+            Some(_) => None,
+            None if self.picked.is_empty() => {
+                self.flash("Bundle にする Change を選んでください");
+                None
+            }
+            None => Some(BundleMode::Pr),
+        };
+        cx.notify();
+    }
+
+    /// 選んだ Change から、書いたタイトルと選んだ mode で Bundle を作る。
+    /// 人間が画面で作るので承認済みで作り、すぐに PR 用ブランチを作るかマージする（`Board::create_bundle_by_human`）。
+    fn create_bundle_from_picked(&mut self, cx: &mut Context<Self>) {
+        let Some(mode) = self.bundle_form else {
+            return;
+        };
+        let Some(repo) = self.picked_repo().map(str::to_string) else {
+            self.flash("Bundle にする Change を選んでください");
+            cx.notify();
+            return;
+        };
+        // 変更スタックに並んでいる順（積んだ順）にそろえる
+        let order: Vec<i64> = self
+            .stacks
+            .iter()
+            .filter(|rs| rs.repo == repo)
+            .flat_map(|rs| rs.changes.iter().map(|c| c.id))
+            .collect();
+        let mut ids = self.picked.clone();
+        ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
+        let title = self.bundle_title.read(cx).text();
+        match self.board.create_bundle_by_human(&NewBundle {
+            repo,
+            title,
+            note: String::new(),
+            change_ids: ids,
+            mode,
+            auto: false,
+            created_by: "human".into(),
+        }) {
+            Ok(b) => {
+                self.flash(format!(
+                    "Bundle #{} を作りました（承認済み。{}）",
+                    b.id,
+                    match b.mode {
+                        BundleMode::Pr => "PR 用ブランチを作ります",
+                        BundleMode::Merge => "分岐元のブランチへマージします",
+                    }
+                ));
+                self.picked.clear();
+                self.bundle_form = None;
+                self.bundle_title.update(cx, |i, cx| i.clear(cx));
+                self.reload();
+                self.select(Sel::Bundle(b.id), cx);
+            }
+            Err(e) => self.flash(format!("Bundle を作れません: {e}")),
+        }
         cx.notify();
     }
 
