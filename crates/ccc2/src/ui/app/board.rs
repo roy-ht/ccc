@@ -559,6 +559,7 @@ impl BoardApp {
                 .when(p.is_some_and(|p| focus == Some(p.id)), |d| {
                     d.child(chip("💬 Main session の対象", theme::violet()))
                 })
+                .children(p.and_then(|p| self.pending_mark(p.id, "summary-pending", cx)))
                 .child(div().flex_1())
                 .child(
                     div()

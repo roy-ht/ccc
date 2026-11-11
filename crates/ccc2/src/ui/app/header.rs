@@ -29,6 +29,8 @@ impl BoardApp {
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.view = v;
+                    // ヘッダーから開く変更スタックは、Project で絞り込まない
+                    this.stack_project = None;
                     cx.notify();
                 }))
         };

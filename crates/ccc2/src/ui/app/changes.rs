@@ -52,6 +52,10 @@ impl BoardApp {
         let filter = self.stack_filter;
         let mut shown_any = false;
         for (pids, idx) in stack_groups(&self.stacks, &self.epics, &self.projects) {
+            // ボードの未取り込みのマークから開いたときは、その Project のまとまりだけを出す
+            if !self.stack_project.is_none_or(|pid| pids.contains(&pid)) {
+                continue;
+            }
             let repos: Vec<(&RepoStack, stack_filter::Visible)> = idx
                 .into_iter()
                 .map(|i| &self.stacks[i])
@@ -153,7 +157,11 @@ impl BoardApp {
                     .border_1()
                     .border_color(theme::border())
                     .text_color(theme::dim())
-                    .child("絞り込みで見せる状態のものはありません。一番上の欄で、見せる状態にチェックを入れてください。"),
+                    .child(if self.stack_project.is_some() {
+                        "この Project には、絞り込みで見せる状態のものはありません。一番上の欄で、見せる状態にチェックを入れるか、Project の絞り込みを解除してください。"
+                    } else {
+                        "絞り込みで見せる状態のものはありません。一番上の欄で、見せる状態にチェックを入れてください。"
+                    }),
             );
         }
         root
@@ -165,7 +173,7 @@ impl BoardApp {
     /// 丸みのある札の形にする。
     fn stack_filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let f = self.stack_filter;
-        let counts = stack_filter::counts(&self.stacks);
+        let counts = stack_filter::counts(self.stacks_in_view());
         let hidden: usize = stack_filter::Kind::ALL
             .iter()
             .zip(counts.iter())
@@ -242,6 +250,27 @@ impl BoardApp {
             );
         }
         bar = bar.child(div().flex_1());
+        if let Some(p) = self.stack_project.and_then(|id| self.project(id)) {
+            bar = bar.child(
+                div()
+                    .id("stack-project")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme::accent())
+                    .bg(theme::card_selected())
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(p.color)))
+                    .child(div().text_sm().child(format!("Project {} だけ", p.name)))
+                    .child(div().text_xs().text_color(theme::dim()).child("✕ 解除"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_stack_for(None, cx))),
+            );
+        }
         if hidden > 0 {
             bar = bar.child(
                 div()
@@ -259,6 +288,19 @@ impl BoardApp {
             ));
         }
         bar.into_any_element()
+    }
+
+    /// 変更スタックの画面に出すリポジトリ（Project で絞り込んでいればその Project のものだけ）。
+    fn stacks_in_view(&self) -> Vec<&RepoStack> {
+        let Some(pid) = self.stack_project else {
+            return self.stacks.iter().collect();
+        };
+        stack_groups(&self.stacks, &self.epics, &self.projects)
+            .into_iter()
+            .filter(|(pids, _)| pids.contains(&pid))
+            .flat_map(|(_, idx)| idx)
+            .map(|i| &self.stacks[i])
+            .collect()
     }
 
     /// 変更スタックの、Project のまとまりの見出し（ボードの Project の見出しと同じ色の印と表題）。

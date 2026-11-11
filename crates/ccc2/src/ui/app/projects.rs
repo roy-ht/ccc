@@ -125,13 +125,16 @@ impl BoardApp {
     /// ボードの上の、今の Project の見出し。
     pub(super) fn scope_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // サマリー・Project・Project なしで同じ見た目（色の印・表題・補足・右端のボタン）にそろえる。
-        // サマリー以外は左端に ← を置き、押すとサマリーへ戻る
+        // サマリー以外は左端に ← を置き、押すとサマリーへ戻る。
+        // 幅が足りないとき（未取り込みのマークとボタンが並ぶとき）は、はみ出さずに折り返す
         let frame = |color: Rgba, title: String, sub: String, back: bool| {
             div()
                 .flex()
+                .flex_wrap()
                 .flex_shrink_0()
                 .items_center()
-                .gap_2()
+                .gap_x_2()
+                .gap_y_1()
                 .mx_3()
                 .pt_3()
                 .pb_2()
@@ -209,6 +212,7 @@ impl BoardApp {
                 .when(p.is_remote(), |d| {
                     d.child(chip("リモート（実行は未対応）", theme::warn()))
                 })
+                .children(self.pending_mark(pid, "scope-pending", cx))
                 .child(div().flex_1())
                 .when(!p.is_remote(), |d| {
                     d.child(button(
@@ -340,7 +344,8 @@ impl BoardApp {
                             .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
                             .when(focus == Some(pid), |d| {
                                 d.child(div().text_size(px(12.)).child("💬"))
-                            }),
+                            })
+                            .children(self.pending_mark(pid, "side-pending", cx)),
                     )
                     .when_some(p.host.clone(), |d, h| {
                         d.child(
