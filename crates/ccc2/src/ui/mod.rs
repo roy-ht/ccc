@@ -3,6 +3,7 @@ pub mod chooser;
 mod components;
 pub mod explorer;
 pub mod markdown;
+pub mod memory;
 pub mod selectable;
 pub mod settings;
 pub mod stream;

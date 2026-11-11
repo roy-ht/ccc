@@ -1,0 +1,521 @@
+//! 設定ウィンドウの「Main session の記憶」（specs/ccc2/memory.md）。
+//!
+//! ```text
+//! ┌ 決まりごと（アカウント共通）: 一覧 / 直す・消す / 足す            ┐
+//! │ 決まりごと（選んでいるアカウント）: 一覧 / 直す・消す / 足す       │
+//! │ 短期の記憶（Main session が書く）: 一覧 / 消す                    │
+//! │ 直近の会話の文字数の上限: [7000] [保存]                          │
+//! └───────────────────────────────────────────────────────────┘
+//! ```
+//! 変えた決まりごとは、オーケストレーターが起動中の Main session に [ccc] の知らせで伝える。
+
+use super::components::{button, section_title};
+use super::text_input::{Submitted, TextInput};
+use super::theme;
+use crate::config::{Config, DEFAULT_RECALL_CHARS, Paths};
+use crate::orchestrator::Cmd;
+use ccc2_board::memory::{self, CommonRules, MAX_MEMOS, MAX_RULES};
+use ccc2_board::{Board, MemoryItem, RuleScope};
+use gpui::{AnyElement, Context, Entity, Subscription, Window, div, prelude::*, px};
+
+/// 直近の会話の文字数として受け付ける範囲。
+const RECALL_RANGE: std::ops::RangeInclusive<usize> = 0..=200_000;
+
+pub struct MemoryEditor {
+    /// 選んでいるアカウント（ID）と表示名
+    account: String,
+    label: String,
+    common_db: Option<CommonRules>,
+    board: Option<Board>,
+    common: Vec<MemoryItem>,
+    rules: Vec<MemoryItem>,
+    memos: Vec<MemoryItem>,
+    recall_chars: usize,
+    /// 直している決まりごと
+    editing: Option<(RuleScope, i64)>,
+    note: Option<(bool, String)>,
+    new_common: Entity<TextInput>,
+    new_rule: Entity<TextInput>,
+    edit_text: Entity<TextInput>,
+    recall: Entity<TextInput>,
+    _subs: Vec<Subscription>,
+}
+
+impl MemoryEditor {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let multi = |cx: &mut Context<Self>, p: &str| {
+            let p = p.to_string();
+            cx.new(|cx| TextInput::new(cx, p).multiline())
+        };
+        let new_common = multi(
+            cx,
+            "全アカウントの Main session が守る約束（Shift+Enter で追加）",
+        );
+        let new_rule = multi(
+            cx,
+            "このアカウントの Main session が守る約束（Shift+Enter で追加）",
+        );
+        let edit_text = multi(cx, "決まりごと（Shift+Enter で保存）");
+        let recall = cx.new(|cx| TextInput::new(cx, "文字数（Enter で保存）"));
+        let subs = vec![
+            cx.subscribe(&new_common, |this, _, ev: &Submitted, cx| {
+                this.add(RuleScope::Common, Some(ev.0.clone()), cx)
+            }),
+            cx.subscribe(&new_rule, |this, _, ev: &Submitted, cx| {
+                this.add(RuleScope::Account, Some(ev.0.clone()), cx)
+            }),
+            cx.subscribe(&edit_text, |this, _, ev: &Submitted, cx| {
+                this.save_edit(Some(ev.0.clone()), cx)
+            }),
+            cx.subscribe(&recall, |this, _, ev: &Submitted, cx| {
+                this.save_recall(Some(ev.0.clone()), cx)
+            }),
+        ];
+        let common_db = CommonRules::open(&memory::common_rules_path(&crate::config::root())).ok();
+        MemoryEditor {
+            account: String::new(),
+            label: String::new(),
+            common_db,
+            board: None,
+            common: vec![],
+            rules: vec![],
+            memos: vec![],
+            recall_chars: DEFAULT_RECALL_CHARS,
+            editing: None,
+            note: None,
+            new_common,
+            new_rule,
+            edit_text,
+            recall,
+            _subs: subs,
+        }
+    }
+
+    /// 選んでいるアカウントを合わせる（設定ウィンドウのタブ・定期の読み直しから呼ぶ）。
+    pub fn set_account(&mut self, id: &str, label: &str, recall: usize, cx: &mut Context<Self>) {
+        if self.account != id {
+            self.account = id.to_string();
+            self.board = Board::open(&Paths::for_account(id).board_db()).ok();
+            self.editing = None;
+            self.note = None;
+            self.recall_chars = recall;
+            self.recall
+                .update(cx, |i, cx| i.set_text(&recall.to_string(), cx));
+        } else if self.recall_chars != recall {
+            self.recall_chars = recall;
+            self.recall
+                .update(cx, |i, cx| i.set_text(&recall.to_string(), cx));
+        }
+        self.label = label.to_string();
+        self.reload(cx);
+    }
+
+    /// 読み直す（Main session が MCP で書いた分・別のウィンドウでの変更に追いつく）。
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let common = self
+            .common_db
+            .as_ref()
+            .and_then(|c| c.list().ok())
+            .unwrap_or_default();
+        let (rules, memos) = match &self.board {
+            Some(b) => (
+                b.list_rules().unwrap_or_default(),
+                b.list_memos().unwrap_or_default(),
+            ),
+            None => (vec![], vec![]),
+        };
+        if (common.as_slice(), rules.as_slice(), memos.as_slice())
+            != (
+                self.common.as_slice(),
+                self.rules.as_slice(),
+                self.memos.as_slice(),
+            )
+        {
+            self.common = common;
+            self.rules = rules;
+            self.memos = memos;
+            cx.notify();
+        }
+    }
+
+    fn result<T>(&mut self, r: Result<T, impl std::fmt::Display>, ok: &str) {
+        self.note = Some(match r {
+            Ok(_) => (true, ok.to_string()),
+            Err(e) => (false, e.to_string()),
+        });
+    }
+
+    fn add(&mut self, scope: RuleScope, text: Option<String>, cx: &mut Context<Self>) {
+        let input = match scope {
+            RuleScope::Common => self.new_common.clone(),
+            RuleScope::Account => self.new_rule.clone(),
+        };
+        let text = text.unwrap_or_else(|| input.read(cx).text());
+        let r = match (scope, &self.common_db, &self.board) {
+            (RuleScope::Common, Some(c), _) => c.add(&text).map(|_| ()).map_err(|e| e.to_string()),
+            (RuleScope::Account, _, Some(b)) => {
+                b.add_rule(&text).map(|_| ()).map_err(|e| e.to_string())
+            }
+            _ => Err("決まりごとの保存場所を開けません".to_string()),
+        };
+        let ok = r.is_ok();
+        self.result(
+            r,
+            "決まりごとを足しました（起動中の Main session に知らせます）",
+        );
+        if ok {
+            input.update(cx, |i, cx| i.clear(cx));
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn start_edit(&mut self, scope: RuleScope, item: &MemoryItem, cx: &mut Context<Self>) {
+        self.editing = Some((scope, item.id));
+        let t = item.text.clone();
+        self.edit_text.update(cx, |i, cx| i.set_text(&t, cx));
+        cx.notify();
+    }
+
+    fn save_edit(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let Some((scope, id)) = self.editing else {
+            return;
+        };
+        let text = text.unwrap_or_else(|| self.edit_text.read(cx).text());
+        let r = match (scope, &self.common_db, &self.board) {
+            (RuleScope::Common, Some(c), _) => {
+                c.edit(id, &text).map(|_| ()).map_err(|e| e.to_string())
+            }
+            (RuleScope::Account, _, Some(b)) => b
+                .edit_rule(id, &text)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            _ => Err("決まりごとの保存場所を開けません".to_string()),
+        };
+        if r.is_ok() {
+            self.editing = None;
+        }
+        self.result(
+            r,
+            "決まりごとを直しました（起動中の Main session に知らせます）",
+        );
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn remove(&mut self, scope: RuleScope, id: i64, cx: &mut Context<Self>) {
+        let r = match (scope, &self.common_db, &self.board) {
+            (RuleScope::Common, Some(c), _) => c.remove(id).map_err(|e| e.to_string()),
+            (RuleScope::Account, _, Some(b)) => b.remove_rule(id).map_err(|e| e.to_string()),
+            _ => Err("決まりごとの保存場所を開けません".to_string()),
+        };
+        self.result(
+            r,
+            "決まりごとを消しました（起動中の Main session に知らせます）",
+        );
+        if self.editing == Some((scope, id)) {
+            self.editing = None;
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn remove_memo(&mut self, id: i64, cx: &mut Context<Self>) {
+        let r = match &self.board {
+            Some(b) => b.remove_memo(id).map_err(|e| e.to_string()),
+            None => Err("短期の記憶の保存場所を開けません".to_string()),
+        };
+        self.result(r, "短期の記憶を消しました");
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn save_recall(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let text = text.unwrap_or_else(|| self.recall.read(cx).text());
+        let Some(n) = text
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| RECALL_RANGE.contains(n))
+        else {
+            self.note = Some((
+                false,
+                format!(
+                    "文字数は {} から {} までの数で書いてください",
+                    RECALL_RANGE.start(),
+                    RECALL_RANGE.end()
+                ),
+            ));
+            cx.notify();
+            return;
+        };
+        match Config::update_account(&self.account, |a| a.main_recall_chars = n) {
+            Ok(a) => {
+                if let Some(o) = cx.global::<super::workspace::Workspace>().open.get(&a.id) {
+                    let _ = o.tx.send(Cmd::AccountUpdated(Box::new(a)));
+                }
+                self.recall_chars = n;
+                self.note = Some((
+                    true,
+                    format!(
+                        "直近の会話を {n} 文字まで渡します（次に Main session を起動するときから）"
+                    ),
+                ));
+            }
+            Err(e) => self.note = Some((false, format!("設定を保存できません: {e}"))),
+        }
+        cx.notify();
+    }
+
+    /// 開発・画面確認用（`settings-memory <命令>`）: `add-common …` / `add …` / `edit a3` / `del a3` / `recall 5000`。
+    pub fn dev_command(&mut self, line: &str, cx: &mut Context<Self>) {
+        let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let item = |list: &[MemoryItem], r: &str, p: char| {
+            memory::parse_item_ref(r, p).and_then(|id| list.iter().find(|i| i.id == id).cloned())
+        };
+        match cmd {
+            "add-common" => self.add(RuleScope::Common, Some(rest.to_string()), cx),
+            "add" => self.add(RuleScope::Account, Some(rest.to_string()), cx),
+            "recall" => self.save_recall(Some(rest.to_string()), cx),
+            "edit" if rest.starts_with('c') => {
+                if let Some(i) = item(&self.common.clone(), rest, 'c') {
+                    self.start_edit(RuleScope::Common, &i, cx)
+                }
+            }
+            "edit" => {
+                if let Some(i) = item(&self.rules.clone(), rest, 'a') {
+                    self.start_edit(RuleScope::Account, &i, cx)
+                }
+            }
+            "del" => {
+                if let Some(id) = memory::parse_item_ref(rest, 'a') {
+                    self.remove(RuleScope::Account, id, cx)
+                }
+            }
+            _ => eprintln!("ccc2: unknown memory command: {cmd}"),
+        }
+        cx.notify();
+    }
+
+    // ---- 描画 ------------------------------------------------------------
+
+    fn rule_list(
+        &self,
+        scope: RuleScope,
+        items: &[MemoryItem],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tag = match scope {
+            RuleScope::Common => "c",
+            RuleScope::Account => "a",
+        };
+        let mut rows = div().flex().flex_col().gap_1();
+        if items.is_empty() {
+            rows = rows.child(empty());
+        }
+        for item in items {
+            let id = item.id;
+            if self.editing == Some((scope, id)) {
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(div().flex_1().child(self.edit_text.clone()))
+                        .child(button(
+                            &format!("rule-save-{tag}{id}"),
+                            "保存",
+                            theme::accent(),
+                            cx.listener(|this, _, _, cx| this.save_edit(None, cx)),
+                        ))
+                        .child(button(
+                            &format!("rule-cancel-{tag}{id}"),
+                            "やめる",
+                            theme::dim(),
+                            cx.listener(|this, _, _, cx| {
+                                this.editing = None;
+                                cx.notify();
+                            }),
+                        )),
+                );
+                continue;
+            }
+            let it = item.clone();
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme::card())
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(format!("{tag}{id}")),
+                    )
+                    .child(div().flex_1().min_w_0().child(item.text.clone()))
+                    .child(button(
+                        &format!("rule-edit-{tag}{id}"),
+                        "直す",
+                        theme::dim(),
+                        cx.listener(move |this, _, _, cx| this.start_edit(scope, &it, cx)),
+                    ))
+                    .child(button(
+                        &format!("rule-del-{tag}{id}"),
+                        "消す",
+                        theme::danger(),
+                        cx.listener(move |this, _, _, cx| this.remove(scope, id, cx)),
+                    )),
+            );
+        }
+        let (input, add_id) = match scope {
+            RuleScope::Common => (self.new_common.clone(), "rule-add-common"),
+            RuleScope::Account => (self.new_rule.clone(), "rule-add-account"),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(rows)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().child(input))
+                    .child(button(
+                        add_id,
+                        "追加",
+                        theme::accent(),
+                        cx.listener(move |this, _, _, cx| this.add(scope, None, cx)),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn memo_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = div().flex().flex_col().gap_1();
+        if self.memos.is_empty() {
+            rows = rows.child(empty());
+        }
+        for m in &self.memos {
+            let id = m.id;
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme::card())
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(format!("m{id}")),
+                    )
+                    .child(div().flex_1().min_w_0().child(m.text.clone()))
+                    .child(button(
+                        &format!("memo-del-{id}"),
+                        "消す",
+                        theme::danger(),
+                        cx.listener(move |this, _, _, cx| this.remove_memo(id, cx)),
+                    )),
+            );
+        }
+        rows.into_any_element()
+    }
+}
+
+fn empty() -> AnyElement {
+    div()
+        .text_xs()
+        .text_color(theme::muted())
+        .child("まだありません")
+        .into_any_element()
+}
+
+fn hint(s: &str) -> AnyElement {
+    div()
+        .text_xs()
+        .text_color(theme::dim())
+        .child(s.to_string())
+        .into_any_element()
+}
+
+impl Render for MemoryEditor {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let common = self.common.clone();
+        let rules = self.rules.clone();
+        let note = self.note.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(section_title("Main session の記憶"))
+            .child(hint(
+                "Main session は起動し直すたびに新しい会話で始まります。起動のときに、決まりごと・短期の記憶・直近の会話を渡します。決まりごとを変えると、起動中の Main session にも知らせます。",
+            ))
+            .when_some(note, |d, (ok, s)| {
+                d.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if ok { theme::ok() } else { theme::danger() })
+                        .child(s),
+                )
+            })
+            .child(section_title(&format!(
+                "決まりごと（アカウント共通・{} / {MAX_RULES} 件）",
+                common.len()
+            )))
+            .child(hint(
+                "すべてのアカウントの Main session が読みます。上のレベルのアカウントで知った内容は書かないでください（下のレベルのアカウントにも見えます）。Main session からは書けません。",
+            ))
+            .child(self.rule_list(RuleScope::Common, &common, cx))
+            .child(section_title(&format!(
+                "決まりごと（{}・{} / {MAX_RULES} 件）",
+                self.label,
+                rules.len()
+            )))
+            .child(hint(
+                "このアカウントの Main session だけが読みます。Main session も、人間が承諾・指示したときだけ書きます。",
+            ))
+            .child(self.rule_list(RuleScope::Account, &rules, cx))
+            .child(section_title(&format!(
+                "短期の記憶（{}・{} / {MAX_MEMOS} 件）",
+                self.label,
+                self.memos.len()
+            )))
+            .child(hint(
+                "Main session がまだ終わっていないことを書き、終わったら自分で消します。",
+            ))
+            .child(self.memo_list(cx))
+            .child(section_title("起動のときに渡す直近の会話"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(140.)).child(self.recall.clone()))
+                    .child(div().text_xs().text_color(theme::dim()).child(format!(
+                        "文字まで（新しい方から。今は {}・既定は {DEFAULT_RECALL_CHARS}）",
+                        self.recall_chars
+                    )))
+                    .child(button(
+                        "recall-save",
+                        "保存",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.save_recall(None, cx)),
+                    )),
+            )
+    }
+}

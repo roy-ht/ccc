@@ -48,6 +48,9 @@ pub struct Settings {
     assign_env: Entity<TextInput>,
     env_key: Entity<TextInput>,
     env_value: Entity<TextInput>,
+    /// Main session の記憶（決まりごと・短期の記憶・直近の会話の上限）
+    memory: Entity<super::memory::MemoryEditor>,
+    scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -85,6 +88,7 @@ impl Settings {
             }
         })
         .detach();
+        let memory = cx.new(super::memory::MemoryEditor::new);
         let mut s = Settings {
             txs: HashMap::new(),
             store: Store::default(),
@@ -103,6 +107,8 @@ impl Settings {
             assign_env,
             env_key,
             env_value,
+            memory,
+            scroll: gpui::ScrollHandle::new(),
             _subs: subs,
         };
         s.reload_names();
@@ -186,6 +192,11 @@ impl Settings {
         if before != after {
             cx.notify();
         }
+        let sel = self.sel();
+        let label = sel.label().to_string();
+        self.memory.update(cx, |m, cx| {
+            m.set_account(&sel.id, &label, sel.main_recall_chars, cx)
+        });
     }
 
     fn reload_names(&mut self) {
@@ -394,6 +405,8 @@ impl Settings {
             "pick" => self.picked = Some(arg.to_string()),
             "all" => self.targets = self.accounts.iter().map(|a| a.id.clone()).collect(),
             "assign" => self.assign(Some(arg.to_string()), cx),
+            "bottom" => self.scroll.scroll_to_bottom(),
+            "memory" => self.memory.update(cx, |m, cx| m.dev_command(arg, cx)),
             _ => eprintln!("ccc2: unknown settings command: {cmd}"),
         }
         self.reload_names();
@@ -882,6 +895,7 @@ impl Render for Settings {
             .size_full()
             .p_5()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .bg(theme::bg())
             .text_color(theme::text())
             .text_size(px(13.))
@@ -929,6 +943,7 @@ impl Render for Settings {
             .child(self.secrets_section(cx))
             .child(self.assign_section(cx))
             .child(self.account_section(cx))
+            .child(self.memory.clone())
     }
 }
 
