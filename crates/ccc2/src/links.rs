@@ -150,6 +150,7 @@ mod tests {
                 dir: "/tmp".into(),
                 shared: vec![],
                 copied: vec![],
+                cleanup: vec![],
             })
             .unwrap();
         let t = b

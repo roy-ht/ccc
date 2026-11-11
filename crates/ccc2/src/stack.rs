@@ -268,8 +268,10 @@ fn place_extras(repo_root: &Path, wt_root: &Path, p: &Project, place: &mut Workp
 
 /// 終わった Epic の worktree の後始末。
 /// - 共有・複製以外に、コミットされていないファイル（生成物など）が残っていれば片付けず、それを返す
+/// - ただし残ったものがすべて Project の「片付けで消してよいもの」（`cleanup` のパターン）に当たるなら、
+///   知らせずに片付ける（target/ のような再生成できるビルド結果のため）
 /// - 何も残っていなければ worktree を消す（ブランチと Change は残る）。`force` なら残っていても消す
-pub fn finish_worktree(epic: &Epic, force: bool) -> Result<Finished, String> {
+pub fn finish_worktree(epic: &Epic, cleanup: &[String], force: bool) -> Result<Finished, String> {
     let Some(wd) = &epic.workdir else {
         return Ok(Finished::NoWorktree);
     };
@@ -284,24 +286,42 @@ pub fn finish_worktree(epic: &Epic, force: bool) -> Result<Finished, String> {
     if main.root == wt.root {
         return Ok(Finished::NoWorktree); // worktree ではない（念のため本体は消さない）
     }
+    let mut cleaned = vec![];
     if !force {
         let stray = wt
             .stray_files(&epic.worktree_extras)
             .map_err(|e| e.to_string())?;
-        if !stray.is_empty() {
-            return Ok(Finished::Kept(stray));
+        let (hit, rest): (Vec<String>, Vec<String>) = stray
+            .into_iter()
+            .partition(|f| ccc2_board::cleanup_matches_any(cleanup, f));
+        if !rest.is_empty() {
+            return Ok(Finished::Kept {
+                files: rest,
+                cleanable: hit,
+            });
         }
+        cleaned = hit;
     }
     main.remove_worktree(&wt.root).map_err(|e| e.to_string())?;
-    Ok(Finished::Removed)
+    Ok(if cleaned.is_empty() {
+        Finished::Removed
+    } else {
+        Finished::Cleaned(cleaned)
+    })
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Finished {
     NoWorktree,
     Removed,
-    /// 取り残されたファイルがあるので残した
-    Kept(Vec<String>),
+    /// 残っていたものがすべて「片付けで消してよいもの」に当たったので、それごと消した
+    Cleaned(Vec<String>),
+    /// 取り残されたファイルがあるので残した。`files` は「片付けで消してよいもの」に当たらないもの、
+    /// `cleanable` は当たるもの（片付けるときには一緒に消える）
+    Kept {
+        files: Vec<String>,
+        cleanable: Vec<String>,
+    },
 }
 
 pub fn epic_branch(board: &Board, epic_id: i64) -> Result<String, String> {
@@ -1088,6 +1108,58 @@ mod tests {
     }
 
     #[test]
+    fn worktree_cleanup_patterns_decide_auto_removal() {
+        let (_t, repo, board, paths) = setup();
+        let new = |title: &str| NewEpic {
+            cwd: repo.display().to_string(),
+            ..NewEpic::new(title, "g")
+        };
+        let cleanup = vec!["build/".to_string(), "*.log".to_string()];
+        // 残ったものがすべて「片付けで消してよいもの」に当たれば、知らせずに片付ける
+        let t = run_epic(&board, &paths, new("当たる"), None, |wd| {
+            std::fs::write(wd.join("a.txt"), "1\n2\n").unwrap();
+            std::fs::create_dir_all(wd.join("sub/build/debug")).unwrap();
+            std::fs::write(wd.join("sub/build/debug/app"), "b").unwrap();
+            // コミットされずに残るのは ignore されたものだけ（ほかは Change に入る）
+            std::fs::write(wd.join(".gitignore"), "build/\n.env\ndata/\n*.log\n").unwrap();
+            std::fs::write(wd.join("run.log"), "l").unwrap();
+        });
+        match finish_worktree(&t, &cleanup, false).unwrap() {
+            Finished::Cleaned(mut f) => {
+                f.sort();
+                assert_eq!(f, vec!["run.log".to_string(), "sub/build/".to_string()]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!Path::new(t.workdir.as_deref().unwrap()).exists());
+
+        // 当たらないものが 1 つでもあれば片付けず、当たらないものと当たるものを分けて返す
+        let t = run_epic(&board, &paths, new("当たらない"), None, |wd| {
+            std::fs::write(wd.join("a.txt"), "1\n3\n").unwrap();
+            std::fs::create_dir_all(wd.join("build")).unwrap();
+            std::fs::write(wd.join("build/app"), "b").unwrap();
+            std::fs::create_dir_all(wd.join("data")).unwrap();
+            std::fs::write(wd.join("data/result.csv"), "1\n").unwrap();
+        });
+        match finish_worktree(&t, &cleanup, false).unwrap() {
+            Finished::Kept { files, cleanable } => {
+                assert_eq!(files, vec!["data/".to_string()]);
+                assert_eq!(cleanable, vec!["build/".to_string()]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(Path::new(t.workdir.as_deref().unwrap()).exists());
+        // 設定が空（既定）なら、今まで通りすべて知らせる
+        match finish_worktree(&t, &[], false).unwrap() {
+            Finished::Kept { files, cleanable } => {
+                assert_eq!(files.len(), 2, "{files:?}");
+                assert!(cleanable.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn worktree_shares_outputs_and_keeps_strays() {
         let (_t, repo, board, paths) = setup();
         let pdir = repo.join("sub");
@@ -1100,6 +1172,7 @@ mod tests {
                 // data は ignore 済み、../out はリポジトリの中で ignore されていない
                 shared: vec!["data".into(), "../out".into()],
                 copied: vec![".env".into(), "missing.txt".into()],
+                cleanup: vec![],
             })
             .unwrap();
         let new = NewEpic {
@@ -1139,11 +1212,14 @@ mod tests {
         assert_eq!(files.trim(), "sub/x.txt", "{files}");
 
         // 取り残し（build/）があるので worktree は残し、頼まれたら消す
-        match finish_worktree(&t, false).unwrap() {
-            Finished::Kept(f) => assert_eq!(f, vec!["sub/build/".to_string()]),
+        match finish_worktree(&t, &[], false).unwrap() {
+            Finished::Kept { files, cleanable } => {
+                assert_eq!(files, vec!["sub/build/".to_string()]);
+                assert!(cleanable.is_empty());
+            }
             other => panic!("{other:?}"),
         }
-        assert_eq!(finish_worktree(&t, true).unwrap(), Finished::Removed);
+        assert_eq!(finish_worktree(&t, &[], true).unwrap(), Finished::Removed);
         assert!(!Path::new(t.workdir.as_deref().unwrap()).exists());
         // 本来の場所の生成物は消えない。ブランチも残る
         assert!(pdir.join("data/out.csv").exists());
@@ -1328,6 +1404,7 @@ mod tests {
                 dir: repo.display().to_string(),
                 shared: vec![],
                 copied: vec![],
+                cleanup: vec![],
             })
             .unwrap();
         let new = NewEpic {

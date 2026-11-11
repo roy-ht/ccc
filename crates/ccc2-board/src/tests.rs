@@ -375,6 +375,7 @@ fn projects_and_focus() {
         dir: dir.into(),
         shared: vec![],
         copied: vec![],
+        cleanup: vec![],
     };
     let web = b.create_project(&np("web", None, "/src/web")).unwrap();
     let infra = b
@@ -442,6 +443,7 @@ fn project_shared_and_copied_are_kept_and_checked() {
         dir: "/src/p".into(),
         shared: shared.into_iter().map(String::from).collect(),
         copied: copied.into_iter().map(String::from).collect(),
+        cleanup: vec![],
     };
     let p = b
         .create_project(&np(vec!["data", " ../out ", ""], vec![".env"]))
@@ -459,6 +461,47 @@ fn project_shared_and_copied_are_kept_and_checked() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn project_cleanup_patterns_add_remove_and_check() {
+    let b = Board::open_in_memory().unwrap();
+    let p = b
+        .create_project(&NewProject {
+            name: "p".into(),
+            dir: "/src/p".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    // 既定は空（何を消してよいかは人間が決める）
+    assert!(p.cleanup.is_empty());
+    assert!(b.add_project_cleanup(p.id, " target/ ").unwrap());
+    assert!(b.add_project_cleanup(p.id, "*.log").unwrap());
+    // 同じものは足さない
+    assert!(!b.add_project_cleanup(p.id, "target/").unwrap());
+    assert_eq!(
+        b.get_project(p.id).unwrap().cleanup,
+        vec!["target/", "*.log"]
+    );
+    // すべてに当たるもの・.git・外を指すものは使えない
+    for bad in ["*", "/", "../x", ".git/", ""] {
+        assert!(b.add_project_cleanup(p.id, bad).is_err(), "{bad}");
+    }
+    assert!(b.remove_project_cleanup(p.id, "target/").unwrap());
+    assert!(!b.remove_project_cleanup(p.id, "target/").unwrap());
+    assert_eq!(b.get_project(p.id).unwrap().cleanup, vec!["*.log"]);
+    // 画面の保存（update_project）でも同じ確かめをし、空の行は捨てる
+    let np = |cleanup: Vec<&str>| NewProject {
+        name: "p".into(),
+        dir: "/src/p".into(),
+        cleanup: cleanup.into_iter().map(String::from).collect(),
+        ..Default::default()
+    };
+    let p = b
+        .update_project(p.id, &np(vec!["node_modules/", ""]))
+        .unwrap();
+    assert_eq!(p.cleanup, vec!["node_modules/"]);
+    assert!(b.update_project(p.id, &np(vec!["**"])).is_err());
 }
 
 #[test]

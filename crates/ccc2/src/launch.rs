@@ -649,6 +649,7 @@ mod tests {
             // 無いものは渡さない
             shared: vec!["data/out".into(), "missing".into()],
             copied: vec![],
+            cleanup: vec![],
         };
         let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
         let real = std::fs::canonicalize(pdir.join("data/out")).unwrap();

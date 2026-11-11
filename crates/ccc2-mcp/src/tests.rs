@@ -56,6 +56,7 @@ fn main_creates_worker_reports_main_is_notified() {
             dir: "/tmp".into(),
             shared: vec![],
             copied: vec![],
+            cleanup: vec![],
         })
         .unwrap();
     let (err, text) = call(
@@ -124,6 +125,7 @@ fn with_projects() -> Server {
             dir: "/src/web".into(),
             shared: vec![],
             copied: vec![],
+            cleanup: vec![],
         })
         .unwrap();
     board
@@ -133,6 +135,7 @@ fn with_projects() -> Server {
             dir: "~/infra".into(),
             shared: vec![],
             copied: vec![],
+            cleanup: vec![],
         })
         .unwrap();
     server(board, Role::Main)
@@ -228,6 +231,7 @@ fn peer_root() -> tempfile::TempDir {
             dir: "/tmp".into(),
             shared: vec![],
             copied: vec![],
+            cleanup: vec![],
         })
         .unwrap();
     }

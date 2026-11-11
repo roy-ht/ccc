@@ -6,13 +6,14 @@ impl BoardApp {
     pub(super) fn open_project_form(&mut self, editing: Option<i64>, cx: &mut Context<Self>) {
         self.menu = None;
         let p = editing.and_then(|id| self.project(id).cloned());
-        let (name, host, dir, shared, copied) = match &p {
+        let (name, host, dir, shared, copied, cleanup) = match &p {
             Some(p) => (
                 p.name.clone(),
                 p.host.clone().unwrap_or_default(),
                 p.dir.clone(),
                 p.shared.join("\n"),
                 p.copied.join("\n"),
+                p.cleanup.join("\n"),
             ),
             None => Default::default(),
         };
@@ -21,6 +22,7 @@ impl BoardApp {
         self.pf_dir.update(cx, |i, cx| i.set_text(&dir, cx));
         self.pf_shared.update(cx, |i, cx| i.set_text(&shared, cx));
         self.pf_copied.update(cx, |i, cx| i.set_text(&copied, cx));
+        self.pf_cleanup.update(cx, |i, cx| i.set_text(&cleanup, cx));
         self.project_form = Some(ProjectForm {
             editing,
             error: None,
@@ -40,6 +42,7 @@ impl BoardApp {
             dir: self.pf_dir.read(cx).text().trim().to_string(),
             shared: lines(&self.pf_shared.read(cx).text()),
             copied: lines(&self.pf_copied.read(cx).text()),
+            cleanup: lines(&self.pf_cleanup.read(cx).text()),
         };
         if np.host.is_none() && !np.dir.is_empty() && !std::path::Path::new(&np.dir).is_dir() {
             form.error = Some(format!("ディレクトリがありません: {}", np.dir));
@@ -458,6 +461,10 @@ impl BoardApp {
                 .child(field("複製する\nファイル", self.pf_copied.clone()))
                 .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
                     ".env などの設定。worktree を作るときに複製する（Epic の中で書き換えても元は変わらない）",
+                ))
+                .child(field("片付けで\n消してよい", self.pf_cleanup.clone()))
+                .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    "target/・node_modules/ などの再生成できる生成物（worktree の中のパターン。/ で終わるとディレクトリ、*.log のような * も使える）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を片付ける",
                 ))
                 .when_some(f.error.clone(), |d, e| {
                     d.child(div().text_color(theme::danger()).child(e))
