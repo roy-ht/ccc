@@ -58,7 +58,7 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
     // The injected Enter's acknowledgement arrives after the held draft was flushed.
     core.output(&mut core.lock(), id, b"\x1b]7501;state=working\x1b\\");
     {
-        let next = core.type_in(id, Duration::ZERO, true, |_, _| Ok(((), vec![])));
+        let next = core.type_in(id, Duration::ZERO, true, false, |_, _| Ok(((), vec![])));
         tokio::pin!(next);
         poll_fn(|cx| {
             assert!(next.as_mut().poll(cx).is_pending(), "the delayed working report must preserve the fresh draft");
@@ -67,6 +67,58 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
         .await;
         assert!(core.lock().gates[&id].waiting_for_person);
     }
+    drop(core);
+    remove_root(&root);
+}
+
+/// ccc2: a GUI's typing (`terminal.type`) goes in at once as the person's,
+/// waits while an agent's paste is going in, and makes a non-waiting send refuse.
+#[tokio::test(start_paused = true)]
+async fn typing_from_a_gui_counts_as_the_persons() {
+    use crate::input::Typed;
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let (core, root) = test_core();
+    let (writer, frames) = mpsc::channel();
+    let (bye, _) = mpsc::channel();
+    let id = {
+        let mut st = core.lock();
+        let id =
+            st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
+        st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
+        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
+        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        id
+    };
+    // While an agent's paste is going in, the person's typing waits for its Enter.
+    core.output(&mut core.lock(), id, b"\x1b]7501;state=working\x1b\\");
+    {
+        let sending = core.send(id, "abc", false, None);
+        tokio::pin!(sending);
+        poll_fn(|cx| {
+            assert!(sending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"abc"));
+        assert!(core.type_as_person(id, &[Typed::Text("Z".into())]).unwrap(), "held while the agent types");
+        assert!(frames.try_recv().is_err());
+        tokio::time::advance(crate::input::PASTE_GAP).await;
+        sending.await.unwrap();
+        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\r"));
+        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"Z"));
+    }
+    // Otherwise straight through, encoded for the screen.
+    let held = core
+        .type_as_person(id, &[Typed::Text("あa".into()), Typed::Key("shift+tab".into()), Typed::Key("left".into())])
+        .unwrap();
+    assert!(!held);
+    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, "あa\x1b[Z\x1b[D".as_bytes()));
+    // The person's unsent draft makes a non-waiting send refuse, and nothing is typed.
+    let refused = core.send_unless_typing(id, "from an agent", false, None).await.err().unwrap();
+    assert_eq!(refused.kind, "person_typing");
+    assert!(frames.try_recv().is_err());
     drop(core);
     remove_root(&root);
 }

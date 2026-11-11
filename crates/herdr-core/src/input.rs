@@ -283,6 +283,47 @@ pub fn paste(bracketed: bool, text: &str) -> Vec<u8> {
     if bracketed { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.into_bytes() }
 }
 
+/// ccc2: why an agent's input that must not wait was not typed.
+fn person_typing(id: u32) -> RpcError {
+    RpcError::new(
+        "person_typing",
+        format!("a person is typing in {}", crate::terminals::address(id)),
+        "nothing was typed; retry after they submit or clear their draft",
+    )
+}
+
+/// ccc2: one thing a person typed in a client that draws the screen itself
+/// (a GUI without a raw attach stream): a named key, committed text, or a paste.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Typed {
+    /// A key name as for `terminal.keys` (`enter`, `shift+tab`, `ctrl+c`).
+    Key(String),
+    /// Text as typed (letters, committed input-method text). Control characters are dropped.
+    Text(String),
+    /// Pasted text: bracketed when the program asked.
+    Paste(String),
+}
+
+/// ccc2: the bytes a person's typing makes in this screen's modes.
+pub fn typed_bytes(screen: &ghostty_vt::Terminal, items: &[Typed]) -> Result<Vec<u8>, RpcError> {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Typed::Key(name) => out.extend(crate::keys::encode(screen, name)?),
+            Typed::Text(text) => {
+                out.extend(text.chars().filter(|c| !c.is_control()).collect::<String>().into_bytes())
+            }
+            Typed::Paste(text) => {
+                // A terminal sends line ends as CR, the way Enter would.
+                let text = text.replace("\r\n", "\r").replace('\n', "\r");
+                out.extend(paste(screen.dec_mode(2004), &text));
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub struct Sent {
     pub status: Option<String>,
     pub turn: u64,
@@ -308,6 +349,7 @@ impl Core {
         id: u32,
         quiet: Duration,
         protect_draft: bool,
+        refuse_person: bool,
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<(T, bool), RpcError> {
         let deadline = Instant::now() + env_ms("HC_DRAFT_MS", DRAFT_MAX_MS);
@@ -338,6 +380,10 @@ impl Core {
                 }
                 waited_for_person |= draft;
                 let left = gate.last_human.map_or(Duration::ZERO, |t| quiet.saturating_sub(t.elapsed()));
+                // ccc2: a caller that must not wait (a GUI's delivery loop) is told at once instead.
+                if refuse_person && (draft || !left.is_zero()) {
+                    return Err(person_typing(id));
+                }
                 if draft || !left.is_zero() {
                     None
                 } else {
@@ -390,11 +436,23 @@ impl Core {
     /// Paste + Enter, after a person has paused typing. Refuses a blocked
     /// program (typing would answer its dialog) unless `force`.
     pub async fn send(&self, id: u32, text: &str, force: bool, only_if: Option<&str>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, force, only_if, false).await
+        self.send_message(id, text, force, only_if, false, false).await
+    }
+
+    /// ccc2: like `send`, but refuses (`person_typing`) instead of waiting while a
+    /// person is typing or has an unsent draft, so the caller can retry later.
+    pub async fn send_unless_typing(
+        &self,
+        id: u32,
+        text: &str,
+        force: bool,
+        only_if: Option<&str>,
+    ) -> Result<Sent, RpcError> {
+        self.send_message(id, text, force, only_if, false, true).await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
-        self.send_message(id, text, false, None, true).await
+        self.send_message(id, text, false, None, true, false).await
     }
 
     async fn send_message(
@@ -404,13 +462,14 @@ impl Core {
         force: bool,
         only_if: Option<&str>,
         first_task: bool,
+        refuse_person: bool,
     ) -> Result<Sent, RpcError> {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
         }
         self.settle(id).await?;
         let ((status, turn, reported), waited_for_person) = self
-            .type_in(id, quiet(), true, |st, t| {
+            .type_in(id, quiet(), true, refuse_person, |st, t| {
                 let word = state_word(t);
                 if word.as_deref() == Some("blocked") && !force {
                     return Err(RpcError::new(
@@ -496,9 +555,36 @@ impl Core {
         }
     }
 
+    /// ccc2: a person's typing from a client that draws the screen itself.
+    /// It goes in like a viewer's keys: at once, held while an agent's input goes in,
+    /// and counted as the person's draft (so agents' sends wait for it).
+    /// Returns whether it was held.
+    pub fn type_as_person(&self, id: u32, items: &[Typed]) -> Result<bool, RpcError> {
+        let mut st = self.lock();
+        let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or_else(|| {
+            RpcError::new(
+                "finished",
+                format!("{} has finished", crate::terminals::address(id)),
+                format!("hc read {}", crate::terminals::address(id)),
+            )
+        })?;
+        t.check_program()?;
+        let screen = st.screens.get(&id).ok_or_else(|| RpcError::new("unavailable", "no screen yet", ""))?;
+        let bytes = typed_bytes(screen, items)?;
+        if bytes.is_empty() {
+            return Ok(false);
+        }
+        let now = st.gates.entry(id).or_default().viewer(&bytes, true);
+        let held = now.is_empty();
+        if let Some(link) = st.link(id) {
+            link.input(id, &now);
+        }
+        Ok(held)
+    }
+
     /// Named keys, after a person has paused typing.
     pub async fn keys(&self, id: u32, names: &[String]) -> Result<(Option<String>, u64), RpcError> {
-        self.type_in(id, quiet(), false, |st, t| {
+        self.type_in(id, quiet(), false, false, |st, t| {
             let screen = st.screens.get(&id).expect("live terminal has a screen");
             let mut steps = Vec::new();
             for name in names {
@@ -521,7 +607,7 @@ impl Core {
         };
         let before = if reported { -1 } else { self.foreground(id).await };
         let key = self
-            .type_in(id, Duration::ZERO, false, |st, t| {
+            .type_in(id, Duration::ZERO, false, false, |st, t| {
                 let default = if reported { "esc" } else { "ctrl+c" };
                 let key = t.stop.clone().unwrap_or_else(|| default.into());
                 let screen = st.screens.get(&id).expect("live terminal has a screen");
@@ -574,6 +660,34 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ccc2: what a GUI's typing turns into.
+    #[test]
+    fn typed_input_is_encoded_for_the_screen() {
+        let mut screen = ghostty_vt::Terminal::new(80, 24, 1 << 20);
+        let typed = |screen: &ghostty_vt::Terminal, items: &[Typed]| typed_bytes(screen, items).unwrap();
+        let keys = |names: &[&str]| names.iter().map(|n| Typed::Key(n.to_string())).collect::<Vec<_>>();
+        assert_eq!(
+            typed(
+                &screen,
+                &keys(&[
+                    "enter", "backspace", "tab", "shift+tab", "esc", "up", "down", "left", "right", "home", "end",
+                    "pageup", "pagedown", "ctrl+c", "ctrl+u", "delete"
+                ])
+            ),
+            b"\r\x7f\t\x1b[Z\x1b\x1b[A\x1b[B\x1b[D\x1b[C\x1b[H\x1b[F\x1b[5~\x1b[6~\x03\x15\x1b[3~"
+        );
+        // Text as typed, committed input-method text included; control characters dropped.
+        assert_eq!(typed(&screen, &[Typed::Text("Ab!日本語\x1b\r".into())]), "Ab!日本語".as_bytes());
+        // A paste: line ends as CR, bracketed only when the program asked.
+        assert_eq!(typed(&screen, &[Typed::Paste("a\r\nb\nc".into())]), b"a\rb\rc");
+        screen.write(b"\x1b[?2004h");
+        assert_eq!(typed(&screen, &[Typed::Paste("x\n".into())]), b"\x1b[200~x\r\x1b[201~");
+        assert!(typed_bytes(&screen, &[Typed::Key("hyper+x".into())]).is_err());
+        // The JSON form clients send.
+        let items: Vec<Typed> = serde_json::from_str(r#"[{"key":"enter"},{"text":"a"},{"paste":"b"}]"#).unwrap();
+        assert_eq!(items, [Typed::Key("enter".into()), Typed::Text("a".into()), Typed::Paste("b".into())]);
+    }
 
     #[test]
     fn automatic_replies_preserve_the_human_quiet_gate() {

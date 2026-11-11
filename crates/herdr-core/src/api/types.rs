@@ -470,6 +470,10 @@ pub struct SendParams {
     #[arg(long = "if", value_name = "STATUS")]
     #[serde(rename = "if")]
     pub only_if: Option<IdleOrWorking>,
+    /// ccc2: refuse (`person_typing`) instead of waiting while a person types or has a draft.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unless_typing: bool,
     /// Then wait for the turn this send started.
     #[arg(long)]
     #[serde(default)]
@@ -537,6 +541,21 @@ pub struct KeysParams {
     /// Key names: enter, esc, tab, up, ctrl+c, alt+x, f5, a, ...
     #[arg(required = true)]
     pub keys: Vec<String>,
+}
+
+/// ccc2: a person's typing, from a client that draws the screen itself.
+#[derive(Deserialize, JsonSchema)]
+pub struct TypeParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    /// What was typed, in order: `{"key": "enter"}`, `{"text": "あ"}`, `{"paste": "..."}`.
+    pub input: Vec<crate::input::Typed>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct TypeResult {
+    /// It waits until an agent's input that is going in now is done.
+    pub held: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
