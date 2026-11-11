@@ -107,7 +107,11 @@ pub fn generate(now: i64) -> Result<Certs, CertError> {
             // extKeyUsage: serverAuth
             ext(OID_EXT_KEY_USAGE, false, &seq(&[&oid(OID_SERVER_AUTH)])),
             // subjectAltName: IP 127.0.0.1
-            ext(OID_SUBJECT_ALT_NAME, false, &seq(&[&der(0x87, &[127, 0, 0, 1])])),
+            ext(
+                OID_SUBJECT_ALT_NAME,
+                false,
+                &seq(&[&der(0x87, &[127, 0, 0, 1])]),
+            ),
             ext(OID_SUBJECT_KEY_ID, false, &der(0x04, &server_id)),
             ext(OID_AUTHORITY_KEY_ID, false, &seq(&[&der(0x80, &ca_id)])),
         ],
@@ -329,7 +333,11 @@ mod tests {
         assert_eq!(civil(951_782_400), (2000, 2, 29, 0, 0, 0));
         assert_eq!(civil(1_794_186_869), (2026, 11, 9, 1, 14, 29));
         assert_eq!(time(0), der(0x17, b"700101000000Z"));
-        assert_eq!(time(2_524_608_000)[0], 0x18, "2050 年以降は GeneralizedTime");
+        assert_eq!(
+            time(2_524_608_000)[0],
+            0x18,
+            "2050 年以降は GeneralizedTime"
+        );
     }
 
     #[test]
@@ -348,7 +356,10 @@ mod tests {
     /// claude（Node.js）は OpenSSL で証明書を確かめるので、openssl でも確かめる（無ければ飛ばす）。
     #[test]
     fn openssl_accepts_the_chain_for_127_0_0_1() {
-        let Ok(out) = std::process::Command::new("openssl").arg("version").output() else {
+        let Ok(out) = std::process::Command::new("openssl")
+            .arg("version")
+            .output()
+        else {
             return;
         };
         if !out.status.success() {

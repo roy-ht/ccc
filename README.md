@@ -29,12 +29,13 @@ macOS デスクトップアプリです（旧 ccc を Agent Orchestration 中心
 ```sh
 just setup        # ghostty のソースと Zig の依存を取得（初回のみ、ネットワークを使う）
 just deps-fetch   # crate を取得（初回と依存を変えたときだけ、ネットワークを使う）
-just app          # dist/ccc2.app を作る
-open dist/ccc2.app
+just install      # dist/ccc2.app を作り、~/Applications/ccc2.app に入れる
+open ~/Applications/ccc2.app
 ```
 
 開発中は `just dev`（保存先 `~/.ccc2-dev`）で起動できます。詳しくは [docs/ccc2-build.md](docs/ccc2-build.md)、
-使い方は [docs/ccc2-guide.md](docs/ccc2-guide.md) を参照してください。
+使い方は [docs/ccc2-guide.md](docs/ccc2-guide.md)、macOS の上での振る舞い（署名・キーチェーン・常駐など）は
+[docs/ccc2-security.md](docs/ccc2-security.md) を参照してください。
 
 ## 構成
 

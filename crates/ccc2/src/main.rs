@@ -35,7 +35,7 @@ fn main() {
         std::process::exit(code);
     }
     record_panics();
-    launch::import_login_path();
+    launch::import_login_env();
     let wanted = args
         .iter()
         .position(|a| a == "--account")

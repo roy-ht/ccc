@@ -65,11 +65,8 @@ async fn fake_upstream(certs: &cert::Certs, redirect: bool) -> (u16, Seen) {
                                 .unwrap_or("")
                                 .to_string()
                         };
-                        let (path, host, auth) = (
-                            req.uri().to_string(),
-                            h("host"),
-                            h("authorization"),
-                        );
+                        let (path, host, auth) =
+                            (req.uri().to_string(), h("host"), h("authorization"));
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         seen.lock().unwrap().push((
                             path,
@@ -182,17 +179,28 @@ async fn passes_requests_through_and_reads_the_stream() {
     let (up_port, seen) = fake_upstream(&up_certs, false).await;
     let (relay, sink, _t) = relay_to(up_port, &up_certs.ca_der, "/base").await;
     let base = path_of(&relay);
-    let (status, body) = send(relay.port, &relay.ca_pem, &format!("{base}/v1/messages?beta=true"))
-        .await
-        .unwrap();
+    let (status, body) = send(
+        relay.port,
+        &relay.ca_pem,
+        &format!("{base}/v1/messages?beta=true"),
+    )
+    .await
+    .unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, SSE, "応答はそのまま流れる");
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
     let (path, host, auth, req_body) = &seen[0];
-    assert_eq!(path, "/base/v1/messages?beta=true", "合言葉を外し、上流のパスに付ける");
+    assert_eq!(
+        path, "/base/v1/messages?beta=true",
+        "合言葉を外し、上流のパスに付ける"
+    );
     assert_eq!(host, &format!("127.0.0.1:{up_port}"));
-    assert_eq!(auth, &format!("Bearer {CANARY}"), "認証のヘッダーは変えずに渡す");
+    assert_eq!(
+        auth,
+        &format!("Bearer {CANARY}"),
+        "認証のヘッダーは変えずに渡す"
+    );
     assert_eq!(req_body, "{\"stream\":true}");
     let got = sink.0.lock().unwrap().clone();
     let ds: Vec<Delta> = got.iter().map(|(_, d)| d.clone()).collect();
@@ -222,7 +230,8 @@ async fn untrusted_upstream_fails_without_leaking_the_url() {
     let (up_port, seen) = fake_upstream(&up_certs, false).await;
     // OS の信頼する CA では、偽の上流（自己署名の CA）を信頼しない
     let up = Upstream::parse(&format!("https://127.0.0.1:{up_port}/secret-path")).unwrap();
-    let (relay, _t) = start(up, Roots::Native, Arc::new(Record::default()), now())
+    let roots = Roots::Files(crate::system_root_files(|_| None));
+    let (relay, _t) = start(up, roots, Arc::new(Record::default()), now())
         .await
         .unwrap();
     let base = path_of(&relay);
@@ -230,8 +239,55 @@ async fn untrusted_upstream_fails_without_leaking_the_url() {
         .await
         .unwrap();
     assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_eq!(body, "ccc2 relay: upstream error");
+    // 証明書を信頼できないときは、NODE_EXTRA_CA_CERTS の設定を案内する
+    assert_eq!(body, crate::UNTRUSTED_UPSTREAM);
+    assert!(body.contains("NODE_EXTRA_CA_CERTS"));
+    assert!(!body.contains("secret-path"));
     assert!(seen.lock().unwrap().is_empty());
+}
+
+/// NODE_EXTRA_CA_CERTS などで渡した PEM のファイルの CA で、上流を信頼できる（キーチェーンは使わない）。
+#[tokio::test]
+async fn trusts_the_ca_given_in_a_pem_file() {
+    let up_certs = cert::generate(now()).unwrap();
+    let (up_port, seen) = fake_upstream(&up_certs, false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let pem = dir.path().join("company-ca.pem");
+    std::fs::write(&pem, &up_certs.ca_pem).unwrap();
+    let files =
+        crate::system_root_files(|k| (k == "NODE_EXTRA_CA_CERTS").then(|| pem.clone().into()));
+    let up = Upstream::parse(&format!("https://127.0.0.1:{up_port}/base")).unwrap();
+    let (relay, _t) = start(up, Roots::Files(files), Arc::new(Record::default()), now())
+        .await
+        .unwrap();
+    let base = path_of(&relay);
+    let (status, _) = send(relay.port, &relay.ca_pem, &format!("{base}/v1/messages"))
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn root_files_are_the_system_bundle_and_the_files_the_user_named() {
+    use std::path::PathBuf;
+    assert_eq!(
+        crate::system_root_files(|_| None),
+        [PathBuf::from(crate::SYSTEM_CERT_FILE)]
+    );
+    let got = crate::system_root_files(|k| match k {
+        "SSL_CERT_FILE" => Some("/a.pem".into()),
+        "NODE_EXTRA_CA_CERTS" => Some("/b.pem".into()),
+        _ => None,
+    });
+    assert_eq!(
+        got,
+        [
+            PathBuf::from(crate::SYSTEM_CERT_FILE),
+            "/a.pem".into(),
+            "/b.pem".into()
+        ]
+    );
 }
 
 #[tokio::test]

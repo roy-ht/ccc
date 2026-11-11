@@ -12,6 +12,7 @@ use ccc2_board::{Board, ChatMessage, ChatRole, ChatStore, Epic, Project};
 use ccc2_rt::{RunRequest, Size};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const MAIN: &str = "main";
 /// ログイン（`claude auth login`）を動かす端末の名前。
@@ -35,33 +36,85 @@ pub fn claude_bin() -> PathBuf {
     .unwrap_or_else(|| PathBuf::from("claude"))
 }
 
-/// Finder から起動すると PATH が最小限になり、claude や git が見つからない。
-/// ログインシェルの PATH を取り込んで、実行基盤とエージェントに引き継ぐ。
-pub fn import_login_path() {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let out = std::process::Command::new(shell)
-        .args(["-l", "-c", "printf %s \"$PATH\""])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    let Ok(out) = out else { return };
-    let login = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if login.is_empty() {
+/// Finder から起動すると、環境変数が launchd の最小限のもの（PATH も `/usr/bin:/bin:…` だけ）になり、
+/// 端末から使うときと違う環境でエージェントが動いてしまう（claude や git が見つからない、など）。
+/// そこで、ログインシェルが作る環境変数を取り込み、実行基盤とエージェントに引き継ぐ。
+///
+/// - 端末から起動したとき（`SHLVL` がある＝シェルの子）は、すでにシェルの環境なので何もしない
+/// - ログインシェルは GUI の起動のときに 1 回だけ走らせる。走らせるのは `$SHELL -l -c 'exec /usr/bin/env -0'`
+///   という決まった形だけで、文字列を組み立てない（環境変数の一覧を NUL 区切りで受け取る）
+/// - 応答が無ければ 10 秒であきらめ、今の環境のまま動く
+pub fn import_login_env() {
+    if !needs_login_env(|k| std::env::var_os(k)) {
         return;
     }
-    let current = std::env::var("PATH").unwrap_or_default();
-    let mut parts: Vec<String> = current
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    for p in login.split(':') {
-        if !p.is_empty() && !parts.iter().any(|x| x == p) {
-            parts.push(p.to_string());
+    let Some(out) = run_login_shell(login_shell_command(), Duration::from_secs(10)) else {
+        return;
+    };
+    for (k, v) in login_env_to_import(&out) {
+        // SAFETY: 起動直後、他のスレッドを作る前に呼ぶ
+        unsafe { std::env::set_var(k, v) };
+    }
+}
+
+/// ログインシェルの環境を取り込む必要があるか（シェルの子として起動したなら要らない）。
+fn needs_login_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    var("SHLVL").is_none()
+}
+
+/// 利用者のログインシェル（`$SHELL`。絶対パスでなければ `/bin/zsh`）で、環境変数の一覧を出すコマンド。
+fn login_shell_command() -> std::process::Command {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| "/bin/zsh".into());
+    let mut c = std::process::Command::new(shell);
+    c.args(["-l", "-c", "exec /usr/bin/env -0"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    c
+}
+
+fn run_login_shell(mut cmd: std::process::Command, limit: Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) if st.success() => return reader.join().ok(),
+            Ok(Some(_)) => return None,
+            Ok(None) if started.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return None,
         }
     }
-    // SAFETY: 起動直後、他のスレッドを作る前に呼ぶ
-    unsafe { std::env::set_var("PATH", parts.join(":")) };
+}
+
+/// `env -0` の出力から、取り込む環境変数を選ぶ。
+/// シェルそのものの状態（`SHLVL`・`PWD`・`OLDPWD`・`_`）と、起動したプロセスに固有のもの
+/// （`__CF*`・`XPC_*`）は取り込まない。
+fn login_env_to_import(out: &[u8]) -> Vec<(String, String)> {
+    const SKIP: &[&str] = &["SHLVL", "PWD", "OLDPWD", "_"];
+    const SKIP_PREFIXES: &[&str] = &["__CF", "XPC_"];
+    out.split(|b| *b == 0)
+        .filter_map(|e| std::str::from_utf8(e).ok())
+        .filter_map(|e| e.split_once('='))
+        .filter(|(k, _)| {
+            !k.is_empty() && !SKIP.contains(k) && !SKIP_PREFIXES.iter().any(|p| k.starts_with(p))
+        })
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 /// claude を起動するコマンドの頭。開発・画面確認用に `CCC2_CLAUDE_CMD`（空白区切り）で差し替えられる。
@@ -709,6 +762,49 @@ const MANUAL_WORKER_PROMPT: &str = "\
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn login_env_is_imported_only_outside_a_shell() {
+        use std::ffi::OsString;
+        assert!(super::needs_login_env(|_| None), "Finder から起動");
+        assert!(!super::needs_login_env(
+            |k| (k == "SHLVL").then(|| OsString::from("1"))
+        ));
+    }
+
+    #[test]
+    fn login_shell_is_run_with_fixed_arguments() {
+        let c = super::login_shell_command();
+        assert!(std::path::Path::new(c.get_program()).is_absolute());
+        let args: Vec<_> = c.get_args().collect();
+        assert_eq!(args, ["-l", "-c", "exec /usr/bin/env -0"]);
+    }
+
+    #[test]
+    fn login_shell_gives_up_when_it_hangs() {
+        let mut c = std::process::Command::new("/bin/sleep");
+        c.arg("5").stdout(std::process::Stdio::piped());
+        let t = std::time::Instant::now();
+        assert_eq!(
+            super::run_login_shell(c, super::Duration::from_millis(200)),
+            None
+        );
+        assert!(t.elapsed() < super::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn login_env_keeps_values_and_skips_shell_state() {
+        let out = b"PATH=/nix/bin:/usr/bin\0SHLVL=1\0PWD=/x\0_=/usr/bin/env\0A=b=c\0MULTI=1\n2\0__CF_USER_TEXT_ENCODING=0x1\0";
+        let got = super::login_env_to_import(out);
+        assert_eq!(
+            got,
+            [
+                ("PATH".to_string(), "/nix/bin:/usr/bin".to_string()),
+                ("A".into(), "b=c".into()),
+                ("MULTI".into(), "1\n2".into()),
+            ]
+        );
+    }
+
     use super::*;
     use ccc2_board::{Board, NewEpic};
 

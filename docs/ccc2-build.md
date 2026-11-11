@@ -33,8 +33,14 @@ just deps-fetch   # Cargo.lock の版の crate を取得し、取得元を確か
 just build-debug  # target/debug/{ccc2, ccc2-mcp, ccc2-runtime}
 just test
 just lint         # clippy（警告もエラー扱い）
-just app          # target/release をまとめて dist/ccc2.app を作る（ad-hoc 署名）
+just app          # target/release をまとめて dist/ccc2.app を作り、scripts/sign-app.sh で署名する
+just install      # just app のあと ~/Applications/ccc2.app に入れる（ここから起動するのを標準にする）
 ```
+
+署名は、中の実行ファイルに安定した identifier（`io.github.roy-ht.ccc2.runtime`・`io.github.roy-ht.ccc2.mcp`）と
+hardened runtime を付け、中から順に署名する。既定は ad-hoc。`CCC2_SIGN_IDENTITY="Developer ID Application: …"` を
+与えると、その証明書で署名する（secure timestamp を付けるので、Apple の時刻サーバーと通信する）。
+理由は `docs/ccc2-security.md`。
 
 3 つの実行ファイルは同じ場所に置く必要がある（ccc2 は自分と同じ場所の `ccc2-mcp` と `ccc2-runtime` を使う）。
 

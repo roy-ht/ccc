@@ -13,19 +13,18 @@ pub mod systemd;
 #[cfg(target_os = "macos")]
 mod macos_bundle;
 #[cfg(target_os = "macos")]
-mod macos_launchd;
-#[cfg(target_os = "macos")]
 mod macos_responsibility;
 #[cfg(target_os = "macos")]
 mod macos_shutdown;
 
-/// Run before threads or runtime setup: a launchd launcher forks the core here.
+/// Run before threads or runtime setup.
+/// ccc2: launchd の一回限りのジョブで core を切り離す仕組み（macos_launchd）は外した（CCC2-CHANGES.md）。
 pub fn daemon_startup() -> bool {
     #[cfg(target_os = "macos")]
     {
         macos_bundle::installer_startup();
         macos_responsibility::holder_startup();
-        macos_launchd::startup()
+        false
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -33,11 +32,8 @@ pub fn daemon_startup() -> bool {
     }
 }
 
-/// A parsed serve may have come from an older updater's direct spawn.
-pub fn prepare_core() {
-    #[cfg(target_os = "macos")]
-    macos_launchd::prepare_core();
-}
+/// ccc2: launchd へ移す処理を外したので、何もしない（core は setsid で直接切り離して起動する）。
+pub fn prepare_core() {}
 
 /// Daemons must not keep launchd's 256-fd or systemd's 1024-fd soft limit.
 pub(crate) fn raise_nofile_limit() {
@@ -91,13 +87,8 @@ pub fn verify_release_bundle(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// macOS cores leave the app's process coalition; holders inherit the core's.
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-pub fn spawn_core_job(cmd: &mut std::process::Command, log: &std::path::Path) -> bool {
-    #[cfg(target_os = "macos")]
-    if cmd.get_args().next() == Some(std::ffi::OsStr::new("serve")) {
-        return macos_launchd::spawn(cmd, log);
-    }
+/// ccc2: macOS でも launchd のジョブを作らない。呼ぶ側が `spawn_detached`（setsid）で直接起動する。
+pub fn spawn_core_job(_cmd: &mut std::process::Command, _log: &std::path::Path) -> bool {
     false
 }
 
@@ -194,6 +185,8 @@ pub async fn program_env() -> std::collections::BTreeMap<String, String> {
         .expect("environment reader panicked");
     }
     env.retain(|k, _| !SSH_LOGIN.contains(&k.as_str()));
+    // ccc2: core の場所の指定は、プログラムに渡さない
+    env.retain(|k, _| !crate::paths::HOME_VARS.contains(&k.as_str()));
     drop_unreachable_displays(&mut env);
     env
 }
@@ -212,4 +205,16 @@ pub mod signal {
     pub const INT: i32 = 2;
     pub const KILL: i32 = 9;
     pub const TERM: i32 = 15;
+}
+
+#[cfg(test)]
+mod ccc2_tests {
+    /// ccc2: core の起動で launchd のジョブを作らない（呼ぶ側が setsid で直接起動する）。
+    #[test]
+    fn serve_is_never_moved_to_a_launchd_job() {
+        let mut cmd = std::process::Command::new("/nonexistent/ccc2-runtime");
+        cmd.arg("serve");
+        assert!(!super::spawn_core_job(&mut cmd, std::path::Path::new("/nonexistent/core.log")));
+        assert!(!super::daemon_startup());
+    }
 }

@@ -12,3 +12,10 @@
   viewer の入力と同じ `Gate` を通す（すぐ届く・エージェントの入力の最中は保留・人間の下書きとして数える）。`input.rs` の `Typed` / `typed_bytes` / `Core::type_as_person`
 - `terminal.send` の `unless_typing`（API のみ）: 人間が打っている最中・下書きがあるときは待たずに `person_typing` で断る
   （ccc2 のオーケストレーターの配達が最大 3 分止まらないように）。`Core::send_unless_typing`。`type_in` に `refuse_person` 引数を足した
+- `platform/macos_launchd.rs` を外す。上流は core を起動するたびに `/tmp` に一回限りの plist を書き、
+  `launchctl bootstrap gui/<uid>` でジョブにしてから fork・setsid で切り離していた（アプリの coalition の外に出すため）。
+  ccc2 では launchd を使わず、ほかの Unix と同じく `setsid` で直接切り離して起動する
+  （理由: 要らない launchd への登録をやめ、振る舞いを素直にする。`docs/ccc2-security.md`）
+- `paths.rs`: core の状態と設定の場所を `HC_STATE_HOME` / `HC_CONFIG_HOME` で指定できるようにし、`XDG_*` より先に見る。
+  `platform::program_env` はこの 2 つを端末の中のプログラムに渡さない。ccc2 は `XDG_*` を書き換えない
+  （書き換えると、core の環境を引き継ぐエージェントの git などが `~/.config/git/config` を読まなくなるため）

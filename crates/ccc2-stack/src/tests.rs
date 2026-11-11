@@ -341,3 +341,47 @@ fn stepwise_conflict_falls_back_to_whole_change() {
     let msg = repo.git(&["log", "-1", "--format=%B", "pr-1"]).unwrap();
     assert!(msg.contains("Ccc-Change: c1"), "{msg}");
 }
+
+/// ローカルの git 操作は資格情報のヘルパーを呼ばない（キーチェーンに触れない）。
+/// 本物のキーチェーンに触れないよう、全体・システムの git の設定は読ませない。
+#[test]
+fn local_git_never_calls_credential_helpers() {
+    let (tmp, _repo) = setup("cred");
+    let dir = tmp.path();
+    let marker = dir.join("helper-called");
+    let helper = format!(
+        "!f() {{ touch '{}'; echo username=u; echo password=p; }}; f",
+        marker.display()
+    );
+    git(dir, &["config", "credential.helper", &helper]);
+    let fill = |mut c: Command| {
+        use std::io::Write;
+        let mut child = c
+            .args(["credential", "fill"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"protocol=https\nhost=example.invalid\n\n")
+            .unwrap();
+        child.wait().unwrap()
+    };
+    // 比べるため: 普通の git なら、設定したヘルパーが呼ばれる
+    let mut plain = Command::new("git");
+    plain.current_dir(dir);
+    assert!(fill(plain).success());
+    assert!(marker.exists(), "普通の git ではヘルパーが呼ばれる");
+    fs::remove_file(&marker).unwrap();
+    // ccc2 が使う git では呼ばれず、端末でも尋ねずに失敗する
+    let st = fill(local_git(dir));
+    assert!(!marker.exists(), "ヘルパーが呼ばれた");
+    assert!(!st.success());
+}

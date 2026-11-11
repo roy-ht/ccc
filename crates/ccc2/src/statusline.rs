@@ -119,8 +119,8 @@ pub fn command() -> i32 {
 
 /// 作業ディレクトリのブランチ。
 pub fn branch_of(cwd: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(["-C", cwd, "branch", "--show-current"])
+    let out = ccc2_stack::local_git(std::path::Path::new(cwd))
+        .args(["branch", "--show-current"])
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;

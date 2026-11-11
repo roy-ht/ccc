@@ -128,7 +128,17 @@ pub fn state_from(account: &Account, st: &Status) -> AuthState {
     }
 }
 
-/// エージェントと同じ環境（設定ディレクトリ・環境変数・secret）で `claude auth status --json` を動かす。
+/// 認証の確認で Keychain から読む secret（環境変数, secret の名前）。認証に関係する環境変数のものだけ。
+pub fn auth_secrets(account: &Account) -> Vec<(&str, &str)> {
+    account
+        .secrets
+        .iter()
+        .filter(|(env, _)| crate::config::auth_related_env(env))
+        .map(|(e, n)| (e.as_str(), n.as_str()))
+        .collect()
+}
+
+/// エージェントと同じ環境（設定ディレクトリ・環境変数・認証に関係する secret）で `claude auth status --json` を動かす。
 /// 設定は呼ぶ側が配っておく（書き換えの記録はオーケストレーターが行うため）。
 pub fn check(account: &Account, paths: &Paths) -> Result<Status, String> {
     let argv = crate::launch::claude_cmd();
@@ -143,7 +153,7 @@ pub fn check(account: &Account, paths: &Paths) -> Result<Status, String> {
         .stderr(Stdio::null());
     cmd.env("CLAUDE_CONFIG_DIR", paths.claude_dir());
     let store = ccc2_secrets::Store::default();
-    for (env, name) in &account.secrets {
+    for (env, name) in auth_secrets(account) {
         match store.get(name) {
             Ok(Some(v)) => {
                 cmd.env(env, v);
@@ -272,6 +282,23 @@ mod tests {
         let mut a = Account::new("t", 0);
         a.auth = auth;
         a
+    }
+
+    #[test]
+    fn auth_check_reads_only_auth_related_secrets() {
+        let mut a = account(AuthMode::Auto);
+        for (env, name) in [
+            ("CLAUDE_CODE_OAUTH_TOKEN", "claude-token"),
+            ("ANTHROPIC_API_KEY", "api-key"),
+            ("AWS_BEARER_TOKEN_BEDROCK", "bedrock"),
+            ("GITHUB_TOKEN", "gh"),
+            ("NPM_TOKEN", "npm"),
+        ] {
+            a.secrets.insert(env.into(), name.into());
+        }
+        let mut got: Vec<&str> = auth_secrets(&a).into_iter().map(|(_, n)| n).collect();
+        got.sort();
+        assert_eq!(got, ["api-key", "bedrock", "claude-token"]);
     }
 
     #[test]
