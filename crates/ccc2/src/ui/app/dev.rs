@@ -201,8 +201,9 @@ impl BoardApp {
             }
             // prompt-demo <エージェント> question|permission|terminal: 確認・質問で止まったことにする
             ("prompt-demo", agent) => self.prompt_demo(agent, c),
-            // notice main-blocked: Main session の確認待ちの文の「全文を見る / たたむ」を押す
-            ("notice", "main-blocked") => {
+            // notice <部品の id>: Main session の確認の文を出している知らせの「全文を見る / たたむ」を押す
+            // （main-blocked: 上の確認待ちの枠 / <prefix>-prompt-msg: 会話の欄の下の答える枠）
+            ("notice", _) => {
                 let msg = self
                     .agents
                     .get(launch::MAIN)

@@ -202,12 +202,13 @@ impl BoardApp {
             })
             .when_some(card, |d, c| {
                 // 選択肢・確認の画面は記録に載らないので、答える欄を会話の下に出す（answer.rs）
-                // 長い質問でも会話の欄が潰れないよう、高さを抑えてスクロールさせる
+                // 長い質問でも会話の欄が潰れないよう高さを抑える。足りないときは枠の中の文だけがスクロールし、
+                // 答える操作は枠の下に常に見える（answer.rs の prompt_card）
                 d.child(
                     div()
-                        .id(SharedString::from(format!("{prefix}-prompt-scroll")))
+                        .flex()
+                        .flex_col()
                         .max_h(gpui::relative(0.6))
-                        .overflow_y_scroll()
                         .p_2()
                         .border_t_1()
                         .border_color(theme::warn())

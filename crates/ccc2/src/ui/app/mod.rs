@@ -1288,7 +1288,8 @@ fn key_row(agent: &str, prefix: &str, cx: &mut Context<BoardApp>) -> impl IntoEl
         ("Esc", "escape"),
         ("Tab", "tab"),
     ];
-    let mut row = div().flex().items_center().gap_1().child(
+    // 欄が狭いときはボタンを折り返す（欄の外へはみ出さない）
+    let mut row = div().flex().flex_wrap().items_center().gap_1().child(
         div()
             .text_xs()
             .text_color(theme::muted())

@@ -259,22 +259,44 @@ impl BoardApp {
             .get(agent)
             .and_then(|a| a.screen.clone())
             .unwrap_or_default();
-        let mut card = div()
+        // 枠は「表題」「文（body。長ければ枠の中でスクロール）」「答える操作（controls。常に見える）」の順に並べる。
+        // 会話の欄の下で高さが足りないときは body だけが縮む（chat.rs の枠が高さの上限を持つ）
+        let card = div()
             .flex()
             .flex_col()
             .gap_2()
+            .min_h_0()
+            .max_h_full()
             .p_2()
             .rounded_md()
             .border_1()
             .border_color(theme::warn())
             .bg(theme::warn_bg());
+        let body_id = SharedString::from(format!("{prefix}-prompt-body"));
+        let body = || {
+            div()
+                .id(body_id.clone())
+                .flex()
+                .flex_col()
+                .gap_2()
+                // 高さは中身のまま（flex_1 だと基準の高さが 0 になり、余裕があっても縮む）。足りないときだけ縮んでスクロールする
+                .min_h_0()
+                .overflow_y_scroll()
+        };
+        let dim_notice = |id: String, text: &str, cx: &mut Context<Self>| {
+            div()
+                .text_xs()
+                .text_color(theme::dim())
+                .child(self.notice(&id, text, cx))
+        };
         let title = match &v.found {
             Found::Questions(_) => "claude が質問しています",
             Found::Permission(_) => "claude が道具を使ってよいか確認しています",
             Found::Terminal(_) => "claude が確認か選択を待っています",
         };
-        card = card.child(
+        let card = card.child(
             div()
+                .flex_shrink_0()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::warn())
@@ -299,41 +321,61 @@ impl BoardApp {
             _ => None,
         };
         if let Some(why) = terminal {
+            let msg =
+                (!v.msg.is_empty()).then(|| dim_notice(format!("{prefix}-prompt-msg"), &v.msg, cx));
             return Some(
                 card.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text())
-                        .child(format!("ターミナルで答えてください（{why}）")),
+                    body()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::text())
+                                .child(format!("ターミナルで答えてください（{why}）")),
+                        )
+                        .children(msg),
                 )
-                .when(!v.msg.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child(v.msg.clone()),
-                    )
-                })
-                .child(div().h(px(200.)).child(screen_box(&screen, 12)))
-                .child(key_row(agent, &format!("{prefix}-prompt"), cx))
+                // 画面の下の方（選択肢が出る）とキーの操作は答えるのに要るので、文の欄の外に置いて常に見せる。
+                // 高さが足りないときは画面も縮む（下寄せなので、選択肢の出る下の行から残る）
+                .child(
+                    div()
+                        .flex_shrink(50.)
+                        .min_h(px(96.))
+                        .h(px(200.))
+                        .child(screen_box(&screen, 12)),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(key_row(agent, &format!("{prefix}-prompt"), cx)),
+                )
                 .into_any_element(),
             );
         }
-        match &v.found {
+        let card = match &v.found {
             Found::Questions(qs) => {
+                let mut b = body();
                 for (k, q) in qs.iter().enumerate() {
-                    card = card.child(self.question_block(agent, prefix, k, q, v, cx));
+                    b = b.child(self.question_block(agent, prefix, k, q, v, cx));
                 }
                 let a = agent.to_string();
-                card = card.child(div().flex().gap_2().child(button(
-                    &format!("{prefix}-answer-send"),
-                    "答える",
-                    theme::accent(),
-                    cx.listener(move |this, _, _, cx| this.send_answers(&a, epic_id, cx)),
-                )));
+                card.child(b)
+                    .child(div().flex().flex_shrink_0().gap_2().child(button(
+                        &format!("{prefix}-answer-send"),
+                        "答える",
+                        theme::accent(),
+                        cx.listener(move |this, _, _, cx| this.send_answers(&a, epic_id, cx)),
+                    )))
             }
             Found::Permission(p) => {
-                card = card
+                let target = self.notice(&format!("{prefix}-perm-target"), &p.target, cx);
+                let desc = (!p.description.is_empty()).then(|| {
+                    div().text_xs().child(self.notice(
+                        &format!("{prefix}-perm-desc"),
+                        &p.description,
+                        cx,
+                    ))
+                });
+                let b = body()
                     .child(
                         div()
                             .text_xs()
@@ -347,11 +389,9 @@ impl BoardApp {
                             .bg(theme::input_bg())
                             .font_family(theme::mono())
                             .text_size(px(11.))
-                            .child(p.target.clone()),
+                            .child(target),
                     )
-                    .when(!p.description.is_empty(), |d| {
-                        d.child(div().text_xs().child(p.description.clone()))
-                    });
+                    .children(desc);
                 let mut row = div().flex().flex_col().gap_1();
                 for o in &p.options {
                     let color = match o.kind {
@@ -383,10 +423,10 @@ impl BoardApp {
                             ),
                     );
                 }
-                card = card.child(row);
+                card.child(b).child(row.flex_shrink_0())
             }
-            Found::Terminal(_) => {}
-        }
+            Found::Terminal(_) => card,
+        };
         Some(card.into_any_element())
     }
 
@@ -418,7 +458,7 @@ impl BoardApp {
                         .min_w_0()
                         .text_sm()
                         .text_color(theme::text())
-                        .child(q.question.clone()),
+                        .child(self.notice(&format!("{prefix}-q{k}-text"), &q.question, cx)),
                 ),
         );
         let mark = |on: bool| match (q.multi_select, on) {
