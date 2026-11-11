@@ -180,7 +180,7 @@ impl BoardApp {
                     .rounded_md()
                     .bg(pcolor)
                     .child(if self.show_tui {
-                        screen_box(&screen, 80).into_any_element()
+                        self.tui_view(&name, &screen, cx)
                     } else {
                         self.chat_view(&name, cx)
                     }),
@@ -326,7 +326,7 @@ impl BoardApp {
                         .as_ref()
                         .map_or(theme::border(), |(p, _)| rgb(p.color)))
                     .child(if self.show_tui {
-                        screen_box(&screen, 80).into_any_element()
+                        self.tui_view(launch::MAIN, &screen, cx)
                     } else {
                         self.chat_view(launch::MAIN, cx)
                     }),

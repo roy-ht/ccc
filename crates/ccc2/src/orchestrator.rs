@@ -93,6 +93,8 @@ pub struct Shared {
     pub profile_error: Option<String>,
     /// 画面のボタンで選んだ答えを送っている・送れなかったこと（エージェントごと）
     pub answers: HashMap<String, crate::answer::AnswerState>,
+    /// 人間の打鍵（TUI の画面の直接操作）を送る持ち手（オーケストレーターが作る）
+    pub typer: Option<crate::typer::Typer>,
 }
 
 impl Shared {
@@ -119,6 +121,8 @@ pub struct Orchestrator {
     client: Option<Arc<Client>>,
     /// 画面に出すための読み直し（別のスレッド）
     screens: ScreenReader,
+    /// 人間の打鍵を送るスレッド（捨てると止まる）
+    _typer: crate::typer::TyperGuard,
     shared: SharedRef,
     tx: Sender<Cmd>,
     rx: Receiver<Cmd>,
@@ -208,6 +212,13 @@ impl Orchestrator {
             eprintln!("ccc2: アカウント共通の決まりごとを開けません: {e}");
         }
         let screens = ScreenReader::spawn(runtime.socket(), shared.clone(), &account.name);
+        let (typer, typer_guard) = crate::typer::Typer::spawn(
+            runtime.socket(),
+            shared.clone(),
+            screens.requests(),
+            &account.name,
+        );
+        shared.lock().unwrap().typer = Some(typer);
         let o = Orchestrator {
             account,
             paths,
@@ -217,6 +228,7 @@ impl Orchestrator {
             last_ingest: None,
             client: None,
             screens,
+            _typer: typer_guard,
             shared,
             tx: tx.clone(),
             rx,
@@ -1501,13 +1513,15 @@ impl Orchestrator {
                 busy.insert(item.target.clone());
                 continue;
             }
-            match c.send(&item.target, &item.text) {
+            // 人間が TUI で打っている最中なら待たずに断られる（送信待ちに残し、次の巡回で送る）。
+            // 待つ send だと、人間の下書きの間（最大 3 分）このスレッドが止まる
+            match c.send_unless_typing(&item.target, &item.text) {
                 Ok(_) => {
                     self.check(self.board.outbox_sent(item.id));
                 }
                 Err(e) => {
                     busy.insert(item.target.clone());
-                    if e.kind != "blocked" {
+                    if !matches!(e.kind.as_str(), "blocked" | "person_typing") {
                         self.check(self.board.outbox_failed(item.id, &e.to_string()));
                     }
                     if e.kind == "io" {
@@ -1541,7 +1555,8 @@ impl Orchestrator {
         }
         self.last_main_notify = Some(Instant::now());
         let text = compose_notification(&self.board, &pending);
-        match c.send(launch::MAIN, &text) {
+        // 人間が Main の TUI で打っている最中なら断られ、次の機会に送る（deliver_outbox と同じ）
+        match c.send_unless_typing(launch::MAIN, &text) {
             Ok(_) => {
                 let ids: Vec<i64> = pending.iter().map(|m| m.id).collect();
                 self.check(self.board.mark_main_notified(&ids));

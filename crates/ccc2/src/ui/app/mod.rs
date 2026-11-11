@@ -24,6 +24,7 @@ mod links;
 mod projects;
 mod review;
 mod side;
+mod tui;
 
 use super::components::{button, chip, notice_text, screen_box, section_title};
 use super::text_input::{Submitted, TextInput};
@@ -223,6 +224,13 @@ pub struct BoardApp {
     layout: layout::Layout,
     /// 左のパネルで、会話の代わりに TUI の画面を出す
     show_tui: bool,
+    /// TUI の画面のキーの受け口（フォーカスと日本語入力。tui.rs）
+    term: Entity<tui::TermKeys>,
+    /// TUI の画面にフォーカスがあるか（描くときに確かめる）
+    tui_focused: bool,
+    /// TUI の画面で選んでいる文字（⌘C でコピー）と、スクロール
+    tui_select: crate::ui::selectable::Selection,
+    tui_scroll: ScrollHandle,
     ticks: u64,
     accounts_open: bool,
     /// Main の欄のメニュー（☰）を開いているか
@@ -327,6 +335,7 @@ impl BoardApp {
             )
             .multiline()
         });
+        let term = cx.new(|cx| tui::TermKeys::new(shared.clone(), cx));
         let mut subs = vec![];
         for i in [
             &pf_name,
@@ -391,6 +400,7 @@ impl BoardApp {
                         v.tick(cx);
                     }
                     v.chat_tick(cx);
+                    v.tui_tick(cx);
                 });
                 if r.is_err() {
                     break;
@@ -471,6 +481,10 @@ impl BoardApp {
             prompts: HashMap::new(),
             layout: layout::Layout::load(paths.ui_state()),
             show_tui: false,
+            term,
+            tui_focused: false,
+            tui_select: Default::default(),
+            tui_scroll: ScrollHandle::new(),
             ticks: 0,
             accounts_open: false,
             main_menu_open: false,
@@ -1127,6 +1141,7 @@ impl BoardApp {
 
 impl Render for BoardApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tui_focused = self.term.read(cx).focus.is_focused(window);
         let content: AnyElement = match (self.project_form_view(cx), self.view, self.scope) {
             (Some(f), _, _) => f,
             (None, View::Board, Scope::Summary) => self.summary_view(cx).into_any_element(),

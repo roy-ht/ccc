@@ -105,6 +105,24 @@ impl Client {
         )
     }
 
+    /// 貼り付けて Enter。ただし人間が画面で打っている最中・送っていない下書きがあるときは、待たずに
+    /// `person_typing` で断られる（何も入らない。後でやり直す）。送信待ちの配達に使う。
+    pub fn send_unless_typing(&self, terminal: &str, text: &str) -> Result<Value, RpcError> {
+        self.call(
+            "terminal.send",
+            json!({"terminal": terminal, "text": text, "unless_typing": true}),
+        )
+    }
+
+    /// 人間の打鍵を送る（TUI の画面の直接操作）。キーの名前・確定した文字・貼り付けを順に。
+    /// 実行基盤は人間の入力として扱う（すぐ届き、エージェントの送信の最中だけ待たされる）。
+    pub fn type_input(&self, terminal: &str, input: &[Typed]) -> Result<Value, RpcError> {
+        self.call(
+            "terminal.type",
+            json!({"terminal": terminal, "input": input}),
+        )
+    }
+
     pub fn keys(&self, terminal: &str, keys: &[&str]) -> Result<Value, RpcError> {
         self.call("terminal.keys", json!({"terminal": terminal, "keys": keys}))
     }
