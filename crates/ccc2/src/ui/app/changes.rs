@@ -99,10 +99,168 @@ impl BoardApp {
                         bundles.into_any_element()
                     })
                     .child(section_title("Change（Epic の成果）"))
+                    .child(self.pick_bar(&rs.repo, cx))
                     .child(changes),
             );
         }
         root
+    }
+
+    /// Change の一覧の上の、選択の欄（選んでいる件数・選択の解除・選んだ Change への操作）。
+    fn pick_bar(&self, repo: &str, cx: &mut Context<Self>) -> AnyElement {
+        let here = self.picked_repo() == Some(repo);
+        let n = self.picked.len();
+        let bar = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(if here && n > 0 {
+                theme::accent()
+            } else {
+                theme::border()
+            });
+        if n == 0 {
+            return bar
+                .child(div().flex_1().min_w_0().text_xs().text_color(theme::dim()).child(
+                    "チェックボックスで Change を選ぶと、まとめて Bundle にできます（積み上げ中・PR 準備済みの Change だけ。取り込み済み・取り下げた Change は選べません）",
+                ))
+                .into_any_element();
+        }
+        if !here {
+            return bar
+                .child(div().flex_1().min_w_0().text_xs().text_color(theme::dim()).child(format!(
+                    "別のリポジトリで {n} 件選んでいます（Bundle はリポジトリごとなので、ここの Change は一緒に選べません）"
+                )))
+                .child(button(
+                    "pick-clear-other",
+                    "選択を解除",
+                    theme::dim(),
+                    cx.listener(|this, _, _, cx| this.clear_picked(cx)),
+                ))
+                .into_any_element();
+        }
+        let ids: Vec<String> = self.picked.iter().map(|i| format!("#{i}")).collect();
+        let mut col = div().flex().flex_col().gap_2().child(
+            bar.child(chip(&format!("{n} 件選択中"), theme::accent()))
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(format!("Change {}", ids.join("・"))),
+                )
+                .child(button(
+                    "pick-clear",
+                    "選択を解除",
+                    theme::dim(),
+                    cx.listener(|this, _, _, cx| this.clear_picked(cx)),
+                ))
+                .child(button(
+                    "pick-bundle",
+                    if self.bundle_form.is_some() {
+                        "Bundle にするのをやめる"
+                    } else {
+                        "Bundle にする…"
+                    },
+                    theme::ok(),
+                    cx.listener(|this, _, _, cx| this.toggle_bundle_form(cx)),
+                )),
+        );
+        if let Some(mode) = self.bundle_form {
+            col = col.child(self.bundle_form_view(n, mode, cx));
+        }
+        col.into_any_element()
+    }
+
+    /// 選んだ Change から Bundle を作る欄（タイトルと、行うこと = mode）。
+    fn bundle_form_view(&self, n: usize, mode: BundleMode, cx: &mut Context<Self>) -> AnyElement {
+        let pick = |key: &'static str, label: &'static str, m: BundleMode| {
+            button(
+                key,
+                &format!("{}{label}", if mode == m { "● " } else { "○ " }),
+                if mode == m { theme::ok() } else { theme::dim() },
+                cx.listener(move |this, _, _, cx| {
+                    this.bundle_form = Some(m);
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme::ok())
+            .child(section_title(&format!("選んだ {n} 件の Change を Bundle にする")))
+            .child(div().flex().child(self.bundle_title.clone()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().text_color(theme::dim()).child("行うこと"))
+                    .child(pick("bundle-mode-pr", "PR 用ブランチを作る", BundleMode::Pr))
+                    .child(pick(
+                        "bundle-mode-merge",
+                        "分岐元のブランチへマージする",
+                        BundleMode::Merge,
+                    )),
+            )
+            .child(div().text_xs().text_color(theme::dim()).child(
+                "画面で作った Bundle は、人間の判断として承認済みで作ります。作るとすぐに、選んだことを行います（マージは衝突したら何も変えずに失敗になり、同じ Bundle のまま再挑戦できます）。",
+            ))
+            .child(
+                div().flex().gap_2().child(button(
+                    "bundle-create",
+                    match mode {
+                        BundleMode::Pr => "作って承認する（PR 用ブランチ）",
+                        BundleMode::Merge => "作って承認する（分岐元へマージ）",
+                    },
+                    theme::ok(),
+                    cx.listener(|this, _, _, cx| this.create_bundle_from_picked(cx)),
+                )),
+            )
+            .into_any_element()
+    }
+
+    /// Change のチェックボックス。選べないものは薄く出し、押すと理由を出す。
+    fn pick_box(&self, c: &Change, cx: &mut Context<Self>) -> AnyElement {
+        let id = c.id;
+        let on = self.picked.contains(&id);
+        let blocked = !on && pick_block_reason(c, self.picked_repo()).is_some();
+        let color = if blocked { theme::border() } else { theme::accent() };
+        div()
+            .id(("pick", id as u64))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.))
+            .rounded_sm()
+            .border_1()
+            .border_color(color)
+            .when(on, |d| d.bg(theme::accent()).text_color(theme::card()))
+            .text_xs()
+            .when(!blocked, |d| d.cursor_pointer())
+            .child(if on {
+                "✓"
+            } else if blocked {
+                "–"
+            } else {
+                ""
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_pick(id, cx)))
+            .into_any_element()
     }
 
     /// Bundle の行と、その下に入れ子にした Change の行。
@@ -202,10 +360,15 @@ impl BoardApp {
             } else {
                 theme::border()
             })
-            .bg(theme::card())
+            .bg(if !nested && self.picked.contains(&id) {
+                theme::card_selected()
+            } else {
+                theme::card()
+            })
             .cursor_pointer()
             .hover(|d| d.bg(theme::card_hover()))
             .when(nested, |d| d.text_sm())
+            .when(!nested, |d| d.child(self.pick_box(c, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Change(id), cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -601,6 +764,21 @@ impl BoardApp {
     }
 }
 
+/// Change をチェックボックスで選べない理由（選べるなら `None`）。
+/// `picked_repo` は、すでに選んでいる Change のリポジトリ（Bundle はリポジトリごとなので、別のリポジトリは選べない）。
+pub(super) fn pick_block_reason(c: &Change, picked_repo: Option<&str>) -> Option<String> {
+    if let Some(why) = c.state.unbundlable_reason() {
+        return Some(why.to_string());
+    }
+    match picked_repo {
+        Some(r) if r != c.repo => Some(format!(
+            "別のリポジトリ（{}）の Change を選んでいます。Bundle はリポジトリごとに作ります",
+            short_path(r)
+        )),
+        _ => None,
+    }
+}
+
 fn change_color(s: ChangeState) -> Rgba {
     match s {
         ChangeState::Stacked => theme::accent(),
@@ -624,5 +802,45 @@ fn failure_color(f: BundleFailure) -> Rgba {
         BundleFailure::Conflict => theme::danger(),
         BundleFailure::Dirty => theme::warn(),
         BundleFailure::Other => theme::dim(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(id: i64, repo: &str, state: ChangeState) -> Change {
+        Change {
+            id,
+            epic_id: None,
+            repo: repo.into(),
+            branch: format!("b{id}"),
+            base_rev: "a".into(),
+            head_rev: "b".into(),
+            change_id: format!("c{id}"),
+            title: format!("t{id}"),
+            state,
+            conflict: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn only_open_changes_of_the_same_repo_can_be_picked() {
+        let stacked = change(1, "/r1", ChangeState::Stacked);
+        let pr_ready = change(2, "/r1", ChangeState::Bundled);
+        assert_eq!(pick_block_reason(&stacked, None), None);
+        assert_eq!(pick_block_reason(&pr_ready, Some("/r1")), None);
+        let merged = change(3, "/r1", ChangeState::Merged);
+        assert!(pick_block_reason(&merged, None).unwrap().contains("取り込み済み"));
+        let dropped = change(4, "/r1", ChangeState::Dropped);
+        assert!(pick_block_reason(&dropped, None).unwrap().contains("取り下げ"));
+        // 別のリポジトリの Change を選んでいるときは選べない
+        assert!(
+            pick_block_reason(&stacked, Some("/r2"))
+                .unwrap()
+                .contains("別のリポジトリ")
+        );
     }
 }
