@@ -105,6 +105,11 @@ impl BoardApp {
             // pick 3（Change のチェックボックスを押す）/ pick-clear（選択を解除）
             ("pick", _) => self.toggle_pick(b.parse().unwrap_or(0), cx),
             ("pick-clear", _) => self.clear_picked(cx),
+            ("stack-filter", "reset") => self.reset_stack_filter(cx),
+            ("stack-filter", k) => match stack_filter::Kind::parse(k) {
+                Some(k) => self.toggle_stack_filter(k, cx),
+                None => eprintln!("ccc2: stack-filter の項目が分かりません: {k}"),
+            },
             // bundle-form（選んだ Change を Bundle にする欄を開く・閉じる）
             ("bundle-form", _) => self.toggle_bundle_form(cx),
             // bundle-title タイトル（欄に書くだけ）/ bundle-mode pr|merge / bundle-create（作って承認する）

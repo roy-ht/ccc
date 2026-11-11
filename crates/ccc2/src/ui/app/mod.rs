@@ -24,6 +24,7 @@ mod links;
 mod projects;
 mod review;
 mod side;
+mod stack_filter;
 mod tui;
 
 use super::components::{button, chip, notice_text, screen_box, section_title};
@@ -197,6 +198,8 @@ pub struct BoardApp {
     drop_form: Option<(i64, Option<String>)>,
     /// 変更スタックの画面のチェックボックスで選んでいる Change（選んだ順。同じリポジトリのものだけ）
     picked: Vec<i64>,
+    /// 変更スタックの画面の、状態による絞り込み（保存しない。開くたびに積み上げ中だけ）
+    stack_filter: stack_filter::StackFilter,
     /// 選んだ Change から Bundle を作る欄を開いているか、と選んでいる mode
     bundle_form: Option<BundleMode>,
     /// 選んだ Change から作る Bundle のタイトル
@@ -464,6 +467,7 @@ impl BoardApp {
             drop_input,
             drop_form: None,
             picked: vec![],
+            stack_filter: Default::default(),
             bundle_form: None,
             bundle_title,
             detail_scroll: ScrollHandle::new(),
@@ -1014,6 +1018,30 @@ impl BoardApp {
             .flat_map(|rs| rs.changes.iter())
             .find(|c| c.id == first)
             .map(|c| c.repo.as_str())
+    }
+
+    /// 変更スタックの絞り込みの項目を切り替える。隠れた Change は選択から外す
+    /// （見えないものを選んだまま Bundle を作らないため）。
+    fn toggle_stack_filter(&mut self, k: stack_filter::Kind, cx: &mut Context<Self>) {
+        self.stack_filter.toggle(k);
+        let n = self
+            .stack_filter
+            .retain_picked(&mut self.picked, &self.stacks);
+        if n > 0 {
+            self.flash(format!(
+                "絞り込みで隠れた Change {n} 件を選択から外しました"
+            ));
+        }
+        if self.picked.is_empty() {
+            self.bundle_form = None;
+        }
+        cx.notify();
+    }
+
+    /// 変更スタックの絞り込みを既定（積み上げ中だけ）に戻す。
+    fn reset_stack_filter(&mut self, cx: &mut Context<Self>) {
+        self.stack_filter = Default::default();
+        cx.notify();
     }
 
     /// 選択をすべて解除する（Bundle を作る欄も閉じる）。
