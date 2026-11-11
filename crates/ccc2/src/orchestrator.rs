@@ -1488,51 +1488,54 @@ impl Orchestrator {
             if !go {
                 continue;
             }
-            let (state, branch, body) = match b.mode {
-                BundleMode::Pr => match stack::build_bundle(&self.board, &b) {
-                    Ok(branch) => (
+            let done = match b.mode {
+                BundleMode::Pr => stack::build_bundle(&self.board, &b).map(|branch| {
+                    (
                         BundleState::Created,
-                        Some(branch.clone()),
+                        branch.clone(),
                         format!(
                             "Bundle #{}「{}」の PR 用ブランチ {branch} を作りました（リポジトリ {}）。push と PR の作成は、人間の許可を得てから行ってください。",
                             b.id, b.title, b.repo
                         ),
-                    ),
-                    Err(e) => (
-                        BundleState::Failed,
-                        None,
-                        format!(
-                            "Bundle #{}「{}」のブランチを作れませんでした: {e}",
-                            b.id, b.title
-                        ),
-                    ),
-                },
-                BundleMode::Merge => match stack::merge_bundle(&self.board, &b) {
-                    Ok((branch, text)) => (
+                    )
+                }),
+                BundleMode::Merge => stack::merge_bundle(&self.board, &b).map(|(branch, text)| {
+                    (
                         BundleState::Merged,
-                        Some(branch),
+                        branch,
                         format!(
                             "Bundle #{}「{}」を{text}（リポジトリ {}）。",
                             b.id, b.title, b.repo
                         ),
-                    ),
-                    Err(e) => (
-                        BundleState::Failed,
-                        None,
-                        format!("Bundle #{}「{}」: {e}", b.id, b.title),
-                    ),
-                },
+                    )
+                }),
             };
-            let _ = self
-                .board
-                .set_bundle_state(b.id, state, branch.as_deref(), Some(&body));
+            let (kind, body) = match done {
+                Ok((state, branch, body)) => {
+                    let _ = self
+                        .board
+                        .set_bundle_state(b.id, state, Some(&branch), Some(&body));
+                    (MessageKind::Report, body)
+                }
+                Err(e) => {
+                    let what = match b.mode {
+                        BundleMode::Pr => "のブランチを作れませんでした",
+                        BundleMode::Merge => "をマージできませんでした",
+                    };
+                    let body = format!(
+                        "Bundle #{}「{}」{what}（理由: {}）: {}",
+                        b.id,
+                        b.title,
+                        e.kind.label(),
+                        e.text
+                    );
+                    let _ = self.board.fail_bundle(b.id, e.kind, &body);
+                    (MessageKind::Failure, body)
+                }
+            };
             self.check(self.board.add_message(&NewMessage {
                 epic_id: None,
-                kind: if state != BundleState::Failed {
-                    MessageKind::Report
-                } else {
-                    MessageKind::Failure
-                },
+                kind,
                 author: "ccc".into(),
                 body,
                 reference: Some(format!("bundle:{}", b.id)),
@@ -1565,6 +1568,17 @@ impl Orchestrator {
             return;
         }
         self.last_merge_check = Some(Instant::now());
+        // 基準のブランチが進んでいたら統合ツリーを作り直す（マージの衝突と判定を食い違わせないため）
+        match stack::rebuild_if_base_moved(&self.board) {
+            Ok(repos) => {
+                for r in repos {
+                    self.log(format!(
+                        "{r} の基準のブランチが進んだので、統合ツリーを作り直しました"
+                    ));
+                }
+            }
+            Err(e) => self.log(format!("統合ツリーを作り直せません: {e}")),
+        }
         match stack::refresh_merged(&self.board) {
             Ok(msgs) => {
                 for m in msgs {

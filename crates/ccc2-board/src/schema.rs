@@ -15,6 +15,9 @@ pub(crate) const LAYOUT: Layout = Layout {
         // 9: 失敗・中止した Epic をやり直したときに、起こし直す Epic Agent へ起動時の入力で渡す説明
         //    （元の状態・その理由・やり直しの理由と追加の指示。渡したら NULL）
         "ALTER TABLE epics ADD COLUMN retry_brief TEXT;",
+        // 10: Bundle が失敗した理由の種類（conflict: 衝突 / dirty: 未コミットの変更 / other: その他）。
+        //     成功したら NULL に戻す。再挑戦の間は前回の理由として残す
+        "ALTER TABLE bundles ADD COLUMN failure TEXT;",
     ],
 };
 

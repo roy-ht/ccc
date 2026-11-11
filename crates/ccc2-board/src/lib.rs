@@ -1846,6 +1846,7 @@ impl Board {
         Ok(())
     }
 
+    /// Bundle の状態を変える。作り終えた（ブランチ作成済み・マージ済み）ら、失敗の理由を消す。
     pub fn set_bundle_state(
         &self,
         id: i64,
@@ -1853,12 +1854,91 @@ impl Board {
         branch: Option<&str>,
         note: Option<&str>,
     ) -> Result<()> {
+        let done = matches!(state, BundleState::Created | BundleState::Merged);
         self.conn.execute(
             "UPDATE bundles SET state = ?2, branch = COALESCE(?3, branch), result = COALESCE(?4, result),
-                    updated_at = ?5 WHERE id = ?1",
-            params![id, state.as_str(), branch, note, now_ms()],
+                    failure = CASE WHEN ?6 THEN NULL ELSE failure END, updated_at = ?5 WHERE id = ?1",
+            params![id, state.as_str(), branch, note, now_ms(), done],
         )?;
         Ok(())
+    }
+
+    /// Bundle を失敗にし、理由の種類と説明を記録する。
+    pub fn fail_bundle(&self, id: i64, failure: BundleFailure, note: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE bundles SET state = 'failed', failure = ?2, result = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, failure.as_str(), note, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// 失敗した Bundle を、同じ Bundle のまま再挑戦する（新しい Bundle は作らない）。
+    /// - 人間（`by` = `human`）: 画面のボタンを押すこと自体が承認なので、承認済みにする（すぐに作り直す）
+    /// - Main session: 承認待ち（提案中）に戻す。人間がもう一度承認してから作り直す
+    ///   （`auto` の Bundle は人間の事前の許可があるので、そのまま作り直す）
+    ///
+    /// 衝突の印が残っている Change を含むときは断る（先に change_resolve で解消する）。
+    /// 失敗の理由（`failure`）は前回の理由として残す。やり取りに記録を残す。
+    pub fn retry_bundle(&self, id: i64, by: &str) -> Result<Bundle> {
+        let b = self.get_bundle(id)?;
+        if b.state != BundleState::Failed {
+            return Err(Error::Invalid(format!(
+                "Bundle #{id} は{}です（再挑戦できるのは失敗した Bundle だけ）",
+                b.state.label()
+            )));
+        }
+        if b.change_ids.is_empty() {
+            return Err(Error::Invalid(format!(
+                "Bundle #{id} には Change がありません"
+            )));
+        }
+        for cid in &b.change_ids {
+            let c = self.get_change(*cid)?;
+            if c.state == ChangeState::Dropped {
+                return Err(Error::Invalid(format!(
+                    "Change #{cid} は取り下げられています"
+                )));
+            }
+            if let Some(f) = &c.conflict {
+                return Err(Error::Invalid(format!(
+                    "Change #{cid}「{}」が衝突したままです（{f}）。先に change_resolve({cid}) で競合を解消してください",
+                    c.title
+                )));
+            }
+        }
+        let human = by == "human";
+        let state = if human {
+            BundleState::Approved
+        } else {
+            BundleState::Proposed
+        };
+        self.conn.execute(
+            "UPDATE bundles SET state = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, state.as_str(), now_ms()],
+        )?;
+        let why = b
+            .failure
+            .map(|f| format!("（前回の失敗: {}）", f.label()))
+            .unwrap_or_default();
+        self.add_message(&NewMessage {
+            epic_id: None,
+            kind: if human {
+                MessageKind::Judgment
+            } else {
+                MessageKind::System
+            },
+            author: by.into(),
+            body: if human {
+                format!("人間が Bundle #{id} の再挑戦を承認しました{why}。同じ Bundle のまま作り直します。")
+            } else if b.auto {
+                format!("Main session が Bundle #{id} を再挑戦にしました{why}。事前の許可があるため、承認を待たずに作り直します。")
+            } else {
+                format!("Main session が Bundle #{id} を承認待ちに戻しました（再挑戦）{why}。人間が承認すると作り直します。")
+            },
+            reference: Some(format!("bundle:{id}")),
+            notify_main: false,
+        })?;
+        self.get_bundle(id)
     }
 
     // ---- 設定値 ----------------------------------------------------------

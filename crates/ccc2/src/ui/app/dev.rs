@@ -81,6 +81,14 @@ impl BoardApp {
                 Some(m) => self.approve_bundle(b.parse().unwrap_or(0), m, cx),
                 None => self.decide_bundle(b.parse().unwrap_or(0), true, cx),
             },
+            // bundle-retry <番号> [pr|merge]（失敗した Bundle の「再挑戦」ボタン）
+            ("bundle-retry", _) => {
+                let id = b.parse().unwrap_or(0);
+                let mode = BundleMode::parse(c)
+                    .or_else(|| self.board.get_bundle(id).ok().map(|x| x.mode))
+                    .unwrap_or_default();
+                self.retry_bundle(id, mode, cx)
+            }
             // retry 3 [理由と追加の指示]
             ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), c.to_string(), cx),
             ("reopen", _) => self.reopen_epic(b.parse().unwrap_or(0), c.to_string(), cx),

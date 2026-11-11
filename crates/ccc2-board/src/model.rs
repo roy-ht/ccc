@@ -276,6 +276,12 @@ text_enum!(BundleState {
     Failed => "failed", "失敗";
 });
 
+text_enum!(BundleFailure {
+    Conflict => "conflict", "衝突";
+    Dirty => "dirty", "未コミットの変更";
+    Other => "other", "その他";
+});
+
 text_enum!(BundleMode {
     Pr => "pr", "PR 用ブランチを作る";
     Merge => "merge", "分岐元のブランチへマージする";
@@ -795,13 +801,15 @@ pub struct Bundle {
     /// PR 用ブランチ（mode = pr）か、マージした先のブランチ（mode = merge）
     pub branch: Option<String>,
     pub result: Option<String>,
+    /// 失敗した理由の種類。失敗した Bundle と、失敗から再挑戦している Bundle（前回の理由）にある
+    pub failure: Option<BundleFailure>,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 impl Bundle {
-    pub(crate) const COLUMNS: &'static str = "id, repo, title, note, change_ids, state, auto, branch, result, created_by, created_at, updated_at, mode";
+    pub(crate) const COLUMNS: &'static str = "id, repo, title, note, change_ids, state, auto, branch, result, created_by, created_at, updated_at, mode, failure";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let ids: String = r.get(4)?;
@@ -820,6 +828,9 @@ impl Bundle {
             created_at: r.get(10)?,
             updated_at: r.get(11)?,
             mode: BundleMode::parse(&r.get::<_, String>(12)?).unwrap_or_default(),
+            failure: r
+                .get::<_, Option<String>>(13)?
+                .and_then(|f| BundleFailure::parse(&f)),
         })
     }
 }

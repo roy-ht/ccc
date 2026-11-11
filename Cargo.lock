@@ -796,6 +796,7 @@ name = "ccc2"
 version = "0.1.0"
 dependencies = [
  "ccc2-board",
+ "ccc2-mcp",
  "ccc2-relay",
  "ccc2-rt",
  "ccc2-secrets",
