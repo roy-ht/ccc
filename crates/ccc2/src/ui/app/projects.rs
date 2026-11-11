@@ -210,6 +210,14 @@ impl BoardApp {
                     d.child(chip("リモート（実行は未対応）", theme::warn()))
                 })
                 .child(div().flex_1())
+                .when(!p.is_remote(), |d| {
+                    d.child(button(
+                        "project-manual-epic",
+                        "＋ 手動の Epic",
+                        theme::accent(),
+                        cx.listener(move |this, _, _, cx| this.create_manual_epic(pid, cx)),
+                    ))
+                })
                 .child(button(
                     "project-ask",
                     "この Project について質問",

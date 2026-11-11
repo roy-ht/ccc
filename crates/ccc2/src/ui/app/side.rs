@@ -168,7 +168,7 @@ impl BoardApp {
                         .text_xs()
                         .text_color(theme::dim())
                         .truncate()
-                        .child(e.title.clone()),
+                        .child(e.display_title()),
                 )
             })
             .child(

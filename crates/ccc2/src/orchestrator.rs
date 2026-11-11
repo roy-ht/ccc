@@ -193,6 +193,30 @@ pub fn rules_notice(common: &[MemoryItem], mine: &[MemoryItem]) -> String {
     )
 }
 
+/// 待機中の Epic（`ready`: 起動の順に並んだもの）のうち、今起動するものを決める。
+/// 返すのは（リモートの Project の Epic、起動する Epic）。
+/// - 手動の Epic は人間が今使いたいものなので、同時に動かせる数（`max_workers`）に数えず、待たせずに先に起動する
+/// - 普通の Epic は、動いている普通の Epic（実行中・要判断）の数が `max_workers` に届くまで、優先度の順に起動する
+fn start_order(ready: Vec<Epic>, all: &[Epic], max_workers: usize) -> (Vec<Epic>, Vec<Epic>) {
+    let running = all
+        .iter()
+        .filter(|t| !t.manual && matches!(t.state, EpicState::Running | EpicState::NeedsDecision))
+        .count();
+    let mut slots = max_workers.saturating_sub(running);
+    let (remote, local): (Vec<Epic>, Vec<Epic>) =
+        ready.into_iter().partition(|e| e.machine.is_some());
+    let (manual, normal): (Vec<Epic>, Vec<Epic>) = local.into_iter().partition(|e| e.manual);
+    let mut start = manual;
+    for e in normal {
+        if slots == 0 {
+            break;
+        }
+        slots -= 1;
+        start.push(e);
+    }
+    (remote, start)
+}
+
 const NOTIFY_INTERVAL: Duration = Duration::from_secs(2);
 /// 操作が続いても、定期処理はこの間隔で回す。
 const TICK_EVERY: Duration = Duration::from_millis(400);
@@ -1249,50 +1273,37 @@ impl Orchestrator {
         if ready.is_empty() {
             return;
         }
-        let running = self
-            .board
-            .list_epics()
-            .map(|ts| {
-                ts.iter()
-                    .filter(|t| matches!(t.state, EpicState::Running | EpicState::NeedsDecision))
-                    .count()
-            })
-            .unwrap_or(0);
-        let mut slots = self.account.max_workers.saturating_sub(running);
-        for epic in ready {
-            // リモートの Project の Epic は、リモートでの実行を作るまで待機のままにする（知らせは 1 回だけ）
-            if let Some(host) = epic.machine.clone() {
-                if !epic.remote_notified {
-                    self.check(self.board.set_remote_notified(epic.id));
-                    self.check(self.board.add_message(&NewMessage {
-                        epic_id: Some(epic.id),
-                        kind: MessageKind::System,
-                        author: "ccc".into(),
-                        body: format!(
-                            "接続先 {host} での実行はまだ対応していないため、待機のままにします。"
-                        ),
-                        reference: None,
-                        notify_main: false,
-                    }));
-                }
+        let all = self.board.list_epics().unwrap_or_default();
+        let (remote, start) = start_order(ready, &all, self.account.max_workers);
+        // リモートの Project の Epic は、リモートでの実行を作るまで待機のままにする（知らせは 1 回だけ）
+        for epic in remote {
+            if epic.remote_notified {
                 continue;
             }
-            if slots == 0 {
-                break;
-            }
-            match self.start_epic(c, epic.clone()) {
-                Ok(()) => slots -= 1,
-                Err(e) => {
-                    self.check(self.board.set_epic_state(epic.id, EpicState::Failed));
-                    self.check(self.board.add_message(&NewMessage {
-                        epic_id: Some(epic.id),
-                        kind: MessageKind::Failure,
-                        author: "ccc".into(),
-                        body: format!("Epic Agent を起動できませんでした: {e}"),
-                        reference: None,
-                        notify_main: true,
-                    }));
-                }
+            self.check(self.board.set_remote_notified(epic.id));
+            self.check(self.board.add_message(&NewMessage {
+                epic_id: Some(epic.id),
+                kind: MessageKind::System,
+                author: "ccc".into(),
+                body: format!(
+                    "接続先 {} での実行はまだ対応していないため、待機のままにします。",
+                    epic.machine.as_deref().unwrap_or("")
+                ),
+                reference: None,
+                notify_main: false,
+            }));
+        }
+        for epic in start {
+            if let Err(e) = self.start_epic(c, epic.clone()) {
+                self.check(self.board.set_epic_state(epic.id, EpicState::Failed));
+                self.check(self.board.add_message(&NewMessage {
+                    epic_id: Some(epic.id),
+                    kind: MessageKind::Failure,
+                    author: "ccc".into(),
+                    body: format!("Epic Agent を起動できませんでした: {e}"),
+                    reference: None,
+                    notify_main: true,
+                }));
             }
         }
     }
@@ -1819,6 +1830,53 @@ fn reference_label(board: &Board, r: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 手動の Epic は max_workers に数えず、待たせずに起動する。普通の Epic は空きの分だけ優先度の順に
+    #[test]
+    fn manual_epics_start_at_once_outside_max_workers() {
+        let board = Board::open_in_memory().unwrap();
+        let p = board
+            .create_project(&NewProject {
+                name: "web".into(),
+                host: None,
+                dir: "/src/web".into(),
+                shared: vec![],
+                copied: vec![],
+                cleanup: vec![],
+            })
+            .unwrap();
+        let running = board.create_epic(&NewEpic::new("動いている", "g")).unwrap();
+        board
+            .set_epic_state(running.id, EpicState::Running)
+            .unwrap();
+        let low = board
+            .create_epic(&NewEpic {
+                priority: Priority::Low,
+                ..NewEpic::new("低い", "g")
+            })
+            .unwrap();
+        let high = board
+            .create_epic(&NewEpic {
+                priority: Priority::High,
+                ..NewEpic::new("高い", "g")
+            })
+            .unwrap();
+        let manual = board.create_manual_epic(p.id).unwrap();
+        // 手動の Epic が動いていても、普通の Epic の空きは減らない
+        let manual_running = board.create_manual_epic(p.id).unwrap();
+        board
+            .set_epic_state(manual_running.id, EpicState::Running)
+            .unwrap();
+        let ids = |v: &[Epic]| v.iter().map(|e| e.id).collect::<Vec<_>>();
+        let all = board.list_epics().unwrap();
+        // max_workers 2: 普通の Epic が 1 つ動いているので、空きは 1 つ（高いほう）。手動の Epic は先に、数えずに
+        let (_, start) = start_order(board.ready_epics().unwrap(), &all, 2);
+        assert_eq!(ids(&start), [manual.id, high.id]);
+        // 空きが無くても、手動の Epic は起動する
+        let (_, start) = start_order(board.ready_epics().unwrap(), &all, 1);
+        assert_eq!(ids(&start), [manual.id]);
+        let _ = low;
+    }
 
     /// 画面で決まりごとを変えると、起動中の Main session に [ccc] の知らせ（最新の一覧）が届く。
     /// Main が自分で変えた分は知らせない

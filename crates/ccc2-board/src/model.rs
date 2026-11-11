@@ -334,6 +334,9 @@ pub struct NewEpic {
     /// アカウント間の依頼を受けて作ったときの、元のアカウント・Epic・link
     #[serde(default)]
     pub origin: Option<Origin>,
+    /// 手動の Epic（タイトル・目的・完了条件は空でよい。Epic Agent が人間と対話して決める）
+    #[serde(default)]
+    pub manual: bool,
 }
 
 fn default_creator() -> String {
@@ -360,6 +363,17 @@ impl NewEpic {
             created_by: default_creator(),
             project_id: None,
             origin: None,
+            manual: false,
+        }
+    }
+
+    /// 手動の Epic（白紙。作るのは人間）。
+    pub fn manual(project_id: i64) -> NewEpic {
+        NewEpic {
+            manual: true,
+            project_id: Some(project_id),
+            created_by: "human".into(),
+            ..NewEpic::new("", "")
         }
     }
 }
@@ -418,6 +432,8 @@ pub struct Epic {
     pub finished_at: Option<i64>,
     /// 失敗・中止からやり直したときに、起こし直す Epic Agent へ起動時の入力で渡す説明（渡したら None）
     pub retry_brief: Option<String>,
+    /// 手動の Epic（人間が画面で作った白紙の Epic。goal・完了条件は Epic Agent が人間と決めて書く）
+    pub manual: bool,
 }
 
 impl Epic {
@@ -425,7 +441,7 @@ impl Epic {
         machine, cwd, base, depends_on, permission_mode, workdir, branch, base_rev, summary, result_path,
         handoff, origin_account, origin_epic_id, origin_link_id, worktree_extras, worktree_done,
         cleanup_requested, change_registered, checkpoint_request, checkpoint_count, change_round,
-        remote_notified, created_by, created_at, updated_at, finished_at, retry_brief";
+        remote_notified, created_by, created_at, updated_at, finished_at, retry_brief, manual";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(3)?;
@@ -476,12 +492,22 @@ impl Epic {
             updated_at: r.get(32)?,
             finished_at: r.get(33)?,
             retry_brief: r.get(34)?,
+            manual: r.get::<_, i64>(35)? != 0,
         })
     }
 
     /// 実際に作業するディレクトリ（worktree があればそちら）。
     pub fn effective_dir(&self) -> &str {
         self.workdir.as_deref().unwrap_or(&self.cwd)
+    }
+
+    /// 画面・報告に出すタイトル（手動の Epic でタイトルがまだ無いときは、その旨）。
+    pub fn display_title(&self) -> String {
+        if self.title.trim().is_empty() {
+            "（手動の Epic・タイトル未定）".into()
+        } else {
+            self.title.clone()
+        }
     }
 
     /// 実行基盤上のエージェント名。

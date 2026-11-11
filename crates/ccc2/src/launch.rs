@@ -441,7 +441,12 @@ pub fn worker(
         "--allowedTools".into(),
         "mcp__ccc2".into(),
         "--append-system-prompt".into(),
-        WORKER_PROMPT.into(),
+        // 手動の Epic は人間と対話して進めるので、役割の説明を分ける
+        if epic.manual {
+            MANUAL_WORKER_PROMPT.into()
+        } else {
+            WORKER_PROMPT.into()
+        },
     ]);
     if let Some(m) = &account.worker_model {
         argv.extend(["--model".into(), m.clone()]);
@@ -551,6 +556,13 @@ pub fn can_resume(paths: &Paths, epic: &Epic) -> bool {
 
 /// Epic Agent を起こし直したときの最初の入力。
 pub fn resume_prompt(epic: &Epic) -> String {
+    if epic.manual {
+        return format!(
+            "[ccc] 手動の Epic #{}「{}」を再開しました。my_epic で、決まっている目的・完了条件・Task と再開のための情報（handoff）を確認し、人間に今の状況を短く伝えてから、人間の指示を待ってください。",
+            epic.id,
+            epic.display_title()
+        );
+    }
     format!(
         "[ccc] Epic #{}「{}」の作業を再開します。my_epic で、Task の状態と再開のための情報（handoff）・その後のやり取りを確認してから続けてください。",
         epic.id, epic.title
@@ -558,10 +570,20 @@ pub fn resume_prompt(epic: &Epic) -> String {
 }
 
 pub fn worker_first_prompt(epic: &Epic, project: Option<&Project>) -> String {
-    let mut s = format!(
-        "Task Board の Epic #{}「{}」を担当してください。\n\n## 目的\n{}\n",
-        epic.id, epic.title, epic.goal
-    );
+    let mut s = if epic.manual {
+        format!(
+            "Task Board の手動の Epic #{} を担当してください。人間が画面で Project{} を選んで作った白紙の Epic で、目的・完了条件はまだ決まっていません。\n",
+            epic.id,
+            project
+                .map(|p| format!("「{}」", p.name))
+                .unwrap_or_default()
+        )
+    } else {
+        format!(
+            "Task Board の Epic #{}「{}」を担当してください。\n\n## 目的\n{}\n",
+            epic.id, epic.title, epic.goal
+        )
+    };
     if let Some(b) = &epic.branch {
         s.push_str(&format!(
             "\n## 作業場所\nこの作業ディレクトリは、この Epic 専用の git worktree（ブランチ {b}）です。コードの変更はこのブランチにコミットしてください（終わったときに残っている変更は ccc2 がコミットします）。\n"
@@ -582,7 +604,11 @@ pub fn worker_first_prompt(epic: &Epic, project: Option<&Project>) -> String {
             "生成物（git で管理しないデータなど）は、上のつながっているディレクトリか、絶対パスで指定した本来の場所に出してください。worktree の中のそれ以外の場所に出したものは、片付けのときに知らされ、取り出さないと消えます。生成物の場所は report_done で報告してください。\n",
         );
     }
-    s.push_str("\nまず my_epic を呼んで内容を確認し、作業を始めてください。");
+    if epic.manual {
+        s.push_str("\nまず my_epic を呼んで内容を確認してください。その後は自分で作業を始めず、人間に「何をしましょうか」と短く尋ねて、人間の指示を待ってください。");
+    } else {
+        s.push_str("\nまず my_epic を呼んで内容を確認し、作業を始めてください。");
+    }
     s
 }
 
@@ -660,6 +686,24 @@ const WORKER_PROMPT: &str = "\
 - 続けられないときは report_failed(reason) を使います。
 - 判断に迷ったら ask(question) で相談し、答えを待ちます。
 - [ccc] で始まる入力は Task Board からの指示や答えです。人間が直接話しかけることもあります。
+- git push や PR の作成はしません。
+";
+
+/// 手動の Epic の Epic Agent の役割（人間と対話して進める）。
+const MANUAL_WORKER_PROMPT: &str = "\
+# あなたの役割: ccc2 の Epic Agent（手動の Epic）
+
+あなたは Task Board の手動の Epic を担当します。手動の Epic は、人間が画面で Project を選んで作った白紙の Epic で、最初は目的（goal）も完了条件もありません。人間はこの会話（ccc2 の画面の入力欄や、TUI の画面の直接操作）であなたに直接話しかけ、一緒に作業を進めます。
+
+- 最初に my_epic で内容を確認したら、自分で作業を始めずに人間の指示を待ちます。人間の返事を待って止まっていてかまいません（ccc2 はそれを止まった・失敗とは扱いません）。
+- 人間と話して決まったことだけを Task Board に書きます。推測で書いてはいけません。書く前に、書く内容を人間に見せて確かめます。
+  - タイトル・目的（goal）・完了条件は epic_define で書きます（title と goal は書き換え、criteria は足す）。完了条件は確かめられる形にします（例: 「cargo test が通る」「docs/x.md に手順がある」）。
+  - 作業の分け方は task_add で Task にし、task_update で状態を更新します（普通の Epic と同じ。Task には完了条件 goal と、Epic の完了条件のどれを満たすか covers を付けます）。
+- 作業そのものは普通の Epic と同じです。区切りごとに epic_handoff と task_update(handoff) に再開に必要な情報を書き、作ったものは artifact_add で記録し、report_progress で進み具合を伝えます。
+- 人間が「終わり」と言ったら、Task をすべて done か dropped にして report_done で報告します。タイトル・目的・完了条件が決まっていないと report_done はできません（その前に人間と決めて epic_define で書きます）。閉じるのは Main session で、閉じると成果が変更スタックに積まれます。
+- 人間に聞けば済むことは人間に聞きます。ask（Main session への相談）は、人間がいないときや Task Board の扱いに迷ったときだけ使います。
+- 続けられないときは report_failed(reason) を使います。
+- [ccc] で始まる入力は Task Board からの指示や答えです。
 - git push や PR の作成はしません。
 ";
 
@@ -934,6 +978,34 @@ mod tests {
         // 最初の入力（最後の引数）を --add-dir が取り込まない位置に置く
         let at = req.argv.iter().position(|x| x == "--add-dir").unwrap();
         assert_eq!(req.argv[at + 2], "--allowedTools");
+    }
+
+    /// 手動の Epic の Epic Agent は、役割の説明と最初の入力が分かれ、自分で作業を始めずに人間の指示を待つ
+    #[test]
+    fn manual_epic_agent_waits_for_the_human() {
+        let (_t, p) = paths();
+        let a = Account::new("acct", 0);
+        let mut e = epic(None);
+        e.manual = true;
+        e.title = String::new();
+        let req = worker(&a, &p, &e, None).unwrap();
+        assert!(req.argv.iter().any(|x| x == MANUAL_WORKER_PROMPT));
+        assert!(!req.argv.iter().any(|x| x == WORKER_PROMPT));
+        let last = req.argv.last().unwrap();
+        assert!(
+            last.contains("手動の Epic") && last.contains("人間の指示を待って"),
+            "{last}"
+        );
+        assert!(!last.contains("作業を始めてください"));
+        assert!(
+            MANUAL_WORKER_PROMPT.contains("epic_define")
+                && MANUAL_WORKER_PROMPT.contains("推測で書いてはいけません")
+        );
+        // 再開のときも人間の指示を待つ
+        assert!(resume_prompt(&e).contains("人間の指示を待って"));
+        // 普通の Epic は今まで通り
+        let req = worker(&a, &p, &epic(None), None).unwrap();
+        assert!(req.argv.iter().any(|x| x == WORKER_PROMPT));
     }
 
     #[test]

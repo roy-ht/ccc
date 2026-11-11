@@ -880,6 +880,24 @@ impl BoardApp {
         cx.notify();
     }
 
+    /// 手動の Epic を作る（Main session を通さない。Main session には作ったことを知らせる）。
+    /// ccc2 がすぐに Epic Agent を起動するので、左の欄をその Epic Agent に切り替えて話せるようにする。
+    fn create_manual_epic(&mut self, project_id: i64, cx: &mut Context<Self>) {
+        match self.board.create_manual_epic(project_id) {
+            Ok(e) => {
+                self.side = Side::Agent(e.id);
+                self.agent_task = None;
+                self.flash(format!(
+                    "手動の Epic #{} を作りました。Epic Agent が起動したら、左の欄で話しかけてください",
+                    e.id
+                ));
+            }
+            Err(e) => self.flash(format!("手動の Epic を作れません: {e}")),
+        }
+        self.reload();
+        cx.notify();
+    }
+
     /// 完了した Epic を開き直す（人間の判断。Main session にも知らせる）。
     fn reopen_epic(&mut self, id: i64, reason: String, cx: &mut Context<Self>) {
         match self.board.reopen_epic_by(id, "human", &reason) {

@@ -134,6 +134,12 @@ impl BoardApp {
                 self.review_input.update(cx, |i, cx| i.set_text(&t, cx));
             }
             ("tui", _) => self.show_tui = !self.show_tui,
+            // manual <Project 名>: その Project に手動の Epic を作る（Project の画面の「＋ 手動の Epic」）
+            ("manual", name) => {
+                if let Some(id) = self.projects.iter().find(|p| p.name == name).map(|p| p.id) {
+                    self.create_manual_epic(id, cx)
+                }
+            }
             // 会話の欄をマウスでなぞったことにして、選んだ文字を標準エラーに出す（chat-drag x1 y1 x2 y2）
             ("chat-drag", _) => {
                 let v: Vec<f32> = format!("{b} {c}")
