@@ -10,6 +10,7 @@
 //!     人間が画面で編集するほか、人間が承諾・指示したときだけ Main が MCP で書く
 //! - **短期の記憶**（memo）: アカウントごと（`board.db` の `memos`）。Main が自分で書き、終わったら自分で消す
 
+use crate::db::query_list;
 use crate::{Error, Result, now_ms};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -192,18 +193,19 @@ impl crate::Board {
 }
 
 fn list(conn: &Connection, table: &str) -> Result<Vec<MemoryItem>> {
-    let mut st = conn.prepare(&format!(
-        "SELECT id, text, created_at, updated_at FROM {table} ORDER BY id"
-    ))?;
-    let rows = st.query_map([], |r| {
-        Ok(MemoryItem {
-            id: r.get(0)?,
-            text: r.get(1)?,
-            created_at: r.get(2)?,
-            updated_at: r.get(3)?,
-        })
-    })?;
-    Ok(rows.collect::<std::result::Result<_, _>>()?)
+    query_list(
+        conn,
+        &format!("SELECT id, text, created_at, updated_at FROM {table} ORDER BY id"),
+        [],
+        |r| {
+            Ok(MemoryItem {
+                id: r.get(0)?,
+                text: r.get(1)?,
+                created_at: r.get(2)?,
+                updated_at: r.get(3)?,
+            })
+        },
+    )
 }
 
 fn get(conn: &Connection, table: &str, id: i64) -> Result<MemoryItem> {

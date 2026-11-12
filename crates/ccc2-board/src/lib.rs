@@ -6,6 +6,7 @@
 
 pub mod chat;
 mod cleanup;
+mod db;
 pub mod exchange;
 pub mod files;
 mod level;
@@ -24,6 +25,7 @@ pub use memory::{CommonRules, MemoryItem, RuleScope};
 pub use model::*;
 pub use review::{line_comments_text, valid_review_url};
 
+use db::{query_list, query_one};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -287,23 +289,22 @@ impl Board {
     }
 
     pub fn get_epic(&self, id: i64) -> Result<Epic> {
-        self.conn
-            .query_row(
-                &format!("SELECT {} FROM epics WHERE id = ?1", Epic::COLUMNS),
-                [id],
-                Epic::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("epic #{id}")))
+        query_one(
+            &self.conn,
+            &format!("SELECT {} FROM epics WHERE id = ?1", Epic::COLUMNS),
+            [id],
+            Epic::from_row,
+            || format!("epic #{id}"),
+        )
     }
 
     pub fn list_epics(&self) -> Result<Vec<Epic>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM epics ORDER BY id DESC",
-            Epic::COLUMNS
-        ))?;
-        let rows = st.query_map([], Epic::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!("SELECT {} FROM epics ORDER BY id DESC", Epic::COLUMNS),
+            [],
+            Epic::from_row,
+        )
     }
 
     pub fn set_epic_state(&self, id: i64, state: EpicState) -> Result<()> {
@@ -677,22 +678,28 @@ impl Board {
     // ---- 完了条件 --------------------------------------------------------
 
     pub fn list_criteria(&self, epic_id: i64) -> Result<Vec<Criterion>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM criteria WHERE epic_id = ?1 ORDER BY seq",
-            Criterion::COLUMNS
-        ))?;
-        let rows = st.query_map([epic_id], Criterion::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM criteria WHERE epic_id = ?1 ORDER BY seq",
+                Criterion::COLUMNS
+            ),
+            [epic_id],
+            Criterion::from_row,
+        )
     }
 
     /// すべての Epic の完了条件（画面の一覧用）。
     pub fn all_criteria(&self) -> Result<Vec<Criterion>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM criteria ORDER BY epic_id, seq",
-            Criterion::COLUMNS
-        ))?;
-        let rows = st.query_map([], Criterion::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM criteria ORDER BY epic_id, seq",
+                Criterion::COLUMNS
+            ),
+            [],
+            Criterion::from_row,
+        )
     }
 
     /// 完了条件を足す（Main session）。番号を返す。
@@ -893,17 +900,16 @@ impl Board {
     }
 
     pub fn get_task(&self, epic_id: i64, seq: i64) -> Result<Task> {
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT {} FROM tasks WHERE epic_id = ?1 AND seq = ?2",
-                    Task::COLUMNS
-                ),
-                [epic_id, seq],
-                Task::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("task #{epic_id}.{seq}")))
+        query_one(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM tasks WHERE epic_id = ?1 AND seq = ?2",
+                Task::COLUMNS
+            ),
+            [epic_id, seq],
+            Task::from_row,
+            || format!("task #{epic_id}.{seq}"),
+        )
     }
 
     /// Task を更新する。待ち以外の状態にしたら、待っている理由は消す。
@@ -973,22 +979,25 @@ impl Board {
 
     /// Epic の作業（番号順）。
     pub fn list_tasks(&self, epic_id: i64) -> Result<Vec<Task>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM tasks WHERE epic_id = ?1 ORDER BY seq",
-            Task::COLUMNS
-        ))?;
-        let rows = st.query_map([epic_id], Task::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM tasks WHERE epic_id = ?1 ORDER BY seq",
+                Task::COLUMNS
+            ),
+            [epic_id],
+            Task::from_row,
+        )
     }
 
     /// すべての Epic の作業（画面の一覧用）。
     pub fn all_tasks(&self) -> Result<Vec<Task>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM tasks ORDER BY epic_id, seq",
-            Task::COLUMNS
-        ))?;
-        let rows = st.query_map([], Task::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!("SELECT {} FROM tasks ORDER BY epic_id, seq", Task::COLUMNS),
+            [],
+            Task::from_row,
+        )
     }
 
     /// 「#11.3」「11.3」を (11, 3) に。
@@ -1070,12 +1079,15 @@ impl Board {
     }
 
     pub fn list_artifacts(&self, epic_id: i64) -> Result<Vec<Artifact>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM artifacts WHERE epic_id = ?1 ORDER BY id",
-            Artifact::COLUMNS
-        ))?;
-        let rows = st.query_map([epic_id], Artifact::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM artifacts WHERE epic_id = ?1 ORDER BY id",
+                Artifact::COLUMNS
+            ),
+            [epic_id],
+            Artifact::from_row,
+        )
     }
 
     // ---- 利用量 ----------------------------------------------------------
@@ -1202,22 +1214,22 @@ impl Board {
 
     /// Epic の起動ごとの利用量（古い順）。
     pub fn runs_for_epic(&self, epic_id: i64) -> Result<Vec<UsageRun>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM usage_runs WHERE epic_id = ?1 ORDER BY id",
-            UsageRun::COLUMNS
-        ))?;
-        let rows = st.query_map([epic_id], UsageRun::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM usage_runs WHERE epic_id = ?1 ORDER BY id",
+                UsageRun::COLUMNS
+            ),
+            [epic_id],
+            UsageRun::from_row,
+        )
     }
 
     /// Epic ごとの利用量の合計（画面の一覧用）。
     pub fn usage_by_epic(&self) -> Result<std::collections::HashMap<i64, UsageTotal>> {
-        let mut st = self.conn.prepare(
-            "SELECT epic_id, SUM(cost_usd), SUM(duration_ms), SUM(input_tokens), SUM(output_tokens),
+        query_list(&self.conn, "SELECT epic_id, SUM(cost_usd), SUM(duration_ms), SUM(input_tokens), SUM(output_tokens),
                     SUM(cache_read_tokens), SUM(cache_write_tokens), COUNT(*)
-             FROM usage_runs WHERE epic_id IS NOT NULL GROUP BY epic_id",
-        )?;
-        let rows = st.query_map([], |r| {
+             FROM usage_runs WHERE epic_id IS NOT NULL GROUP BY epic_id", [], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 UsageTotal {
@@ -1232,20 +1244,18 @@ impl Board {
                     runs: r.get(7)?,
                 },
             ))
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
     }
 
     /// 日ごとの利用量（新しい日から `days` 日分）。
     pub fn usage_days(&self, days: i64) -> Result<Vec<UsageDay>> {
-        let mut st = self.conn.prepare(
+        query_list(
+            &self.conn,
             "SELECT day, agent, epic_id, cost_usd, duration_ms, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens
              FROM usage_daily
              WHERE day >= date(?1 / 1000, 'unixepoch', 'localtime', ?2)
              ORDER BY day DESC, agent",
-        )?;
-        let rows = st.query_map(
             params![now_ms(), format!("-{} days", days.max(1) - 1)],
             |r| {
                 Ok(UsageDay {
@@ -1262,8 +1272,7 @@ impl Board {
                     },
                 })
             },
-        )?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        )
     }
 
     // ---- Project ---------------------------------------------------------
@@ -1449,38 +1458,36 @@ impl Board {
     }
 
     pub fn get_project(&self, id: i64) -> Result<Project> {
-        self.conn
-            .query_row(
-                &format!("SELECT {} FROM projects WHERE id = ?1", Project::COLUMNS),
-                [id],
-                Project::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("project #{id}")))
+        query_one(
+            &self.conn,
+            &format!("SELECT {} FROM projects WHERE id = ?1", Project::COLUMNS),
+            [id],
+            Project::from_row,
+            || format!("project #{id}"),
+        )
     }
 
     /// 名前で探す（大文字・小文字は区別しない）。
     pub fn find_project(&self, name: &str) -> Result<Project> {
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT {} FROM projects WHERE name = ?1 COLLATE NOCASE",
-                    Project::COLUMNS
-                ),
-                [name.trim()],
-                Project::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("Project「{}」", name.trim())))
+        query_one(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM projects WHERE name = ?1 COLLATE NOCASE",
+                Project::COLUMNS
+            ),
+            [name.trim()],
+            Project::from_row,
+            || format!("Project「{}」", name.trim()),
+        )
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM projects ORDER BY id",
-            Project::COLUMNS
-        ))?;
-        let rows = st.query_map([], Project::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!("SELECT {} FROM projects ORDER BY id", Project::COLUMNS),
+            [],
+            Project::from_row,
+        )
     }
 
     /// Main session が今どの Project について動いているか（宣言した、または触った Project）。
@@ -1531,54 +1538,65 @@ impl Board {
     }
 
     pub fn get_message(&self, id: i64) -> Result<Message> {
-        self.conn
-            .query_row(
-                &format!("SELECT {} FROM messages WHERE id = ?1", Message::COLUMNS),
-                [id],
-                Message::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("message #{id}")))
+        query_one(
+            &self.conn,
+            &format!("SELECT {} FROM messages WHERE id = ?1", Message::COLUMNS),
+            [id],
+            Message::from_row,
+            || format!("message #{id}"),
+        )
     }
 
     pub fn messages_for_epic(&self, epic_id: i64) -> Result<Vec<Message>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM messages WHERE epic_id = ?1 ORDER BY id",
-            Message::COLUMNS
-        ))?;
-        let rows = st.query_map([epic_id], Message::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM messages WHERE epic_id = ?1 ORDER BY id",
+                Message::COLUMNS
+            ),
+            [epic_id],
+            Message::from_row,
+        )
     }
 
     /// 参照（`epic:3` など）に紐づく質問と回答。
     pub fn messages_for_reference(&self, reference: &str) -> Result<Vec<Message>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM messages WHERE reference = ?1
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM messages WHERE reference = ?1
                 OR reference IN (SELECT 'msg:' || id FROM messages WHERE reference = ?1)
              ORDER BY id",
-            Message::COLUMNS
-        ))?;
-        let rows = st.query_map([reference], Message::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+                Message::COLUMNS
+            ),
+            [reference],
+            Message::from_row,
+        )
     }
 
     pub fn recent_messages(&self, limit: i64) -> Result<Vec<Message>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM messages ORDER BY id DESC LIMIT ?1",
-            Message::COLUMNS
-        ))?;
-        let rows = st.query_map([limit], Message::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM messages ORDER BY id DESC LIMIT ?1",
+                Message::COLUMNS
+            ),
+            [limit],
+            Message::from_row,
+        )
     }
 
     /// Main session にまだ知らせていないもの。
     pub fn pending_main_notifications(&self) -> Result<Vec<Message>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM messages WHERE notify_main = 1 ORDER BY id",
-            Message::COLUMNS
-        ))?;
-        let rows = st.query_map([], Message::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM messages WHERE notify_main = 1 ORDER BY id",
+                Message::COLUMNS
+            ),
+            [],
+            Message::from_row,
+        )
     }
 
     pub fn mark_main_notified(&self, ids: &[i64]) -> Result<()> {
@@ -1602,21 +1620,22 @@ impl Board {
 
     /// 宛先ごとに、まだ送れていないもの（古い順）。
     pub fn pending_outbox(&self) -> Result<Vec<OutboxItem>> {
-        let mut st = self.conn.prepare(
+        query_list(
+            &self.conn,
             "SELECT id, target, text, attempts, last_error, created_at FROM outbox
              WHERE sent_at IS NULL AND dropped = 0 ORDER BY id",
-        )?;
-        let rows = st.query_map([], |r| {
-            Ok(OutboxItem {
-                id: r.get(0)?,
-                target: r.get(1)?,
-                text: r.get(2)?,
-                attempts: r.get(3)?,
-                last_error: r.get(4)?,
-                created_at: r.get(5)?,
-            })
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+            [],
+            |r| {
+                Ok(OutboxItem {
+                    id: r.get(0)?,
+                    target: r.get(1)?,
+                    text: r.get(2)?,
+                    attempts: r.get(3)?,
+                    last_error: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            },
+        )
     }
 
     pub fn outbox_sent(&self, id: i64) -> Result<()> {
@@ -1667,24 +1686,25 @@ impl Board {
     }
 
     pub fn list_agents(&self) -> Result<Vec<Agent>> {
-        let mut st = self.conn.prepare(
+        query_list(
+            &self.conn,
             "SELECT name, role, epic_id, live, status, status_kind, status_msg, address, updated_at
              FROM agents ORDER BY name",
-        )?;
-        let rows = st.query_map([], |r| {
-            Ok(Agent {
-                name: r.get(0)?,
-                role: r.get(1)?,
-                epic_id: r.get(2)?,
-                live: r.get::<_, i64>(3)? != 0,
-                status: r.get(4)?,
-                status_kind: r.get(5)?,
-                status_msg: r.get(6)?,
-                address: r.get(7)?,
-                updated_at: r.get(8)?,
-            })
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+            [],
+            |r| {
+                Ok(Agent {
+                    name: r.get(0)?,
+                    role: r.get(1)?,
+                    epic_id: r.get(2)?,
+                    live: r.get::<_, i64>(3)? != 0,
+                    status: r.get(4)?,
+                    status_kind: r.get(5)?,
+                    status_msg: r.get(6)?,
+                    address: r.get(7)?,
+                    updated_at: r.get(8)?,
+                })
+            },
+        )
     }
 
     // ---- 変更スタック ----------------------------------------------------
@@ -1710,23 +1730,22 @@ impl Board {
     }
 
     pub fn list_changes(&self) -> Result<Vec<Change>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM changes ORDER BY id",
-            Change::COLUMNS
-        ))?;
-        let rows = st.query_map([], Change::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!("SELECT {} FROM changes ORDER BY id", Change::COLUMNS),
+            [],
+            Change::from_row,
+        )
     }
 
     pub fn get_change(&self, id: i64) -> Result<Change> {
-        self.conn
-            .query_row(
-                &format!("SELECT {} FROM changes WHERE id = ?1", Change::COLUMNS),
-                [id],
-                Change::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("change #{id}")))
+        query_one(
+            &self.conn,
+            &format!("SELECT {} FROM changes WHERE id = ?1", Change::COLUMNS),
+            [id],
+            Change::from_row,
+            || format!("change #{id}"),
+        )
     }
 
     pub fn set_change_state(
@@ -1861,12 +1880,12 @@ impl Board {
 
     /// 統合ツリーの作り直しを頼まれたリポジトリ（取り下げなど）を受け取り、頼みを消す。
     pub fn take_stack_rebuilds(&self) -> Result<Vec<String>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT key FROM meta WHERE key LIKE ?1 ORDER BY key")?;
-        let keys: Vec<String> = st
-            .query_map([format!("{STACK_REBUILD}%")], |r| r.get(0))?
-            .collect::<std::result::Result<_, _>>()?;
+        let keys: Vec<String> = query_list(
+            &self.conn,
+            "SELECT key FROM meta WHERE key LIKE ?1 ORDER BY key",
+            [format!("{STACK_REBUILD}%")],
+            |r| r.get(0),
+        )?;
         for k in &keys {
             self.conn.execute("DELETE FROM meta WHERE key = ?1", [k])?;
         }
@@ -1972,23 +1991,22 @@ impl Board {
     }
 
     pub fn get_bundle(&self, id: i64) -> Result<Bundle> {
-        self.conn
-            .query_row(
-                &format!("SELECT {} FROM bundles WHERE id = ?1", Bundle::COLUMNS),
-                [id],
-                Bundle::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("bundle #{id}")))
+        query_one(
+            &self.conn,
+            &format!("SELECT {} FROM bundles WHERE id = ?1", Bundle::COLUMNS),
+            [id],
+            Bundle::from_row,
+            || format!("bundle #{id}"),
+        )
     }
 
     pub fn list_bundles(&self) -> Result<Vec<Bundle>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM bundles ORDER BY id DESC",
-            Bundle::COLUMNS
-        ))?;
-        let rows = st.query_map([], Bundle::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!("SELECT {} FROM bundles ORDER BY id DESC", Bundle::COLUMNS),
+            [],
+            Bundle::from_row,
+        )
     }
 
     /// 承認したときに行うことを変える（提案中・失敗したものだけ）。
