@@ -341,13 +341,9 @@ impl Orchestrator {
         if let Some(c) = &self.client {
             return Some(c.clone());
         }
-        if self
-            .last_connect_try
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
-        {
+        if !due(&mut self.last_connect_try, Duration::from_secs(3)) {
             return None;
         }
-        self.last_connect_try = Some(Instant::now());
         match self.runtime.ensure_started() {
             Ok(c) => {
                 let c = Arc::new(c);
@@ -642,13 +638,9 @@ impl Orchestrator {
     ///   残っていれば消さずに知らせる（生成物が意図しない場所に出ていることがあるため）
     /// - 片付けを頼まれた Epic （Main session の worktree_cleanup・画面のボタン）: 残っていても消す
     fn tidy_worktrees(&mut self) {
-        if self
-            .last_tidy
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
-        {
+        if !due(&mut self.last_tidy, Duration::from_secs(5)) {
             return;
         }
-        self.last_tidy = Some(Instant::now());
         let Ok(epics) = self.board.list_epics() else {
             return;
         };
@@ -720,13 +712,9 @@ impl Orchestrator {
 
     /// アカウントをまたぐ連携の台帳を見て、知らせと状態の反映を行う（3 秒ごと。中身は links.rs）。
     fn sync_links(&mut self) {
-        if self
-            .last_link_sync
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
-        {
+        if !due(&mut self.last_link_sync, Duration::from_secs(3)) {
             return;
         }
-        self.last_link_sync = Some(Instant::now());
         let x = match ccc2_board::Exchange::open(&crate::config::exchange_path()) {
             Ok(x) => x,
             Err(e) => return self.log(format!("連携の台帳を開けません: {e}")),
@@ -856,13 +844,9 @@ impl Orchestrator {
 
     /// 会話の記録（transcript）の増えた分を、会話の履歴に取り込む（1 秒ごと）。
     fn ingest_chat(&mut self) {
-        if self
-            .last_ingest
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
-        {
+        if !due(&mut self.last_ingest, Duration::from_secs(1)) {
             return;
         }
-        self.last_ingest = Some(Instant::now());
         if self.chat.is_none() {
             self.chat = ChatStore::open(&self.paths.chat_db()).ok();
         }
@@ -877,13 +861,9 @@ impl Orchestrator {
     /// 決まりごと（共通・このアカウント）が変わったら、起動中の Main session に最新の一覧を知らせる（2 秒ごと）。
     /// Main が自分で変えた分（MCP が残した指紋と同じ）は知らせない。起動していなければ、次の起動で渡す。
     fn watch_rules(&mut self) {
-        if self
-            .last_rules_check
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-        {
+        if !due(&mut self.last_rules_check, Duration::from_secs(2)) {
             return;
         }
-        self.last_rules_check = Some(Instant::now());
         if !self.agent(launch::MAIN).is_some_and(|a| a.live) {
             return;
         }
@@ -1180,13 +1160,9 @@ impl Orchestrator {
         if self.agent(launch::MAIN).is_some_and(|a| a.live) {
             return;
         }
-        if self
-            .main_started_at
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(15))
-        {
+        if !due(&mut self.main_started_at, Duration::from_secs(15)) {
             return;
         }
-        self.main_started_at = Some(Instant::now());
         let cwd = launch::main_cwd(&self.account, &self.paths);
         if self.prepare(&cwd, None).is_err() {
             return;
@@ -1623,14 +1599,12 @@ impl Orchestrator {
     }
 
     fn check_merged(&mut self, force: bool) {
-        if !force
-            && self
-                .last_merge_check
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
-        {
+        if force {
+            self.last_merge_check = None;
+        }
+        if !due(&mut self.last_merge_check, Duration::from_secs(60)) {
             return;
         }
-        self.last_merge_check = Some(Instant::now());
         // 基準のブランチが進んでいたら統合ツリーを作り直す（マージの衝突と判定を食い違わせないため）
         match stack::rebuild_if_base_moved(&self.board) {
             Ok(repos) => {
@@ -1652,6 +1626,15 @@ impl Orchestrator {
         }
         self.shared.lock().unwrap().stack_rev += 1;
     }
+}
+
+/// 前の回（`last`）から `every` 経っていれば、今を前の回にして true。まだなら何もせず false。
+fn due(last: &mut Option<Instant>, every: Duration) -> bool {
+    if last.is_some_and(|t| t.elapsed() < every) {
+        return false;
+    }
+    *last = Some(Instant::now());
+    true
 }
 
 fn apply_info(a: &mut AgentView, t: &TerminalInfo) {
@@ -1791,6 +1774,20 @@ fn reference_label(board: &Board, r: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 間隔が経つまでは false で、前の回の時刻を変えない。経てば true で、今を前の回にする
+    #[test]
+    fn due_runs_once_per_interval() {
+        let mut last = None;
+        assert!(due(&mut last, Duration::from_secs(60)));
+        let first = last.unwrap();
+        assert!(!due(&mut last, Duration::from_secs(60)));
+        assert_eq!(last, Some(first));
+        let old = Instant::now() - Duration::from_secs(61);
+        let mut last = Some(old);
+        assert!(due(&mut last, Duration::from_secs(60)));
+        assert!(last.unwrap() > old);
+    }
 
     /// 手動の Epic は max_workers に数えず、待たせずに起動する。普通の Epic は空きの分だけ優先度の順に
     #[test]
