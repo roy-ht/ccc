@@ -25,7 +25,7 @@ impl Board {
         }
         let covers = self.check_covers(epic_id, &t.covers)?;
         let now = now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks WHERE epic_id = ?1",
             [epic_id],

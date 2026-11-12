@@ -1573,3 +1573,69 @@ fn stores_open_in_a_new_dir_with_wal() {
     assert_eq!(wal(&p), "wal");
     assert!(dir.path().join("e/exchange.v1.bak.db").exists());
 }
+
+/// `transaction` の中で Err を返すと、中の書き込み（Board の関数が自分でまとめている書き込みも）が何も残らない。
+#[test]
+fn transaction_rolls_back_everything_on_error() {
+    let b = Board::open_in_memory().unwrap();
+    let mut n = epic("a");
+    n.criteria = vec!["c1".into()];
+    let t = b.create_epic(&n).unwrap();
+    let before = b.recent_messages(100).unwrap().len();
+    let r: std::result::Result<(), Error> = b.transaction(|| {
+        // report_criteria は中で自分の書き込みをまとめる（入れ子になる）
+        b.report_criteria(
+            t.id,
+            &[CriterionResult {
+                seq: 1,
+                met: true,
+                note: "ok".into(),
+            }],
+        )?;
+        b.set_epic_state(t.id, EpicState::Reported)?;
+        b.add_message(&NewMessage {
+            epic_id: Some(t.id),
+            kind: MessageKind::Report,
+            author: "epic-1".into(),
+            body: "done".into(),
+            reference: None,
+            notify_main: true,
+        })?;
+        b.enqueue("epic-1", "x")?;
+        Err(Error::Invalid("途中で失敗".into()))
+    });
+    assert!(r.is_err());
+    assert_eq!(b.get_epic(t.id).unwrap().state, EpicState::Pending);
+    assert_eq!(
+        b.list_criteria(t.id).unwrap()[0].state,
+        CriterionState::Open
+    );
+    assert_eq!(b.recent_messages(100).unwrap().len(), before);
+    assert!(b.pending_main_notifications().unwrap().is_empty());
+    assert!(b.pending_outbox().unwrap().is_empty());
+    // 取り消したあとも普通に書ける（トランザクションが開いたまま残らない）
+    b.set_epic_state(t.id, EpicState::Running).unwrap();
+    assert_eq!(b.get_epic(t.id).unwrap().state, EpicState::Running);
+}
+
+/// 成功すれば全部残る。入れ子にしても、内側の失敗は内側だけを取り消す。
+#[test]
+fn transaction_commits_and_nests() {
+    let b = Board::open_in_memory().unwrap();
+    let t = b.create_epic(&epic("a")).unwrap();
+    let r: std::result::Result<i64, Error> = b.transaction(|| {
+        b.set_epic_state(t.id, EpicState::Running)?;
+        let inner: std::result::Result<(), Error> = b.transaction(|| {
+            b.set_epic_title(t.id, "取り消される")?;
+            Err(Error::Invalid("内側で失敗".into()))
+        });
+        assert!(inner.is_err());
+        b.transaction(|| b.set_epic_priority(t.id, Priority::High))?;
+        Ok(7)
+    });
+    assert_eq!(r.unwrap(), 7);
+    let e = b.get_epic(t.id).unwrap();
+    assert_eq!(e.state, EpicState::Running);
+    assert_eq!(e.title, "a");
+    assert_eq!(e.priority, Priority::High);
+}

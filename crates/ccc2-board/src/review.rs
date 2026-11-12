@@ -97,7 +97,7 @@ impl Board {
             }
         };
         let now = now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         let old: Vec<i64> = {
             query_list(
                 &tx,
@@ -212,7 +212,7 @@ impl Board {
         };
         let epic = self.get_epic(r.epic_id)?;
         let now = now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         tx.execute(
             "UPDATE reviews SET state = ?2, response = ?3, responded_by = ?4, updated_at = ?5, line_comments = ?6 WHERE id = ?1",
             params![

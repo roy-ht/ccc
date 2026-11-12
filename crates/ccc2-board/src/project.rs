@@ -201,7 +201,7 @@ impl Board {
                 p.name
             )));
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         tx.execute(
             "UPDATE epics SET project_id = NULL WHERE project_id = ?1",
             [id],

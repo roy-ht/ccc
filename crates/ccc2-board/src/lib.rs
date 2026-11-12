@@ -109,11 +109,84 @@ impl Board {
         Ok(Board { conn })
     }
 
+    /// 書き込みをまとめる。`f` が Err を返したら（途中までの書き込みも含めて）何も残さない。
+    /// 入れ子にしてよい（中の Board の関数が自分でまとめている書き込みも、外側と一緒に取り消される）。
+    pub fn transaction<T, E: From<Error>>(
+        &self,
+        f: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        // 外側では、あとで書き込みに切り替えるときに待たされて失敗しないよう、初めから書き込みの錠を取る
+        let tx = if self.conn.is_autocommit() {
+            Tx::begin(&self.conn, "BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")?
+        } else {
+            self.tx()?
+        };
+        let out = f()?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Board の中で書き込みをまとめる。SAVEPOINT なので、`transaction` の中からも呼べる。
+    pub(crate) fn tx(&self) -> Result<Tx<'_>> {
+        Tx::begin(
+            &self.conn,
+            "SAVEPOINT ccc2_tx",
+            "RELEASE ccc2_tx",
+            "ROLLBACK TO ccc2_tx; RELEASE ccc2_tx",
+        )
+    }
+
     /// 他の接続が書き込むと変わる値。UI はこれを見て読み直す。
     pub fn data_version(&self) -> Result<i64> {
         Ok(self
             .conn
             .query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+}
+
+/// まとめた書き込み。`commit` しないまま捨てると、中の書き込みを取り消す。
+pub(crate) struct Tx<'a> {
+    conn: &'a Connection,
+    commit: &'static str,
+    rollback: &'static str,
+    done: bool,
+}
+
+impl<'a> Tx<'a> {
+    fn begin(
+        conn: &'a Connection,
+        begin: &str,
+        commit: &'static str,
+        rollback: &'static str,
+    ) -> Result<Self> {
+        conn.execute_batch(begin)?;
+        Ok(Tx {
+            conn,
+            commit,
+            rollback,
+            done: false,
+        })
+    }
+
+    pub(crate) fn commit(mut self) -> Result<()> {
+        self.conn.execute_batch(self.commit)?;
+        self.done = true;
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for Tx<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn
+    }
+}
+
+impl Drop for Tx<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.conn.execute_batch(self.rollback);
+        }
     }
 }
 

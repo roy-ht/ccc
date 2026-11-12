@@ -15,7 +15,7 @@ impl Board {
             self.get_project(p)?;
         }
         let now = now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         tx.execute(
             "INSERT INTO epics (title, goal, state, priority, machine, cwd, base, depends_on,
                                 permission_mode, created_by, created_at, updated_at, project_id,
@@ -239,7 +239,7 @@ impl Board {
 
     /// 頼まれている区切りを取り出す（取り出したら消える）。
     pub fn take_checkpoint_request(&self, id: i64) -> Result<Option<String>> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         let title: Option<String> = tx
             .query_row(
                 "SELECT checkpoint_request FROM epics WHERE id = ?1",
@@ -309,7 +309,7 @@ impl Board {
             .filter(|c| c.state != ChangeState::Stacked)
             .map(|c| c.head_rev);
         let new_change = new_change.as_deref();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         tx.execute(
             "UPDATE epics SET state = 'pending', agent = NULL, finished_at = NULL, worktree_done = 0,
                     cleanup_requested = 0, change_registered = 0, updated_at = ?2

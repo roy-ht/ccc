@@ -113,7 +113,7 @@ impl Board {
             )));
         }
         let who = who_label(by);
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         let mut removed = Vec::new();
         for b in bundles
             .iter()

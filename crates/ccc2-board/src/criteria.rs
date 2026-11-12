@@ -40,7 +40,7 @@ impl Board {
         if text.trim().is_empty() {
             return Err(Error::Invalid("条件が空です".into()));
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM criteria WHERE epic_id = ?1",
             [epic_id],
@@ -86,7 +86,7 @@ impl Board {
                 r.seq
             )));
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         let now = now_ms();
         for r in results {
             tx.execute(

@@ -90,7 +90,7 @@ impl Board {
     }
 
     pub fn mark_main_notified(&self, ids: &[i64]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         for id in ids {
             tx.execute("UPDATE messages SET notify_main = 2 WHERE id = ?1", [id])?;
         }

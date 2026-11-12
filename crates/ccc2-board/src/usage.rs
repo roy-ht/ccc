@@ -6,7 +6,7 @@ impl Board {
     /// エージェントの起動を記録する（同じエージェントの前の起動は終わったことにする）。
     pub fn start_run(&self, agent: &str, epic_id: Option<i64>) -> Result<i64> {
         let now = now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         tx.execute(
             "UPDATE usage_runs SET ended_at = ?2 WHERE agent = ?1 AND ended_at IS NULL",
             params![agent, now],
@@ -66,7 +66,7 @@ impl Board {
             s.duration_ms
         };
         let now = now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         tx.execute(
             "UPDATE usage_runs SET cost_usd = cost_usd + ?2, duration_ms = duration_ms + ?3,
                     last_cost_usd = ?4, last_duration_ms = ?5,
@@ -103,7 +103,7 @@ impl Board {
     pub fn add_tokens(&self, agent: &str, epic_id: Option<i64>, t: Tokens) -> Result<()> {
         let run = self.open_run(agent, epic_id)?;
         let now = now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         tx.execute(
             "UPDATE usage_runs SET input_tokens = input_tokens + ?2, output_tokens = output_tokens + ?3,
                     cache_read_tokens = cache_read_tokens + ?4, cache_write_tokens = cache_write_tokens + ?5,
