@@ -7,6 +7,8 @@
 - `machines.rs`: Windows 用インストーラーの埋め込みパスを、このディレクトリの `distribution/` に変更
 - `platform/systemd.rs`: リモートの初回起動時に linger を自動で有効にしない（`CCC2_ALLOW_LINGER` があるときだけ試す）
 - ghostty-vt: ghostty の場所を `third_party/ghostty` に変更し、xcframework を作らない（Xcode 本体が不要になる）
+- ghostty-vt の `build.rs`: ソースから作った libghostty-vt を `.shared/ghostty-vt/<submodule の commit>/<target>/` に写し、
+  `third_party/ghostty` が空（Epic の worktree など）のときは同じ commit のものを使う（`docs/ccc2-build.md` 3 章）
 - `terminal.type`（API のみ）: 画面を自分で描くクライアント（ccc2 の GUI）から、人間の打鍵を送る。
   キーの名前（`terminal.keys` と同じく ghostty でプログラムのキーボードのモードに合わせて変換）・確定した文字・貼り付け（求められていればブラケットペースト）を受け、
   viewer の入力と同じ `Gate` を通す（すぐ届く・エージェントの入力の最中は保留・人間の下書きとして数える）。`input.rs` の `Typed` / `typed_bytes` / `Core::type_as_person`
