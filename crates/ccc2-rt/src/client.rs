@@ -55,24 +55,23 @@ impl Client {
         let mut line = serde_json::to_string(&req).unwrap();
         line.push('\n');
         w.write_all(line.as_bytes()).map_err(RpcError::io)?;
-        loop {
-            let mut buf = String::new();
-            let n = r.read_line(&mut buf).map_err(RpcError::io)?;
-            if n == 0 {
-                return Err(RpcError::io("connection closed"));
-            }
-            let v: Value = serde_json::from_str(&buf).map_err(RpcError::io)?;
-            if v.get("id").and_then(Value::as_u64) != Some(id) {
-                continue; // 通知など、この要求への応答でないもの
-            }
-            if let Some(err) = v.get("error") {
-                return Err(RpcError {
-                    kind: err["data"]["kind"].as_str().unwrap_or("error").to_string(),
-                    message: err["message"].as_str().unwrap_or("").to_string(),
-                });
-            }
-            return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+        let v = read_response(r, id)?;
+        if let Some(err) = v.get("error") {
+            return Err(RpcError {
+                kind: err["data"]["kind"].as_str().unwrap_or("error").to_string(),
+                message: err["message"].as_str().unwrap_or("").to_string(),
+            });
         }
+        Ok(v.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    /// `terminal.send` に、`flag`（`force` など）があれば true にして足して送る。
+    fn send_with(&self, terminal: &str, text: &str, flag: Option<&str>) -> Result<Value, RpcError> {
+        let mut params = json!({"terminal": terminal, "text": text});
+        if let Some(f) = flag {
+            params[f] = Value::Bool(true);
+        }
+        self.call("terminal.send", params)
     }
 
     // ---- よく使う操作 ----------------------------------------------------
@@ -94,24 +93,18 @@ impl Client {
 
     /// 入力欄に貼り付けて Enter。権限確認などで止まっているときは `blocked` で断られる。
     pub fn send(&self, terminal: &str, text: &str) -> Result<Value, RpcError> {
-        self.call("terminal.send", json!({"terminal": terminal, "text": text}))
+        self.send_with(terminal, text, None)
     }
 
     /// 止まっていても（確認の画面でも）貼り付けて Enter。確認の自由入力の欄に答えるときだけ使う。
     pub fn send_force(&self, terminal: &str, text: &str) -> Result<Value, RpcError> {
-        self.call(
-            "terminal.send",
-            json!({"terminal": terminal, "text": text, "force": true}),
-        )
+        self.send_with(terminal, text, Some("force"))
     }
 
     /// 貼り付けて Enter。ただし人間が画面で打っている最中・送っていない下書きがあるときは、待たずに
     /// `person_typing` で断られる（何も入らない。後でやり直す）。送信待ちの配達に使う。
     pub fn send_unless_typing(&self, terminal: &str, text: &str) -> Result<Value, RpcError> {
-        self.call(
-            "terminal.send",
-            json!({"terminal": terminal, "text": text, "unless_typing": true}),
-        )
+        self.send_with(terminal, text, Some("unless_typing"))
     }
 
     /// 人間の打鍵を送る（TUI の画面の直接操作）。キーの名前・確定した文字・貼り付けを順に。
@@ -172,6 +165,21 @@ impl Client {
     }
 }
 
+/// 要求 `id` への応答の行を読む（通知など、この要求への応答でない行は飛ばす）。
+/// 応答の前に切れた・JSON として読めない行は `io` の失敗。
+fn read_response(r: &mut BufReader<UnixStream>, id: u64) -> Result<Value, RpcError> {
+    loop {
+        let mut buf = String::new();
+        if r.read_line(&mut buf).map_err(RpcError::io)? == 0 {
+            return Err(RpcError::io("connection closed"));
+        }
+        let v: Value = serde_json::from_str(&buf).map_err(RpcError::io)?;
+        if v.get("id").and_then(Value::as_u64) == Some(id) {
+            return Ok(v);
+        }
+    }
+}
+
 /// `terminal.read` の結果から本文を取り出す（版による形の違いを吸収する）。
 fn read_text(v: &Value) -> String {
     for key in ["text", "screen", "output"] {
@@ -205,26 +213,18 @@ impl EventStream {
         w.write_all(format!("{}\n", req).as_bytes())
             .map_err(RpcError::io)?;
         let mut reader = BufReader::new(s);
-        loop {
-            let mut buf = String::new();
-            if reader.read_line(&mut buf).map_err(RpcError::io)? == 0 {
-                return Err(RpcError::io("connection closed"));
-            }
-            let v: Value = serde_json::from_str(&buf).map_err(RpcError::io)?;
-            if v.get("id").and_then(Value::as_u64) == Some(1) {
-                if let Some(err) = v.get("error") {
-                    return Err(RpcError {
-                        kind: "error".into(),
-                        message: err.to_string(),
-                    });
-                }
-                // 結果は購読開始時点のスナップショット
-                return Ok((
-                    EventStream { reader },
-                    v.get("result").cloned().unwrap_or(Value::Null),
-                ));
-            }
+        let v = read_response(&mut reader, 1)?;
+        if let Some(err) = v.get("error") {
+            return Err(RpcError {
+                kind: "error".into(),
+                message: err.to_string(),
+            });
         }
+        // 結果は購読開始時点のスナップショット
+        Ok((
+            EventStream { reader },
+            v.get("result").cloned().unwrap_or(Value::Null),
+        ))
     }
 
     /// 次のイベント。切断やタイムアウトはエラー。
