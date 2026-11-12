@@ -1242,10 +1242,7 @@ mod edit {
                     len: 3,
                     ..base.clone()
                 },
-                TextRun {
-                    len: 4,
-                    ..base.clone()
-                },
+                TextRun { len: 4, ..base },
             ];
             let lens: Vec<usize> = slice_runs(&runs, 2, 6).iter().map(|r| r.len).collect();
             assert_eq!(lens, vec![1, 3]);

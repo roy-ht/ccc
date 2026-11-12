@@ -179,7 +179,7 @@ impl BoardApp {
             ))
             .when_some(agent.as_ref().and_then(|a| a.info.clone()), |d, i| {
                 d.child(meta_row("状態", i.summary()))
-                    .when_some(i.branch.clone().filter(|_| t.branch.is_none()), |d, b| {
+                    .when_some(i.branch.filter(|_| t.branch.is_none()), |d, b| {
                         d.child(meta_row("ブランチ", b))
                     })
             })

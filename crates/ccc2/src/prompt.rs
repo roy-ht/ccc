@@ -639,7 +639,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel                         
         // 省かれた msg でも、画面が合えば最新のもの
         assert_eq!(
             find(Some("question"), "input needed", &calls, SINGLE),
-            Found::Questions(qs.clone())
+            Found::Questions(qs)
         );
         // msg が別の質問を指す・画面が違う・中継の中身が無い
         assert_eq!(

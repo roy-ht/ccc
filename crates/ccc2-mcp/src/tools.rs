@@ -922,7 +922,7 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                         detail: args["detail"].as_str().unwrap_or("").into(),
                         goal: args["goal"].as_str().unwrap_or("").into(),
                         covers: arg_covers(args),
-                        created_by: author.clone(),
+                        created_by: author,
                     },
                 )
                 .map_err(e)?;

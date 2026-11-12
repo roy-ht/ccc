@@ -294,7 +294,7 @@ impl BoardApp {
             .when_some(blocked, |d, s| {
                 // 答えるボタンは会話の欄の下に出す（answer.rs）
                 // 長い文は欄の幅で折り返して数行で省き、「全文を見る」で広げる（components::notice_text）
-                let msg = s.msg.clone().unwrap_or_else(|| "確認".into());
+                let msg = s.msg.unwrap_or_else(|| "確認".into());
                 d.child(
                     div()
                         .flex_shrink_0()

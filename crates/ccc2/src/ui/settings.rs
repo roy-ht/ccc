@@ -389,7 +389,7 @@ impl Settings {
                 "{key} には secret を割り当て済みです。先に外してください"
             ));
         } else {
-            let (k2, v2) = (key.clone(), value.clone());
+            let (k2, v2) = (key.clone(), value);
             if self.update_account(move |a| {
                 a.env.insert(k2, v2);
             }) {

@@ -1286,7 +1286,7 @@ mod tests {
         assert_eq!(changes.len(), 2);
         let updated = changes.iter().find(|c| c.id == second.id).unwrap();
         assert!(updated.conflict.is_none(), "{:?}", updated.conflict);
-        assert_eq!(updated.branch, t.branch.clone().unwrap());
+        assert_eq!(updated.branch, t.branch.unwrap());
         assert_eq!(
             updated.epic_id, second.epic_id,
             "元の Epic の Change のまま"
