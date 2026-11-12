@@ -646,6 +646,21 @@ fn with_trailer(body: &str, change_id: &str) -> String {
     format!("{body}{sep}{line}\n")
 }
 
+/// ccc2 が走らせる git の PATH（None ならプロセスの PATH のまま）。
+static COMMAND_PATH: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// ccc2 が走らせる git の PATH を決める（設定で PATH に足すディレクトリを変えたとき、起動し直さずに効かせるため）。
+pub fn set_command_path(path: Option<String>) {
+    *COMMAND_PATH.write().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
+fn command_path() -> Option<String> {
+    COMMAND_PATH
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 /// ローカルだけで済む git の操作に使うコマンド（`git` の後ろに引数を足して使う）。
 ///
 /// ccc2 が自分で走らせる git は、worktree・merge-tree・commit-tree・status などリポジトリの中で完結する
@@ -656,6 +671,10 @@ fn with_trailer(body: &str, change_id: &str) -> String {
 /// エージェントが端末で動かす git（push など）には関わらない（その git はユーザーの設定どおりに動く）。
 pub fn local_git(dir: &Path) -> Command {
     let mut c = Command::new("git");
+    if let Some(p) = command_path() {
+        // git を探す場所も、git が呼ぶコマンド（フックなど）の PATH もこれにする
+        c.env("PATH", p);
+    }
     c.current_dir(dir)
         .args(["-c", "credential.helper="])
         .env("GIT_TERMINAL_PROMPT", "0")

@@ -22,7 +22,8 @@ pub fn claude_bin() -> PathBuf {
     if let Some(p) = std::env::var_os("CCC2_CLAUDE_BIN") {
         return PathBuf::from(p);
     }
-    if let Some(p) = ccc2_rt::which("claude") {
+    // 設定で PATH に足したディレクトリも探す（起動し直さずに効かせるため、毎回設定を読む）
+    if let Some(p) = ccc2_rt::which_in("claude", crate::search_path::current().as_ref()) {
         return p;
     }
     let home = crate::config::home();
@@ -239,6 +240,18 @@ fn mcp_args(paths: &Paths, ccc2: PathBuf) -> Vec<String> {
     v
 }
 
+/// エージェントに渡す PATH。設定（`~/.ccc2/config.json`。`~/.ccc2/accounts/<ID>` の 2 つ上）の
+/// `extra_path` を、アカウントの環境変数の PATH（無ければ ccc2 が取り込んだ PATH）の前に置く。
+pub fn agent_path(account: &Account, paths: &Paths) -> String {
+    let root = paths
+        .dir
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(crate::config::root);
+    crate::search_path::for_account(&root, account.env.get("PATH").map(String::as_str))
+}
+
 fn base_request(
     account: &Account,
     paths: &Paths,
@@ -268,6 +281,9 @@ fn base_request(
     for (k, v) in &account.env {
         req.env.insert(k.clone(), v.clone());
     }
+    // 設定で足したディレクトリを前に置いた PATH（core の PATH ではなく、毎回今の設定から作る。
+    // 実行基盤を起動し直さなくても、次に起動するエージェントから効く）
+    req.env.insert("PATH".into(), agent_path(account, paths));
     req.env.insert(
         "CLAUDE_CONFIG_DIR".into(),
         paths.claude_dir().display().to_string(),
@@ -1102,6 +1118,37 @@ mod tests {
         // 普通の Epic は今まで通り
         let req = worker(&a, &p, &epic(None), None).unwrap();
         assert!(req.argv.iter().any(|x| x == WORKER_PROMPT));
+    }
+
+    /// 設定で足したディレクトリが、Main session・Epic Agent・ログインの PATH の前に入る
+    #[test]
+    fn agents_get_the_extra_path_first() {
+        let t = tempfile::tempdir().unwrap();
+        // `~/.ccc2/accounts/<ID>` と同じ並び（2 つ上に config.json）
+        let p = Paths {
+            dir: t.path().join("accounts").join("acct"),
+        };
+        let mut a = Account::new("acct", 0);
+        let path = |r: &RunRequest| r.env.get("PATH").cloned().unwrap_or_default();
+        // 設定が無ければ（古い設定）、取り込んだ PATH のまま
+        let req = worker(&a, &p, &epic(None), None).unwrap();
+        assert_eq!(
+            path(&req),
+            crate::search_path::compose(&[], &crate::search_path::base())
+        );
+        std::fs::write(
+            t.path().join("config.json"),
+            r#"{"accounts":[{"id":"acct"}],"extra_path":["/opt/tools/bin","/usr/bin"]}"#,
+        )
+        .unwrap();
+        a.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        for req in [
+            worker(&a, &p, &epic(None), None).unwrap(),
+            main_session(&a, &p, &empty_memory()).unwrap(),
+            login(&a, &p),
+        ] {
+            assert_eq!(path(&req), "/opt/tools/bin:/usr/bin:/bin");
+        }
     }
 
     #[test]

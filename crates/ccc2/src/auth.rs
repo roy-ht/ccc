@@ -152,6 +152,7 @@ pub fn check(account: &Account, paths: &Paths) -> Result<Status, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     cmd.env("CLAUDE_CONFIG_DIR", paths.claude_dir());
+    cmd.env("PATH", crate::launch::agent_path(account, paths));
     let store = ccc2_secrets::Store::default();
     for (env, name) in auth_secrets(account) {
         match store.get(name) {

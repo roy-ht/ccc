@@ -56,3 +56,46 @@ fn programs_keep_the_users_xdg_dirs() {
     let xdg = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| "unset".into());
     assert_eq!(got, format!("{xdg}|unset|unset"));
 }
+
+/// 起動の要求の PATH（ccc2 が設定で足したディレクトリを前に置いたもの）が、core の PATH より優先して
+/// プログラムとその子プロセスに渡り、足したディレクトリのコマンドが見つかる。core を起動し直す必要は無い。
+#[test]
+fn programs_and_their_children_use_the_requested_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(bin) = runtime_bin() else {
+        eprintln!("ccc2-runtime が無いので飛ばします");
+        return;
+    };
+    let home = PathBuf::from(format!("/tmp/ccc2-rt-path-{}", std::process::id()));
+    let tools = home.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let hello = tools.join("ccc2-path-hello");
+    std::fs::write(&hello, "#!/bin/sh\nprintf hello\n").unwrap();
+    std::fs::set_permissions(&hello, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let rt = Runtime::new(bin, home.clone(), "pathtest");
+    let c = rt.ensure_started().expect("実行基盤を起動できる");
+    let out = home.join("out.txt");
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    // 孫のプロセス（sh の中の sh）で PATH を出し、足したディレクトリのコマンドを名前だけで呼ぶ
+    let script = format!(
+        "/bin/sh -c 'printf \"%s|\" \"$PATH\"; ccc2-path-hello' > '{}.tmp' && mv '{0}.tmp' '{0}'",
+        out.display()
+    );
+    let mut req = RunRequest {
+        argv: vec!["/bin/sh".into(), "-c".into(), script],
+        name: Some("pathtest".into()),
+        no_parent: true,
+        ..Default::default()
+    };
+    req.env.insert("PATH".into(), path.clone());
+    let ran = c.run(&req);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !out.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let got = std::fs::read_to_string(&out).unwrap_or_default();
+    let _ = rt.stop();
+    let _ = std::fs::remove_dir_all(&home);
+    ran.expect("プログラムを起動できる");
+    assert_eq!(got, format!("{path}|hello"));
+}

@@ -4,6 +4,7 @@ mod components;
 pub mod explorer;
 pub mod markdown;
 pub mod memory;
+pub mod path_editor;
 pub mod selectable;
 pub mod settings;
 pub mod stream;

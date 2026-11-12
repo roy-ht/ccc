@@ -18,6 +18,7 @@ mod profile;
 mod prompt;
 mod relay_exec;
 mod screen_reader;
+mod search_path;
 mod stack;
 mod statusline;
 mod tray;
@@ -36,6 +37,8 @@ fn main() {
     }
     record_panics();
     launch::import_login_env();
+    // 設定で PATH に足すディレクトリを、ccc2 が起動するもの（実行基盤・git など）に効かせる
+    search_path::init();
     let wanted = args
         .iter()
         .position(|a| a == "--account")

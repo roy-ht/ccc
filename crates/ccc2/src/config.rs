@@ -171,14 +171,43 @@ pub struct Config {
     /// 会社の TLS 検査の CA など。ログインシェルの環境変数（`NODE_EXTRA_CA_CERTS`）に頼らずに済む
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_ca_certs: Vec<String>,
+    /// 起動のときに PATH の前に足すディレクトリ（上から順。`~` で始めてよい）。
+    /// ccc2 が起動するエージェントとその子プロセス、ccc2 自身が走らせる git などに効く（search_path.rs）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_path: Vec<String>,
 }
 
-/// `~/` で始まるパスを、ホームの下のパスに直す。
+/// `~/` で始まるパス（と `~` だけ）を、ホームの下のパスに直す。
 pub fn expand_home(p: &str) -> PathBuf {
+    if p == "~" {
+        return home();
+    }
     match p.strip_prefix("~/") {
         Some(rest) => home().join(rest),
         None => PathBuf::from(p),
     }
+}
+
+/// `root`（`~/.ccc2`）の設定から、PATH に足すディレクトリを読む（`~` を展開する）。
+/// 設定が読めなければ空。アカウントの検査はしない（設定の別の不備でエージェントの起動を変えないため）
+pub fn extra_path_at(root: &Path) -> Vec<PathBuf> {
+    #[derive(Deserialize)]
+    struct Only {
+        #[serde(default)]
+        extra_path: Vec<String>,
+    }
+    std::fs::read_to_string(root.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Only>(&s).ok())
+        .map(|o| {
+            o.extra_path
+                .iter()
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .map(expand_home)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `root`（`~/.ccc2`）の設定から、追加の CA の証明書のパスを読む（`ccc2 exec` の中継が使う）。
@@ -471,6 +500,32 @@ mod tests {
             !serde_json::to_string(&c)
                 .unwrap()
                 .contains("extra_ca_certs")
+        );
+    }
+
+    #[test]
+    fn extra_path_is_read_from_old_and_new_config() {
+        let dir = tempfile::tempdir().unwrap();
+        // 無い・壊れている・項目が無い（古い設定）ときは空
+        assert!(extra_path_at(dir.path()).is_empty());
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"accounts":[{"id":"x"}]}"#,
+        )
+        .unwrap();
+        assert!(extra_path_at(dir.path()).is_empty());
+        let c: Config = serde_json::from_str(r#"{"accounts":[{"id":"x"}]}"#).unwrap();
+        assert!(c.extra_path.is_empty());
+        assert!(!serde_json::to_string(&c).unwrap().contains("extra_path"));
+        // `~` と `~/` を展開し、空の行は飛ばす。順番は保つ
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"extra_path":["~/bin"," ","/opt/x/bin","~"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            extra_path_at(dir.path()),
+            [home().join("bin"), PathBuf::from("/opt/x/bin"), home()]
         );
     }
 }

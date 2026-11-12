@@ -4,6 +4,7 @@
 //! ┌ secret（Keychain）: 保存している名前の一覧（どのアカウントが使っているか）/ 追加・上書き / 削除 ┐
 //! │ エージェントに渡す secret: 全アカウントの割り当て / 割り当て先を選んで追加（複数可）          │
 //! │ API の中継が信頼する追加の CA: PEM のファイルのパスの一覧 / 追加・外す                        │
+//! │ PATH に足すディレクトリ: 一覧 / 追加・直す・外す・並べ替え（ui/path_editor.rs）               │
 //! │ アカウント: [会社 Claude] [LLM 基盤] [Claude Max]  ← タブで選ぶ                            │
 //! │   認証（状態・扱い・ログイン）/ 環境変数 / claude の設定（profile）を開く                   │
 //! └───────────────────────────────────────────────────────────────────────────────┘
@@ -54,6 +55,8 @@ pub struct Settings {
     ca_path: Entity<TextInput>,
     /// Main session の記憶（決まりごと・短期の記憶・直近の会話の上限）
     memory: Entity<super::memory::MemoryEditor>,
+    /// PATH に足すディレクトリ（設定ファイルの `extra_path`）
+    path: Entity<super::path_editor::PathEditor>,
     scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
@@ -102,6 +105,7 @@ impl Settings {
         })
         .detach();
         let memory = cx.new(super::memory::MemoryEditor::new);
+        let path = cx.new(super::path_editor::PathEditor::new);
         let mut s = Settings {
             txs: HashMap::new(),
             store: Store::default(),
@@ -123,6 +127,7 @@ impl Settings {
             extra_ca: vec![],
             ca_path,
             memory,
+            path,
             scroll: gpui::ScrollHandle::new(),
             _subs: subs,
         };
@@ -463,7 +468,13 @@ impl Settings {
             "all" => self.targets = self.accounts.iter().map(|a| a.id.clone()).collect(),
             "assign" => self.assign(Some(arg.to_string()), cx),
             "bottom" => self.scroll.scroll_to_bottom(),
+            // 上から <px> だけ送る（画面確認で途中の欄を見るため）
+            "scroll" => self.scroll.set_offset(gpui::point(
+                gpui::px(0.),
+                -gpui::px(arg.trim().parse().unwrap_or(0.)),
+            )),
             "memory" => self.memory.update(cx, |m, cx| m.dev_command(arg, cx)),
+            "path" => self.path.update(cx, |p, cx| p.dev_command(arg, cx)),
             _ => eprintln!("ccc2: unknown settings command: {cmd}"),
         }
         self.reload_names();
@@ -1072,6 +1083,7 @@ impl Render for Settings {
             .child(self.secrets_section(cx))
             .child(self.assign_section(cx))
             .child(self.ca_section(cx))
+            .child(self.path.clone())
             .child(self.account_section(cx))
             .child(self.memory.clone())
     }
