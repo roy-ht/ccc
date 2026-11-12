@@ -52,7 +52,7 @@ pub(super) fn arg_handoff(v: &Value, base: &Handoff) -> Handoff {
 
 pub(super) fn arg_artifact(epic_id: i64, v: &Value, author: &str) -> Result<NewArtifact, String> {
     let kind = arg_str(v, "kind")?;
-    let task_seq = match v["task"].as_str().filter(|s| !s.trim().is_empty()) {
+    let task_seq = match opt_str(v, "task") {
         Some(t) => Some(task_seq(epic_id, t)?),
         None => v["task"].as_i64(),
     };
@@ -122,6 +122,11 @@ pub(super) fn task_seq(epic_id: i64, s: &str) -> Result<i64, String> {
         Some((e, _)) => Err(format!("#{e}.x は Epic #{epic_id} の Task ではありません")),
         None => Err(format!("Task の番号が読めません: {s}")),
     }
+}
+
+/// 空白を除いた文字列の引数。無い・空なら None。
+pub(crate) fn opt_str<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
+    args[k].as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
 pub(crate) fn arg_i64(args: &Value, k: &str) -> Result<i64, String> {

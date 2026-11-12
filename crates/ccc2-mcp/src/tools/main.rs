@@ -67,7 +67,7 @@ pub(super) fn epic_update(board: &Board, args: &Value, author: &str) -> Result<S
     let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
     focus_epic(board, t.id);
     let mut done = vec![];
-    if let Some(title) = args["title"].as_str().filter(|s| !s.trim().is_empty()) {
+    if let Some(title) = opt_str(args, "title") {
         board.set_epic_title(t.id, title).map_err(e)?;
         done.push(format!("タイトルを「{}」に", title.trim()));
     }
@@ -121,7 +121,7 @@ pub(super) fn epic_instruct(board: &Board, args: &Value, author: &str) -> Result
     if t.state.is_finished() {
         return Err(format!("Epic #{} は{}です", t.id, t.state.label()));
     }
-    let task = match args["task"].as_str().filter(|s| !s.trim().is_empty()) {
+    let task = match opt_str(args, "task") {
         Some(s) => Some(board.get_task(t.id, task_seq(t.id, s)?).map_err(e)?),
         None => None,
     };
@@ -165,10 +165,7 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
         .into_iter()
         .filter(|x| !x.state.is_closed())
         .collect();
-    let drop_reason = args["drop_open_tasks"]
-        .as_str()
-        .map(str::trim)
-        .filter(|r| !r.is_empty());
+    let drop_reason = opt_str(args, "drop_open_tasks");
     if !open.is_empty() && drop_reason.is_none() {
         return Err(format!(
             "終わっていない Task があります: {}。epic_instruct で続けさせるか、drop_open_tasks に理由を書いて取り下げてください。",
@@ -429,13 +426,8 @@ pub(super) fn change_drop(board: &Board, args: &Value, author: &str) -> Result<S
 pub(super) fn project_cleanup(board: &Board, args: &Value) -> Result<String, String> {
     let p = find_project(board, arg_str(args, "project")?)?;
     let action = arg_str(args, "action")?;
-    let pattern = || {
-        args["pattern"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("{action} には pattern が要ります"))
-    };
+    let pattern =
+        || opt_str(args, "pattern").ok_or_else(|| format!("{action} には pattern が要ります"));
     let msg = match action {
         "list" => String::new(),
         "add" => {

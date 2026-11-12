@@ -6,7 +6,7 @@ mod main;
 mod schema;
 mod worker;
 
-pub(crate) use args::{arg_criteria, arg_i64, arg_str};
+pub(crate) use args::{arg_criteria, arg_i64, arg_str, opt_str};
 pub(crate) use format::{epic_detail, overview};
 pub(crate) use main::create_in_project;
 pub use schema::list;

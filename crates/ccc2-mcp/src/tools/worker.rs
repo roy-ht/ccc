@@ -141,13 +141,7 @@ pub(super) fn review_request(
         ReviewKind::Diff => review_files(&epic, &args["files"], false)?,
         ReviewKind::Web => vec![],
     };
-    let opt = |k: &str| {
-        args[k]
-            .as_str()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-    };
+    let opt = |k: &str| opt_str(args, k).map(str::to_string);
     let (base, head) = match kind {
         ReviewKind::Diff => {
             let base = opt("base").or_else(|| epic.base_rev.clone()).ok_or(
@@ -199,7 +193,7 @@ pub(super) fn report_progress(
     args: &Value,
     author: &str,
 ) -> Result<String, String> {
-    let r = match args["task"].as_str().filter(|s| !s.trim().is_empty()) {
+    let r = match opt_str(args, "task") {
         Some(t) => Some(format!("task:{epic_id}.{}", task_seq(epic_id, t)?)),
         None => None,
     };
@@ -232,11 +226,11 @@ pub(super) fn epic_define(
         return Err(format!("Epic #{} は{}です", t.id, t.state.label()));
     }
     let mut done = vec![];
-    if let Some(title) = args["title"].as_str().filter(|x| !x.trim().is_empty()) {
+    if let Some(title) = opt_str(args, "title") {
         board.set_epic_title(t.id, title).map_err(e)?;
         done.push(format!("タイトル「{}」", title.trim()));
     }
-    if let Some(goal) = args["goal"].as_str().filter(|x| !x.trim().is_empty()) {
+    if let Some(goal) = opt_str(args, "goal") {
         board.set_epic_goal(t.id, goal).map_err(e)?;
         done.push("目的".to_string());
     }
