@@ -43,6 +43,9 @@ hardened runtime を付け、中から順に署名する。既定は ad-hoc。`C
 理由は `docs/ccc2-security.md`。
 
 3 つの実行ファイルは同じ場所に置く必要がある（ccc2 は自分と同じ場所の `ccc2-mcp` と `ccc2-runtime` を使う）。
+実行基盤は、同梱の新しい `ccc2-runtime`（または `CCC2_RUNTIME_BIN` で指定したもの）が要る。以前の版にあった、
+PATH 上の `hc` を探す後戻りと、古い実行基盤の画面の読み取りの形（`screen` / `output` / `lines`）への対応は外した。
+古い実行基盤が動いたままなら、`just runtime-stop <アカウント>` で止めてから ccc2 を開き直す。
 
 アイコンは `distribution/icon/*.svg` が元。直したら `just icon`（`rsvg-convert` が要る: `brew install librsvg`）で
 `distribution/icon/ccc2.icns` とメニューバー用の `crates/ccc2/assets/menubar.png` を作り直し、両方をコミットする。

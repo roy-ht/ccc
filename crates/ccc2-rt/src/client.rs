@@ -180,21 +180,12 @@ fn read_response(r: &mut BufReader<UnixStream>, id: u64) -> Result<Value, RpcErr
     }
 }
 
-/// `terminal.read` の結果から本文を取り出す（版による形の違いを吸収する）。
+/// `terminal.read` の結果から本文（`text`）を取り出す。
 fn read_text(v: &Value) -> String {
-    for key in ["text", "screen", "output"] {
-        if let Some(s) = v.get(key).and_then(Value::as_str) {
-            return s.to_string();
-        }
-    }
-    if let Some(lines) = v.get("lines").and_then(Value::as_array) {
-        return lines
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    String::new()
+    v.get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// 状態変化の購読（専用の接続を使う）。
@@ -248,6 +239,13 @@ impl EventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_text_takes_only_the_text_key() {
+        assert_eq!(read_text(&json!({"text": "a\nb"})), "a\nb");
+        // 古い版の形（screen / output / lines）は読まない
+        assert_eq!(read_text(&json!({"screen": "x", "lines": ["y"]})), "");
+    }
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
 
