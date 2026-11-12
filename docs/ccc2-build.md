@@ -62,17 +62,45 @@ PATH 上の `hc` を探す後戻りと、古い実行基盤の画面の読み取
   変えずにコードを組み替えるときの確かめに使う。文を変えたときだけ `CCC2_UPDATE_GOLDEN=1 cargo test -p ccc2-mcp` で記録を
   作り直し、差分を読んでからコミットする（時刻と一時ディレクトリの場所は伏せて比べる）
 
-### ghostty のソースが無い場所（Epic の worktree など）で実行基盤をビルドする
+### ghostty のソースが無い場所（Epic の worktree など）でビルド・テストする
 
-`third_party/ghostty` が空でも、別の場所で一度作った `libghostty-vt.a` があれば、cargo の `links` の上書きで
-ghostty-vt のビルド（Zig）を飛ばして herdr-core・ccc2-runtime をビルド・テストできる（`<lib>` は作ったものがあるディレクトリ。
-例: 本来のディレクトリの `target/debug/build/ghostty-vt-*/out/lib`）。
+Epic の worktree では submodule の `third_party/ghostty` が空になる（`git worktree add` は submodule を取らず、
+Epic Agent はネットワークを使えない）。そこで、本来のディレクトリでソースから作った `libghostty-vt.a` を
+Project の共有するディレクトリ `.shared` に置いて使い回す。ghostty-vt の `build.rs` は次のように動く。
+
+| `third_party/ghostty` | 動き |
+|---|---|
+| ソースがある（本来のディレクトリ） | 今までどおり Zig で作り、できたものを `.shared/ghostty-vt/<submodule の commit>/<target>/libghostty-vt.a` に写す |
+| 空（Epic の worktree など） | submodule の commit（`git rev-parse :third_party/ghostty`）が同じものを `.shared/ghostty-vt/` から使い、Zig を呼ばない |
+| 空で、同じ commit のものが無い | ビルドを止め、探した場所・commit・置いてある版と、することを書いたエラーにする（古い版は使わない） |
+
+そのため、Epic の worktree でも特別な引数なしに全 crate をビルド・テストできる（Zig も要らない）。
 
 ```sh
-cargo test --locked -p herdr-core \
-  --config 'target.aarch64-apple-darwin.ghostty-vt.rustc-link-search=["<lib>"]' \
-  --config 'target.aarch64-apple-darwin.ghostty-vt.rustc-link-lib=["static=ghostty-vt"]'
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
+
+`just test` / `just lint` は `mise exec` を通すので、worktree では mise の設定の信頼（`mise trust`）が無いと動かない。
+そのときは上の cargo を直接使う。
+
+人間が一度だけすること:
+
+1. ccc2 の画面で、Project の「共有するディレクトリ」に `.shared` を登録する（worktree の `.shared` が本来の
+   ディレクトリの `.shared` につながる）
+2. 本来のディレクトリで `just setup` のあと、一度ビルドする（`just build-debug`・`just test`・`just install` のどれでもよい）。
+   ghostty の submodule の commit を変えたときも、本来のディレクトリで一度ビルドすると新しい版が置かれる
+
+補足:
+
+- `.shared` は `.gitignore` に入っている（worktree ではリンクになるので、末尾に `/` を付けない形で書く）
+- 置くのは、submodule に手を入れていない（`git status` が空）ときだけ。手を入れたソースから作ったものは commit の版と食い違うため
+- 写すときは一時の名前で書いてから名前を変えるので、別のビルドが写している途中のものを読むことはない
+- 共有の場所の `libghostty-vt.a` を消すと、本来のディレクトリの次のビルドで写し直す
+- 共有の場所は環境変数 `CCC2_GHOSTTY_VT_SHARED`（`ghostty-vt` のディレクトリにあたる場所）で差し替えられる。
+  確かめるときに人間の `.shared` へ書きたくなければ、一時ディレクトリを渡す
+- worktree では、git の index が変わる（commit・add など）たびに ghostty-vt の `build.rs` がもう一度走り、
+  ghostty-vt・herdr-core・ccc2-runtime を作り直す（数秒）。submodule の commit が変わったことに気付くため
 
 ## 4. 保存場所
 
@@ -103,6 +131,7 @@ cargo test --locked -p herdr-core \
 | 変数 | 働き |
 |---|---|
 | `CCC2_HOME` | 保存場所 |
+| `CCC2_GHOSTTY_VT_SHARED` | ghostty-vt の `build.rs` が libghostty-vt を置く・探す場所（既定は `<リポジトリ>/.shared/ghostty-vt`。3 章） |
 | `CCC2_RUNTIME_BIN` / `CCC2_MCP_BIN` / `CCC2_CLAUDE_BIN` | 各実行ファイルの場所 |
 | `CCC2_CLAUDE_CMD` | claude の起動コマンドの頭を差し替える（空白区切り。擬似 claude で画面を確かめるとき） |
 | `CCC2_SNAPSHOT=<png>` | 全ウィンドウの描画を定期的に PNG に書き出す（画面収録の権限が無くても使える） |
