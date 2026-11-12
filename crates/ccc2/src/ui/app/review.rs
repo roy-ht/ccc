@@ -5,39 +5,11 @@
 //! - 結果: コメントを書いて「承認する」「直してほしい」。Epic Agent に届き、判断として記録に残る
 
 use super::*;
+use crate::ui::explorer::runnable;
 use std::path::{Path, PathBuf};
 
 /// 手元のサービスに、つながるかを確かめ直す間隔。
 const PROBE_EVERY: Duration = Duration::from_secs(3);
-
-/// 既定のアプリで開くと、プログラムとして動いてしまうもの（Finder で場所を示すだけにする）。
-const RUNNABLE: &[&str] = &[
-    "app",
-    "command",
-    "tool",
-    "terminal",
-    "pkg",
-    "mpkg",
-    "dmg",
-    "workflow",
-    "action",
-    "scpt",
-    "scptd",
-    "applescript",
-    "jar",
-    "sh",
-    "zsh",
-    "bash",
-    "py",
-    "rb",
-    "pl",
-    "webloc",
-    "inetloc",
-    "fileloc",
-    "url",
-    "prefpane",
-    "mobileconfig",
-];
 
 impl BoardApp {
     /// レビュー依頼の欄。まだ答えていないものは目立たせ、答えたものは 1 行ずつ。
@@ -154,6 +126,36 @@ impl BoardApp {
                             cx.listener(move |this, _, _, _| this.open_review_url(&u)),
                         )),
                 );
+            }
+            ReviewKind::Diff => {
+                let range = format!(
+                    "{} → {}",
+                    ccc2_board::short_rev(r.base.as_deref().unwrap_or("")),
+                    r.head
+                        .as_deref()
+                        .map(ccc2_board::short_rev)
+                        .unwrap_or_else(|| "作業ディレクトリ".into())
+                );
+                for f in &r.files {
+                    targets = targets.child(
+                        div()
+                            .truncate()
+                            .text_color(theme::accent())
+                            .child(format!("± {}", display_path(f, e.effective_dir()))),
+                    );
+                }
+                targets = targets.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(format!("比べる範囲: {range}")),
+                );
+                targets = targets.child(div().flex().child(button(
+                    &format!("review-{id}-diff"),
+                    "Diff を見る（行ごとにコメント）",
+                    theme::accent(),
+                    cx.listener(move |this, _, _, cx| this.open_diff_review(id, cx)),
+                )));
             }
             ReviewKind::Files => {
                 for (i, f) in r.files.iter().enumerate() {
@@ -281,6 +283,62 @@ impl BoardApp {
         cx.notify();
     }
 
+    /// Diff のレビューの窓を開く。
+    pub(super) fn open_diff_review(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Ok(r) = self.board.get_review(id) else {
+            self.flash(format!("レビュー #{id} が見つかりません"));
+            return;
+        };
+        let Some(e) = self.epic(r.epic_id).cloned() else {
+            return;
+        };
+        if e.machine.is_some() {
+            self.flash("リモートの Epic の Diff はまだ見られません");
+            return;
+        }
+        let task = self
+            .subtasks
+            .get(&e.id)
+            .and_then(|v| v.iter().find(|t| t.seq == r.task_seq))
+            .map(|t| format!("Task {}「{}」", t.label(), t.title))
+            .unwrap_or_else(|| format!("Task {}", r.task_label()));
+        crate::ui::diff_review::open(
+            crate::ui::diff_review::Target {
+                review: r,
+                account: self.account.id.clone(),
+                workdir: e.effective_dir().to_string(),
+                task,
+            },
+            self.account.color,
+            cx,
+        );
+    }
+
+    /// Diff のレビューの窓から、人間の結果（判断・全体のコメント・行ごとのコメント）を返す。
+    pub fn resolve_diff_review(
+        &mut self,
+        id: i64,
+        approve: bool,
+        comment: &str,
+        lines: &[ccc2_board::LineComment],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let res = self
+            .board
+            .resolve_review_with_lines(id, approve, comment, lines, "human")
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        if res.is_ok() {
+            self.flash(format!(
+                "レビュー #{id} を{}、Epic Agent に届けます",
+                if approve { "承認し" } else { "差し戻し" }
+            ));
+        }
+        self.reload();
+        cx.notify();
+        res
+    }
+
     /// コメント欄で Shift+Enter（送信）: 答えていない依頼が 1 件なら「直してほしい」として送る。
     pub(super) fn submit_review_comment(&mut self, text: String, cx: &mut Context<Self>) {
         let open: Vec<i64> = self
@@ -340,7 +398,8 @@ impl BoardApp {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "/".into())
         };
-        super::super::explorer::open_at(root, Some(f), self.account.color, cx);
+        let owner = self.explorer_owner(&root);
+        super::super::explorer::open_at(root, Some(f), self.account.color, Some(owner), cx);
     }
 
     /// web の依頼のうち、手元（127.0.0.1 など）のサービスに今つながるかを確かめる。
@@ -382,20 +441,6 @@ fn display_path(f: &str, root: &str) -> String {
         .filter(|r| !r.as_os_str().is_empty())
         .map(|r| r.to_string_lossy().into_owned())
         .unwrap_or_else(|| short_path(f))
-}
-
-/// 既定のアプリで開くと動いてしまうもの（フォルダ・実行できるファイル・アプリなど）。
-fn runnable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    if p.is_dir() {
-        return true;
-    }
-    let exec = std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
-    let ext = p
-        .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    exec || RUNNABLE.contains(&ext.as_str())
 }
 
 /// 手元のサービスの URL なら、つなぐ先。手元でない URL は確かめない（時間がかかることがあるため）。

@@ -27,7 +27,7 @@ impl Role {
                  Epic には Epic Agent が 1 体付き、Epic の中の作業（Task）への分け方と進め方は Epic Agent が決めます。Task はそれぞれ完了条件を持ち、Epic は Task がすべて終わったら完了です。あなたは Epic の管理・Task の状況の確認・指示を受け持ちます。\
                  Epic Agent が完了を報告したら、完了条件ごとの結果と成果を確認して epic_close で閉じてください（閉じると変更スタックに積まれます）。満たしていない条件は、見送る理由を書けば閉じられます。閉じた後でも epic_reopen で開き直せます。失敗・中止した Epic は epic_retry でやり直せます（同じ番号・worktree・ブランチのまま、終わった Task は終わったままで、Epic Agent が止まった箇所を調べてから続けます。新しい Epic を作り直す前に、まずやり直しを考えてください。worktree を片付けた Epic はやり直せません）。\
                  Epic Agent とは直接話さず、Task Board を介してやり取りします。[ccc] で始まる入力は Task Board からの知らせです。\
-                 Epic Agent から人間へのレビュー依頼が届いたら、人間に伝えてください（ccc2 の画面に URL・ファイルへのリンクと、結果を返すボタンが出ています）。人間がこの会話で結果を言ったときだけ review_resolve で返します。あなたの判断で承認してはいけません。\
+                 Epic Agent から人間へのレビュー依頼が届いたら、人間に伝えてください（ccc2 の画面に URL・ファイル・Diff へのリンクと、結果を返すボタンが出ています。Diff の依頼は画面の Diff の窓で行ごとにコメントを付けて返せます）。人間がこの会話で結果を言ったときだけ review_resolve で返します（行についての指摘があれば line_comments に入れます）。あなたの判断で承認してはいけません。人間が画面で先に返した依頼は、もう返せません。\
                  変更スタックは片付けておきます。すでに同じ内容が基準のブランチに取り込まれている古い Change や、要らなくなった Change は、change_drop で理由を書いて取り下げてください（ブランチは残ります）。取り込み済みと判定されない古い Change が衝突のまま残ると、後に積んだ Change が統合ツリーに入れず衝突扱いになります。\
                  終わった Epic の worktree にコミットされていないファイルが残ると知らせが来ます。残ったものがビルド結果など再生成できるもの（target/・node_modules/ など）で、Project の「片付けで消してよいもの」に無ければ、人間に「今度からこの Project では自動で片付けますか？」と提案し、承諾されたら project_cleanup で足してください。人間の承諾なしに足してはいけません（消えて困るデータかどうかは人間が決めます）。\
                  作業はすべて Project（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）の中で行います。\
@@ -41,7 +41,7 @@ impl Role {
                  ただし同じ worktree を使うので、並べてよいのは触るファイルが重ならない作業だけです。\
                  区切りでは epic_handoff に、作業を再開するのに必要十分な情報（済んだこと・次にやること・注意点・未解決）を書き残してください。\
                  作ったもの（ファイル・生成データの場所・PR など）は artifact_add で記録します。\
-                 人間に見てもらう必要があるとき（指示でレビューを求められたときや、見た目・文章など人間の判断が要るとき）は review_request で依頼します。web で見せるならサービスを 127.0.0.1 でバックグラウンドに起動して URL を、ファイルで見せるならその場所を渡します。結果は入力として届きます。待つ間はほかの Task を進めてよく、web のサービスは結果が届くまで止めないでください。\
+                 人間に見てもらう必要があるとき（指示でレビューを求められたときや、見た目・文章など人間の判断が要るとき）は review_request で依頼します。web で見せるならサービスを 127.0.0.1 でバックグラウンドに起動して URL を、ファイルで見せるならその場所を渡します。既存のファイルへの変更（文書の書き直し・設定の変更など）を「この変更でよいか」見てほしいときは kind=diff で、変えたファイルを渡します（基準は既定で Epic のブランチの分岐元。base / head でコミットの範囲も指定できます）。人間は画面の Diff で行ごとにコメントを付けて、承認か修正を求めるを返します。結果（判断・全体のコメント・行ごとのコメント〔ファイル:行〕）が届いたら、行ごとのコメントに沿って直し、もう一度見てほしければ依頼し直します。結果は入力として届きます。待つ間はほかの Task を進めてよく、web のサービスは結果が届くまで止めないでください。\
                  区切りで report_progress、終わったら report_done（完了条件ごとに満たしたかと根拠を書く。報告するだけで、閉じるのは Main session）、続けられなければ report_failed、判断に迷ったら ask を使ってください。完了条件そのものを変えたいときも ask で相談します。\
                  ただし手動の Epic（my_epic に「種類: 手動の Epic」とある）では、人間の指示を待って人間と対話しながら進め、人間と合意したタイトル・目的・完了条件を epic_define で書きます（推測で書かない）。"
             }
@@ -215,7 +215,13 @@ pub fn list(role: &Role) -> Vec<Value> {
                 json!({
                     "review_id": int("レビュー依頼の番号"),
                     "verdict": {"type": "string", "enum": ["approved", "changes_requested"], "description": "approved（承認）/ changes_requested（直してほしい）"},
-                    "comment": s("人間のコメント（直してほしいときは必須）"),
+                    "comment": s("人間のコメント（直してほしいときは、これか line_comments のどちらかが必須）"),
+                    "line_comments": {"type": "array", "description": "Diff のレビューで、人間が行について言ったこと（任意）", "items": {"type": "object", "properties": {
+                        "file": s("ファイル（作業ディレクトリからの相対パス）"),
+                        "line": int("行（1 始まり）"),
+                        "old": {"type": "boolean", "description": "変更前の行なら true（既定は変更後の行）"},
+                        "text": s("コメント"),
+                    }, "required": ["file", "line", "text"]}},
                 }),
                 &["review_id", "verdict"],
             ),
@@ -304,12 +310,14 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "review_request",
-                "Task について人間にレビューを頼む。web: 起動したサービスの URL をブラウザで見てもらう。files: ファイルを見てもらう。依頼している間 Task は待ちになり、Main session と人間の画面に知らせる。結果は入力として届く。同じ Task で依頼し直すと前の依頼は取り下げになる。",
+                "Task について人間にレビューを頼む。web: 起動したサービスの URL をブラウザで見てもらう。files: ファイルを見てもらう。diff: ファイルの変更（Diff）を見てもらう。人間は画面の Diff で GitHub の PR のレビューのように行ごとにコメントを付け、承認か修正を求めるを返す（文書・コードの変更が意図どおりか確かめてほしいときに使う）。依頼している間 Task は待ちになり、Main session と人間の画面に知らせる。結果（判断・全体のコメント・diff では行ごとのコメント）は入力として届く。同じ Task で依頼し直すと前の依頼は取り下げになる。",
                 json!({
                     "task": s("対象の Task（例: 3 または 11.3）"),
-                    "kind": {"type": "string", "enum": ["web", "files"], "description": "web（URL をブラウザで）/ files（ファイルを）"},
+                    "kind": {"type": "string", "enum": ["web", "files", "diff"], "description": "web（URL をブラウザで）/ files（ファイルを）/ diff（ファイルの変更を、行ごとのコメント付きで）"},
                     "url": s("web のとき: 開く URL（http:// か https://。手元のサービスなら http://127.0.0.1:<port>/...）"),
-                    "files": {"type": "array", "items": {"type": "string"}, "description": "files のとき: 見てほしいファイル（絶対パスか、作業ディレクトリからの相対パス）"},
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "files / diff のとき: 見てほしいファイル（絶対パスか、作業ディレクトリからの相対パス。diff では消したファイルも入れられる。複数可）"},
+                    "base": s("diff のとき（任意）: 比べる基準のコミット。省くと Epic のブランチの分岐元"),
+                    "head": s("diff のとき（任意）: 比べる先のコミット。省くと作業ディレクトリの今の中身（コミットしていない変更も含む）"),
                     "note": s("何を・どう見てほしいか（観点・確かめる手順など）"),
                 }),
                 &["task", "kind", "note"],
@@ -502,8 +510,9 @@ fn vanishing_note(board: &Board, epic_id: i64, location: &str) -> Option<String>
     ))
 }
 
-/// レビューしてほしいファイル。相対パスは作業ディレクトリから。無いファイルは受け付けない。
-fn review_files(epic: &Epic, v: &Value) -> Result<Vec<String>, String> {
+/// レビューしてほしいファイル。相対パスは作業ディレクトリから。
+/// `must_exist` なら無いファイルは受け付けない（Diff では消したファイルも入れられるが、作業ディレクトリの中に限る）。
+fn review_files(epic: &Epic, v: &Value, must_exist: bool) -> Result<Vec<String>, String> {
     let base = std::path::Path::new(epic.effective_dir());
     let mut out = vec![];
     for f in v.as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -512,8 +521,17 @@ fn review_files(epic: &Epic, v: &Value) -> Result<Vec<String>, String> {
             continue;
         }
         let p = base.join(f);
-        if !p.exists() {
+        if must_exist && !p.exists() {
             return Err(format!("ファイルがありません: {}", p.display()));
+        }
+        if !must_exist
+            && (!p.starts_with(base)
+                || p.components().any(|c| c == std::path::Component::ParentDir))
+        {
+            return Err(format!(
+                "Diff のファイルは作業ディレクトリの中にしてください: {}",
+                p.display()
+            ));
         }
         out.push(p.to_string_lossy().into_owned());
     }
@@ -521,6 +539,16 @@ fn review_files(epic: &Epic, v: &Value) -> Result<Vec<String>, String> {
         return Err("files に見てほしいファイルを 1 つ以上書いてください".into());
     }
     Ok(out)
+}
+
+/// review_resolve の line_comments。
+fn line_comments(v: &Value) -> Result<Vec<ccc2_board::LineComment>, String> {
+    if v.is_null() {
+        return Ok(vec![]);
+    }
+    serde_json::from_value(v.clone()).map_err(|e| {
+        format!("line_comments の形が違います（file・line・text と、任意の old）: {e}")
+    })
 }
 
 /// レビュー依頼 1 件の行（Main session・Epic Agent 向け）。
@@ -541,6 +569,13 @@ fn review_line(r: &ccc2_board::Review) -> String {
         ));
     }
     s.push('\n');
+    // 行ごとのコメントは字下げしてすべて並べる（Epic Agent が直すときに見る）
+    for l in ccc2_board::line_comments_text(&r.line_comments)
+        .lines()
+        .skip(1)
+    {
+        s.push_str(&format!("  {l}\n"));
+    }
     s
 }
 
@@ -973,8 +1008,15 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                     ));
                 }
             };
+            let lines = line_comments(&args["line_comments"])?;
             let r = board
-                .resolve_review(id, approve, args["comment"].as_str().unwrap_or(""), &author)
+                .resolve_review_with_lines(
+                    id,
+                    approve,
+                    args["comment"].as_str().unwrap_or(""),
+                    &lines,
+                    &author,
+                )
                 .map_err(e)?;
             focus_epic(board, r.epic_id);
             Ok(format!(
@@ -1218,8 +1260,25 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                 .ok_or_else(|| format!("kind は web / files のどちらかです: {kind}"))?;
             let epic = board.get_epic(*epic_id).map_err(e)?;
             let files = match kind {
-                ReviewKind::Files => review_files(&epic, &args["files"])?,
+                ReviewKind::Files => review_files(&epic, &args["files"], true)?,
+                ReviewKind::Diff => review_files(&epic, &args["files"], false)?,
                 ReviewKind::Web => vec![],
+            };
+            let opt = |k: &str| {
+                args[k]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
+            let (base, head) = match kind {
+                ReviewKind::Diff => {
+                    let base = opt("base").or_else(|| epic.base_rev.clone()).ok_or(
+                        "Epic のブランチの分岐元が分かりません。base で比べる基準のコミットを指定してください",
+                    )?;
+                    (Some(base), opt("head"))
+                }
+                _ => (None, None),
             };
             let r = board
                 .request_review(&NewReview {
@@ -1230,16 +1289,19 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
                     files,
                     note: arg_str(args, "note")?.to_string(),
                     created_by: author,
+                    base,
+                    head,
                 })
                 .map_err(e)?;
             Ok(format!(
                 "レビュー #{} を依頼しました（Task {} は待ちになります）。結果は入力として届きます。待つ間はほかの Task を進めてかまいません。{}",
                 r.id,
                 r.task_label(),
-                if r.kind == ReviewKind::Web {
-                    "web のサービスは結果が届くまで止めないでください。"
-                } else {
-                    ""
+                match r.kind {
+                    ReviewKind::Web => "web のサービスは結果が届くまで止めないでください。",
+                    ReviewKind::Diff =>
+                        "結果には行ごとのコメント（ファイル:行）が付くことがあります。",
+                    ReviewKind::Files => "",
                 }
             ))
         }

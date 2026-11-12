@@ -17,6 +17,8 @@ pub struct Style {
     pub strike: bool,
     pub code: bool,
     pub link: bool,
+    /// コードの色分け（highlight.rs。Explorer・Diff のレビューで使う）
+    pub syn: Option<super::highlight::Tok>,
 }
 
 /// 飾りの付いた 1 まとまりの文字（記号は取り除いたもの）。
@@ -36,7 +38,30 @@ impl Rich {
         r
     }
 
-    fn push(&mut self, s: &str, style: Style) {
+    /// 色分けした 1 行（highlight.rs の結果）から。
+    pub fn highlighted(s: &str, spans: &[(usize, Option<super::highlight::Tok>)]) -> Rich {
+        let mut r = Rich::default();
+        let mut at = 0;
+        for (n, t) in spans {
+            let end = (at + n).min(s.len());
+            if let Some(part) = s.get(at..end) {
+                r.push(
+                    part,
+                    Style {
+                        syn: *t,
+                        ..Style::default()
+                    },
+                );
+            }
+            at = end;
+        }
+        if at < s.len() {
+            r.push(&s[at..], Style::default());
+        }
+        r
+    }
+
+    pub fn push(&mut self, s: &str, style: Style) {
         if s.is_empty() {
             return;
         }
@@ -81,13 +106,20 @@ pub enum Block {
 
 /// 本文をまとまり（ブロック）に分ける。
 pub fn parse(src: &str) -> Vec<Block> {
+    parse_lines(src).into_iter().map(|(b, _)| b).collect()
+}
+
+/// 本文をまとまりに分け、それぞれが元の文字の何行目から何行目か（0 始まり・終わりは含まない）を添える。
+pub fn parse_lines(src: &str) -> Vec<(Block, Range<usize>)> {
     let lines: Vec<&str> = src.lines().collect();
-    let mut out = vec![];
+    let mut out: Vec<(Block, Range<usize>)> = vec![];
     let mut para: Vec<&str> = vec![];
+    let mut para_start = 0;
     let mut i = 0;
-    let flush = |para: &mut Vec<&str>, out: &mut Vec<Block>| {
+    let flush = |para: &mut Vec<&str>, out: &mut Vec<(Block, Range<usize>)>, start: usize| {
         if !para.is_empty() {
-            out.push(Block::Para(inline(&para.join("\n"))));
+            let n = para.len();
+            out.push((Block::Para(inline(&para.join("\n"))), start..start + n));
             para.clear();
         }
     };
@@ -95,8 +127,9 @@ pub fn parse(src: &str) -> Vec<Block> {
         let line = lines[i];
         let t = line.trim_start();
         let indent = line.len() - t.len();
+        let from = i;
         if t.is_empty() {
-            flush(&mut para, &mut out);
+            flush(&mut para, &mut out, para_start);
             i += 1;
             continue;
         }
@@ -104,7 +137,7 @@ pub fn parse(src: &str) -> Vec<Block> {
         if indent < 4
             && let Some((ch, n, lang)) = fence_open(t)
         {
-            flush(&mut para, &mut out);
+            flush(&mut para, &mut out, para_start);
             let mut body = vec![];
             i += 1;
             while i < lines.len() {
@@ -116,23 +149,26 @@ pub fn parse(src: &str) -> Vec<Block> {
                 body.push(strip_indent(l, indent));
                 i += 1;
             }
-            out.push(Block::Code {
-                lang: lang.to_string(),
-                text: body.join("\n"),
-            });
+            out.push((
+                Block::Code {
+                    lang: lang.to_string(),
+                    text: body.join("\n"),
+                },
+                from..i,
+            ));
             continue;
         }
         if indent < 4
             && let Some((level, text)) = heading(t)
         {
-            flush(&mut para, &mut out);
-            out.push(Block::Heading(level, inline(text)));
+            flush(&mut para, &mut out, para_start);
+            out.push((Block::Heading(level, inline(text)), from..from + 1));
             i += 1;
             continue;
         }
         if indent < 4 && is_rule(t) {
-            flush(&mut para, &mut out);
-            out.push(Block::Rule);
+            flush(&mut para, &mut out, para_start);
+            out.push((Block::Rule, from..from + 1));
             i += 1;
             continue;
         }
@@ -143,7 +179,7 @@ pub fn parse(src: &str) -> Vec<Block> {
         {
             let header = cells(t);
             if header.len() == aligns.len() {
-                flush(&mut para, &mut out);
+                flush(&mut para, &mut out, para_start);
                 i += 2;
                 let mut rows = vec![];
                 while i < lines.len() && lines[i].contains('|') && !lines[i].trim().is_empty() {
@@ -152,16 +188,19 @@ pub fn parse(src: &str) -> Vec<Block> {
                     rows.push(r);
                     i += 1;
                 }
-                out.push(Block::Table {
-                    aligns,
-                    header: header.iter().map(|c| inline(c)).collect(),
-                    rows,
-                });
+                out.push((
+                    Block::Table {
+                        aligns,
+                        header: header.iter().map(|c| inline(c)).collect(),
+                        rows,
+                    },
+                    from..i,
+                ));
                 continue;
             }
         }
         if let Some(rest) = t.strip_prefix('>') {
-            flush(&mut para, &mut out);
+            flush(&mut para, &mut out, para_start);
             let mut q = vec![rest.strip_prefix(' ').unwrap_or(rest)];
             i += 1;
             while i < lines.len() {
@@ -171,11 +210,11 @@ pub fn parse(src: &str) -> Vec<Block> {
                 q.push(r.strip_prefix(' ').unwrap_or(r));
                 i += 1;
             }
-            out.push(Block::Quote(inline(&q.join("\n"))));
+            out.push((Block::Quote(inline(&q.join("\n"))), from..i));
             continue;
         }
         if let Some((marker, body)) = list_item(t) {
-            flush(&mut para, &mut out);
+            flush(&mut para, &mut out, para_start);
             let mut text = vec![body];
             i += 1;
             // 字下げした続きの行は同じ項目
@@ -192,18 +231,59 @@ pub fn parse(src: &str) -> Vec<Block> {
                 text.push(lt);
                 i += 1;
             }
-            out.push(Block::Item {
-                depth: indent / 2,
-                marker,
-                body: inline(&text.join("\n")),
-            });
+            out.push((
+                Block::Item {
+                    depth: indent / 2,
+                    marker,
+                    body: inline(&text.join("\n")),
+                },
+                from..i,
+            ));
             continue;
+        }
+        if para.is_empty() {
+            para_start = i;
         }
         para.push(t);
         i += 1;
     }
-    flush(&mut para, &mut out);
+    flush(&mut para, &mut out, para_start);
     out
+}
+
+/// 画像だけの行（`![代わりの文字](場所)` を空白で区切って並べたもの）なら、その代わりの文字と場所。
+pub fn images_only(line: &str) -> Option<Vec<(String, String)>> {
+    let mut rest = line.trim();
+    let mut out = vec![];
+    while !rest.is_empty() {
+        let r = rest.strip_prefix('!')?;
+        let (alt, url, used) = link_parts(r)?;
+        out.push((alt.to_string(), url.to_string()));
+        rest = r[used..].trim_start();
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// 見出しの文字から、文書の中のリンク（`#見出し`）の行き先を作る（GitHub と同じ決まり）。
+/// 小文字にし、空白は - に、英数字・-・_ と英数字でない文字（日本語など）以外の記号は取り除く。
+pub fn slug(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| {
+            if c == ' ' {
+                Some('-')
+            } else if c.is_alphanumeric() || c == '-' || c == '_' {
+                Some(c)
+            } else if c.is_ascii() {
+                None
+            } else if c.is_alphabetic() || matches!(c, 'ー' | '々') {
+                Some(c)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn strip_indent(l: &str, n: usize) -> &str {
@@ -669,5 +749,32 @@ mod tests {
                 "<script>alert(1)</script>\n<b>太</b>"
             ))]
         );
+    }
+
+    #[test]
+    fn blocks_know_their_source_lines() {
+        let src = "# 見出し\n\n段落の\n続き\n\n- a\n  続き\n- b\n\n```rs\nfn x() {}\n```\n> 引用\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+        let r: Vec<Range<usize>> = parse_lines(src).into_iter().map(|(_, r)| r).collect();
+        assert_eq!(r, vec![0..1, 2..4, 5..7, 7..8, 9..12, 12..13, 14..17]);
+    }
+
+    #[test]
+    fn heading_slugs() {
+        assert_eq!(slug("Hello, World!"), "hello-world");
+        assert_eq!(slug("3.6 レビュー依頼（人間へ）"), "36-レビュー依頼人間へ");
+        assert_eq!(slug("a_b-c"), "a_b-c");
+    }
+
+    #[test]
+    fn image_lines() {
+        assert_eq!(
+            images_only(" ![図 1](img/a.png)  ![](b.svg \"題\")"),
+            Some(vec![
+                ("図 1".to_string(), "img/a.png".to_string()),
+                (String::new(), "b.svg".to_string())
+            ])
+        );
+        assert_eq!(images_only("文 ![a](b.png)"), None);
+        assert_eq!(images_only("[![a](b.png)](c)"), None);
     }
 }

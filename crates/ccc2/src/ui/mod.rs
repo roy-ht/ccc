@@ -1,7 +1,9 @@
 pub mod app;
 pub mod chooser;
 mod components;
+pub mod diff_review;
 pub mod explorer;
+pub mod highlight;
 pub mod markdown;
 pub mod memory;
 pub mod path_editor;
@@ -64,6 +66,11 @@ pub mod theme {
         warn_bg: u32,
         danger: u32,
         violet: u32,
+        /// コードの色分け（keyword・string・comment・number・type・key・meta の順。highlight.rs の Tok）
+        syntax: [u32; 7],
+        /// Diff の足した行・消した行の背景
+        diff_add: u32,
+        diff_del: u32,
     }
 
     /// 白背景。文字・状態の色は白に対して 4.5:1 以上の明暗の差を取る。
@@ -85,6 +92,11 @@ pub mod theme {
         warn_bg: 0xfdf3df,
         danger: 0xc2342c,
         violet: 0x6e44c2,
+        syntax: [
+            0xc0282f, 0x0a3069, 0x5c636c, 0x0550ae, 0x8a3500, 0x116329, 0x7140c9,
+        ],
+        diff_add: 0xe3f6e8,
+        diff_del: 0xfde8e7,
     };
 
     /// 暗い背景・控えめな強調（これまでの配色）。
@@ -106,6 +118,11 @@ pub mod theme {
         warn_bg: 0x2e2614,
         danger: 0xe0605a,
         violet: 0xa98be8,
+        syntax: [
+            0xff7b72, 0xa5d6ff, 0x939ba5, 0x79c0ff, 0xffa657, 0x7ee787, 0xd2a8ff,
+        ],
+        diff_add: 0x1d3527,
+        diff_del: 0x3d2124,
     };
 
     static DARK_ON: AtomicBool = AtomicBool::new(false);
@@ -209,6 +226,28 @@ pub mod theme {
     pub fn mono() -> &'static str {
         "Menlo"
     }
+    /// コードの色分けの色。
+    pub fn syntax(t: crate::ui::highlight::Tok) -> Rgba {
+        use crate::ui::highlight::Tok;
+        let i = match t {
+            Tok::Keyword => 0,
+            Tok::String => 1,
+            Tok::Comment => 2,
+            Tok::Number => 3,
+            Tok::Type => 4,
+            Tok::Key => 5,
+            Tok::Meta => 6,
+        };
+        rgb(p().syntax[i])
+    }
+    /// Diff の足した行の背景。
+    pub fn diff_add() -> Rgba {
+        rgb(p().diff_add)
+    }
+    /// Diff の消した行の背景。
+    pub fn diff_del() -> Rgba {
+        rgb(p().diff_del)
+    }
 
     #[cfg(test)]
     mod tests {
@@ -258,6 +297,20 @@ pub mod theme {
                     assert!(contrast(fg, t.panel) >= 4.0, "{name} {fg_name}/panel");
                 }
                 assert!(contrast(t.text, t.warn_bg) >= 7.0, "{name} text/warn_bg");
+                // コードの色分けは、地・コードの枠・Diff の行の背景で 4.5:1 以上
+                for (i, c) in t.syntax.iter().enumerate() {
+                    for (bg_name, bg) in [
+                        ("bg", t.bg),
+                        ("card", t.card),
+                        ("diff_add", t.diff_add),
+                        ("diff_del", t.diff_del),
+                    ] {
+                        let r = contrast(*c, bg);
+                        assert!(r >= 4.5, "{name} syntax[{i}]/{bg_name} = {r:.2}");
+                    }
+                }
+                assert!(contrast(t.text, t.diff_add) >= 7.0, "{name} text/diff_add");
+                assert!(contrast(t.text, t.diff_del) >= 7.0, "{name} text/diff_del");
                 assert!(contrast(t.warn, t.warn_bg) >= 4.5, "{name} warn/warn_bg");
             }
         }

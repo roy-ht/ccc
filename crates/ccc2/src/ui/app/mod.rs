@@ -23,6 +23,7 @@ mod layout;
 mod links;
 mod pending;
 mod projects;
+mod quote;
 mod review;
 mod side;
 mod stack_filter;
@@ -1179,7 +1180,8 @@ impl BoardApp {
     }
 
     fn open_explorer(&mut self, dir: String, cx: &mut Context<Self>) {
-        super::explorer::open(dir, self.account.color, cx);
+        let owner = self.explorer_owner(&dir);
+        super::explorer::open(dir, self.account.color, Some(owner), cx);
     }
 
     /// 別のアカウントのウィンドウを開く（開いていれば前に出す）。

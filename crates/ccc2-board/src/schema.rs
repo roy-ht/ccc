@@ -35,6 +35,10 @@ pub(crate) const LAYOUT: Layout = Layout {
          );",
         // 13: 手動の Epic（人間が画面で Project を選んで作る、白紙の Epic。Epic Agent は人間と対話して進める）
         "ALTER TABLE epics ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;",
+        // 14: Diff のレビュー（reviews.kind = 'diff'）。比べる基準・先のコミットと、人間の行ごとのコメント（JSON 配列）
+        "ALTER TABLE reviews ADD COLUMN base TEXT;
+         ALTER TABLE reviews ADD COLUMN head TEXT;
+         ALTER TABLE reviews ADD COLUMN line_comments TEXT NOT NULL DEFAULT '[]';",
     ],
 };
 

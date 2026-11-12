@@ -256,6 +256,22 @@ fn dev_command(line: &str, cx: &mut App) {
                 let _ = h.update(cx, |v, window, cx| v.open(&id, window, cx));
             }
         }
+        // xp <命令>: 開いている Explorer の窓への命令（ui/explorer.rs の dev_command）
+        "xp" => {
+            for h in cx.windows() {
+                if let Some(w) = h.downcast::<ui::explorer::Explorer>() {
+                    let _ = w.update(cx, |v, _, cx| v.dev_command(rest, cx));
+                }
+            }
+        }
+        // dr <命令>: 開いている Diff のレビューの窓への命令（ui/diff_review.rs の dev_command）
+        "dr" => {
+            for h in cx.windows() {
+                if let Some(w) = h.downcast::<ui::diff_review::DiffReview>() {
+                    let _ = w.update(cx, |v, window, cx| v.dev_command(rest, window, cx));
+                }
+            }
+        }
         "settings" => {
             let focus = (!rest.trim().is_empty()).then(|| rest.trim().to_string());
             workspace::open_settings(focus, cx);

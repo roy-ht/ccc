@@ -10,6 +10,19 @@ fn wait_reason(id: i64) -> String {
     format!("人間のレビュー待ち（レビュー #{id}）")
 }
 
+/// 行ごとのコメントを Epic Agent に渡す文にする（無ければ空。あれば最後に改行を付ける）。
+pub fn line_comments_text(lines: &[LineComment]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("行ごとのコメント:\n");
+    for l in lines {
+        let text = l.text.replace('\n', "\n    ");
+        s.push_str(&format!("- {}: {text}\n", l.place()));
+    }
+    s
+}
+
 /// web のレビューで開いてよい URL か（http / https だけ。空白・制御文字は受け付けない）。
 pub fn valid_review_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
@@ -36,6 +49,22 @@ impl Board {
                 "何を・どう見てほしいか（note）を書いてください".into(),
             ));
         }
+        let files_of = |r: &NewReview| -> Result<Vec<String>> {
+            let files: Vec<String> = r
+                .files
+                .iter()
+                .map(|f| f.trim().to_string())
+                .filter(|f| !f.is_empty())
+                .collect();
+            if files.is_empty() {
+                return Err(Error::Invalid("files を 1 つ以上書いてください".into()));
+            }
+            if let Some(f) = files.iter().find(|f| !Path::new(f).is_absolute()) {
+                return Err(Error::Invalid(format!("絶対パスにしてください: {f}")));
+            }
+            Ok(files)
+        };
+        let (mut base, mut head) = (None, None);
         let (url, files) = match r.kind {
             ReviewKind::Web => {
                 let url = r.url.as_deref().map(str::trim).unwrap_or("");
@@ -46,20 +75,24 @@ impl Board {
                 }
                 (Some(url.to_string()), vec![])
             }
-            ReviewKind::Files => {
-                let files: Vec<String> = r
-                    .files
-                    .iter()
-                    .map(|f| f.trim().to_string())
-                    .filter(|f| !f.is_empty())
-                    .collect();
-                if files.is_empty() {
-                    return Err(Error::Invalid("files を 1 つ以上書いてください".into()));
+            ReviewKind::Files => (None, files_of(r)?),
+            ReviewKind::Diff => {
+                let b = r.base.as_deref().map(str::trim).unwrap_or("");
+                if !valid_rev(b) {
+                    return Err(Error::Invalid(format!(
+                        "Diff の基準（base）のコミットを指定してください（英数字と ._/~^@{{}}-+ だけ・- で始めない）: {b}"
+                    )));
                 }
-                if let Some(f) = files.iter().find(|f| !Path::new(f).is_absolute()) {
-                    return Err(Error::Invalid(format!("絶対パスにしてください: {f}")));
+                if let Some(h) = r.head.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+                    if !valid_rev(h) {
+                        return Err(Error::Invalid(format!(
+                            "Diff の先（head）のコミットの名前が使えません: {h}"
+                        )));
+                    }
+                    head = Some(h.to_string());
                 }
-                (None, files)
+                base = Some(b.to_string());
+                (None, files_of(r)?)
             }
         };
         let now = now_ms();
@@ -72,8 +105,8 @@ impl Board {
                 .collect::<std::result::Result<_, _>>()?
         };
         tx.execute(
-            "INSERT INTO reviews (epic_id, task_seq, kind, url, files, note, state, created_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'requested', ?7, ?8, ?8)",
+            "INSERT INTO reviews (epic_id, task_seq, kind, url, files, note, state, created_by, created_at, updated_at, base, head)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'requested', ?7, ?8, ?8, ?9, ?10)",
             params![
                 r.epic_id,
                 r.task_seq,
@@ -82,7 +115,9 @@ impl Board {
                 serde_json::to_string(&files).unwrap(),
                 r.note.trim(),
                 r.created_by,
-                now
+                now,
+                base,
+                head
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -101,6 +136,10 @@ impl Board {
         let what = match review.kind {
             ReviewKind::Web => format!("ブラウザで {} を開いて見てください", review.target()),
             ReviewKind::Files => format!("ファイル {} を見てください", review.target()),
+            ReviewKind::Diff => format!(
+                "変更（Diff）{} を見てください。画面の「Diff を見る」で、行ごとにコメントを付けて承認・修正を求めるを返せます",
+                review.target()
+            ),
         };
         self.add_message(&NewMessage {
             epic_id: Some(r.epic_id),
@@ -128,7 +167,30 @@ impl Board {
         comment: &str,
         by: &str,
     ) -> Result<Review> {
+        self.resolve_review_with_lines(id, approve, comment, &[], by)
+    }
+
+    /// レビューの結果を、行ごとのコメント（Diff のレビュー）と一緒に返す。
+    /// 直してほしいときは、全体のコメントか行ごとのコメントのどちらかが要る。
+    pub fn resolve_review_with_lines(
+        &self,
+        id: i64,
+        approve: bool,
+        comment: &str,
+        lines: &[LineComment],
+        by: &str,
+    ) -> Result<Review> {
         let r = self.get_review(id)?;
+        let lines: Vec<LineComment> = lines
+            .iter()
+            .filter(|l| !l.text.trim().is_empty() && !l.file.trim().is_empty())
+            .map(|l| LineComment {
+                file: l.file.trim().to_string(),
+                line: l.line,
+                old: l.old,
+                text: l.text.trim().to_string(),
+            })
+            .collect();
         if r.state != ReviewState::Requested {
             return Err(Error::Invalid(format!(
                 "レビュー #{id} は既に{}です",
@@ -136,7 +198,7 @@ impl Board {
             )));
         }
         let comment = comment.trim();
-        if !approve && comment.is_empty() {
+        if !approve && comment.is_empty() && lines.is_empty() {
             return Err(Error::Invalid(
                 "直してほしい点（コメント）を書いてください".into(),
             ));
@@ -150,8 +212,15 @@ impl Board {
         let now = now_ms();
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "UPDATE reviews SET state = ?2, response = ?3, responded_by = ?4, updated_at = ?5 WHERE id = ?1",
-            params![id, state.as_str(), comment, by, now],
+            "UPDATE reviews SET state = ?2, response = ?3, responded_by = ?4, updated_at = ?5, line_comments = ?6 WHERE id = ?1",
+            params![
+                id,
+                state.as_str(),
+                comment,
+                by,
+                now,
+                serde_json::to_string(&lines).unwrap()
+            ],
         )?;
         tx.execute(
             "UPDATE tasks SET state = 'doing', wait_reason = '', updated_at = ?4
@@ -173,12 +242,19 @@ impl Board {
         } else {
             format!(": {comment}")
         };
+        // 行ごとのコメント（Epic Agent にはすべて、記録には件数だけ）
+        let line_text = line_comments_text(&lines);
+        let line_count = if lines.is_empty() {
+            String::new()
+        } else {
+            format!("（行ごとのコメント {} 件）", lines.len())
+        };
         self.add_message(&NewMessage {
             epic_id: Some(r.epic_id),
             kind: MessageKind::Judgment,
             author: by.into(),
             body: format!(
-                "{who}がレビュー #{id}（Task {}）を{}{with_comment}",
+                "{who}がレビュー #{id}（Task {}）を{}{with_comment}{line_count}",
                 r.task_label(),
                 if approve {
                     "承認しました"
@@ -198,7 +274,7 @@ impl Board {
             self.enqueue(
                 &epic.agent_name(),
                 &format!(
-                    "[ccc] レビュー #{id}（Task {}）の結果: {verdict}{with_comment}\n{next}",
+                    "[ccc] レビュー #{id}（Task {}）の結果: {verdict}{with_comment}\n{line_text}{next}",
                     r.task_label()
                 ),
             )?;

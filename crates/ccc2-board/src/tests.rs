@@ -865,7 +865,86 @@ fn review(epic_id: i64, task_seq: i64, kind: ReviewKind) -> NewReview {
         files: vec!["/tmp/a.md".into()],
         note: "見た目を確認してほしい".into(),
         created_by: format!("epic-{epic_id}"),
+        base: Some("abc1234".into()),
+        head: None,
     }
+}
+
+#[test]
+fn diff_review_returns_line_comments_to_the_agent() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("文書")).unwrap();
+    let t = b.add_task(e.id, "手引きを直す", "", "epic-1").unwrap();
+    let mut req = review(e.id, t.seq, ReviewKind::Diff);
+    req.files = vec!["/w/docs/a.md".into(), "/w/src/gone.rs".into()];
+    for bad in ["", "-p", "a b", "x;rm"] {
+        req.base = Some(bad.into());
+        assert!(b.request_review(&req).is_err(), "基準 {bad:?}");
+    }
+    req.base = Some("abc1234".into());
+    req.head = Some("--output=x".into());
+    assert!(b.request_review(&req).is_err(), "先も確かめる");
+    req.head = Some("HEAD~1".into());
+    let r = b.request_review(&req).unwrap();
+    assert_eq!(r.kind, ReviewKind::Diff);
+    assert_eq!(r.base.as_deref(), Some("abc1234"));
+    assert_eq!(r.head.as_deref(), Some("HEAD~1"));
+    assert_eq!(r.files.len(), 2);
+    assert_eq!(b.get_task(e.id, t.seq).unwrap().state, TaskState::Waiting);
+    let n = b.pending_main_notifications().unwrap();
+    assert!(n[0].body.contains("Diff"));
+
+    let lines = vec![
+        LineComment {
+            file: "docs/a.md".into(),
+            line: 12,
+            old: false,
+            text: "ここは「選ぶ」に\nそろえて".into(),
+        },
+        LineComment {
+            file: "src/gone.rs".into(),
+            line: 3,
+            old: true,
+            text: "消さないで".into(),
+        },
+        LineComment {
+            file: "docs/a.md".into(),
+            line: 1,
+            old: false,
+            text: "  ".into(),
+        },
+    ];
+    // 全体のコメントが無くても、行ごとのコメントがあれば差し戻せる
+    let done = b
+        .resolve_review_with_lines(r.id, false, "", &lines, "human")
+        .unwrap();
+    assert_eq!(done.state, ReviewState::ChangesRequested);
+    assert_eq!(done.line_comments.len(), 2, "空のコメントは捨てる");
+    assert_eq!(done.line_comments[1].place(), "src/gone.rs:3（変更前）");
+    assert_eq!(b.get_task(e.id, t.seq).unwrap().state, TaskState::Doing);
+    let sent = b.pending_outbox().unwrap();
+    let msg = &sent
+        .iter()
+        .find(|o| o.target == e.agent_name())
+        .unwrap()
+        .text;
+    assert!(msg.contains("直してほしい点があります"), "{msg}");
+    assert!(
+        msg.contains("- docs/a.md:12: ここは「選ぶ」に\n    そろえて"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("- src/gone.rs:3（変更前）: 消さないで"),
+        "{msg}"
+    );
+    // 記録（Main session への知らせ）には件数だけ
+    let n = b.pending_main_notifications().unwrap();
+    assert!(n.iter().any(|m| m.body.contains("行ごとのコメント 2 件")));
+    // 読み直しても残る
+    assert_eq!(
+        b.get_review(r.id).unwrap().line_comments,
+        done.line_comments
+    );
 }
 
 #[test]

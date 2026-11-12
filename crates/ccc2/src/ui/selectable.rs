@@ -204,6 +204,32 @@ impl Selection {
         inner.head = Some(h);
     }
 
+    /// 範囲を決めて選ぶ（画面確認の命令・テスト用）。
+    pub fn set_range(&self, anchor: Pos, head: Pos) {
+        let mut inner = self.0.borrow_mut();
+        inner.anchor = Some(anchor);
+        inner.head = Some(head);
+        inner.dragging = false;
+    }
+
+    /// 選んでいる文字があるか。
+    pub fn has_selection(&self) -> bool {
+        self.selected_keys().is_some()
+    }
+
+    /// 選んでいる文字がかかる、最初と最後のまとまりの鍵（引用で元の文字の行を求めるため）。
+    pub fn selected_keys(&self) -> Option<(Key, Key)> {
+        let inner = self.0.borrow();
+        let mut it = inner
+            .segs
+            .iter()
+            .filter(|s| Self::range_of(&inner, s.key, &s.text).is_some())
+            .map(|s| s.key);
+        let first = it.next()?;
+        let last = it.next_back().unwrap_or(first);
+        Some((first, last))
+    }
+
     /// 選んでいる文字（コピー用）。
     pub fn selected_text(&self) -> Option<String> {
         let inner = self.0.borrow();
@@ -327,6 +353,8 @@ fn to_runs(
             }
             let color = if st.link {
                 theme::accent().into()
+            } else if let Some(t) = st.syn {
+                theme::syntax(t).into()
             } else {
                 base.color
             };
