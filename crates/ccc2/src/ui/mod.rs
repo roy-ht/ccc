@@ -6,6 +6,7 @@ pub mod explorer;
 pub mod highlight;
 pub mod markdown;
 pub mod memory;
+pub mod notify_editor;
 pub mod path_editor;
 pub mod selectable;
 pub mod settings;

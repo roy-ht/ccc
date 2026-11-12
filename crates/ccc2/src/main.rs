@@ -59,6 +59,10 @@ fn main() {
     // 画面を止めないよう別のスレッドで行う。移す前でも、エージェントの起動は古い項目を読めるので困らない
     std::thread::spawn(migrate_secrets);
     app.run(move |cx: &mut App| {
+        // 通知を押したとき（ccc2 を終えた後に押して起動し直したときも、ここで受ける。ウィンドウを開くより前に登録する）
+        cx.on_system_notification_response(|r, cx| {
+            workspace::open_from_notification(&r.tag, cx);
+        });
         // アカウントのレベルを起動時の値で固定し、起動中の書き換えは戻す
         levels::init();
         cx.spawn(async move |cx| {
@@ -111,6 +115,8 @@ fn main() {
                             tray::TrayEvent::Quit => cx.quit(),
                         }
                     }
+                    // オーケストレーターが積んだ macOS の通知を出す・消す
+                    workspace::deliver_mac_alerts(cx);
                     // アカウントや動いているものが変わったらメニューを作り直す
                     let now = workspace::tray_accounts(cx);
                     let key: Vec<(String, bool)> =

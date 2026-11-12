@@ -690,7 +690,7 @@ mod tests {
     fn writes_keep_changes_from_other_processes() {
         let (m, st) = mem();
         st.set("a", "1").unwrap();
-        let other = Store::new(m.clone(), "t-new", "t-old");
+        let other = Store::new(m, "t-new", "t-old");
         other.set("b", "2").unwrap();
         st.set("c", "3").unwrap(); // st の控えは古い（b を知らない）
         st.reload();
@@ -734,7 +734,7 @@ mod tests {
         assert_eq!(r.moved, ["aws", "gh"]);
         assert!(r.conflicts.is_empty() && r.not_deleted.is_empty());
         assert!(m.list("t-old").unwrap().is_empty());
-        let fresh = Store::new(m.clone(), "t-new", "t-old");
+        let fresh = Store::new(m, "t-new", "t-old");
         assert_eq!(fresh.get("gh").unwrap().as_deref(), Some("g1"));
         assert_eq!(fresh.get("aws").unwrap().as_deref(), Some("a1"));
         // 2 回目は何もしない

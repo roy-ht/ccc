@@ -272,7 +272,7 @@ mod alert_flow {
         let e = board
             .create_epic(&NewEpic {
                 project_id: Some(p.id),
-                ..NewEpic::new(&format!("題名 {SECRET}"), &format!("目的 {SECRET}"))
+                ..NewEpic::new(format!("題名 {SECRET}"), format!("目的 {SECRET}"))
             })
             .unwrap();
         (board, e.id)

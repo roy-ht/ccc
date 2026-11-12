@@ -1668,7 +1668,7 @@ fn notification_ledger_does_not_repeat_open_keys() {
     let s = NewNotification {
         key: "bundle-proposed:1".into(),
         event: NotifyEvent::BundleProposed,
-        ..n.clone()
+        ..n
     };
     let sid = b.notification_open(&s, true).unwrap().unwrap();
     let got = b.notification_get(sid).unwrap();
