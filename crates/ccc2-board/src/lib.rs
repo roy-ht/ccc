@@ -726,7 +726,8 @@ impl Board {
 
     // ---- Epic の中の作業（Task）・再開の情報 -------------------------------
 
-    /// Epic に作業を足す。番号は Epic ごとの連番。
+    /// Epic に作業を足す。番号は Epic ごとの連番（テストで使う短い書き方）。
+    #[cfg(test)]
     pub fn add_task(&self, epic_id: i64, title: &str, detail: &str, by: &str) -> Result<Task> {
         self.add_task_with(
             epic_id,
@@ -1588,51 +1589,6 @@ impl Board {
             "UPDATE outbox SET dropped = 1 WHERE target = ?1 AND sent_at IS NULL",
             [target],
         )?)
-    }
-
-    // ---- エージェントの状態（実行基盤の写し） -----------------------------
-
-    pub fn upsert_agent(&self, a: &Agent) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO agents (name, role, epic_id, live, status, status_kind, status_msg, address, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(name) DO UPDATE SET role = ?2, epic_id = ?3, live = ?4, status = ?5,
-                 status_kind = ?6, status_msg = ?7, address = ?8, updated_at = ?9",
-            params![
-                a.name,
-                a.role,
-                a.epic_id,
-                a.live as i64,
-                a.status,
-                a.status_kind,
-                a.status_msg,
-                a.address,
-                now_ms()
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_agents(&self) -> Result<Vec<Agent>> {
-        query_list(
-            &self.conn,
-            "SELECT name, role, epic_id, live, status, status_kind, status_msg, address, updated_at
-             FROM agents ORDER BY name",
-            [],
-            |r| {
-                Ok(Agent {
-                    name: r.get(0)?,
-                    role: r.get(1)?,
-                    epic_id: r.get(2)?,
-                    live: r.get::<_, i64>(3)? != 0,
-                    status: r.get(4)?,
-                    status_kind: r.get(5)?,
-                    status_msg: r.get(6)?,
-                    address: r.get(7)?,
-                    updated_at: r.get(8)?,
-                })
-            },
-        )
     }
 
     // ---- 変更スタック ----------------------------------------------------
