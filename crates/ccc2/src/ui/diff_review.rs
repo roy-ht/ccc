@@ -10,7 +10,7 @@
 use super::highlight::{Highlighter, Lang, Spans};
 use super::markdown::Rich;
 use super::selectable::{CopySelection, SelectAllText, Selection};
-use super::text_input::{Submitted, TextInput};
+use super::text_input::{Submitted, TextInput, multiline_input};
 use super::{short_path, theme, workspace};
 use ccc2_board::{LineComment, Review, ReviewState, short_rev};
 use gpui::{
@@ -295,20 +295,14 @@ pub struct DiffReview {
 
 impl DiffReview {
     fn new(target: Target, color: u32, cx: &mut Context<Self>) -> Self {
-        let line_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "この行へのコメント（Shift+Enter で付ける・Enter で改行）",
-            )
-            .multiline()
-        });
-        let overall = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "全体のコメント（任意。修正を求めるときは、これか行のコメントが要ります）",
-            )
-            .multiline()
-        });
+        let line_input = multiline_input(
+            cx,
+            "この行へのコメント（Shift+Enter で付ける・Enter で改行）",
+        );
+        let overall = multiline_input(
+            cx,
+            "全体のコメント（任意。修正を求めるときは、これか行のコメントが要ります）",
+        );
         let subs = vec![
             cx.subscribe(&line_input, |this, _, ev: &Submitted, cx| {
                 this.add_comment(ev.0.clone(), cx)

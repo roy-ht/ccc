@@ -12,7 +12,7 @@
 //! secret の値は画面に出さない（入力は伏せ字、一覧は名前だけ）。
 
 use super::components::{button, chip, section_title};
-use super::text_input::{Submitted, TextInput};
+use super::text_input::{Submitted, TextInput, input, multiline_input};
 use super::theme;
 use crate::auth::AuthState;
 use crate::config::{Account, AuthMode, Config, expand_home};
@@ -63,22 +63,19 @@ pub struct Settings {
 
 impl Settings {
     pub fn new(focus: Option<String>, cx: &mut Context<Self>) -> Self {
-        let new_name = cx.new(|cx| TextInput::new(cx, "名前（例: github-token）"));
+        let new_name = input(cx, "名前（例: github-token）");
         let new_value = cx.new(|cx| {
             TextInput::new(cx, "値（伏せ字で入力。Shift+Enter で保存・Enter で改行）")
                 .masked()
                 .multiline()
         });
-        let assign_env = cx.new(|cx| TextInput::new(cx, "環境変数の名前（例: GITHUB_TOKEN）"));
-        let env_key = cx.new(|cx| TextInput::new(cx, "名前（例: AWS_PROFILE）"));
-        let env_value =
-            cx.new(|cx| TextInput::new(cx, "値（Shift+Enter で追加・Enter で改行）").multiline());
-        let ca_path = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "PEM のファイルのパス（例: /opt/homebrew/etc/openssl@3/certs/ca.pem）",
-            )
-        });
+        let assign_env = input(cx, "環境変数の名前（例: GITHUB_TOKEN）");
+        let env_key = input(cx, "名前（例: AWS_PROFILE）");
+        let env_value = multiline_input(cx, "値（Shift+Enter で追加・Enter で改行）");
+        let ca_path = input(
+            cx,
+            "PEM のファイルのパス（例: /opt/homebrew/etc/openssl@3/certs/ca.pem）",
+        );
         let subs = vec![
             cx.subscribe(&ca_path, |this, _, ev: &Submitted, cx| {
                 this.add_ca(Some(ev.0.clone()), cx)

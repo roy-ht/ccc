@@ -93,9 +93,7 @@ impl BoardApp {
                 Found::Questions(qs) => qs.len(),
                 _ => 0,
             };
-            let others = (0..n)
-                .map(|_| cx.new(|cx| TextInput::new(cx, "自由に答える")))
-                .collect();
+            let others = (0..n).map(|_| input(cx, "自由に答える")).collect();
             self.prompts.insert(
                 agent,
                 PromptView {

@@ -10,7 +10,7 @@
 //! 変えた決まりごとは、オーケストレーターが起動中の Main session に [ccc] の知らせで伝える。
 
 use super::components::{button, section_title};
-use super::text_input::{Submitted, TextInput};
+use super::text_input::{Submitted, TextInput, input, multiline_input};
 use super::theme;
 use crate::config::{Config, DEFAULT_RECALL_CHARS, Paths};
 use crate::orchestrator::Cmd;
@@ -43,20 +43,16 @@ pub struct MemoryEditor {
 
 impl MemoryEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let multi = |cx: &mut Context<Self>, p: &str| {
-            let p = p.to_string();
-            cx.new(|cx| TextInput::new(cx, p).multiline())
-        };
-        let new_common = multi(
+        let new_common = multiline_input(
             cx,
             "全アカウントの Main session が守る約束（Shift+Enter で追加）",
         );
-        let new_rule = multi(
+        let new_rule = multiline_input(
             cx,
             "このアカウントの Main session が守る約束（Shift+Enter で追加）",
         );
-        let edit_text = multi(cx, "決まりごと（Shift+Enter で保存）");
-        let recall = cx.new(|cx| TextInput::new(cx, "文字数（Enter で保存）"));
+        let edit_text = multiline_input(cx, "決まりごと（Shift+Enter で保存）");
+        let recall = input(cx, "文字数（Enter で保存）");
         let subs = vec![
             cx.subscribe(&new_common, |this, _, ev: &Submitted, cx| {
                 this.add(RuleScope::Common, Some(ev.0.clone()), cx)
