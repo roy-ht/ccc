@@ -8,8 +8,9 @@
 //! - 受ける側は、必ず元と同じか上のレベル（引き継ぎは元が書けること、請け負いは受ける側が読めることが条件）
 //! - 受ける側から元へは、状態（受付・実行中・完了など）だけを返す。依頼の本文は元が書いたものだけを持つ
 
+use crate::db::{query_list, query_one};
 use crate::{Error, Level, Result, now_ms};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -160,13 +161,8 @@ pub struct Exchange {
 
 impl Exchange {
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
-        }
         // Task を単位にしていた版（1）の台帳は退避して作り直す
-        crate::set_aside_old(path, LAYOUT.base_version)?;
-        crate::retry_locked(|| Self::init(Connection::open(path)?))
+        crate::db::open_file(path, Some(LAYOUT.base_version), Self::init)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -174,8 +170,7 @@ impl Exchange {
     }
 
     fn init(conn: Connection) -> Result<Self> {
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        crate::db::use_wal(&conn)?;
         LAYOUT.apply(&conn)?;
         Ok(Exchange { conn })
     }
@@ -289,24 +284,26 @@ impl Exchange {
     }
 
     pub fn get(&self, id: i64) -> Result<Link> {
-        self.conn
-            .query_row(
-                &format!("SELECT {} FROM links WHERE id = ?1", Link::COLUMNS),
-                [id],
-                Link::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("link #{id}")))
+        query_one(
+            &self.conn,
+            &format!("SELECT {} FROM links WHERE id = ?1", Link::COLUMNS),
+            [id],
+            Link::from_row,
+            || format!("link #{id}"),
+        )
     }
 
     /// そのアカウントが関わる連携（元・受ける側のどちらでも）。新しい順。
     pub fn for_account(&self, account: &str) -> Result<Vec<Link>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM links WHERE source_account = ?1 OR worker_account = ?1 ORDER BY id DESC",
-            Link::COLUMNS
-        ))?;
-        let rows = st.query_map([account], Link::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM links WHERE source_account = ?1 OR worker_account = ?1 ORDER BY id DESC",
+                Link::COLUMNS
+            ),
+            [account],
+            Link::from_row,
+        )
     }
 
     /// 受ける側が依頼を受けた（自分の Epic を作った）。
@@ -367,12 +364,15 @@ impl Exchange {
 
     /// 受ける側の Main session にまだ知らせていない依頼。
     pub fn unnotified_requests(&self, worker_account: &str) -> Result<Vec<Link>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM links WHERE worker_account = ?1 AND state = 'requested' AND worker_notified = 0 ORDER BY id",
-            Link::COLUMNS
-        ))?;
-        let rows = st.query_map([worker_account], Link::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM links WHERE worker_account = ?1 AND state = 'requested' AND worker_notified = 0 ORDER BY id",
+                Link::COLUMNS
+            ),
+            [worker_account],
+            Link::from_row,
+        )
     }
 
     pub fn mark_worker_notified(&self, id: i64) -> Result<()> {
@@ -383,12 +383,15 @@ impl Exchange {
 
     /// 元の側にまだ知らせていない状態の変化。
     pub fn unseen_by_source(&self, source_account: &str) -> Result<Vec<Link>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM links WHERE source_account = ?1 AND (source_seen IS NULL OR source_seen != state) ORDER BY id",
-            Link::COLUMNS
-        ))?;
-        let rows = st.query_map([source_account], Link::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM links WHERE source_account = ?1 AND (source_seen IS NULL OR source_seen != state) ORDER BY id",
+                Link::COLUMNS
+            ),
+            [source_account],
+            Link::from_row,
+        )
     }
 
     pub fn mark_source_seen(&self, id: i64, state: &str) -> Result<()> {

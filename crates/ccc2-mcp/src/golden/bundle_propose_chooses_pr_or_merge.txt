@@ -1,0 +1,26 @@
+[main] bundle_propose {"change_ids":[1],"repo":"/src/web","title":"t"}
+--> ok
+Bundle #1 を提案しました。人間の承認を待ちます（承認されたらPR 用のブランチを作ります）。
+=====
+[main] bundle_propose {"change_ids":[1],"mode":"merge","repo":"/src/web","title":"t"}
+--> ok
+Bundle #2 を提案しました。人間の承認を待ちます（承認されたら分岐元のブランチへマージします）。
+=====
+[main] bundle_propose {"change_ids":[1],"mode":"push","repo":"/src/web","title":"t"}
+--> error
+mode は pr か merge です（push）
+=====
+[main] stack_status {}
+--> ok
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- bundle #1 [提案中] t mode=pr branch=-
+  - change #1 [積み上げ中] x (repo /src/web, branch ccc/b/epic-1)
+- bundle #2 [提案中] t mode=merge branch=-
+  - change #1 [積み上げ中] x (repo /src/web, branch ccc/b/epic-1)
+
+## Change（Epic の成果。所属する Bundle を bundles= に示す）
+- change #1 [積み上げ中] x (repo /src/web, branch ccc/b/epic-1) bundles=#1,#2
+
+## 基準のブランチ（mode=merge のマージ先）
+- /src/web: main
+

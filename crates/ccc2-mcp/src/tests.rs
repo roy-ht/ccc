@@ -17,10 +17,12 @@ fn call(s: &Server, name: &str, args: Value) -> (bool, String) {
         .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))
         .unwrap();
     let res = &r["result"];
-    (
+    let out = (
         res["isError"].as_bool().unwrap_or(false),
         res["content"][0]["text"].as_str().unwrap_or("").to_string(),
-    )
+    );
+    golden::check(&s.board, &s.role, name, &args, &out);
+    out
 }
 
 #[test]
@@ -1445,4 +1447,187 @@ fn rules_and_memos_for_main() {
             .iter()
             .any(|t| t["name"] == "rules" || t["name"] == "memo")
     );
+}
+
+/// 返す文の固定（golden）のため、ほかのテストで通らない道具と、いろいろな状態の Epic が並ぶ一覧を通す。
+#[test]
+fn golden_manual_epic_notes_and_overview() {
+    let s = with_projects();
+    let p = s.board.list_projects().unwrap()[0].id;
+    let manual = s
+        .board
+        .create_epic(&ccc2_board::NewEpic::manual(p))
+        .unwrap()
+        .id;
+    call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"急ぎ","goal":"g","criteria":["a","b"],"priority":"high"}),
+    );
+    call(
+        &s,
+        "epic_create",
+        json!({"project":"infra","title":"遠く","goal":"g","criteria":["c"],"priority":"low"}),
+    );
+    call(&s, "note", json!({"text":"全体のメモ"}));
+    call(&s, "note", json!({"epic_id": manual, "text":"Epic のメモ"}));
+    call(&s, "note", json!({}));
+
+    let w = as_worker(s, manual);
+    call(&w, "epic_define", json!({}));
+    call(
+        &w,
+        "epic_define",
+        json!({"title":"白紙から","goal":"人間と決めた目的","criteria":["一つ目"," ","二つ目"]}),
+    );
+    call(&w, "report_done", json!({"summary":"x"}));
+    call(&w, "task_add", json!({"title":"下調べ","goal":"分かる"}));
+    call(&w, "report_progress", json!({"text":"半分"}));
+    call(
+        &w,
+        "report_progress",
+        json!({"text":"Task の途中","task":"1"}),
+    );
+    call(&w, "report_progress", json!({"text":"x","task":"7"}));
+    call(&w, "report_progress", json!({}));
+    call(
+        &w,
+        "review_request",
+        json!({"task":"1","kind":"image","note":"見て"}),
+    );
+    call(&w, "my_epic", json!({}));
+    let other = as_worker(as_main(w), manual + 1);
+    call(&other, "epic_define", json!({"title":"x"}));
+
+    let m = as_main(other);
+    call(&m, "board_overview", json!({}));
+    call(&m, "epic_get", json!({"epic_id": manual}));
+    call(&m, "epic_get", json!({"epic_id": manual + 1}));
+    call(&m, "project_list", json!({}));
+    call(&m, "stack_status", json!({}));
+}
+
+/// 書き込みを途中で失敗させるための、ファイルの Task Board と別の接続。
+/// （golden の記録を増やさないよう、道具は `tools::call` で直接呼ぶ）
+fn board_on_file() -> (tempfile::TempDir, std::path::PathBuf, Board) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let board = Board::open(&path).unwrap();
+    (dir, path, board)
+}
+
+/// 表 `table` への INSERT を必ず失敗させるトリガーを作る（`None` なら消す）。
+fn fail_inserts(path: &std::path::Path, table: Option<&str>) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch("DROP TRIGGER IF EXISTS test_fail").unwrap();
+    if let Some(t) = table {
+        c.execute_batch(&format!(
+            "CREATE TRIGGER test_fail BEFORE INSERT ON {t} BEGIN SELECT RAISE(ABORT, 'テストで失敗させる'); END;"
+        ))
+        .unwrap();
+    }
+}
+
+/// Epic について書き込まれうるものをまとめて見る（失敗の前後で変わっていないことを確かめる）。
+fn snapshot(b: &Board, id: i64) -> String {
+    let e = b.get_epic(id).unwrap();
+    format!(
+        "{:?} {:?} {:?} {:?} {:?} {} {} {}",
+        e.state,
+        e.summary,
+        b.list_tasks(id)
+            .unwrap()
+            .iter()
+            .map(|t| (t.seq, t.state, t.result.clone()))
+            .collect::<Vec<_>>(),
+        b.list_criteria(id)
+            .unwrap()
+            .iter()
+            .map(|c| (c.seq, c.state, c.note.clone()))
+            .collect::<Vec<_>>(),
+        b.list_artifacts(id).unwrap().len(),
+        b.recent_messages(10_000).unwrap().len(),
+        b.pending_main_notifications().unwrap().len(),
+        b.pending_outbox().unwrap().len(),
+    )
+}
+
+fn running_epic(b: &Board, criteria: &[&str]) -> i64 {
+    let t = b
+        .create_epic(&NewEpic {
+            cwd: "/tmp".into(),
+            criteria: criteria.iter().map(|c| c.to_string()).collect(),
+            ..NewEpic::new("t", "g")
+        })
+        .unwrap();
+    b.set_epic_state(t.id, EpicState::Running).unwrap();
+    t.id
+}
+
+#[test]
+fn epic_close_leaves_nothing_when_a_write_fails() {
+    let (_dir, path, b) = board_on_file();
+    let id = running_epic(&b, &["a", "b"]);
+    let w = Role::Worker { epic_id: id };
+    tools::call(&b, &w, "task_add", &json!({"title":"x","goal":"g"})).unwrap();
+    b.report_criteria(
+        id,
+        &[
+            ccc2_board::CriterionResult {
+                seq: 1,
+                met: true,
+                note: "ok".into(),
+            },
+            ccc2_board::CriterionResult {
+                seq: 2,
+                met: false,
+                note: "まだ".into(),
+            },
+        ],
+    )
+    .unwrap();
+    let args = json!({"epic_id": id, "drop_open_tasks":"要らない", "waive":[{"criterion":2,"reason":"後で"}]});
+    let before = snapshot(&b, id);
+    // 最後の書き込み（閉じた記録）で失敗させる → 見送り・Task の取り下げ・Epic の状態も残らない
+    fail_inserts(&path, Some("messages"));
+    let r = tools::call(&b, &Role::Main, "epic_close", &args);
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(snapshot(&b, id), before);
+    assert_eq!(b.get_epic(id).unwrap().state, EpicState::Running);
+    // 失敗の原因が無くなれば、同じ呼び出しで閉じられる
+    fail_inserts(&path, None);
+    tools::call(&b, &Role::Main, "epic_close", &args).unwrap();
+    assert_eq!(b.get_epic(id).unwrap().state, EpicState::Done);
+    assert_eq!(b.list_tasks(id).unwrap()[0].state, TaskState::Dropped);
+    assert_eq!(
+        b.list_criteria(id).unwrap()[1].state,
+        ccc2_board::CriterionState::Waived
+    );
+}
+
+#[test]
+fn report_done_leaves_nothing_when_a_write_fails() {
+    let (_dir, path, b) = board_on_file();
+    let id = running_epic(&b, &["a"]);
+    let w = Role::Worker { epic_id: id };
+    let args = json!({
+        "summary":"できた",
+        "criteria":[{"criterion":1,"met":true,"note":"確かめた"}],
+        "artifacts":[{"kind":"file","location":"/srv/out.txt"}]
+    });
+    let before = snapshot(&b, id);
+    // 途中（成果）で失敗させる → 先に書いた完了条件の結果も残らない
+    fail_inserts(&path, Some("artifacts"));
+    assert!(tools::call(&b, &w, "report_done", &args).is_err());
+    assert_eq!(snapshot(&b, id), before);
+    // 最後（Main session への報告）で失敗させる → 成果・Epic の結果と状態も残らない
+    fail_inserts(&path, Some("messages"));
+    assert!(tools::call(&b, &w, "report_done", &args).is_err());
+    assert_eq!(snapshot(&b, id), before);
+    assert_eq!(b.get_epic(id).unwrap().state, EpicState::Running);
+    fail_inserts(&path, None);
+    tools::call(&b, &w, "report_done", &args).unwrap();
+    assert_eq!(b.get_epic(id).unwrap().state, EpicState::Reported);
+    assert_eq!(b.list_artifacts(id).unwrap().len(), 1);
+    assert_eq!(b.pending_main_notifications().unwrap().len(), 1);
 }

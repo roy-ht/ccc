@@ -29,13 +29,17 @@ mod side;
 mod stack_filter;
 mod tui;
 
-use super::components::{button, chip, notice_text, screen_box, section_title};
-use super::text_input::{Submitted, TextInput};
+use super::components::{
+    Flash, button, chip, menu_item, menu_panel, menu_title, notice_text, screen_box, section_title,
+    toast,
+};
+use super::text_input::{Submitted, TextInput, input, multiline_input};
 use super::workspace;
 use super::{ago, kind_color, short_path, state_color, task_color, theme};
 use crate::auth::AuthState;
 use crate::config::{Account, Paths};
 use crate::launch;
+use crate::msg::{CccMsg, human_msg};
 use crate::orchestrator::{AgentView, Cmd, RtState, SharedRef};
 use crate::stack::{self, RepoStack};
 use ccc2_board::*;
@@ -253,7 +257,7 @@ pub struct BoardApp {
     auth_stalled: Vec<String>,
     profile_error: Option<String>,
     last_read: HashMap<String, Instant>,
-    flash: Option<(Instant, String)>,
+    flash: Flash,
     _subs: Vec<Subscription>,
 }
 
@@ -261,91 +265,57 @@ impl BoardApp {
     pub fn new(
         account: Account,
         paths: Paths,
+        board: Board,
         shared: SharedRef,
         tx: Sender<Cmd>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let board = Board::open(&paths.board_db()).expect("open board");
-        let instr_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "担当の Epic Agent に指示する…（Shift+Enter で送信・Enter で改行）",
-            )
-            .multiline()
-        });
-        let main_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "Main session に話しかける（Shift+Enter で送信・Enter で改行）",
-            )
-            .multiline()
-        });
-        let agent_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "Epic Agent に直接話しかける（Shift+Enter で送信・Enter で改行）",
-            )
-            .multiline()
-        });
-        let login_input =
-            cx.new(|cx| TextInput::new(cx, "コードを求められたら、ここに貼り付けて Enter"));
-        let reopen_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "開き直す理由と、続けてやること（Shift+Enter で開き直す）",
-            )
-            .multiline()
-        });
-        let retry_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "やり直す理由と追加の指示（任意。Shift+Enter でやり直す）",
-            )
-            .multiline()
-        });
-        let drop_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "取り下げる理由（例: Change #5 で同じ内容が取り込み済み。Shift+Enter で確認へ）",
-            )
-            .multiline()
-        });
-        let bundle_title =
-            cx.new(|cx| TextInput::new(cx, "Bundle のタイトル（例: 変更スタックの見直し）"));
-        let review_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "レビューのコメント（Shift+Enter で「直してほしい」として送る）",
-            )
-            .multiline()
-        });
-        let pf_name =
-            cx.new(|cx| TextInput::new(cx, "名前（例: web）。「web の #11」のように呼ぶ"));
-        let pf_host =
-            cx.new(|cx| TextInput::new(cx, "接続先（~/.ssh/config の Host 名）。空ならローカル"));
-        let pf_dir = cx.new(|cx| TextInput::new(cx, "ディレクトリ（絶対パス）"));
+        let instr_input = multiline_input(
+            cx,
+            "担当の Epic Agent に指示する…（Shift+Enter で送信・Enter で改行）",
+        );
+        let main_input = multiline_input(
+            cx,
+            "Main session に話しかける（Shift+Enter で送信・Enter で改行）",
+        );
+        let agent_input = multiline_input(
+            cx,
+            "Epic Agent に直接話しかける（Shift+Enter で送信・Enter で改行）",
+        );
+        let login_input = input(cx, "コードを求められたら、ここに貼り付けて Enter");
+        let reopen_input = multiline_input(
+            cx,
+            "開き直す理由と、続けてやること（Shift+Enter で開き直す）",
+        );
+        let retry_input = multiline_input(
+            cx,
+            "やり直す理由と追加の指示（任意。Shift+Enter でやり直す）",
+        );
+        let drop_input = multiline_input(
+            cx,
+            "取り下げる理由（例: Change #5 で同じ内容が取り込み済み。Shift+Enter で確認へ）",
+        );
+        let bundle_title = input(cx, "Bundle のタイトル（例: 変更スタックの見直し）");
+        let review_input = multiline_input(
+            cx,
+            "レビューのコメント（Shift+Enter で「直してほしい」として送る）",
+        );
+        let pf_name = input(cx, "名前（例: web）。「web の #11」のように呼ぶ");
+        let pf_host = input(cx, "接続先（~/.ssh/config の Host 名）。空ならローカル");
+        let pf_dir = input(cx, "ディレクトリ（絶対パス）");
         // 1 行に 1 つ（Shift+Enter で改行）。Enter は保存
-        let pf_shared = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "例: data（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
-            )
-            .multiline()
-        });
-        let pf_copied = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "例: .env（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
-            )
-            .multiline()
-        });
-        let pf_cleanup = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "例: target/（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
-            )
-            .multiline()
-        });
+        let pf_shared = multiline_input(
+            cx,
+            "例: data（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
+        );
+        let pf_copied = multiline_input(
+            cx,
+            "例: .env（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
+        );
+        let pf_cleanup = multiline_input(
+            cx,
+            "例: target/（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
+        );
         let tui_scroll = ScrollHandle::new();
         let term = cx.new(|cx| tui::TermKeys::new(shared.clone(), tui_scroll.clone(), cx));
         let mut subs = vec![];
@@ -511,7 +481,7 @@ impl BoardApp {
             auth_stalled: vec![],
             profile_error: None,
             last_read: HashMap::new(),
-            flash: None,
+            flash: Flash::default(),
             _subs: subs,
         };
         app.reload();
@@ -782,14 +752,10 @@ impl BoardApp {
             .map(|t| format!("（Task {}「{}」について）", t.label(), t.title))
             .unwrap_or_default();
         let _ = self.board.add_message(&NewMessage {
-            epic_id: Some(id),
-            kind: MessageKind::Instruction,
-            author: "human".into(),
-            body: format!("{about}{text}"),
             reference: task
                 .as_ref()
                 .map(|t| format!("task:{}.{}", t.epic_id, t.seq)),
-            notify_main: false,
+            ..human_msg(Some(id), MessageKind::Instruction, format!("{about}{text}"))
         });
         match self
             .board
@@ -810,7 +776,7 @@ impl BoardApp {
     }
 
     fn flash(&mut self, s: impl Into<String>) {
-        self.flash = Some((Instant::now(), s.into()));
+        self.flash.set(s);
     }
 
     // ---- 操作 ------------------------------------------------------------
@@ -823,12 +789,8 @@ impl BoardApp {
             _ => None,
         };
         let res = self.board.add_message(&NewMessage {
-            epic_id,
-            kind: MessageKind::Question,
-            author: "human".into(),
-            body: text,
             reference: target.reference(),
-            notify_main: true,
+            ..human_msg(epic_id, MessageKind::Question, text).notify(true)
         });
         match res {
             Ok(_) => self.flash(format!(
@@ -848,18 +810,19 @@ impl BoardApp {
         if t.state.is_finished() {
             return;
         }
-        let _ = self.board.add_message(&NewMessage {
-            epic_id: Some(id),
-            kind: MessageKind::Instruction,
-            author: "human".into(),
-            body: text.clone(),
-            reference: None,
-            notify_main: false,
-        });
-        let _ = self
+        let sent = self
             .board
-            .enqueue(&t.agent_name(), &format!("[ccc] 人間からの指示: {text}"));
-        self.flash(format!("Epic #{id} の Epic Agent に指示を送りました"));
+            .add_message(&human_msg(Some(id), MessageKind::Instruction, text.clone()))
+            .and_then(|_| {
+                self.board
+                    .enqueue(&t.agent_name(), &format!("[ccc] 人間からの指示: {text}"))
+            });
+        match sent {
+            Ok(_) => self.flash(format!("Epic #{id} の Epic Agent に指示を送りました")),
+            Err(e) => self.flash(format!(
+                "Epic #{id} の Epic Agent に指示を送れませんでした: {e}"
+            )),
+        }
         self.reload();
         cx.notify();
     }
@@ -888,14 +851,11 @@ impl BoardApp {
     fn set_priority(&mut self, id: i64, p: Priority, cx: &mut Context<Self>) {
         self.menu = None;
         if self.board.set_epic_priority(id, p).is_ok() {
-            let _ = self.board.add_message(&NewMessage {
-                epic_id: Some(id),
-                kind: MessageKind::Judgment,
-                author: "human".into(),
-                body: format!("人間が優先度を{}にしました。", p.label()),
-                reference: None,
-                notify_main: false,
-            });
+            let _ = self.board.add_message(&human_msg(
+                Some(id),
+                MessageKind::Judgment,
+                format!("人間が優先度を{}にしました。", p.label()),
+            ));
             self.flash(format!("Epic #{id} の優先度を{}にしました", p.label()));
         }
         self.reload();
@@ -931,15 +891,18 @@ impl BoardApp {
     }
 
     fn cancel_epic(&mut self, id: i64, cx: &mut Context<Self>) {
-        let _ = self.board.set_epic_state(id, EpicState::Cancelled);
-        let _ = self.board.add_message(&NewMessage {
-            epic_id: Some(id),
-            kind: MessageKind::Judgment,
-            author: "human".into(),
-            body: "人間が中止しました。".into(),
-            reference: None,
-            notify_main: true,
-        });
+        let done = self
+            .board
+            .set_epic_state(id, EpicState::Cancelled)
+            .and_then(|_| {
+                self.board.add_message(
+                    &human_msg(Some(id), MessageKind::Judgment, "人間が中止しました。")
+                        .notify(true),
+                )
+            });
+        if let Err(e) = done {
+            self.flash(format!("Epic #{id} を中止できませんでした: {e}"));
+        }
         self.reload();
         cx.notify();
     }
@@ -960,8 +923,12 @@ impl BoardApp {
 
     /// 終わった Epic の worktree を片付けるよう頼む（コミットされていないファイルが残っていても消す）。
     fn cleanup_worktree(&mut self, id: i64, cx: &mut Context<Self>) {
-        let _ = self.board.set_cleanup_requested(id, true);
-        self.flash(format!("Epic #{id} の worktree を片付けます"));
+        match self.board.set_cleanup_requested(id, true) {
+            Ok(_) => self.flash(format!("Epic #{id} の worktree を片付けます")),
+            Err(e) => self.flash(format!(
+                "Epic #{id} の worktree の片付けを頼めませんでした: {e}"
+            )),
+        }
         cx.notify();
     }
 
@@ -1163,22 +1130,28 @@ impl BoardApp {
         } else {
             BundleState::Rejected
         };
-        let _ = self.board.set_bundle_state(id, state, None, None);
-        let _ = self.board.add_message(&NewMessage {
-            epic_id: None,
-            kind: MessageKind::Judgment,
-            author: "human".into(),
-            body: format!(
-                "Bundle #{id} を{}しました。",
-                match (approve, self.board.get_bundle(id).map(|b| b.mode)) {
-                    (false, _) => "却下",
-                    (true, Ok(BundleMode::Merge)) => "承認（分岐元へマージ）",
-                    (true, _) => "承認（PR 用ブランチ）",
-                }
-            ),
-            reference: Some(format!("bundle:{id}")),
-            notify_main: !approve,
-        });
+        if let Err(e) = self.board.set_bundle_state(id, state, None, None) {
+            self.flash(format!("Bundle #{id} の判断を記録できませんでした: {e}"));
+            self.reload();
+            cx.notify();
+            return;
+        }
+        let _ = self.board.add_message(
+            &human_msg(
+                None,
+                MessageKind::Judgment,
+                format!(
+                    "Bundle #{id} を{}しました。",
+                    match (approve, self.board.get_bundle(id).map(|b| b.mode)) {
+                        (false, _) => "却下",
+                        (true, Ok(BundleMode::Merge)) => "承認（分岐元へマージ）",
+                        (true, _) => "承認（PR 用ブランチ）",
+                    }
+                ),
+            )
+            .reference(format!("bundle:{id}"))
+            .notify(!approve),
+        );
         self.reload();
         cx.notify();
     }
@@ -1236,11 +1209,7 @@ impl Render for BoardApp {
                 .overflow_hidden()
                 .child(body)
         });
-        let flash = self
-            .flash
-            .as_ref()
-            .filter(|(t, _)| t.elapsed() < Duration::from_secs(4))
-            .map(|(_, s)| s.clone());
+        let flash = self.flash.current(Duration::from_secs(4));
         div()
             .relative()
             .flex()
@@ -1279,21 +1248,7 @@ impl Render for BoardApp {
                     .children(right)
                     .child(self.right_bar(cx)),
             )
-            .when_some(flash, |d, f| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom(px(16.))
-                        .right(px(16.))
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(theme::card_selected())
-                        .border_1()
-                        .border_color(theme::accent())
-                        .child(f),
-                )
-            })
+            .when_some(flash, |d, f| d.child(toast(f, px(16.))))
             .when(self.accounts_open, |d| d.child(self.accounts_menu(cx)))
             .children(self.context_menu(cx))
             .children(self.resize_overlay(cx))

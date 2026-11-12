@@ -55,24 +55,23 @@ impl Client {
         let mut line = serde_json::to_string(&req).unwrap();
         line.push('\n');
         w.write_all(line.as_bytes()).map_err(RpcError::io)?;
-        loop {
-            let mut buf = String::new();
-            let n = r.read_line(&mut buf).map_err(RpcError::io)?;
-            if n == 0 {
-                return Err(RpcError::io("connection closed"));
-            }
-            let v: Value = serde_json::from_str(&buf).map_err(RpcError::io)?;
-            if v.get("id").and_then(Value::as_u64) != Some(id) {
-                continue; // 通知など、この要求への応答でないもの
-            }
-            if let Some(err) = v.get("error") {
-                return Err(RpcError {
-                    kind: err["data"]["kind"].as_str().unwrap_or("error").to_string(),
-                    message: err["message"].as_str().unwrap_or("").to_string(),
-                });
-            }
-            return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+        let v = read_response(r, id)?;
+        if let Some(err) = v.get("error") {
+            return Err(RpcError {
+                kind: err["data"]["kind"].as_str().unwrap_or("error").to_string(),
+                message: err["message"].as_str().unwrap_or("").to_string(),
+            });
         }
+        Ok(v.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    /// `terminal.send` に、`flag`（`force` など）があれば true にして足して送る。
+    fn send_with(&self, terminal: &str, text: &str, flag: Option<&str>) -> Result<Value, RpcError> {
+        let mut params = json!({"terminal": terminal, "text": text});
+        if let Some(f) = flag {
+            params[f] = Value::Bool(true);
+        }
+        self.call("terminal.send", params)
     }
 
     // ---- よく使う操作 ----------------------------------------------------
@@ -94,24 +93,18 @@ impl Client {
 
     /// 入力欄に貼り付けて Enter。権限確認などで止まっているときは `blocked` で断られる。
     pub fn send(&self, terminal: &str, text: &str) -> Result<Value, RpcError> {
-        self.call("terminal.send", json!({"terminal": terminal, "text": text}))
+        self.send_with(terminal, text, None)
     }
 
     /// 止まっていても（確認の画面でも）貼り付けて Enter。確認の自由入力の欄に答えるときだけ使う。
     pub fn send_force(&self, terminal: &str, text: &str) -> Result<Value, RpcError> {
-        self.call(
-            "terminal.send",
-            json!({"terminal": terminal, "text": text, "force": true}),
-        )
+        self.send_with(terminal, text, Some("force"))
     }
 
     /// 貼り付けて Enter。ただし人間が画面で打っている最中・送っていない下書きがあるときは、待たずに
     /// `person_typing` で断られる（何も入らない。後でやり直す）。送信待ちの配達に使う。
     pub fn send_unless_typing(&self, terminal: &str, text: &str) -> Result<Value, RpcError> {
-        self.call(
-            "terminal.send",
-            json!({"terminal": terminal, "text": text, "unless_typing": true}),
-        )
+        self.send_with(terminal, text, Some("unless_typing"))
     }
 
     /// 人間の打鍵を送る（TUI の画面の直接操作）。キーの名前・確定した文字・貼り付けを順に。
@@ -172,21 +165,27 @@ impl Client {
     }
 }
 
-/// `terminal.read` の結果から本文を取り出す（版による形の違いを吸収する）。
-fn read_text(v: &Value) -> String {
-    for key in ["text", "screen", "output"] {
-        if let Some(s) = v.get(key).and_then(Value::as_str) {
-            return s.to_string();
+/// 要求 `id` への応答の行を読む（通知など、この要求への応答でない行は飛ばす）。
+/// 応答の前に切れた・JSON として読めない行は `io` の失敗。
+fn read_response(r: &mut BufReader<UnixStream>, id: u64) -> Result<Value, RpcError> {
+    loop {
+        let mut buf = String::new();
+        if r.read_line(&mut buf).map_err(RpcError::io)? == 0 {
+            return Err(RpcError::io("connection closed"));
+        }
+        let v: Value = serde_json::from_str(&buf).map_err(RpcError::io)?;
+        if v.get("id").and_then(Value::as_u64) == Some(id) {
+            return Ok(v);
         }
     }
-    if let Some(lines) = v.get("lines").and_then(Value::as_array) {
-        return lines
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    String::new()
+}
+
+/// `terminal.read` の結果から本文（`text`）を取り出す。
+fn read_text(v: &Value) -> String {
+    v.get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// 状態変化の購読（専用の接続を使う）。
@@ -205,26 +204,18 @@ impl EventStream {
         w.write_all(format!("{}\n", req).as_bytes())
             .map_err(RpcError::io)?;
         let mut reader = BufReader::new(s);
-        loop {
-            let mut buf = String::new();
-            if reader.read_line(&mut buf).map_err(RpcError::io)? == 0 {
-                return Err(RpcError::io("connection closed"));
-            }
-            let v: Value = serde_json::from_str(&buf).map_err(RpcError::io)?;
-            if v.get("id").and_then(Value::as_u64) == Some(1) {
-                if let Some(err) = v.get("error") {
-                    return Err(RpcError {
-                        kind: "error".into(),
-                        message: err.to_string(),
-                    });
-                }
-                // 結果は購読開始時点のスナップショット
-                return Ok((
-                    EventStream { reader },
-                    v.get("result").cloned().unwrap_or(Value::Null),
-                ));
-            }
+        let v = read_response(&mut reader, 1)?;
+        if let Some(err) = v.get("error") {
+            return Err(RpcError {
+                kind: "error".into(),
+                message: err.to_string(),
+            });
         }
+        // 結果は購読開始時点のスナップショット
+        Ok((
+            EventStream { reader },
+            v.get("result").cloned().unwrap_or(Value::Null),
+        ))
     }
 
     /// 次のイベント。切断やタイムアウトはエラー。
@@ -242,5 +233,153 @@ impl EventStream {
                 return Ok(Event::from_params(&v["params"]));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_text_takes_only_the_text_key() {
+        assert_eq!(read_text(&json!({"text": "a\nb"})), "a\nb");
+        // 古い版の形（screen / output / lines）は読まない
+        assert_eq!(read_text(&json!({"screen": "x", "lines": ["y"]})), "");
+    }
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+
+    /// 1 回だけ接続を受け、届いた 1 行を返し、`replies` を順に書いて閉じる偽の実行基盤。
+    fn serve(replies: &[&str]) -> (PathBuf, std::thread::JoinHandle<String>) {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ccc2-rt-{}-{}.sock",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&path);
+        let l = UnixListener::bind(&path).unwrap();
+        let replies: Vec<String> = replies.iter().map(|s| format!("{s}\n")).collect();
+        let h = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            for r in replies {
+                w.write_all(r.as_bytes()).unwrap();
+            }
+            line
+        });
+        (path, h)
+    }
+
+    /// 偽の実行基盤に届いた 1 行（改行で終わる 1 つの JSON）。
+    /// 項目の順は serde_json の機能の選び方（workspace でそろう）で変わるので、値で比べる
+    fn sent(h: std::thread::JoinHandle<String>) -> Value {
+        let line = h.join().unwrap();
+        let body = line.strip_suffix('\n').expect("改行で終わる");
+        assert!(!body.contains('\n'));
+        serde_json::from_str(body).unwrap()
+    }
+
+    #[test]
+    fn call_skips_other_lines_and_returns_the_result() {
+        let (p, h) = serve(&[
+            r#"{"jsonrpc":"2.0","method":"event","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"result":{"x":0}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"x":1}}"#,
+        ]);
+        let c = Client::connect(&p).unwrap();
+        let v = c.call("terminal.get", json!({"terminal": "t1"})).unwrap();
+        assert_eq!(v, json!({"x": 1}));
+        assert_eq!(
+            sent(h),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.get", "params": {"terminal": "t1"}})
+        );
+        let _ = std::fs::remove_file(p);
+        // result が無ければ null
+        let (p, _h) = serve(&[r#"{"id":1}"#]);
+        let c = Client::connect(&p).unwrap();
+        assert_eq!(c.call("x", json!({})).unwrap(), Value::Null);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn call_maps_errors() {
+        let send = |replies: &[&str]| {
+            let (p, _h) = serve(replies);
+            let e = Client::connect(&p).unwrap().send("t", "x").unwrap_err();
+            let _ = std::fs::remove_file(p);
+            (e.kind, e.message)
+        };
+        let r = send(&[
+            r#"{"id":1,"error":{"code":1,"message":"止まっています","data":{"kind":"blocked"}}}"#,
+        ]);
+        assert_eq!(r, ("blocked".into(), "止まっています".into()));
+        // 分類が無ければ error
+        let r = send(&[r#"{"id":1,"error":{"code":1}}"#]);
+        assert_eq!(r, ("error".into(), "".into()));
+        // 応答の前に切れた・読めない行は io
+        let r = send(&[]);
+        assert_eq!(r, ("io".into(), "connection closed".into()));
+        let r = send(&["not json"]);
+        assert_eq!(r.0, "io");
+    }
+
+    /// 3 つの送り方の要求の形
+    #[test]
+    fn send_requests() {
+        type Send = fn(&Client) -> Result<Value, RpcError>;
+        let cases: [(Send, Value); 3] = [
+            (
+                |c| c.send("t1", "hi"),
+                json!({"terminal": "t1", "text": "hi"}),
+            ),
+            (
+                |c| c.send_force("t1", "hi"),
+                json!({"terminal": "t1", "text": "hi", "force": true}),
+            ),
+            (
+                |c| c.send_unless_typing("t1", "hi"),
+                json!({"terminal": "t1", "text": "hi", "unless_typing": true}),
+            ),
+        ];
+        for (f, params) in cases {
+            let (p, h) = serve(&[r#"{"id":1,"result":{}}"#]);
+            f(&Client::connect(&p).unwrap()).unwrap();
+            assert_eq!(
+                sent(h),
+                json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.send", "params": params})
+            );
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn subscribe_returns_the_snapshot_or_the_raw_error() {
+        let (p, h) = serve(&[
+            r#"{"method":"event","params":{}}"#,
+            r#"{"id":1,"result":{"terminals":[]}}"#,
+        ]);
+        let (_ev, snap) = EventStream::subscribe(&p).unwrap();
+        assert_eq!(snap, json!({"terminals": []}));
+        assert_eq!(
+            sent(h),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "events.subscribe", "params": {}})
+        );
+        let _ = std::fs::remove_file(p);
+        let fail = |replies: &[&str]| {
+            let (p, _h) = serve(replies);
+            let r = EventStream::subscribe(&p).map(|_| ()).unwrap_err();
+            let _ = std::fs::remove_file(p);
+            (r.kind, r.message)
+        };
+        // 失敗は分類 error、文は error の JSON そのまま
+        let r = fail(&[r#"{"id":1,"error":{"message":"m","data":{"kind":"k"}}}"#]);
+        assert_eq!(r.0, "error");
+        let msg: Value = serde_json::from_str(&r.1).unwrap();
+        assert_eq!(msg, json!({"message": "m", "data": {"kind": "k"}}));
+        let r = fail(&[]);
+        assert_eq!(r, ("io".into(), "connection closed".into()));
     }
 }

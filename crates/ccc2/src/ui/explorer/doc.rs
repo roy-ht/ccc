@@ -1,0 +1,165 @@
+//! Explorer の、画面と関係ない処理（パスの扱い・リンク先の解決・Markdown の組み立て・フォルダの一覧・引用の文）。
+
+use super::*;
+
+/// 根からの相対パス（根そのものなら "."、根の外なら絶対パス）。
+pub(super) fn rel_path(root: &Path, p: &Path) -> String {
+    match p.strip_prefix(root) {
+        Ok(r) if r.as_os_str().is_empty() => ".".into(),
+        Ok(r) => r.display().to_string(),
+        Err(_) => p.display().to_string(),
+    }
+}
+
+/// `..` と `.` を取り除く（ファイルが無くても使える）。
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+/// %20 などを戻す（リンクの中のファイル名）。
+pub(super) fn decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// 文書の中のリンク・画像の場所を、根の中のパスにする（`/` で始まれば根から、ほかは文書から）。
+/// 根の外なら None。
+pub(super) fn resolve_local(root: &Path, doc: &Path, link: &str) -> Option<PathBuf> {
+    let link = decode(link);
+    let p = if let Some(r) = link.strip_prefix('/') {
+        root.join(r)
+    } else {
+        doc.parent().unwrap_or(root).join(&link)
+    };
+    let p = normalize(&p);
+    p.starts_with(root).then_some(p)
+}
+
+/// プレビューのまとまりを作る（画像だけの段落は画像にする）。
+pub(super) fn build_doc(src: &str, path: &Path, root: &Path) -> Vec<(DocItem, Range<usize>)> {
+    let lines: Vec<&str> = src.lines().collect();
+    markdown::parse_lines(src)
+        .into_iter()
+        .map(|(b, r)| {
+            if matches!(b, Block::Para(_)) {
+                let imgs: Option<Vec<(String, String)>> = lines
+                    .get(r.clone())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|l| markdown::images_only(l))
+                    .collect::<Option<Vec<_>>>()
+                    .map(|v| v.into_iter().flatten().collect());
+                if let Some(imgs) = imgs {
+                    let items = imgs
+                        .into_iter()
+                        .map(|(alt, url)| {
+                            let src = if url.starts_with("http://") || url.starts_with("https://") {
+                                ImgSrc::Remote(url)
+                            } else {
+                                match resolve_local(root, path, &url) {
+                                    Some(p) if p.is_file() => ImgSrc::Local(p),
+                                    _ => ImgSrc::Missing(url),
+                                }
+                            };
+                            (alt, src)
+                        })
+                        .collect();
+                    return (DocItem::Images(items), r);
+                }
+            }
+            (DocItem::Block(b), r)
+        })
+        .collect()
+}
+
+/// コードブロックの言語名（引用の ``` の後ろに付ける）。
+pub(super) fn fence_lang(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Rust => "rust",
+        Lang::Python => "python",
+        Lang::Js => "ts",
+        Lang::Shell => "sh",
+        Lang::Toml => "toml",
+        Lang::Yaml => "yaml",
+        Lang::Json => "json",
+        Lang::Markdown => "markdown",
+        Lang::CLike | Lang::Plain => "",
+    }
+}
+
+/// 引用の文（パス・行の範囲・選んだ文字）。人間が続けて依頼の文を書けるよう、最後は空行にする。
+///
+/// ```text
+/// 引用（crates/a.rs:12-20）:
+/// ```rust
+/// 選んだ文字
+/// ```
+/// ```
+pub fn quote_text(path: &str, lines: Option<(usize, usize)>, text: &str, lang: &str) -> String {
+    let at = match lines {
+        Some((a, b)) if a == b => format!("{path}:{a}"),
+        Some((a, b)) => format!("{path}:{a}-{b}"),
+        None => path.to_string(),
+    };
+    // 本文に ``` があっても閉じないよう、それより長い ` で囲む
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    let body = text.trim_end_matches('\n');
+    format!("引用（{at}）:\n{fence}{lang}\n{body}\n{fence}\n\n")
+}
+
+pub(super) fn walk(dir: &Path, depth: usize, expanded: &[PathBuf], out: &mut Vec<Entry>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<(PathBuf, bool)> = rd
+        .flatten()
+        .filter(|e| !HIDDEN.contains(&e.file_name().to_string_lossy().as_ref()))
+        .map(|e| {
+            let p = e.path();
+            let d = p.is_dir();
+            (p, d)
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.file_name().cmp(&b.0.file_name()))
+    });
+    for (p, d) in items.into_iter().take(2000) {
+        let open = d && expanded.contains(&p);
+        out.push(Entry {
+            path: p.clone(),
+            depth,
+            dir: d,
+        });
+        if open {
+            walk(&p, depth + 1, expanded, out);
+        }
+    }
+}

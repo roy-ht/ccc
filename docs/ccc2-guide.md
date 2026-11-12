@@ -14,8 +14,9 @@
   エージェントに渡す（端末で使う環境と同じにするため）。端末から起動したときは、その環境をそのまま使う。
   それでもコマンドが見つからないとき、シェルの設定を変えずに足したいときは、設定ウィンドウの
   「PATH に足すディレクトリ」を使う（[下](#path-に足すディレクトリ)）
-- TLS を検査するプロキシ（会社のネットワークなど）がある環境では、その CA の証明書（PEM）を `NODE_EXTRA_CA_CERTS` で
-  指定しておく（ログインシェルの設定に書けば取り込まれる）。詳しくは `docs/ccc2-security.md` の 3.1
+- TLS を検査するプロキシ（会社のネットワークなど）がある環境では、その CA の証明書（PEM）のファイルを、設定ウィンドウの
+  「API の中継が信頼する追加の CA 証明書」（`config.json` の `extra_ca_certs`）に足す（環境変数 `NODE_EXTRA_CA_CERTS` でも
+  指定できる）。詳しくは `docs/ccc2-security.md` の 3.2
   Task Board はアカウントをまたいで共有しない。アカウントのウィンドウを閉じても、エージェントは実行基盤の中で動き続ける
 - 画面の配色は Light（白背景・既定）と Dark の 2 つ。ヘッダーの「☾ ダーク」/「☀ ライト」で切り替える。
   選んだテーマは `~/.ccc2/ui-theme` に保存され、再起動後も保たれる（すべてのウィンドウ・アカウントで共通）
@@ -31,6 +32,7 @@
 | `color` | ウィンドウの見分け用の色 |
 | `main_cwd` | Main session の作業ディレクトリ（既定は `~/.ccc2/accounts/<ID>/main` の空のディレクトリ。ホームにすると macOS が「書類」などへのアクセスの許可を求めることがある） |
 | `main_model` / `worker_model` | Main session / Epic Agent のモデル |
+| `main_recall_chars` | Main session を起動するときに渡す直近の会話の文字数の上限（既定 7000。設定ウィンドウの「Main session の記憶」でも変えられる） |
 | `worker_permission_mode` | Epic Agent の権限モードの既定値 |
 | `max_workers` | 同時に動かす Epic Agent の上限（既定 4） |
 | `finished_agent_grace_secs` | 終わった Epic Agent を片付けるまでの秒数（既定 120） |
@@ -43,6 +45,7 @@
 
 | 項目 | 意味 |
 |---|---|
+| `default_account` | アカウントを選ぶ画面で「既定」の印を付けるアカウントの `id` |
 | `extra_ca_certs` | API の中継が信頼する追加の CA 証明書（PEM のファイルのパスの一覧。`~/` で始めてよい）。会社の TLS 検査の CA など（[2 章](#api-の中継が信頼する追加の-ca-証明書)） |
 | `extra_path` | 起動のときに PATH の前に足すディレクトリの一覧（上から順。`~` で始めてよい）（[下](#path-に足すディレクトリ)） |
 

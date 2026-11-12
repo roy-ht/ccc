@@ -4,6 +4,7 @@
 //! 人間が画面で（または Main session に伝えて）結果を返すと、Epic Agent に届き、Task は作業中に戻る。
 
 use super::*;
+use crate::db::{query_list, query_one};
 
 /// 待ちの理由に書く目印（結果を返したときに、この依頼で待っていたかを見分ける）。
 fn wait_reason(id: i64) -> String {
@@ -96,13 +97,14 @@ impl Board {
             }
         };
         let now = now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         let old: Vec<i64> = {
-            let mut st = tx.prepare(
+            query_list(
+                &tx,
                 "SELECT id FROM reviews WHERE epic_id = ?1 AND task_seq = ?2 AND state = 'requested'",
-            )?;
-            st.query_map(params![r.epic_id, r.task_seq], |row| row.get(0))?
-                .collect::<std::result::Result<_, _>>()?
+                params![r.epic_id, r.task_seq],
+                |row| row.get(0),
+            )?
         };
         tx.execute(
             "INSERT INTO reviews (epic_id, task_seq, kind, url, files, note, state, created_by, created_at, updated_at, base, head)
@@ -210,7 +212,7 @@ impl Board {
         };
         let epic = self.get_epic(r.epic_id)?;
         let now = now_ms();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.tx()?;
         tx.execute(
             "UPDATE reviews SET state = ?2, response = ?3, responded_by = ?4, updated_at = ?5, line_comments = ?6 WHERE id = ?1",
             params![
@@ -304,33 +306,38 @@ impl Board {
     }
 
     pub fn get_review(&self, id: i64) -> Result<Review> {
-        self.conn
-            .query_row(
-                &format!("SELECT {} FROM reviews WHERE id = ?1", Review::COLUMNS),
-                [id],
-                Review::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("review #{id}")))
+        query_one(
+            &self.conn,
+            &format!("SELECT {} FROM reviews WHERE id = ?1", Review::COLUMNS),
+            [id],
+            Review::from_row,
+            || format!("review #{id}"),
+        )
     }
 
     /// Epic のレビュー依頼（新しい順）。
     pub fn list_reviews(&self, epic_id: i64) -> Result<Vec<Review>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM reviews WHERE epic_id = ?1 ORDER BY id DESC",
-            Review::COLUMNS
-        ))?;
-        let rows = st.query_map([epic_id], Review::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM reviews WHERE epic_id = ?1 ORDER BY id DESC",
+                Review::COLUMNS
+            ),
+            [epic_id],
+            Review::from_row,
+        )
     }
 
     /// まだ答えていないレビュー依頼（すべての Epic。古い順）。
     pub fn open_reviews(&self) -> Result<Vec<Review>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM reviews WHERE state = 'requested' ORDER BY id",
-            Review::COLUMNS
-        ))?;
-        let rows = st.query_map([], Review::from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM reviews WHERE state = 'requested' ORDER BY id",
+                Review::COLUMNS
+            ),
+            [],
+            Review::from_row,
+        )
     }
 }

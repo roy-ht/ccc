@@ -140,6 +140,24 @@ fn row_of(lines: &[LaidLine], idx: usize) -> usize {
 
 impl EventEmitter<Submitted> for TextInput {}
 
+/// 1 行の入力欄を作る。
+pub fn input<V: 'static>(
+    cx: &mut Context<V>,
+    placeholder: impl Into<SharedString>,
+) -> Entity<TextInput> {
+    let placeholder = placeholder.into();
+    cx.new(|cx| TextInput::new(cx, placeholder))
+}
+
+/// 複数行の入力欄を作る。
+pub fn multiline_input<V: 'static>(
+    cx: &mut Context<V>,
+    placeholder: impl Into<SharedString>,
+) -> Entity<TextInput> {
+    let placeholder = placeholder.into();
+    cx.new(|cx| TextInput::new(cx, placeholder).multiline())
+}
+
 impl TextInput {
     pub fn new(cx: &mut Context<Self>, placeholder: impl Into<SharedString>) -> Self {
         TextInput {
@@ -1242,10 +1260,7 @@ mod edit {
                     len: 3,
                     ..base.clone()
                 },
-                TextRun {
-                    len: 4,
-                    ..base.clone()
-                },
+                TextRun { len: 4, ..base },
             ];
             let lens: Vec<usize> = slice_runs(&runs, 2, 6).iter().map(|r| r.len).collect();
             assert_eq!(lens, vec![1, 3]);

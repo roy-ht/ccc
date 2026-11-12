@@ -1,0 +1,49 @@
+[main] epic_create {"criteria":["c"],"goal":"g","priority":"high","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[worker#1] task_add {"goal":"g","title":"済んだ"}
+--> ok
+Task #1.1 を足しました。
+=====
+[worker#1] task_add {"goal":"g","title":"途中"}
+--> ok
+Task #1.2 を足しました。
+=====
+[worker#1] task_update {"result":"確かめた","state":"done","task":"1"}
+--> ok
+Task #1.1 を更新しました（完了）。
+=====
+[worker#1] report_failed {"reason":"依存が入らない"}
+--> ok
+失敗を報告しました。
+--- message epic=Some(1) kind=Failure author=epic-1 ref=None notify=1
+依存が入らない
+=====
+[main] epic_reopen {"epic_id":1,"reason":"x"}
+--> error
+invalid: Epic #1 は失敗です（開き直せるのは完了した Epic だけ。失敗・中止の Epic はやり直せます）
+=====
+[main] epic_retry {"epic_id":1,"reason":"依存は入れたので続けて"}
+--> ok
+Epic #1 をやり直します。待機に戻したので、空きができ次第 ccc2 が同じ作業ディレクトリ（ブランチ ccc/x/epic-1）で Epic Agent を起こし直します。終わった Task は終わったままです。Epic Agent は止まった箇所を調べ、その結果と再開の方針をやり取りに残してから続けます。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Main sessionが失敗した Epic をやり直しました。理由と追加の指示: 依存は入れたので続けて
+=====
+[main] epic_cancel {"epic_id":1}
+--> ok
+Epic #1 を中止しました。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+中止しました。
+=====
+[main] epic_retry {"epic_id":1}
+--> ok
+Epic #1 をやり直します。待機に戻したので、空きができ次第 ccc2 が同じ作業ディレクトリ（ブランチ ccc/x/epic-1）で Epic Agent を起こし直します。終わった Task は終わったままです。Epic Agent は止まった箇所を調べ、その結果と再開の方針をやり取りに残してから続けます。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Main sessionが中止した Epic をやり直しました。
+=====
+[main] epic_retry {"epic_id":1}
+--> error
+invalid: Epic #1 は待機です（やり直せるのは失敗・中止した Epic だけ）

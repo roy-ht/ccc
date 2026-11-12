@@ -1,6 +1,7 @@
 //! 右側の、選んだ要素の詳細（Epic）と、やり取りのタイムライン。
 
 use super::*;
+use gpui::Div;
 
 impl BoardApp {
     /// 選んだ要素の詳細。選んでいない（または消えた）ときは None。
@@ -45,147 +46,12 @@ impl BoardApp {
             .filter(|s| s.state == "blocked")
             .cloned();
         let live = agent.as_ref().is_some_and(|a| a.live);
-        let dir = t.effective_dir().to_string();
         let mut d = div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_color(theme::dim()).child(format!("Epic #{id}")))
-                    .child(chip(t.state.label(), state_color(t.state)))
-                    .child(div().flex_1())
-                    .child(button(
-                        "explorer",
-                        "Explorer",
-                        theme::dim(),
-                        cx.listener(move |this, _, _, cx| this.open_explorer(dir.clone(), cx)),
-                    ))
-                    .when(!t.state.is_finished(), |d| {
-                        d.child(button(
-                            "cancel",
-                            "中止",
-                            theme::danger(),
-                            cx.listener(move |this, _, _, cx| this.cancel_epic(id, cx)),
-                        ))
-                    })
-                    .when(
-                        matches!(t.state, EpicState::Failed | EpicState::Cancelled),
-                        |d| {
-                            d.child(button(
-                                "retry",
-                                "やり直す",
-                                theme::accent(),
-                                cx.listener(move |this, _, _, cx| {
-                                    let reason = this.retry_input.read(cx).text();
-                                    this.retry_epic(id, reason, cx)
-                                }),
-                            ))
-                        },
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t.display_title()),
-            )
-            .when(t.manual, |d| {
-                d.child(meta_row(
-                    "種類",
-                    "手動の Epic（Epic Agent と対話して進める。目的・完了条件は対話で決まる）"
-                        .into(),
-                ))
-            })
-            .child(meta_row("優先度", t.priority.label().to_string()))
-            .when_some(t.origin.clone(), |d, o| {
-                d.child(meta_row(
-                    "出どころ",
-                    format!(
-                        "{}{} からの依頼（link #{}）",
-                        self.account_label(&o.account),
-                        o.epic_id.map(|n| format!(" の #{n}")).unwrap_or_default(),
-                        o.link_id
-                    ),
-                ))
-            })
-            .child(meta_row(
-                "Project",
-                self.epic_project(t)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| "なし".into()),
-            ))
-            .child(meta_row(
-                "作業場所",
-                match &t.machine {
-                    Some(h) => format!("{h}:{}", t.cwd),
-                    None => short_path(&t.cwd),
-                },
-            ))
-            .when_some(t.workdir.clone(), |d, w| {
-                let exists = std::path::Path::new(&w).is_dir();
-                let finished = t.state.is_finished();
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(meta_row(
-                            "worktree",
-                            if exists {
-                                short_path(&w)
-                            } else {
-                                format!("{}（片付け済み）", short_path(&w))
-                            },
-                        )))
-                        .when(exists && finished, |d| {
-                            d.child(button(
-                                "worktree-cleanup",
-                                "worktree を片付ける",
-                                theme::dim(),
-                                cx.listener(move |this, _, _, cx| this.cleanup_worktree(id, cx)),
-                            ))
-                        }),
-                )
-            })
-            .when_some(t.branch.clone(), |d, b| d.child(meta_row("ブランチ", b)))
-            .when(!t.depends_on.is_empty(), |d| {
-                d.child(meta_row(
-                    "依存",
-                    t.depends_on
-                        .iter()
-                        .map(|x| format!("#{x}"))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ))
-            })
-            .child(meta_row(
-                "担当",
-                match &agent {
-                    Some(a) if a.live => format!(
-                        "{agent_name}（{}）",
-                        agent_activity(Some(a), t).unwrap_or_else(|| "起動中".into())
-                    ),
-                    Some(_) => format!("{agent_name}（終了）"),
-                    None => "まだ起動していません".into(),
-                },
-            ))
-            .child(meta_row(
-                "作成",
-                format!("{}（{}）", ago(t.created_at), t.created_by),
-            ))
-            .when_some(agent.as_ref().and_then(|a| a.info.clone()), |d, i| {
-                d.child(meta_row("状態", i.summary()))
-                    .when_some(i.branch.clone().filter(|_| t.branch.is_none()), |d, b| {
-                        d.child(meta_row("ブランチ", b))
-                    })
-            })
-            .when_some(self.usage.get(&id).cloned(), |d, u| {
-                d.child(meta_row("利用量", usage_text(&u)))
-            });
+            .child(self.epic_header(t, cx));
+        d = self.epic_meta_rows(d, t, agent.as_ref(), cx);
 
         if blocked.is_some()
             && let Some(card) = self.prompt_card(&agent_name, Some(id), "detail", cx)
@@ -213,6 +79,206 @@ impl BoardApp {
             }
         }
         d = d.child(self.tasks_section(t, cx));
+        d = self.artifacts_section(d, id);
+        if !t.handoff.is_empty() {
+            d = d
+                .child(section_title(
+                    "再開のための情報（Epic Agent が書き残したもの）",
+                ))
+                .child(handoff_view(&t.handoff));
+        }
+        d = self.runs_section(d);
+        let links = self.links_for_epic(id);
+        if !links.is_empty() {
+            d = d.child(section_title("アカウント連携"));
+            for l in links {
+                d = d.child(self.link_row(l));
+            }
+        }
+        d = self.thread_section(d, cx);
+        if t.state == EpicState::Done {
+            d = d
+                .child(section_title("開き直す（理由を書いて Shift+Enter）"))
+                .child(div().flex().child(self.reopen_input.clone()));
+        }
+        if matches!(t.state, EpicState::Failed | EpicState::Cancelled) {
+            d = d
+                .child(section_title(
+                    "やり直す（理由・追加の指示は任意。Shift+Enter か上のボタンで）",
+                ))
+                .child(div().flex().child(self.retry_input.clone()));
+        }
+        if !t.state.is_finished() {
+            d = d
+                .child(section_title("担当の Epic Agent に指示"))
+                .child(div().flex().child(self.instr_input.clone()));
+        }
+
+        // Epic Agent に直接話す（左のパネルがその Epic Agent の画面になる）
+        if live || agent.as_ref().is_some_and(|a| a.screen.is_some()) {
+            d = d.child(div().flex().child(button(
+                "talk-agent",
+                "Epic Agent に直接言う（画面を左に出す）",
+                theme::accent(),
+                cx.listener(move |this, _, window, cx| this.talk_to_agent(id, None, window, cx)),
+            )));
+        }
+        d.into_any_element()
+    }
+
+    /// Epic の詳細の先頭の行（番号・状態・Explorer・中止・やり直す）。
+    fn epic_header(&self, t: &Epic, cx: &mut Context<Self>) -> Div {
+        let id = t.id;
+        let dir = t.effective_dir().to_string();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().text_color(theme::dim()).child(format!("Epic #{id}")))
+            .child(chip(t.state.label(), state_color(t.state)))
+            .child(div().flex_1())
+            .child(button(
+                "explorer",
+                "Explorer",
+                theme::dim(),
+                cx.listener(move |this, _, _, cx| this.open_explorer(dir.clone(), cx)),
+            ))
+            .when(!t.state.is_finished(), |d| {
+                d.child(button(
+                    "cancel",
+                    "中止",
+                    theme::danger(),
+                    cx.listener(move |this, _, _, cx| this.cancel_epic(id, cx)),
+                ))
+            })
+            .when(
+                matches!(t.state, EpicState::Failed | EpicState::Cancelled),
+                |d| {
+                    d.child(button(
+                        "retry",
+                        "やり直す",
+                        theme::accent(),
+                        cx.listener(move |this, _, _, cx| {
+                            let reason = this.retry_input.read(cx).text();
+                            this.retry_epic(id, reason, cx)
+                        }),
+                    ))
+                },
+            )
+    }
+
+    /// Epic の詳細のタイトルと、項目の行（優先度・Project・作業場所・担当・利用量など）。
+    fn epic_meta_rows(
+        &self,
+        d: Div,
+        t: &Epic,
+        agent: Option<&AgentView>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = t.id;
+        let agent_name = t.agent_name();
+        d.child(
+            div()
+                .text_size(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(t.display_title()),
+        )
+        .when(t.manual, |d| {
+            d.child(meta_row(
+                "種類",
+                "手動の Epic（Epic Agent と対話して進める。目的・完了条件は対話で決まる）".into(),
+            ))
+        })
+        .child(meta_row("優先度", t.priority.label().to_string()))
+        .when_some(t.origin.clone(), |d, o| {
+            d.child(meta_row(
+                "出どころ",
+                format!(
+                    "{}{} からの依頼（link #{}）",
+                    self.account_label(&o.account),
+                    o.epic_id.map(|n| format!(" の #{n}")).unwrap_or_default(),
+                    o.link_id
+                ),
+            ))
+        })
+        .child(meta_row(
+            "Project",
+            self.epic_project(t)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "なし".into()),
+        ))
+        .child(meta_row(
+            "作業場所",
+            match &t.machine {
+                Some(h) => format!("{h}:{}", t.cwd),
+                None => short_path(&t.cwd),
+            },
+        ))
+        .when_some(t.workdir.clone(), |d, w| {
+            let exists = std::path::Path::new(&w).is_dir();
+            let finished = t.state.is_finished();
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(meta_row(
+                        "worktree",
+                        if exists {
+                            short_path(&w)
+                        } else {
+                            format!("{}（片付け済み）", short_path(&w))
+                        },
+                    )))
+                    .when(exists && finished, |d| {
+                        d.child(button(
+                            "worktree-cleanup",
+                            "worktree を片付ける",
+                            theme::dim(),
+                            cx.listener(move |this, _, _, cx| this.cleanup_worktree(id, cx)),
+                        ))
+                    }),
+            )
+        })
+        .when_some(t.branch.clone(), |d, b| d.child(meta_row("ブランチ", b)))
+        .when(!t.depends_on.is_empty(), |d| {
+            d.child(meta_row(
+                "依存",
+                t.depends_on
+                    .iter()
+                    .map(|x| format!("#{x}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ))
+        })
+        .child(meta_row(
+            "担当",
+            match agent {
+                Some(a) if a.live => format!(
+                    "{agent_name}（{}）",
+                    agent_activity(Some(a), t).unwrap_or_else(|| "起動中".into())
+                ),
+                Some(_) => format!("{agent_name}（終了）"),
+                None => "まだ起動していません".into(),
+            },
+        ))
+        .child(meta_row(
+            "作成",
+            format!("{}（{}）", ago(t.created_at), t.created_by),
+        ))
+        .when_some(agent.and_then(|a| a.info.clone()), |d, i| {
+            d.child(meta_row("状態", i.summary()))
+                .when_some(i.branch.filter(|_| t.branch.is_none()), |d, b| {
+                    d.child(meta_row("ブランチ", b))
+                })
+        })
+        .when_some(self.usage.get(&id).cloned(), |d, u| {
+            d.child(meta_row("利用量", usage_text(&u)))
+        })
+    }
+
+    /// 成果物の一覧（無ければ何も足さない）。
+    fn artifacts_section(&self, mut d: Div, id: i64) -> Div {
         if !self.sel_artifacts.is_empty() {
             d = d.child(section_title(&format!(
                 "成果物（{}）",
@@ -243,13 +309,11 @@ impl BoardApp {
                 );
             }
         }
-        if !t.handoff.is_empty() {
-            d = d
-                .child(section_title(
-                    "再開のための情報（Epic Agent が書き残したもの）",
-                ))
-                .child(handoff_view(&t.handoff));
-        }
+        d
+    }
+
+    /// 起動ごとの利用量（2 回以上起動したときだけ）。
+    fn runs_section(&self, mut d: Div) -> Div {
         if self.sel_runs.len() > 1 {
             d = d.child(section_title("起動ごとの利用量"));
             for (i, r) in self.sel_runs.iter().enumerate() {
@@ -266,65 +330,34 @@ impl BoardApp {
                         )));
             }
         }
-        let links = self.links_for_epic(id);
-        if !links.is_empty() {
-            d = d.child(section_title("アカウント連携"));
-            for l in links {
-                d = d.child(self.link_row(l));
-            }
-        }
-        let human_only = self.human_only;
-        d = d
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(section_title("やり取り"))
-                    .child(div().flex_1())
-                    .child(button(
-                        "thread-filter",
-                        if human_only {
-                            "すべて表示"
-                        } else {
-                            "人間が関わったものだけ"
-                        },
-                        theme::dim(),
-                        cx.listener(move |this, _, _, cx| {
-                            this.human_only = !human_only;
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child(self.timeline());
-        if t.state == EpicState::Done {
-            d = d
-                .child(section_title("開き直す（理由を書いて Shift+Enter）"))
-                .child(div().flex().child(self.reopen_input.clone()));
-        }
-        if matches!(t.state, EpicState::Failed | EpicState::Cancelled) {
-            d = d
-                .child(section_title(
-                    "やり直す（理由・追加の指示は任意。Shift+Enter か上のボタンで）",
-                ))
-                .child(div().flex().child(self.retry_input.clone()));
-        }
-        if !t.state.is_finished() {
-            d = d
-                .child(section_title("担当の Epic Agent に指示"))
-                .child(div().flex().child(self.instr_input.clone()));
-        }
+        d
+    }
 
-        // Epic Agent に直接話す（左のパネルがその Epic Agent の画面になる）
-        if live || agent.as_ref().is_some_and(|a| a.screen.is_some()) {
-            d = d.child(div().flex().child(button(
-                "talk-agent",
-                "Epic Agent に直接言う（画面を左に出す）",
-                theme::accent(),
-                cx.listener(move |this, _, window, cx| this.talk_to_agent(id, None, window, cx)),
-            )));
-        }
-        d.into_any_element()
+    /// 「やり取り」の見出し（人間が関わったものだけに絞るボタン）とタイムライン。
+    fn thread_section(&self, d: Div, cx: &mut Context<Self>) -> Div {
+        let human_only = self.human_only;
+        d.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(section_title("やり取り"))
+                .child(div().flex_1())
+                .child(button(
+                    "thread-filter",
+                    if human_only {
+                        "すべて表示"
+                    } else {
+                        "人間が関わったものだけ"
+                    },
+                    theme::dim(),
+                    cx.listener(move |this, _, _, cx| {
+                        this.human_only = !human_only;
+                        cx.notify();
+                    }),
+                )),
+        )
+        .child(self.timeline())
     }
 
     /// Epic の中の Task の一覧。右クリックで、その Task について質問・Epic Agent に直接言う。

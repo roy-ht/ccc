@@ -10,6 +10,7 @@
 //!
 //! Task Board とは別のファイルにする（量が多く、Task Board の版の作り直しで消したくないため）。
 
+use crate::db::query_list;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
@@ -106,12 +107,7 @@ struct Entry {
 
 impl ChatStore {
     pub fn open(path: &Path) -> crate::Result<ChatStore> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| crate::Error::Invalid(format!("{}: {e}", dir.display())))?;
-        }
-        crate::set_aside_old(path, LAYOUT.base_version)?;
-        crate::retry_locked(|| Self::init(Connection::open(path)?))
+        crate::db::open_file(path, Some(LAYOUT.base_version), Self::init)
     }
 
     pub fn open_in_memory() -> crate::Result<ChatStore> {
@@ -119,8 +115,7 @@ impl ChatStore {
     }
 
     fn init(conn: Connection) -> crate::Result<ChatStore> {
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        crate::db::use_wal(&conn)?;
         LAYOUT.apply(&conn)?;
         Ok(ChatStore { conn })
     }
@@ -138,11 +133,12 @@ impl ChatStore {
     /// 覚えている transcript の、前回より後ろを取り込む。取り込んだ件数を返す。
     pub fn ingest_all(&self) -> crate::Result<usize> {
         let files: Vec<(String, String, Option<i64>, i64)> = {
-            let mut st = self
-                .conn
-                .prepare("SELECT path, agent, epic_id, offset FROM chat_files")?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<std::result::Result<_, _>>()?
+            query_list(
+                &self.conn,
+                "SELECT path, agent, epic_id, offset FROM chat_files",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?
         };
         let mut n = 0;
         for (path, agent, epic, offset) in files {
@@ -199,12 +195,9 @@ impl ChatStore {
 
     /// エージェントの会話（古い順に、新しい方から `limit` 件）。
     pub fn messages(&self, agent: &str, limit: i64) -> crate::Result<Vec<ChatMessage>> {
-        let mut st = self.conn.prepare(
-            "SELECT id, agent, epic_id, role, text, created_at FROM
+        query_list(&self.conn, "SELECT id, agent, epic_id, role, text, created_at FROM
                (SELECT * FROM chat_messages WHERE agent = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2)
-             ORDER BY created_at, id",
-        )?;
-        let rows = st.query_map(params![agent, limit], |r| {
+             ORDER BY created_at, id", params![agent, limit], |r| {
             Ok(ChatMessage {
                 id: r.get(0)?,
                 agent: r.get(1)?,
@@ -213,8 +206,7 @@ impl ChatStore {
                 text: r.get(4)?,
                 created_at: r.get(5)?,
             })
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
     }
 
     /// エージェントの会話の、最後の更新の印（画面が読み直すかどうかを決める）。

@@ -35,3 +35,6 @@ objc = "0.2.7"
 ccc2-mcp = { path = "../ccc2-mcp" }
 # テストの一時ディレクトリ（失敗しても片付く・名前が重ならない）
 tempfile = "3.27.0"
+
+[lints]
+workspace = true

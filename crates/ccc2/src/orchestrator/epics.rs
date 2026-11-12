@@ -1,0 +1,389 @@
+//! Main session と Epic Agent の起動・見張り・片付け（worktree・成果の積み上げ）。
+
+use super::*;
+
+impl Orchestrator {
+    /// 終わった Epic の worktree の後始末（5 秒ごと）。
+    /// - 完了した Epic: エージェントが止まったら、取り残されたファイルが無ければ worktree を消す。
+    ///   残っていれば消さずに知らせる（生成物が意図しない場所に出ていることがあるため）
+    /// - 片付けを頼まれた Epic （Main session の worktree_cleanup・画面のボタン）: 残っていても消す
+    pub(super) fn tidy_worktrees(&mut self) {
+        if !due(&mut self.last_tidy, Duration::from_secs(5)) {
+            return;
+        }
+        let Ok(epics) = self.board.list_epics() else {
+            return;
+        };
+        // Epic Agent が頼んだ区切りの Change
+        for t in epics
+            .iter()
+            .filter(|t| !t.state.is_finished() && t.checkpoint_request.is_some())
+        {
+            let Some(title) = self.board.take_checkpoint_request(t.id).ok().flatten() else {
+                continue;
+            };
+            let body = match stack::checkpoint_change(&self.board, t, &title) {
+                Ok(m) => {
+                    self.shared().stack_rev += 1;
+                    m
+                }
+                Err(e) => format!("区切りの Change を積めませんでした: {e}"),
+            };
+            self.log(format!("Epic #{}: {body}", t.id));
+            self.post(ccc_msg(Some(t.id), MessageKind::System, body));
+        }
+        for t in epics
+            .iter()
+            .filter(|t| t.state.is_finished() && t.workdir.is_some())
+        {
+            let asked = t.cleanup_requested;
+            let done = t.worktree_done;
+            let live = self.agent(&t.agent_name()).is_some_and(|a| a.live);
+            if live || (!asked && (done || t.state != EpicState::Done)) {
+                continue;
+            }
+            if asked {
+                self.check(self.board.set_cleanup_requested(t.id, false));
+            }
+            let project = t.project_id.and_then(|id| self.board.get_project(id).ok());
+            let cleanup = project
+                .as_ref()
+                .map(|p| p.cleanup.clone())
+                .unwrap_or_default();
+            let body = match stack::finish_worktree(t, &cleanup, asked) {
+                Ok(stack::Finished::NoWorktree) => None,
+                Ok(stack::Finished::Removed) => Some((
+                    false,
+                    format!(
+                        "worktree を片付けました（ブランチ {} と Change は残っています）",
+                        t.branch.as_deref().unwrap_or("-")
+                    ),
+                )),
+                Ok(stack::Finished::Cleaned(files)) => Some((
+                    false,
+                    format!(
+                        "worktree を片付けました。残っていた {} 件はすべて Project の「片付けで消してよいもの」に当たるので消しました: {}（ブランチ {} と Change は残っています）",
+                        files.len(),
+                        files_summary(&files),
+                        t.branch.as_deref().unwrap_or("-")
+                    ),
+                )),
+                Ok(stack::Finished::Kept { files, cleanable }) => {
+                    Some((true, kept_notice(t, project.as_ref(), &files, &cleanable)))
+                }
+                Err(e) => Some((false, format!("worktree を片付けられません: {e}"))),
+            };
+            self.check(self.board.set_worktree_done(t.id, true));
+            if let Some((notify, body)) = body {
+                self.post(ccc_msg(Some(t.id), MessageKind::System, body).notify(notify));
+            }
+        }
+    }
+
+    pub(super) fn ensure_main(&mut self, c: &Client) {
+        if self.agent(launch::MAIN).is_some_and(|a| a.live) {
+            return;
+        }
+        if !due(&mut self.main_started_at, Duration::from_secs(15)) {
+            return;
+        }
+        let cwd = launch::main_cwd(&self.account, &self.paths);
+        if self.prepare(&cwd, None).is_err() {
+            return;
+        }
+        // 終わった同名の端末が残っていると名前が使えないので消す
+        let _ = c.rm(launch::MAIN);
+        // 起動の直前に会話を取り込み、決まりごと・短期の記憶・直近の会話を渡す
+        self.last_ingest = None;
+        self.ingest_chat();
+        let mem = launch::MainMemory::load(&self.board, self.chat.as_ref());
+        self.rules_seen = Some(mem.fingerprint());
+        match launch::check_secrets(&self.account)
+            .and_then(|()| {
+                launch::main_session(&self.account, &self.paths, &mem).map_err(|e| e.to_string())
+            })
+            .and_then(|req| c.run(&req).map_err(|e| e.to_string()))
+        {
+            Ok(info) => {
+                self.check(self.board.start_run(launch::MAIN, None).map(|_| ()));
+                self.names.insert(info.address.clone(), launch::MAIN.into());
+                let mut s = self.shared();
+                apply_info(s.agents.entry(launch::MAIN.into()).or_default(), &info);
+                s.log("Main session を起動しました");
+            }
+            Err(e) => self.log(format!("Main session を起動できません: {e}")),
+        }
+    }
+
+    pub(super) fn start_ready_epics(&mut self, c: &Client) {
+        let Ok(ready) = self.board.ready_epics() else {
+            return;
+        };
+        if ready.is_empty() {
+            return;
+        }
+        let all = self.board.list_epics().unwrap_or_default();
+        let (remote, start) = start_order(ready, &all, self.account.max_workers);
+        // リモートの Project の Epic は、リモートでの実行を作るまで待機のままにする（知らせは 1 回だけ）
+        for epic in remote {
+            if epic.remote_notified {
+                continue;
+            }
+            self.check(self.board.set_remote_notified(epic.id));
+            self.post(ccc_msg(
+                Some(epic.id),
+                MessageKind::System,
+                format!(
+                    "接続先 {} での実行はまだ対応していないため、待機のままにします。",
+                    epic.machine.as_deref().unwrap_or("")
+                ),
+            ));
+        }
+        for epic in start {
+            if let Err(e) = self.start_epic(c, epic.clone()) {
+                self.check(self.board.set_epic_state(epic.id, EpicState::Failed));
+                self.post(
+                    ccc_msg(
+                        Some(epic.id),
+                        MessageKind::Failure,
+                        format!("Epic Agent を起動できませんでした: {e}"),
+                    )
+                    .notify(true),
+                );
+            }
+        }
+    }
+
+    pub(super) fn start_epic(&mut self, c: &Client, mut epic: Epic) -> Result<(), String> {
+        // Epic は常に worktree で動かす（片付けた後のやり直しなら作り直す）。git でなければその場で
+        let missing = epic
+            .workdir
+            .as_deref()
+            .is_none_or(|w| !std::path::Path::new(w).is_dir());
+        if missing {
+            if ccc2_stack::Repo::discover(std::path::Path::new(&epic.cwd)).is_ok() {
+                let project = epic.project_id.and_then(|p| self.board.get_project(p).ok());
+                let notes =
+                    stack::assign_worktree(&self.board, &self.paths, &epic, project.as_ref())?;
+                if !notes.is_empty() {
+                    self.post(ccc_msg(
+                        Some(epic.id),
+                        MessageKind::System,
+                        format!("worktree を用意しました。{}", notes.join("。")),
+                    ));
+                }
+                epic = self.board.get_epic(epic.id).map_err(|e| e.to_string())?;
+            } else if epic.workdir.is_none() {
+                self.post(ccc_msg(
+                    Some(epic.id),
+                    MessageKind::System,
+                    format!(
+                        "{} は git で管理されていないため、worktree を作らずにその場で作業します（同じ場所の他の Epic と干渉しうる）",
+                        epic.cwd
+                    ),
+                ));
+            }
+        }
+        if !std::path::Path::new(epic.effective_dir()).is_dir() {
+            return Err(format!(
+                "作業ディレクトリがありません: {}",
+                epic.effective_dir()
+            ));
+        }
+        launch::check_secrets(&self.account)?;
+        self.prepare(epic.effective_dir(), Some(epic.id))?;
+        let name = epic.agent_name();
+        let _ = c.rm(&name);
+        // 開き直した Epic で、前の回の片付けの予定が残っていれば消す
+        self.stop_at.remove(&epic.id);
+        let resumed = launch::can_resume(&self.paths, &epic);
+        let project = epic.project_id.and_then(|p| self.board.get_project(p).ok());
+        let req = launch::worker(&self.account, &self.paths, &epic, project.as_ref())
+            .map_err(|e| e.to_string())?;
+        let info = c.run(&req).map_err(|e| e.to_string())?;
+        self.check(self.board.start_run(&name, Some(epic.id)).map(|_| ()));
+        self.names.insert(info.address.clone(), name.clone());
+        {
+            let mut s = self.shared();
+            apply_info(s.agents.entry(name.clone()).or_default(), &info);
+            s.log(format!("Epic #{} の Epic Agent を起動しました", epic.id));
+        }
+        self.board
+            .set_epic_agent(epic.id, Some(&name))
+            .map_err(|e| e.to_string())?;
+        self.board
+            .set_epic_state(epic.id, EpicState::Running)
+            .map_err(|e| e.to_string())?;
+        if epic.retry_brief.is_some() {
+            // やり直しの説明は起動時の入力で渡したので消す（次に起こし直すときは渡さない）
+            self.check(self.board.clear_retry_brief(epic.id));
+        }
+        let mut body = format!(
+            "Epic Agent（{name}）を起動しました。作業ディレクトリ: {}",
+            epic.effective_dir()
+        );
+        if let Some(b) = &epic.branch {
+            body.push_str(&format!("（ブランチ {b}）"));
+        }
+        if resumed {
+            body.push_str("。前の会話を続けます");
+        } else if epic.session_id.is_some() {
+            body.push_str(
+                "。前の会話が見つからないため、Task Board の状態から続けるよう新しく起動しました",
+            );
+        }
+        self.board
+            .add_message(&ccc_msg(Some(epic.id), MessageKind::System, body))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// 動いている Epic の見張り: 異常終了、中止、終わった後の片付け、成果の積み上げ。
+    pub(super) fn watch_epics(&mut self, c: &Client) {
+        let Ok(epics) = self.board.list_epics() else {
+            return;
+        };
+        for t in epics {
+            let Some(name) = t.agent.clone() else {
+                continue;
+            };
+            let agent = self.agent(&name);
+            let live = agent.as_ref().is_some_and(|a| a.live);
+            match t.state {
+                // 確認待ち（完了を報告した）の Epic も、Main session が閉じるまでエージェントを動かしておく
+                EpicState::Running | EpicState::NeedsDecision | EpicState::Reported => {
+                    if !live && agent.is_some() {
+                        self.check(self.board.set_epic_state(t.id, EpicState::Failed));
+                        self.post(
+                            ccc_msg(
+                                Some(t.id),
+                                MessageKind::Failure,
+                                "Epic Agent が報告をせずに終了しました。",
+                            )
+                            .notify(true),
+                        );
+                        self.check(self.board.outbox_drop_target(&name));
+                    }
+                }
+                EpicState::Cancelled => {
+                    if live {
+                        self.save_screen(c, &t);
+                        let _ = c.kill(&name);
+                        self.log(format!("Epic #{} の Epic Agent を止めました（中止）", t.id));
+                    }
+                    self.check(self.board.outbox_drop_target(&name));
+                }
+                EpicState::Done | EpicState::Failed => {
+                    if t.state == EpicState::Done {
+                        self.register_change(&t);
+                    }
+                    if live {
+                        let grace = Duration::from_secs(self.account.finished_agent_grace_secs);
+                        let due = *self
+                            .stop_at
+                            .entry(t.id)
+                            .or_insert_with(|| Instant::now() + grace);
+                        let working = agent
+                            .as_ref()
+                            .and_then(|a| a.status.as_ref())
+                            .is_some_and(|s| s.state == "working");
+                        if Instant::now() >= due && !working {
+                            self.save_screen(c, &t);
+                            let _ = c.kill(&name);
+                            self.stop_at.remove(&t.id);
+                            self.log(format!("Epic #{} の Epic Agent を片付けました", t.id));
+                        }
+                    }
+                }
+                EpicState::Pending => {}
+            }
+        }
+    }
+
+    pub(super) fn save_screen(&self, c: &Client, t: &Epic) {
+        let Some(name) = &t.agent else { return };
+        if let Ok(text) = c.read(name, 2000) {
+            let dir = self.paths.logs();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(self.paths.screen_log(t.id), text);
+        }
+    }
+
+    pub(super) fn register_change(&mut self, t: &Epic) {
+        if t.branch.is_none() || t.change_registered {
+            return;
+        }
+        self.check(self.board.set_change_registered(t.id, true));
+        match stack::register_change(&self.board, t) {
+            Ok(Some(msg)) => {
+                self.log(msg);
+                self.rebuild_integration_for(t);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                self.post(
+                    ccc_msg(
+                        Some(t.id),
+                        MessageKind::Decision,
+                        format!("成果を変更スタックに積めませんでした: {e}"),
+                    )
+                    .notify(true),
+                );
+            }
+        }
+    }
+
+    pub(super) fn rebuild_integration_for(&mut self, t: &Epic) {
+        if let Err(e) = stack::rebuild_for_epic(&self.board, t) {
+            self.log(format!("統合ツリーを作れませんでした: {e}"));
+        }
+        self.shared().stack_rev += 1;
+    }
+}
+
+/// ファイルの一覧を短く（多ければ先頭だけ）。
+/// worktree に、コミットされていないファイルが残っていて片付けなかったときの、Main session への知らせ。
+/// `files` は「片付けで消してよいもの」に当たらないもの、`cleanable` は当たるもの。
+pub(super) fn kept_notice(
+    t: &Epic,
+    project: Option<&ccc2_board::Project>,
+    files: &[String],
+    cleanable: &[String],
+) -> String {
+    let mut s = format!(
+        "worktree に、コミットされていないファイルが {} 件残っています: {}。",
+        files.len(),
+        files_summary(files)
+    );
+    if !cleanable.is_empty() {
+        s.push_str(&format!(
+            "（ほかに、Project の「片付けで消してよいもの」に当たるものが {} 件あります: {}。これは片付けるときに一緒に消えます）",
+            cleanable.len(),
+            files_summary(cleanable)
+        ));
+    }
+    s.push_str(
+        "生成物なら本来の場所へ移すか、Project の「共有するディレクトリ」に加えてください。",
+    );
+    if let Some(p) = project {
+        s.push_str(&format!(
+            "ビルド結果など再生成できるものなら、人間に「今度から Project「{}」では、これ（例: target/）を自動で片付けますか？」と提案してください。承諾されたら project_cleanup で「片付けで消してよいもの」に足します（承諾なしに足さない）。",
+            p.name
+        ));
+    }
+    s.push_str(&format!(
+        "片付けてよければ worktree_cleanup({}) を使ってください（worktree: {}）",
+        t.id,
+        t.workdir.as_deref().unwrap_or("")
+    ));
+    s
+}
+
+fn files_summary(files: &[String]) -> String {
+    const N: usize = 8;
+    let mut s = files.iter().take(N).cloned().collect::<Vec<_>>().join(", ");
+    if files.len() > N {
+        s.push_str(&format!(" ほか {} 件", files.len() - N));
+    }
+    s
+}

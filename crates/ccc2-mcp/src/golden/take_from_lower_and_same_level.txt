@@ -1,0 +1,56 @@
+[main] epic_create {"criteria":["c"],"goal":"B の本文","project":"p","title":"B の仕事"}
+--> ok
+p の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: B の仕事
+=====
+[main] peer_epic {"account":"b1","epic_id":1}
+--> ok
+（アカウント 「個人」（b1・レベル B） の Epic。読むだけ）
+# Epic #1 B の仕事
+- Project: p
+- 状態: 待機
+- 優先度: 通常
+- 作業ディレクトリ: /tmp
+- 担当: （未起動）
+
+## 目的
+B の本文
+
+## 完了条件
+- 1. [未確認] c
+
+## Task（0 件）
+
+## やり取り
+- msg #1 [記録] main: Epic を作成しました: B の仕事
+
+=====
+[main] link_take {"account":"b1","criteria":["c"],"epic_id":1,"goal":"A だけの指示","project":"p","title":"A 側"}
+--> ok
+「個人」（b1・レベル B） の #1 の一部を、自分の Epic #1 として請け負いました（link #1）。相手には状態だけが伝わります。
+=====
+[main] link_list {}
+--> ok
+- link #1 [待機] 自分の #1 について、「会社」（a1・レベル A） が一部を請け負い（相手の作業の内容は見えません）
+=====
+[main] link_take {"account":"a1","criteria":["c"],"epic_id":1,"goal":"y","project":"p","title":"x"}
+--> error
+レベル B からレベル A のアカウント「会社」の内容は読めません
+=====
+[main] peer_overview {"account":"b1"}
+--> ok
+# アカウント 「個人」（b1・レベル B） の Task Board（読むだけ）
+今の対象の Project: p（/tmp）
+
+## 進行中の Epic （1 件）
+- p #1 [待機] B の仕事（Task 0/0、完了条件 0/1、/tmp）
+
+## 終わった Epic （新しい順に最大 20 件）
+
+## 変更スタック: 片付いていない Change 0 件（積み上げ中・PR 準備済み。詳細は stack_status）
+
+=====
+[main] link_take {"account":"b1","criteria":["c"],"epic_id":1,"goal":"g","project":"p","title":"b2 側"}
+--> ok
+「個人」（b1・レベル B） の #1 の一部を、自分の Epic #1 として請け負いました（link #2）。相手には状態だけが伝わります。

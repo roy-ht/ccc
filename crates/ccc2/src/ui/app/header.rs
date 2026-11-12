@@ -385,39 +385,13 @@ impl BoardApp {
     /// 右クリックのメニュー。
     pub(super) fn context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (sel, at) = self.menu?;
-        let entry = |id: &str, label: String| {
-            div()
-                .id(SharedString::from(id.to_string()))
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|d| d.bg(theme::card_hover()))
-                .child(label)
-        };
+        let entry = |id: &str, label: String| menu_item(id, label, true);
         Some(
-            div()
+            menu_panel(px(320.))
                 .absolute()
                 .left(at.x)
                 .top(at.y)
-                .w(px(320.))
-                .p_1()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::panel())
-                .shadow_lg()
-                .occlude()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .text_xs()
-                        .text_color(theme::dim())
-                        .child(self.sel_label(sel)),
-                )
+                .child(menu_title(self.sel_label(sel)))
                 .child(
                     entry("menu-ask", "この要素について Main session に質問".into()).on_click(
                         cx.listener(move |this, _, window, cx| this.ask_about(sel, window, cx)),

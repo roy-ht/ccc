@@ -117,7 +117,7 @@ impl Event {
         match kind.as_str() {
             "created" => Event::Created {
                 terminal: t(),
-                info: serde_json::from_value(data.clone()).unwrap_or_default(),
+                info: serde_json::from_value(data).unwrap_or_default(),
             },
             "removed" => Event::Removed { terminal: t() },
             "status" => Event::Status {

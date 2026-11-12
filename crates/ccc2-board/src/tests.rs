@@ -1426,3 +1426,216 @@ fn failed_bundle_is_retried_as_the_same_bundle() {
         .unwrap();
     assert_eq!(b.get_bundle(bundle.id).unwrap().failure, None);
 }
+
+/// 取り下げの記録の文と、外した Bundle の結果の文をそのまま確かめる（組み替えで変えないため）。
+#[test]
+fn drop_change_writes_the_same_text() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("元")).unwrap();
+    let mk = |id: &str| NewChange {
+        epic_id: Some(e.id),
+        repo: "/r".into(),
+        branch: format!("br-{id}"),
+        base_rev: "a".into(),
+        head_rev: "c".into(),
+        change_id: id.into(),
+        title: id.into(),
+    };
+    let c1 = b.add_change(&mk("x1")).unwrap();
+    let c2 = b.add_change(&mk("x2")).unwrap();
+    let c3 = b.add_change(&mk("x3")).unwrap();
+    let bundle = |ids: Vec<i64>| {
+        b.propose_bundle(&NewBundle {
+            repo: "/r".into(),
+            title: "t".into(),
+            note: String::new(),
+            change_ids: ids,
+            mode: BundleMode::Pr,
+            auto: false,
+            created_by: "main".into(),
+        })
+        .unwrap()
+    };
+    let shrinks = bundle(vec![c1.id, c2.id]);
+    let empties = bundle(vec![c1.id]);
+
+    // Main session が取り下げる: 片方の Bundle は縮み、もう片方は空になって却下
+    b.drop_change(c1.id, " 重複 ", "main").unwrap();
+    let m = b.messages_for_epic(e.id).unwrap().pop().unwrap();
+    assert_eq!(
+        m.body,
+        "Main sessionが Change #1「x1」を取り下げました。理由: 重複（ブランチ br-x1 は残します）。Bundle #2（空になったので却下）・Bundle #1 から外しました"
+    );
+    assert_eq!(m.kind, MessageKind::System);
+    assert_eq!(m.author, "main");
+    assert_eq!(m.notify_main, 0);
+    assert_eq!(m.reference.as_deref(), Some("change:1"));
+    let s = b.get_bundle(shrinks.id).unwrap();
+    assert_eq!(s.state, BundleState::Proposed);
+    assert_eq!(s.change_ids, vec![c2.id]);
+    assert_eq!(s.result, None);
+    let t = b.get_bundle(empties.id).unwrap();
+    assert_eq!(t.state, BundleState::Rejected);
+    assert!(t.change_ids.is_empty());
+    assert_eq!(
+        t.result.as_deref(),
+        Some("Change #1 を取り下げたため、中身が無くなりました")
+    );
+
+    // 人間が取り下げる（Bundle に入っていない）
+    b.drop_change(c3.id, "要らない", "human").unwrap();
+    let m = b.messages_for_epic(e.id).unwrap().pop().unwrap();
+    assert_eq!(
+        m.body,
+        "人間が Change #3「x3」を取り下げました。理由: 要らない（ブランチ br-x3 は残します）"
+    );
+    assert_eq!(m.kind, MessageKind::Judgment);
+    assert_eq!(m.author, "human");
+    assert_ne!(m.notify_main, 0);
+}
+
+/// 開き直し・やり直しの記録の文・種類・Main session への知らせ・送信待ちをそのまま確かめる。
+#[test]
+fn reopen_and_retry_write_the_same_text() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("元")).unwrap();
+    let last = |b: &Board| b.messages_for_epic(e.id).unwrap().pop().unwrap();
+
+    b.set_epic_state(e.id, EpicState::Done).unwrap();
+    b.reopen_epic_by(e.id, "main", " 続き ").unwrap();
+    let m = last(&b);
+    assert_eq!(m.body, "Main sessionが Epic を開き直しました。続き");
+    assert_eq!(m.kind, MessageKind::System);
+    assert_eq!(m.notify_main, 0);
+    let o = b.pending_outbox().unwrap().pop().unwrap();
+    assert_eq!(o.target, e.agent_name());
+    assert_eq!(
+        o.text,
+        "[ccc] Main sessionが Epic #1 を開き直しました。理由と続けてやること: 続き"
+    );
+
+    b.set_epic_state(e.id, EpicState::Done).unwrap();
+    b.reopen_epic_by(e.id, "human", "見直し").unwrap();
+    let m = last(&b);
+    assert_eq!(m.body, "人間が Epic を開き直しました。見直し");
+    assert_eq!(m.kind, MessageKind::Judgment);
+    assert_ne!(m.notify_main, 0);
+    let o = b.pending_outbox().unwrap().pop().unwrap();
+    assert_eq!(
+        o.text,
+        "[ccc] 人間が Epic #1 を開き直しました。理由と続けてやること: 見直し"
+    );
+
+    b.set_epic_state(e.id, EpicState::Failed).unwrap();
+    b.retry_epic_by(e.id, "human", " 直した ").unwrap();
+    let m = last(&b);
+    assert_eq!(
+        m.body,
+        "人間が失敗した Epic をやり直しました。理由と追加の指示: 直した"
+    );
+    assert_eq!(m.kind, MessageKind::Judgment);
+    assert_ne!(m.notify_main, 0);
+
+    b.set_epic_state(e.id, EpicState::Cancelled).unwrap();
+    b.retry_epic_by(e.id, "main", "").unwrap();
+    let m = last(&b);
+    assert_eq!(m.body, "Main sessionが中止した Epic をやり直しました。");
+    assert_eq!(m.kind, MessageKind::System);
+    assert_eq!(m.notify_main, 0);
+}
+
+/// 4 つの保存先は、無いディレクトリを作って開き、WAL で書く。Exchange は古い版を退避する。
+#[test]
+fn stores_open_in_a_new_dir_with_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let wal = |p: &Path| -> String {
+        let c = rusqlite::Connection::open(p).unwrap();
+        c.query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap()
+    };
+    let p = dir.path().join("a/b/board.db");
+    Board::open(&p).unwrap();
+    assert_eq!(wal(&p), "wal");
+    let p = dir.path().join("c/chat.db");
+    ChatStore::open(&p).unwrap();
+    assert_eq!(wal(&p), "wal");
+    let p = dir.path().join("d/rules.db");
+    CommonRules::open(&p).unwrap();
+    assert_eq!(wal(&p), "wal");
+    let p = dir.path().join("e/exchange.db");
+    {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch("CREATE TABLE old (x); PRAGMA user_version = 1;")
+            .unwrap();
+    }
+    Exchange::open(&p).unwrap();
+    assert_eq!(wal(&p), "wal");
+    assert!(dir.path().join("e/exchange.v1.bak.db").exists());
+}
+
+/// `transaction` の中で Err を返すと、中の書き込み（Board の関数が自分でまとめている書き込みも）が何も残らない。
+#[test]
+fn transaction_rolls_back_everything_on_error() {
+    let b = Board::open_in_memory().unwrap();
+    let mut n = epic("a");
+    n.criteria = vec!["c1".into()];
+    let t = b.create_epic(&n).unwrap();
+    let before = b.recent_messages(100).unwrap().len();
+    let r: std::result::Result<(), Error> = b.transaction(|| {
+        // report_criteria は中で自分の書き込みをまとめる（入れ子になる）
+        b.report_criteria(
+            t.id,
+            &[CriterionResult {
+                seq: 1,
+                met: true,
+                note: "ok".into(),
+            }],
+        )?;
+        b.set_epic_state(t.id, EpicState::Reported)?;
+        b.add_message(&NewMessage {
+            epic_id: Some(t.id),
+            kind: MessageKind::Report,
+            author: "epic-1".into(),
+            body: "done".into(),
+            reference: None,
+            notify_main: true,
+        })?;
+        b.enqueue("epic-1", "x")?;
+        Err(Error::Invalid("途中で失敗".into()))
+    });
+    assert!(r.is_err());
+    assert_eq!(b.get_epic(t.id).unwrap().state, EpicState::Pending);
+    assert_eq!(
+        b.list_criteria(t.id).unwrap()[0].state,
+        CriterionState::Open
+    );
+    assert_eq!(b.recent_messages(100).unwrap().len(), before);
+    assert!(b.pending_main_notifications().unwrap().is_empty());
+    assert!(b.pending_outbox().unwrap().is_empty());
+    // 取り消したあとも普通に書ける（トランザクションが開いたまま残らない）
+    b.set_epic_state(t.id, EpicState::Running).unwrap();
+    assert_eq!(b.get_epic(t.id).unwrap().state, EpicState::Running);
+}
+
+/// 成功すれば全部残る。入れ子にしても、内側の失敗は内側だけを取り消す。
+#[test]
+fn transaction_commits_and_nests() {
+    let b = Board::open_in_memory().unwrap();
+    let t = b.create_epic(&epic("a")).unwrap();
+    let r: std::result::Result<i64, Error> = b.transaction(|| {
+        b.set_epic_state(t.id, EpicState::Running)?;
+        let inner: std::result::Result<(), Error> = b.transaction(|| {
+            b.set_epic_title(t.id, "取り消される")?;
+            Err(Error::Invalid("内側で失敗".into()))
+        });
+        assert!(inner.is_err());
+        b.transaction(|| b.set_epic_priority(t.id, Priority::High))?;
+        Ok(7)
+    });
+    assert_eq!(r.unwrap(), 7);
+    let e = b.get_epic(t.id).unwrap();
+    assert_eq!(e.state, EpicState::Running);
+    assert_eq!(e.title, "a");
+    assert_eq!(e.priority, Priority::High);
+}

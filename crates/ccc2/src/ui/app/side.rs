@@ -294,7 +294,7 @@ impl BoardApp {
             .when_some(blocked, |d, s| {
                 // 答えるボタンは会話の欄の下に出す（answer.rs）
                 // 長い文は欄の幅で折り返して数行で省き、「全文を見る」で広げる（components::notice_text）
-                let msg = s.msg.clone().unwrap_or_else(|| "確認".into());
+                let msg = s.msg.unwrap_or_else(|| "確認".into());
                 d.child(
                     div()
                         .flex_shrink_0()
@@ -461,17 +461,8 @@ impl BoardApp {
     fn main_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.main_menu_open;
         let show_tui = self.show_tui;
-        let entry = |id: &str, label: &str| {
-            div()
-                .id(SharedString::from(id.to_string()))
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .hover(|d| d.bg(theme::card_hover()))
-                .child(label.to_string())
-        };
+        let entry =
+            |id: &str, label: &str| menu_item(id, label.to_string(), true).whitespace_nowrap();
         div()
             .relative()
             .flex_shrink_0()
@@ -488,20 +479,10 @@ impl BoardApp {
                 // 下の会話の欄より後に描くよう deferred にする（そのままだと会話の欄の下に隠れる）
                 d.child(
                     gpui::deferred(
-                        div()
+                        menu_panel(px(220.))
                             .absolute()
                             .top(px(28.))
                             .right_0()
-                            .w(px(220.))
-                            .p_1()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(theme::border())
-                            .bg(theme::panel())
-                            .shadow_lg()
-                            .occlude()
-                            .flex()
-                            .flex_col()
                             .child(
                                 entry(
                                     "main-menu-tui",

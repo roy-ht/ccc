@@ -7,10 +7,12 @@
 //!
 //! Diff は git で作る（`git diff <base> [<head>] -- <file>`）。基準・先の名前は Task Board で確かめてある。
 
-use super::highlight::{Highlighter, Lang, Spans};
+mod model;
+
+use super::components::{Flash, toast};
 use super::markdown::Rich;
 use super::selectable::{CopySelection, SelectAllText, Selection};
-use super::text_input::{Submitted, TextInput};
+use super::text_input::{Submitted, TextInput, multiline_input};
 use super::{short_path, theme, workspace};
 use ccc2_board::{LineComment, Review, ReviewState, short_rev};
 use gpui::{
@@ -20,11 +22,9 @@ use gpui::{
     size,
 };
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// 1 ファイルで見せる行の上限（大きな生成物で固まらないように）。
-const MAX_LINES: usize = 6000;
+pub use model::*;
 
 /// Diff の窓を開くのに要るもの。
 pub struct Target {
@@ -53,227 +53,6 @@ pub fn open(t: Target, color: u32, cx: &mut App) {
     );
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineKind {
-    /// `@@ -1,3 +1,4 @@` の行
-    Hunk,
-    Context,
-    Add,
-    Del,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffLine {
-    pub kind: LineKind,
-    /// 変更前の行番号（足した行には無い）
-    pub old: Option<i64>,
-    /// 変更後の行番号（消した行には無い）
-    pub new: Option<i64>,
-    pub text: String,
-}
-
-impl DiffLine {
-    /// コメントを付ける行（変更後の行があればそれ、消した行なら変更前の行）。
-    fn anchor(&self) -> Option<(i64, bool)> {
-        match self.kind {
-            LineKind::Hunk => None,
-            LineKind::Del => self.old.map(|n| (n, true)),
-            _ => self.new.map(|n| (n, false)),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct FileDiff {
-    /// 作業ディレクトリからの相対パス
-    pub path: String,
-    pub lines: Vec<DiffLine>,
-    /// 変更が無い・バイナリ・読めないなどの説明
-    pub note: Option<String>,
-    spans: Vec<Spans>,
-}
-
-impl FileDiff {
-    fn counts(&self) -> (usize, usize) {
-        let a = self
-            .lines
-            .iter()
-            .filter(|l| l.kind == LineKind::Add)
-            .count();
-        let d = self
-            .lines
-            .iter()
-            .filter(|l| l.kind == LineKind::Del)
-            .count();
-        (a, d)
-    }
-}
-
-/// `git diff` の出力（1 ファイル分）を行に分ける。
-pub fn parse_unified(out: &str) -> Vec<DiffLine> {
-    let mut v = vec![];
-    let (mut old, mut new) = (0i64, 0i64);
-    let mut in_hunk = false;
-    for l in out.lines() {
-        if let Some(h) = l.strip_prefix("@@") {
-            // @@ -a,b +c,d @@ 見出し
-            let mut it = h.split_whitespace();
-            let a = it.next().unwrap_or("-0");
-            let c = it.next().unwrap_or("+0");
-            let start = |s: &str| {
-                s[1..]
-                    .split(',')
-                    .next()
-                    .and_then(|n| n.parse::<i64>().ok())
-                    .unwrap_or(0)
-            };
-            old = start(a);
-            new = start(c);
-            in_hunk = true;
-            v.push(DiffLine {
-                kind: LineKind::Hunk,
-                old: None,
-                new: None,
-                text: l.to_string(),
-            });
-            continue;
-        }
-        if !in_hunk {
-            continue;
-        }
-        let (kind, text) = match l.chars().next() {
-            Some('+') => (LineKind::Add, &l[1..]),
-            Some('-') => (LineKind::Del, &l[1..]),
-            Some(' ') => (LineKind::Context, &l[1..]),
-            Some('\\') => continue, // \ No newline at end of file
-            None => (LineKind::Context, ""),
-            _ => {
-                // 次のファイルの見出し（diff --git …）など
-                in_hunk = false;
-                continue;
-            }
-        };
-        let (o, n) = match kind {
-            LineKind::Add => {
-                new += 1;
-                (None, Some(new - 1))
-            }
-            LineKind::Del => {
-                old += 1;
-                (Some(old - 1), None)
-            }
-            _ => {
-                old += 1;
-                new += 1;
-                (Some(old - 1), Some(new - 1))
-            }
-        };
-        v.push(DiffLine {
-            kind,
-            old: o,
-            new: n,
-            text: text.replace('\t', "    "),
-        });
-    }
-    v
-}
-
-fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("git を起動できません: {e}"))
-}
-
-/// 1 ファイルの Diff を作る。`head` が無ければ作業ディレクトリの今の中身と比べる
-/// （まだ git に入れていない新しいファイルは、すべて足した行として見せる）。
-pub fn load_file(dir: &Path, base: &str, head: Option<&str>, rel: &str) -> FileDiff {
-    let mut f = FileDiff {
-        path: rel.to_string(),
-        ..Default::default()
-    };
-    let mut args = vec![
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-renames",
-        "-U3",
-        "--end-of-options",
-        base,
-    ];
-    if let Some(h) = head {
-        args.push(h);
-    }
-    args.extend(["--", rel]);
-    match git(dir, &args) {
-        Ok(o) if o.status.success() => {
-            let out = String::from_utf8_lossy(&o.stdout);
-            if out.contains("\nBinary files ") || out.starts_with("Binary files ") {
-                f.note = Some("バイナリのファイルです（中身の Diff は出しません）".into());
-            } else {
-                f.lines = parse_unified(&out);
-            }
-        }
-        Ok(o) => {
-            f.note = Some(format!(
-                "Diff を作れませんでした: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            ))
-        }
-        Err(e) => f.note = Some(e),
-    }
-    // まだ git に入れていない新しいファイル
-    if f.lines.is_empty() && f.note.is_none() && head.is_none() {
-        let tracked =
-            git(dir, &["ls-files", "--error-unmatch", "--", rel]).is_ok_and(|o| o.status.success());
-        let p = dir.join(rel);
-        if !tracked && p.is_file() {
-            match std::fs::read(&p).map(String::from_utf8) {
-                Ok(Ok(s)) => {
-                    let n = s.lines().count();
-                    f.lines.push(DiffLine {
-                        kind: LineKind::Hunk,
-                        old: None,
-                        new: None,
-                        text: format!(
-                            "@@ -0,0 +1,{n} @@ 新しいファイル（まだ git に入れていません）"
-                        ),
-                    });
-                    f.lines.extend(s.lines().enumerate().map(|(i, l)| DiffLine {
-                        kind: LineKind::Add,
-                        old: None,
-                        new: Some(i as i64 + 1),
-                        text: l.replace('\t', "    "),
-                    }));
-                }
-                _ => f.note = Some("テキストではない新しいファイルです".into()),
-            }
-        }
-    }
-    if f.lines.is_empty() && f.note.is_none() {
-        f.note = Some("基準からの変更はありません".into());
-    }
-    if f.lines.len() > MAX_LINES {
-        f.lines.truncate(MAX_LINES);
-        f.note = Some(format!("長いため先頭 {MAX_LINES} 行だけを出しています"));
-    }
-    let mut h = Highlighter::new(Lang::for_path(Path::new(rel)));
-    f.spans = f
-        .lines
-        .iter()
-        .map(|l| {
-            if l.kind == LineKind::Hunk {
-                vec![(l.text.len(), None)]
-            } else {
-                h.line(&l.text)
-            }
-        })
-        .collect();
-    f
-}
-
 pub struct DiffReview {
     target: Target,
     color: u32,
@@ -289,26 +68,20 @@ pub struct DiffReview {
     scroll: ScrollHandle,
     /// 返した結果（返した後はボタンを出さない）
     done: Option<String>,
-    flash: Option<(Instant, String)>,
+    flash: Flash,
     _subs: Vec<Subscription>,
 }
 
 impl DiffReview {
     fn new(target: Target, color: u32, cx: &mut Context<Self>) -> Self {
-        let line_input = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "この行へのコメント（Shift+Enter で付ける・Enter で改行）",
-            )
-            .multiline()
-        });
-        let overall = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                "全体のコメント（任意。修正を求めるときは、これか行のコメントが要ります）",
-            )
-            .multiline()
-        });
+        let line_input = multiline_input(
+            cx,
+            "この行へのコメント（Shift+Enter で付ける・Enter で改行）",
+        );
+        let overall = multiline_input(
+            cx,
+            "全体のコメント（任意。修正を求めるときは、これか行のコメントが要ります）",
+        );
         let subs = vec![
             cx.subscribe(&line_input, |this, _, ev: &Submitted, cx| {
                 this.add_comment(ev.0.clone(), cx)
@@ -330,7 +103,7 @@ impl DiffReview {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             done: None,
-            flash: None,
+            flash: Flash::default(),
             target,
             _subs: subs,
         };
@@ -362,7 +135,7 @@ impl DiffReview {
     }
 
     fn flash(&mut self, s: impl Into<String>) {
-        self.flash = Some((Instant::now(), s.into()));
+        self.flash.set(s);
     }
 
     fn start_edit(&mut self, fi: usize, li: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -456,7 +229,7 @@ impl DiffReview {
         cx.notify();
     }
 
-    /// 画面確認用の命令（main.rs の `dr …`）。
+    /// 画面確認用の命令（dev.rs の `dr …`）。
     pub fn dev_command(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (a, rest) = line.split_once(' ').unwrap_or((line, ""));
         let mut it = rest.splitn(3, ' ');
@@ -740,13 +513,6 @@ impl DiffReview {
 
 impl Render for DiffReview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self
-            .flash
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() > Duration::from_secs(5))
-        {
-            self.flash = None;
-        }
         self.sel.begin();
         let r = &self.target.review;
         let range = format!(
@@ -805,7 +571,7 @@ impl Render for DiffReview {
             .map(|fi| self.file_section(fi, &self.files[fi], cx))
             .collect();
         let done = self.done.clone();
-        let flash = self.flash.as_ref().map(|(_, s)| s.clone());
+        let flash = self.flash.current(Duration::from_secs(5));
         div()
             .flex()
             .flex_col()
@@ -964,21 +730,7 @@ impl Render for DiffReview {
                             ),
                     }),
             )
-            .when_some(flash, |d, f| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom(px(90.))
-                        .right(px(16.))
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(theme::card_selected())
-                        .border_1()
-                        .border_color(theme::accent())
-                        .child(f),
-                )
-            })
+            .when_some(flash, |d, f| d.child(toast(f, px(90.))))
     }
 }
 
@@ -1020,7 +772,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let run = |args: &[&str]| {
-            let o = Command::new("git")
+            let o = std::process::Command::new("git")
                 .arg("-C")
                 .arg(d)
                 .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])

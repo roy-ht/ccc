@@ -807,20 +807,6 @@ pub struct OutboxItem {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Agent {
-    pub name: String,
-    /// `main` / `worker`
-    pub role: String,
-    pub epic_id: Option<i64>,
-    pub live: bool,
-    pub status: Option<String>,
-    pub status_kind: Option<String>,
-    pub status_msg: Option<String>,
-    pub address: Option<String>,
-    pub updated_at: i64,
-}
-
 #[derive(Debug, Clone)]
 pub struct NewChange {
     pub epic_id: Option<i64>,

@@ -6,8 +6,8 @@
 //!   （相手への知らせと状態の反映は、それぞれのアカウントの ccc2 が行う）
 
 use crate::tools::{
-    arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail, overview,
-    tool,
+    arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail, opt_str,
+    overview, tool,
 };
 use ccc2_board::files::{exchange_path, read_levels};
 use ccc2_board::text::flatten;
@@ -200,10 +200,6 @@ pub fn list() -> Vec<Value> {
             &[],
         ),
     ]
-}
-
-fn opt_str<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
-    args[k].as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
 /// 自分の Project に Epic を作る。

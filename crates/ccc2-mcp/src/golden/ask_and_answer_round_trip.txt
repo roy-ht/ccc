@@ -1,0 +1,15 @@
+[worker#1] ask {"question":"A と B どちら?"}
+--> ok
+相談 #2 を送りました。答えは入力として届きます。それまで待ってください。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: t
+--- message epic=Some(1) kind=Ask author=epic-1 ref=None notify=1
+A と B どちら?
+=====
+[main] answer {"message_id":2,"text":"A"}
+--> ok
+答えを記録しました。
+--- message epic=Some(1) kind=Answer author=main ref=Some("msg:2") notify=0
+A
+--- outbox to=epic-1
+[ccc] 相談への答え: A

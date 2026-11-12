@@ -2,8 +2,43 @@
 
 use super::{tail_lines, theme};
 use gpui::{
-    AnyElement, App, FontWeight, MouseButton, Rgba, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Div, FontWeight, MouseButton, Pixels, Rgba, SharedString, Window, div,
+    prelude::*, px,
 };
+use std::time::{Duration, Instant};
+
+/// 一時の知らせ（右下に出し、決まった時間が過ぎたら消す）。
+#[derive(Default)]
+pub(crate) struct Flash(Option<(Instant, String)>);
+
+impl Flash {
+    pub(crate) fn set(&mut self, s: impl Into<String>) {
+        self.0 = Some((Instant::now(), s.into()));
+    }
+
+    /// 今出す文。`ttl` が過ぎていれば消して `None`。
+    pub(crate) fn current(&mut self, ttl: Duration) -> Option<String> {
+        if self.0.as_ref().is_some_and(|(at, _)| at.elapsed() > ttl) {
+            self.0 = None;
+        }
+        self.0.as_ref().map(|(_, s)| s.clone())
+    }
+}
+
+/// 一時の知らせの枠（親は `relative()` にする）。`bottom` は下の端からの距離。
+pub(crate) fn toast(text: String, bottom: Pixels) -> Div {
+    div()
+        .absolute()
+        .bottom(bottom)
+        .right(px(16.))
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(theme::card_selected())
+        .border_1()
+        .border_color(theme::accent())
+        .child(text)
+}
 
 pub(crate) fn chip(label: &str, color: Rgba) -> impl IntoElement {
     let mut bg = color;
@@ -163,6 +198,49 @@ pub(crate) fn notice_text(
             )
         })
         .into_any_element()
+}
+
+/// メニュー（右クリック・☰）の枠。置く場所（`absolute()`・`left`・`top` など）は呼ぶ側で決める。
+pub(crate) fn menu_panel(width: Pixels) -> Div {
+    div()
+        .w(width)
+        .p_1()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::panel())
+        .shadow_lg()
+        .occlude()
+        .flex()
+        .flex_col()
+}
+
+/// メニューの先頭の、何についてのメニューかを示す小さな文字。
+pub(crate) fn menu_title(text: impl Into<SharedString>) -> Div {
+    div()
+        .px_3()
+        .py_1()
+        .text_xs()
+        .text_color(theme::dim())
+        .child(text.into())
+}
+
+/// メニューの 1 行。`enabled` が偽なら薄くして、押せる見た目にしない。
+pub(crate) fn menu_item(
+    id: &str,
+    label: impl Into<SharedString>,
+    enabled: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(SharedString::from(id.to_string()))
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(|d| d.bg(theme::card_hover()))
+        })
+        .when(!enabled, |d| d.text_color(theme::muted()))
+        .child(label.into())
 }
 
 #[cfg(test)]

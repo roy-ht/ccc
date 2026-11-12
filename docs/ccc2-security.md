@@ -40,7 +40,7 @@ ccc2-runtime は端末アプリと同じ立場で、エージェントの中で�
 
 ### 2.1 launchd への登録（「永続化」の印）
 
-- 原因: 取り込んだ実行基盤（herdr-core）の `crates/herdr-core/src/platform/macos_launchd.rs`
+- 原因: 取り込んだ実行基盤（herdr-core）の `crates/herdr-core/src/platform/macos_launchd.rs`（3 章の対応で外した）
 - 経路: GUI がアカウントの実行基盤を起動する（`ccc2-runtime server start`）→ core を `serve` で起動するとき、
   1. `/tmp/hc-launchd-<pid>-<時刻>-<乱数>/job.plist` に一回限りのジョブ（ラベル `dev.herdr.core.<pid>.<時刻>`、
      `RunAtLoad`、`KeepAlive=false`）を書く
@@ -74,7 +74,7 @@ ccc2 の実行ファイルがキーチェーンを開くのは次の 2 つ。
 
 ### 2.4 シェルを介した実行（設定ファイルの読み出し）
 
-- 原因: `crates/ccc2/src/launch.rs` の `import_login_path`。ccc2 は起動のたびに
+- 原因: `crates/ccc2/src/launch.rs` の `import_login_path`（今は `import_login_env`）。ccc2 は起動のたびに
   `$SHELL -l -c 'printf %s "$PATH"'` を走らせ、ログインシェルの PATH を取り込んでいた
   （Finder から起動すると PATH が最小限になり、claude や git が見つからないため）
 - ログインシェルは `/etc/zprofile`・`~/.zprofile` などを読み、その中で別のコマンド（`path_helper` など）も走る

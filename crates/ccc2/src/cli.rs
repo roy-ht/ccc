@@ -231,7 +231,10 @@ Claude のアカウント設定ごとに、ccc2 のアカウントを 1 つ作�
 | color | ウィンドウの色（0xRRGGBB を 10 進で） |
 | main_cwd | Main session の作業ディレクトリ（既定は `~/.ccc2/accounts/<ID>/main`。ホームにすると macOS が保護されたフォルダへの許可を求めることがある） |
 | main_model / worker_model | Main session / Epic Agent のモデル |
+| main_recall_chars | Main session を起動するときに渡す直近の会話の文字数の上限（既定 7000） |
 | worker_permission_mode | Epic Agent の権限モード |
+| max_workers | 同時に動かす Epic Agent の上限（既定 4） |
+| finished_agent_grace_secs | 終わった Epic Agent を片付けるまでの秒数（既定 120） |
 | auth | auto（既定）/ login / external（token や proxy で、ログインしない） |
 | login_args | claude auth login に足す引数（例: ["--sso"]） |
 | env | エージェントに渡す環境変数（secret ではないもの） |

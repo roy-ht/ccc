@@ -1,0 +1,27 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"x"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: x
+=====
+[main] worktree_cleanup {"epic_id":1}
+--> error
+Epic #1 はまだ待機です
+=====
+[main] worktree_cleanup {"epic_id":1}
+--> ok
+Epic #1 の worktree の片付けを頼みました（ccc2 が数秒のうちに消します）。
+=====
+[main] change_resolve {"change_id":1}
+--> error
+Change #1 は衝突していません
+=====
+[main] change_resolve {"change_id":1,"note":"新しい方を優先"}
+--> ok
+web の Epic #2 として、Change #1 の競合の解消を始めます。終わると Change #1 が更新されます。
+--- message epic=Some(2) kind=System author=main ref=None notify=0
+Epic を作成しました: Change #1 の競合を解消: x
+=====
+[main] change_resolve {"change_id":1}
+--> error
+Change #1 の競合の解消は、Epic #2 が進めています

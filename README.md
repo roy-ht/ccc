@@ -45,6 +45,8 @@ open ~/Applications/ccc2.app
 | `crates/ccc2-board` | Task Board の保存（SQLite） |
 | `crates/ccc2-mcp` | エージェント向けの MCP サーバー（Task Board への窓口） |
 | `crates/ccc2-rt` | 実行基盤とのやり取り（JSON-RPC） |
+| `crates/ccc2-relay` | claude と API の間に置く中継（TLS。応答の文章とトークン数だけを写し取る） |
+| `crates/ccc2-secrets` | secret の保存（macOS のキーチェーン） |
 | `crates/ccc2-stack` | 変更スタック（git の標準機能だけで実装） |
 | `crates/ccc2-runtime` | 実行基盤の常駐プロセス |
 | `crates/herdr-core`, `crates/ghostty-vt` | 取り込んだ [herdr-core](https://github.com/herdrdev/herdr-core)（変更点は `crates/herdr-core/CCC2-CHANGES.md`） |

@@ -32,14 +32,17 @@ build-debug:
 dev: build-debug
     CCC2_HOME="$HOME/.ccc2-dev" ./target/debug/ccc2
 
+# ccc2 の crate（herdr-core・ghostty-vt は上流の写しなので lint / fmt の対象にしない）
+pkgs := "-p ccc2 -p ccc2-board -p ccc2-mcp -p ccc2-relay -p ccc2-rt -p ccc2-runtime -p ccc2-secrets -p ccc2-stack"
+
 test:
     {{zig}} cargo test --locked --workspace --exclude herdr-core --exclude ghostty-vt
 
 lint:
-    {{zig}} cargo clippy --locked -p ccc2 -p ccc2-board -p ccc2-mcp -p ccc2-rt -p ccc2-stack -p ccc2-secrets -- -D warnings
+    {{zig}} cargo clippy --locked {{pkgs}} --all-targets -- -D warnings
 
 fmt:
-    cargo fmt -p ccc2 -p ccc2-board -p ccc2-mcp -p ccc2-rt -p ccc2-stack -p ccc2-secrets -p ccc2-runtime
+    cargo fmt {{pkgs}}
 
 # --- 配布 ---
 

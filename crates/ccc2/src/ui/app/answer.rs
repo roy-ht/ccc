@@ -93,9 +93,7 @@ impl BoardApp {
                 Found::Questions(qs) => qs.len(),
                 _ => 0,
             };
-            let others = (0..n)
-                .map(|_| cx.new(|cx| TextInput::new(cx, "自由に答える")))
-                .collect();
+            let others = (0..n).map(|_| input(cx, "自由に答える")).collect();
             self.prompts.insert(
                 agent,
                 PromptView {
@@ -233,14 +231,9 @@ impl BoardApp {
         if epic_id.is_none() {
             return;
         }
-        let _ = self.board.add_message(&NewMessage {
-            epic_id,
-            kind: MessageKind::Judgment,
-            author: "human".into(),
-            body,
-            reference: None,
-            notify_main: false,
-        });
+        let _ = self
+            .board
+            .add_message(&human_msg(epic_id, MessageKind::Judgment, body));
         self.reload();
     }
 

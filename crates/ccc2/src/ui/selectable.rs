@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(s.selected_text().as_deref(), Some("あ"));
         // 描き方の並びも文字の境目で切れる（gpui の StyledText が受け付ける）
         let runs = to_runs(t.text.len(), &t.runs, t.sel.as_ref(), &TextStyle::default());
-        let _ = StyledText::new(t.text.clone()).with_runs(runs);
+        let _ = StyledText::new(t.text).with_runs(runs);
     }
 
     #[test]

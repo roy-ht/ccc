@@ -1,0 +1,23 @@
+[main] epic_create {"goal":"g","project":"web","title":"x"}
+--> error
+criteria（完了条件）を 1 つ以上書いてください
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","priority":"urgent","project":"web","title":"x"}
+--> error
+priority は high / normal / low のどれかです: urgent
+=====
+[main] epic_create {"criteria":["a","b"],"goal":"g","priority":"high","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[main] epic_update {"epic_id":1,"priority":"low","title":"新しい"}
+--> ok
+Epic #1 のタイトルを「新しい」に、優先度を低にしました。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+タイトルを「新しい」に、優先度を低にしました。
+=====
+[main] epic_update {"epic_id":1}
+--> error
+変える項目（title / priority）がありません

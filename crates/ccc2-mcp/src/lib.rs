@@ -111,4 +111,6 @@ impl Server {
 }
 
 #[cfg(test)]
+mod golden;
+#[cfg(test)]
 mod tests;

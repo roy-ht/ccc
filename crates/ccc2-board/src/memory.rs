@@ -10,6 +10,7 @@
 //!     人間が画面で編集するほか、人間が承諾・指示したときだけ Main が MCP で書く
 //! - **短期の記憶**（memo）: アカウントごと（`board.db` の `memos`）。Main が自分で書き、終わったら自分で消す
 
+use crate::db::query_list;
 use crate::{Error, Result, now_ms};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -98,11 +99,7 @@ pub struct CommonRules {
 impl CommonRules {
     /// 開く（無ければ作り、最初の内容を入れる）。ccc2 のアプリだけが使う。
     pub fn open(path: &Path) -> Result<CommonRules> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
-        }
-        crate::retry_locked(|| Self::init(Connection::open(path)?))
+        crate::db::open_file(path, None, Self::init)
     }
 
     pub fn open_in_memory() -> Result<CommonRules> {
@@ -110,8 +107,7 @@ impl CommonRules {
     }
 
     fn init(conn: Connection) -> Result<CommonRules> {
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        crate::db::use_wal(&conn)?;
         COMMON_LAYOUT.apply(&conn)?;
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
@@ -143,7 +139,7 @@ impl CommonRules {
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(crate::db::BUSY_TIMEOUT)?;
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if v < COMMON_LAYOUT.base_version {
             return Ok(vec![]);
@@ -192,18 +188,19 @@ impl crate::Board {
 }
 
 fn list(conn: &Connection, table: &str) -> Result<Vec<MemoryItem>> {
-    let mut st = conn.prepare(&format!(
-        "SELECT id, text, created_at, updated_at FROM {table} ORDER BY id"
-    ))?;
-    let rows = st.query_map([], |r| {
-        Ok(MemoryItem {
-            id: r.get(0)?,
-            text: r.get(1)?,
-            created_at: r.get(2)?,
-            updated_at: r.get(3)?,
-        })
-    })?;
-    Ok(rows.collect::<std::result::Result<_, _>>()?)
+    query_list(
+        conn,
+        &format!("SELECT id, text, created_at, updated_at FROM {table} ORDER BY id"),
+        [],
+        |r| {
+            Ok(MemoryItem {
+                id: r.get(0)?,
+                text: r.get(1)?,
+                created_at: r.get(2)?,
+                updated_at: r.get(3)?,
+            })
+        },
+    )
 }
 
 fn get(conn: &Connection, table: &str, id: i64) -> Result<MemoryItem> {

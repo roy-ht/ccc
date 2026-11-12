@@ -196,17 +196,8 @@ pub fn extra_path_at(root: &Path) -> Vec<PathBuf> {
         #[serde(default)]
         extra_path: Vec<String>,
     }
-    std::fs::read_to_string(root.join("config.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Only>(&s).ok())
-        .map(|o| {
-            o.extra_path
-                .iter()
-                .map(|p| p.trim())
-                .filter(|p| !p.is_empty())
-                .map(expand_home)
-                .collect()
-        })
+    read_part::<Only>(root)
+        .map(|o| expand_list(&o.extra_path))
         .unwrap_or_default()
 }
 
@@ -218,18 +209,26 @@ pub fn extra_ca_certs_at(root: &Path) -> Vec<PathBuf> {
         #[serde(default)]
         extra_ca_certs: Vec<String>,
     }
+    read_part::<Only>(root)
+        .map(|o| expand_list(&o.extra_ca_certs))
+        .unwrap_or_default()
+}
+
+/// `root` の設定ファイルから、`T` に当たる項目だけを読む（読めなければ None）。
+/// 項目ごとに別に読むので、1 つの項目が壊れていても、ほかの項目は読める。
+fn read_part<T: serde::de::DeserializeOwned>(root: &Path) -> Option<T> {
     std::fs::read_to_string(root.join("config.json"))
         .ok()
-        .and_then(|s| serde_json::from_str::<Only>(&s).ok())
-        .map(|o| {
-            o.extra_ca_certs
-                .iter()
-                .map(|p| p.trim())
-                .filter(|p| !p.is_empty())
-                .map(expand_home)
-                .collect()
-        })
-        .unwrap_or_default()
+        .and_then(|s| serde_json::from_str::<T>(&s).ok())
+}
+
+/// パスの一覧の前後の空白を除き、空のものは飛ばし、`~` を展開する（順番は保つ）。
+fn expand_list(v: &[String]) -> Vec<PathBuf> {
+    v.iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(expand_home)
+        .collect()
 }
 
 /// ファイルを丸ごと置き換える（ccc2-board と共有する）。
@@ -381,6 +380,10 @@ impl Paths {
     pub fn logs(&self) -> PathBuf {
         self.dir.join("logs")
     }
+    /// Epic Agent を止めるときに残す、最後の画面の文字。
+    pub fn screen_log(&self, epic_id: i64) -> PathBuf {
+        self.logs().join(format!("epic-{epic_id}.txt"))
+    }
     /// 同じアカウントを 2 つのプロセスで開かないための印。
     pub fn lock(&self) -> PathBuf {
         self.dir.join("lock")
@@ -501,6 +504,26 @@ mod tests {
                 .unwrap()
                 .contains("extra_ca_certs")
         );
+    }
+
+    /// 片方の項目の形が壊れていても、もう片方は読める
+    #[test]
+    fn extra_path_and_ca_certs_are_read_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"extra_path":3,"extra_ca_certs":["/etc/a.pem"]}"#,
+        )
+        .unwrap();
+        assert!(extra_path_at(dir.path()).is_empty());
+        assert_eq!(extra_ca_certs_at(dir.path()), [PathBuf::from("/etc/a.pem")]);
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"extra_path":["/opt/bin"],"extra_ca_certs":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(extra_path_at(dir.path()), [PathBuf::from("/opt/bin")]);
+        assert!(extra_ca_certs_at(dir.path()).is_empty());
     }
 
     #[test]

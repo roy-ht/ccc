@@ -4,6 +4,7 @@
 //! 最初に Change を積んだときの、本体リポジトリの現在のブランチを使う。
 
 use crate::config::Paths;
+use crate::msg::{CccMsg, ccc_msg};
 use ccc2_board::*;
 use ccc2_stack::{Repo, StackItem};
 use std::path::{Path, PathBuf};
@@ -365,45 +366,32 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
         .as_ref()
         .map(|c| c.change_id.clone())
         .unwrap_or_else(|| change_id_for(epic));
-    let wt = Repo::discover(Path::new(workdir)).map_err(|e| e.to_string())?;
     let msg = format!(
         "ccc2: Epic #{} {}\n\n{}: {cid}\n",
         epic.id,
         epic.display_title(),
         ccc2_stack::TRAILER
     );
-    wt.commit_all(&msg, &epic.worktree_extras)
-        .map_err(|e| e.to_string())?;
-    let main = Repo {
-        root: wt.main_root().map_err(|e| e.to_string())?,
-    };
-    let commits = main.commits(base_rev, branch).map_err(|e| e.to_string())?;
-    if commits.is_empty() {
+    let Some(Stacked {
+        change: c, commits, ..
+    }) = commit_and_stack(
+        board,
+        epic,
+        (workdir, branch, base_rev),
+        cid,
+        &msg,
+        epic.display_title(),
+    )?
+    else {
         board
-            .add_message(&NewMessage {
-                epic_id: Some(epic.id),
-                kind: MessageKind::System,
-                author: "ccc".into(),
-                body: "変更はありませんでした（Change は作りません）。".into(),
-                reference: None,
-                notify_main: false,
-            })
+            .add_message(&ccc_msg(
+                Some(epic.id),
+                MessageKind::System,
+                "変更はありませんでした（Change は作りません）。",
+            ))
             .map_err(|e| e.to_string())?;
         return Ok(None);
-    }
-    let head = main.rev(branch).map_err(|e| e.to_string())?;
-    let c = board
-        .add_change(&NewChange {
-            epic_id: Some(epic.id),
-            repo: main.root.display().to_string(),
-            branch: branch.clone(),
-            base_rev: base_rev.clone(),
-            head_rev: head,
-            change_id: cid,
-            title: epic.display_title(),
-        })
-        .map_err(|e| e.to_string())?;
-    record_change_artifact(board, epic.id, &c)?;
+    };
     let text = if resolved.is_some() {
         format!(
             "Epic #{} で競合を解消した内容で、Change #{} を更新しました",
@@ -412,22 +400,70 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
     } else {
         format!(
             "Epic #{} の成果を Change #{}（{} コミット）として変更スタックに積みました",
-            epic.id,
-            c.id,
-            commits.len()
+            epic.id, c.id, commits
         )
     };
     board
-        .add_message(&NewMessage {
-            epic_id: Some(epic.id),
-            kind: MessageKind::System,
-            author: "ccc".into(),
-            body: text.clone(),
-            reference: Some(format!("change:{}", c.id)),
-            notify_main: false,
-        })
+        .add_message(
+            &ccc_msg(Some(epic.id), MessageKind::System, text.clone())
+                .reference(format!("change:{}", c.id)),
+        )
         .map_err(|e| e.to_string())?;
     Ok(Some(text))
+}
+
+/// [`commit_and_stack`] で積んだもの。
+struct Stacked {
+    /// 元のリポジトリ（worktree の元）
+    main: Repo,
+    change: Change,
+    /// 積んだときのブランチの先頭
+    head: String,
+    /// 分岐元から積んだコミットの数
+    commits: usize,
+}
+
+/// Epic の worktree（`at`: 作業ディレクトリ・ブランチ・分岐元）の変更を `message` でコミットし、
+/// 分岐元からの分を Change（`cid`・`title`）として積んで、Epic の成果物に記録する。
+/// 分岐元からのコミットが無ければ何も積まずに None。
+fn commit_and_stack(
+    board: &Board,
+    epic: &Epic,
+    at: (&str, &str, &str),
+    cid: String,
+    message: &str,
+    title: String,
+) -> Result<Option<Stacked>, String> {
+    let (workdir, branch, base_rev) = at;
+    let wt = Repo::discover(Path::new(workdir)).map_err(|e| e.to_string())?;
+    wt.commit_all(message, &epic.worktree_extras)
+        .map_err(|e| e.to_string())?;
+    let main = Repo {
+        root: wt.main_root().map_err(|e| e.to_string())?,
+    };
+    let commits = main.commits(base_rev, branch).map_err(|e| e.to_string())?;
+    if commits.is_empty() {
+        return Ok(None);
+    }
+    let head = main.rev(branch).map_err(|e| e.to_string())?;
+    let change = board
+        .add_change(&NewChange {
+            epic_id: Some(epic.id),
+            repo: main.root.display().to_string(),
+            branch: branch.to_string(),
+            base_rev: base_rev.to_string(),
+            head_rev: head.clone(),
+            change_id: cid,
+            title,
+        })
+        .map_err(|e| e.to_string())?;
+    record_change_artifact(board, epic.id, &change)?;
+    Ok(Some(Stacked {
+        main,
+        change,
+        head,
+        commits: commits.len(),
+    }))
 }
 
 /// 積んだ Change を Epic の成果物として記録する（同じ Change なら 1 件のまま）。
@@ -456,38 +492,28 @@ pub fn checkpoint_change(board: &Board, epic: &Epic, title: &str) -> Result<Stri
     };
     let n = epic.checkpoint_count + 1;
     let cid = format!("{}-{n}", change_id_for(epic));
-    let wt = Repo::discover(Path::new(workdir)).map_err(|e| e.to_string())?;
     let msg = format!(
         "ccc2: Epic #{} {}（区切り {n}: {title}）\n\n{}: {cid}\n",
         epic.id,
         epic.display_title(),
         ccc2_stack::TRAILER
     );
-    wt.commit_all(&msg, &epic.worktree_extras)
-        .map_err(|e| e.to_string())?;
-    let main = Repo {
-        root: wt.main_root().map_err(|e| e.to_string())?,
-    };
-    if main
-        .commits(base_rev, branch)
-        .map_err(|e| e.to_string())?
-        .is_empty()
-    {
+    let Some(Stacked {
+        main,
+        change: c,
+        head,
+        ..
+    }) = commit_and_stack(
+        board,
+        epic,
+        (workdir, branch, base_rev),
+        cid,
+        &msg,
+        format!("{}（{title}）", epic.display_title()),
+    )?
+    else {
         return Err("前の区切りから変更がありません".into());
-    }
-    let head = main.rev(branch).map_err(|e| e.to_string())?;
-    let c = board
-        .add_change(&NewChange {
-            epic_id: Some(epic.id),
-            repo: main.root.display().to_string(),
-            branch: branch.clone(),
-            base_rev: base_rev.clone(),
-            head_rev: head.clone(),
-            change_id: cid,
-            title: format!("{}（{title}）", epic.display_title()),
-        })
-        .map_err(|e| e.to_string())?;
-    record_change_artifact(board, epic.id, &c)?;
+    };
     board
         .set_epic_workdir(epic.id, workdir, Some(branch), Some(&head))
         .map_err(|e| e.to_string())?;
@@ -553,33 +579,27 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
             if let Some(files) = now {
                 let c = board.get_change(id).map_err(|e| e.to_string())?;
                 board
-                    .add_message(&NewMessage {
-                        epic_id: c.epic_id,
-                        kind: MessageKind::Decision,
-                        author: "ccc".into(),
-                        body: format!(
+                    .add_message(&ccc_msg(c.epic_id, MessageKind::Decision, format!(
                             "Change #{}「{}」は、先に積まれた変更と衝突するため統合ツリーに入れられませんでした（{files}）。change_resolve({}) で解消の Epic を作ってください。",
                             c.id, c.title, c.id
-                        ),
-                        reference: Some(format!("change:{id}")),
-                        notify_main: true,
-                    })
+                        )).reference(format!("change:{id}")).notify(true))
                     .map_err(|e| e.to_string())?;
             } else {
                 // 先の Change を取り下げた・解消したなどで、衝突が解けた
                 let c = board.get_change(id).map_err(|e| e.to_string())?;
                 board
-                    .add_message(&NewMessage {
-                        epic_id: c.epic_id,
-                        kind: MessageKind::System,
-                        author: "ccc".into(),
-                        body: format!(
-                            "Change #{}「{}」の衝突が解け、統合ツリーに入りました。",
-                            c.id, c.title
-                        ),
-                        reference: Some(format!("change:{id}")),
-                        notify_main: true,
-                    })
+                    .add_message(
+                        &ccc_msg(
+                            c.epic_id,
+                            MessageKind::System,
+                            format!(
+                                "Change #{}「{}」の衝突が解け、統合ツリーに入りました。",
+                                c.id, c.title
+                            ),
+                        )
+                        .reference(format!("change:{id}"))
+                        .notify(true),
+                    )
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -803,17 +823,17 @@ pub fn merge_bundle(board: &Board, b: &Bundle) -> Result<(String, String), Bundl
             .set_change_state(c.id, ChangeState::Merged, None)
             .map_err(|e| BundleError::other(e.to_string()))?;
         board
-            .add_message(&NewMessage {
-                epic_id: c.epic_id,
-                kind: MessageKind::System,
-                author: "ccc".into(),
-                body: format!(
-                    "Change #{}「{}」は Bundle #{} で {base} にマージされました",
-                    c.id, c.title, b.id
-                ),
-                reference: Some(format!("change:{}", c.id)),
-                notify_main: false,
-            })
+            .add_message(
+                &ccc_msg(
+                    c.epic_id,
+                    MessageKind::System,
+                    format!(
+                        "Change #{}「{}」は Bundle #{} で {base} にマージされました",
+                        c.id, c.title, b.id
+                    ),
+                )
+                .reference(format!("change:{}", c.id)),
+            )
             .map_err(|e| BundleError::other(e.to_string()))?;
     }
     rebuild_repo(board, &repo.root).map_err(BundleError::other)?;
@@ -852,14 +872,10 @@ pub fn refresh_merged(board: &Board) -> Result<Vec<String>, String> {
                 c.id, c.title
             );
             board
-                .add_message(&NewMessage {
-                    epic_id: c.epic_id,
-                    kind: MessageKind::System,
-                    author: "ccc".into(),
-                    body: text.clone(),
-                    reference: Some(format!("change:{}", c.id)),
-                    notify_main: false,
-                })
+                .add_message(
+                    &ccc_msg(c.epic_id, MessageKind::System, text.clone())
+                        .reference(format!("change:{}", c.id)),
+                )
                 .map_err(|e| e.to_string())?;
             out.push(text);
             if !touched.contains(&c.repo) {
@@ -1286,7 +1302,7 @@ mod tests {
         assert_eq!(changes.len(), 2);
         let updated = changes.iter().find(|c| c.id == second.id).unwrap();
         assert!(updated.conflict.is_none(), "{:?}", updated.conflict);
-        assert_eq!(updated.branch, t.branch.clone().unwrap());
+        assert_eq!(updated.branch, t.branch.unwrap());
         assert_eq!(
             updated.epic_id, second.epic_id,
             "元の Epic の Change のまま"

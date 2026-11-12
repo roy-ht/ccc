@@ -1,0 +1,31 @@
+[main] epic_create {"goal":"g","title":"x"}
+--> error
+criteria（完了条件）を 1 つ以上書いてください
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"nope","title":"x"}
+--> error
+Project「nope」はありません。あるのは web, infra です。
+=====
+[main] epic_create {"criteria":["c"],"cwd":"/etc","goal":"g","project":"web","title":"x"}
+--> error
+cwd /etc は Project「web」のディレクトリ（/src/web）の外です
+=====
+[main] epic_create {"criteria":["c"],"cwd":"/src/webx","goal":"g","project":"web","title":"x"}
+--> error
+cwd /src/webx は Project「web」のディレクトリ（/src/web）の外です
+=====
+[main] epic_create {"criteria":["c"],"cwd":"../x","goal":"g","project":"web","title":"x"}
+--> error
+cwd に .. は使えません
+=====
+[main] epic_create {"criteria":["c"],"cwd":"pkg/a","goal":"g","project":"WEB","title":"x"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: x
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"infra","title":"y"}
+--> ok
+infra の Epic #2 を作成しました。リモートでの実行はまだ対応していないため、Epic Agent は起動せず待機のままになります。
+--- message epic=Some(2) kind=System author=main ref=None notify=0
+Epic を作成しました: y

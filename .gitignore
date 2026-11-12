@@ -39,6 +39,8 @@ CLAUDE_CONDUCT.md
 *handoff*
 *hand-off*
 plan-v*.md
+# ただし MCP の返す文を固定するテストの記録（テスト名に handoff を含むもの）は追跡する
+!crates/ccc2-mcp/src/golden/*.txt
 
 # 調査用に置いた外部リポジトリ
 temp/

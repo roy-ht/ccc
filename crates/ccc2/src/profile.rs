@@ -139,15 +139,7 @@ pub fn settings_json(paths: &Paths, exe: &str, peers: &Peers) -> Result<Vec<u8>,
         json!({"type": "command", "command": format!("'{exe}' statusline"), "padding": 0}),
     );
     // 設定への書き込みを禁じる（うっかりを防ぐ。すり抜けたものは照合で戻す）
-    let perms = obj
-        .entry("permissions")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !perms.is_object() {
-        *perms = Value::Object(Map::new());
-    }
-    let deny = perms
-        .as_object_mut()
-        .unwrap()
+    let deny = obj_entry(obj, "permissions")
         .entry("deny")
         .or_insert_with(|| Value::Array(vec![]));
     if !deny.is_array() {
@@ -235,14 +227,23 @@ fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> 
     let mut synced = Synced::default();
     let stamp = ccc2_board::now_ms();
     let save_dir = paths.logs().join(format!("tampered-{stamp}"));
-    let keep = |rel: &str, body: &[u8], synced: &mut Synced| {
+    // 書き換えられた内容を残す。残せなければ、上書きして消してしまわないよう、ここで止める
+    let keep = |rel: &str, body: &[u8], synced: &mut Synced| -> Result<(), String> {
         let dst = save_dir.join(rel);
-        if let Some(d) = dst.parent() {
-            let _ = std::fs::create_dir_all(d);
+        let saved = match dst.parent() {
+            Some(d) => std::fs::create_dir_all(d),
+            None => Ok(()),
         }
-        let _ = std::fs::write(&dst, body);
+        .and_then(|_| std::fs::write(&dst, body));
+        if let Err(e) = saved {
+            return Err(format!(
+                "書き換えられた {rel} を {} に残せませんでした（戻さずに止めました）: {e}",
+                dst.display()
+            ));
+        }
         synced.restored.push(rel.to_string());
         synced.saved_to = Some(save_dir.clone());
+        Ok(())
     };
     // あるべきファイル
     for (rel, body) in &want {
@@ -255,7 +256,7 @@ fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> 
         if let (Some(now), Some(h)) = (&now, last.get(rel))
             && hash(now) != *h
         {
-            keep(rel, now, &mut synced);
+            keep(rel, now, &mut synced)?;
         }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -270,7 +271,7 @@ fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> 
         for (rel, body) in found {
             if !want.contains_key(&rel) {
                 if !last.contains_key(&rel) || last.get(&rel) != Some(&hash(&body)) {
-                    keep(&rel, &body, &mut synced);
+                    keep(&rel, &body, &mut synced)?;
                 }
                 extra.push(rel);
             }
@@ -306,21 +307,9 @@ pub fn prepare_claude_json(paths: &Paths, dirs: &[&str]) -> Result<(), String> {
     let before = v.clone();
     let obj = v.as_object_mut().unwrap();
     obj.insert("hasCompletedOnboarding".into(), Value::Bool(true));
-    let projects = obj
-        .entry("projects")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !projects.is_object() {
-        *projects = Value::Object(Map::new());
-    }
-    let projects = projects.as_object_mut().unwrap();
+    let projects = obj_entry(obj, "projects");
     for d in dirs {
-        let p = projects
-            .entry(d.to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !p.is_object() {
-            *p = Value::Object(Map::new());
-        }
-        let p = p.as_object_mut().unwrap();
+        let p = obj_entry(projects, d);
         p.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
         p.insert("hasCompletedProjectOnboarding".into(), Value::Bool(true));
     }
@@ -336,6 +325,15 @@ pub fn prepare_claude_json(paths: &Paths, dirs: &[&str]) -> Result<(), String> {
 pub fn mcp_config(paths: &Paths) -> Option<PathBuf> {
     let p = paths.profile().join("mcp.json");
     p.is_file().then_some(p)
+}
+
+/// `map` の `key` の値を、JSON のオブジェクトとして返す（無い・オブジェクトでないときは空のオブジェクトにする）。
+fn obj_entry<'a>(map: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
+    let v = map.entry(key).or_insert_with(|| Value::Object(Map::new()));
+    if !v.is_object() {
+        *v = Value::Object(Map::new());
+    }
+    v.as_object_mut().unwrap()
 }
 
 fn create_private_dir(p: &Path) -> std::io::Result<()> {
@@ -480,6 +478,27 @@ mod tests {
     }
 
     #[test]
+    fn stops_without_overwriting_when_the_tampered_file_cannot_be_kept() {
+        let (_t, p) = tmp_paths();
+        std::fs::write(p.profile().join("settings.json"), r#"{"model":"opus"}"#).unwrap();
+        sync_with(&p, "/bin/ccc2", &no_peers()).unwrap();
+        std::fs::write(p.claude_dir().join("settings.json"), "{}").unwrap();
+        // 残す場所（logs/）を作れないようにする
+        let _ = std::fs::remove_dir_all(p.logs());
+        std::fs::write(p.logs(), "not a dir").unwrap();
+        let e = sync_with(&p, "/bin/ccc2", &no_peers()).unwrap_err();
+        assert!(
+            e.contains("settings.json") && e.contains("残せませんでした"),
+            "{e}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(p.claude_dir().join("settings.json")).unwrap(),
+            "{}",
+            "残せなかったものは上書きしない"
+        );
+    }
+
+    #[test]
     fn refuses_credentials_in_settings_env() {
         let (_t, p) = tmp_paths();
         std::fs::write(
@@ -509,5 +528,50 @@ mod tests {
         assert_eq!(v["projects"]["/a"]["hasTrustDialogAccepted"], true);
         assert_eq!(v["projects"]["/a"]["allowedTools"], json!([]));
         assert_eq!(v["projects"]["/b"]["hasTrustDialogAccepted"], true);
+    }
+
+    /// オブジェクト・配列であるべき所がほかの形なら、空にしてから足す
+    #[test]
+    fn replaces_wrong_shapes_with_empty_ones() {
+        let (_t, p) = tmp_paths();
+        std::fs::create_dir_all(p.claude_dir()).unwrap();
+        std::fs::write(
+            p.claude_dir().join(".claude.json"),
+            r#"{"projects":{"/a":"x","/c":1}}"#,
+        )
+        .unwrap();
+        prepare_claude_json(&p, &["/a"]).unwrap();
+        let v: Value =
+            serde_json::from_slice(&std::fs::read(p.claude_dir().join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            v["projects"],
+            json!({"/a":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true},"/c":1})
+        );
+        std::fs::write(p.claude_dir().join(".claude.json"), r#"{"projects":[1]}"#).unwrap();
+        prepare_claude_json(&p, &["/b"]).unwrap();
+        let v: Value =
+            serde_json::from_slice(&std::fs::read(p.claude_dir().join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            v["projects"],
+            json!({"/b":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}})
+        );
+
+        let deny_of = |settings: &str| {
+            std::fs::write(p.profile().join("settings.json"), settings).unwrap();
+            let b = settings_json(&p, "/bin/ccc2", &no_peers()).unwrap();
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            v["permissions"].clone()
+        };
+        let all = deny_of("{}");
+        assert!(!all["deny"].as_array().unwrap().is_empty());
+        // permissions がオブジェクトでない・deny が配列でないときは、ccc2 のルールだけになる
+        assert_eq!(deny_of(r#"{"permissions":"x"}"#), all);
+        assert_eq!(deny_of(r#"{"permissions":{"deny":{"a":1}}}"#), all);
+        // ほかの項目は残す
+        let kept = deny_of(r#"{"permissions":{"allow":["Read"],"deny":"x"}}"#);
+        assert_eq!(kept["allow"], json!(["Read"]));
+        assert_eq!(kept["deny"], all["deny"]);
     }
 }

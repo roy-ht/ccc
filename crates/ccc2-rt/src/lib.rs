@@ -40,7 +40,7 @@ pub fn clean_env() -> Vec<(String, String)> {
 
 #[derive(Debug, Clone)]
 pub struct Runtime {
-    /// 実行基盤のバイナリ（ccc2-runtime、開発時は hc でも可）。
+    /// 実行基盤のバイナリ（ccc2-runtime）。
     pub bin: PathBuf,
     /// 状態・設定・socket を置く場所（アカウントごと）。
     pub home: PathBuf,
@@ -133,18 +133,14 @@ impl Runtime {
     }
 }
 
-/// 実行基盤のバイナリを探す。`CCC2_RUNTIME_BIN` → 自分と同じ場所の `ccc2-runtime` → PATH 上の `hc`。
+/// 実行基盤のバイナリを探す。`CCC2_RUNTIME_BIN` → 自分と同じ場所の `ccc2-runtime`。
+/// 同梱の ccc2-runtime だけを使う（PATH 上の `hc` など、版の違う実行基盤には後戻りしない）。
 pub fn find_runtime_bin() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CCC2_RUNTIME_BIN") {
         return Some(PathBuf::from(p));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        let sib = exe.with_file_name("ccc2-runtime");
-        if sib.is_file() {
-            return Some(sib);
-        }
-    }
-    which("hc")
+    let sib = std::env::current_exe().ok()?.with_file_name("ccc2-runtime");
+    sib.is_file().then_some(sib)
 }
 
 pub fn which(name: &str) -> Option<PathBuf> {

@@ -1,0 +1,53 @@
+[main] epic_create {"criteria":["A が動く","B が動く"],"goal":"g","priority":"high","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[worker#1] task_add {"covers":[1],"goal":"A のテストが通る","title":"A"}
+--> ok
+Task #1.1 を足しました。
+=====
+[worker#1] task_add {"covers":[5],"goal":"g","title":"x"}
+--> error
+invalid: 完了条件 5 はありません
+=====
+[worker#1] my_epic {}
+--> ok
+# Epic #1 目標
+- Project: web
+- 状態: 待機
+- 優先度: 高
+- 作業ディレクトリ: /src/web
+- 担当: （未起動）
+
+## 目的
+g
+
+## 完了条件
+- 1. [未確認] A が動く
+- 2. [未確認] B が動く
+
+## Task（1 件）
+- #1.1 [未着手] A
+  - 完了条件: A のテストが通る
+  - 満たす Epic の完了条件: 1
+
+## やり取り
+- msg #1 [記録] main: Epic を作成しました: 目標
+
+=====
+[worker#1] task_update {"result":"cargo test a が通った","state":"done","task":"1"}
+--> ok
+Task #1.1 を更新しました（完了）。すべての Task が終わりました。仕上げの確認をしたら report_done で報告してください（完了条件 1 は Task の結果から埋まるので、criteria に書かなくてよい）。
+=====
+[worker#1] report_done {"summary":"できた"}
+--> error
+invalid: 完了条件 2 の結果がありません
+=====
+[worker#1] report_done {"criteria":[{"criterion":2,"met":true,"note":"手で確かめた"}],"summary":"できた"}
+--> ok
+完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。
+--- message epic=Some(1) kind=Report author=epic-1 ref=None notify=1
+できた
+完了条件: 2/2 を満たした
