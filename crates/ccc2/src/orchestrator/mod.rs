@@ -1,0 +1,466 @@
+//! Task Board と実行基盤をつなぐ常駐処理（GUI とは別スレッド）。
+//!
+//! - 待機中の Epic に Epic Agent を起動し、状態報告（OSC 7501）を Epic の状態に反映する
+//! - 送信待ち（outbox）を、届けられるようになった時点で届ける（切断中は溜めておく）
+//! - Task Board に入った報告・相談・質問を、まとめて Main session に知らせる
+//! - 終わった Epic の成果を変更スタックに積み、承認された Bundle から PR 用ブランチを作る
+//! - 認証を確かめ、認証切れならログインして、止まっていたエージェントに続きを促す（auth.rs）
+
+use crate::auth::{self, AuthState};
+use crate::config::{Account, Paths};
+use crate::launch;
+use crate::msg::{CccMsg, ccc_msg};
+use crate::screen_reader::ScreenReader;
+use crate::stack;
+use crate::statusline::{self, AgentInfo};
+use ccc2_board::*;
+use ccc2_rt::{Client, Event, EventStream, Runtime, Status, TerminalInfo};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+mod bundles;
+mod epics;
+mod login;
+mod notify;
+mod runtime;
+#[cfg(test)]
+mod tests;
+mod watch;
+
+/// GUI から頼む操作（実行基盤を触るもの）。Task Board への書き込みは GUI が直接行う。
+#[derive(Debug, Clone)]
+pub enum Cmd {
+    /// エージェントにキーを送る（`enter` / `esc` / `up` / `down` / `1` など）
+    Keys {
+        agent: String,
+        keys: Vec<String>,
+    },
+    Interrupt {
+        agent: String,
+    },
+    /// 画面を読み直して共有状態に入れる
+    Read {
+        agent: String,
+    },
+    RestartMain,
+    /// 変更スタックを読み直す
+    RefreshStack,
+    /// 確認・質問に、画面のボタンで選んだ答えを送る（確かめながら。answer.rs）
+    Answer(Box<crate::answer::Job>),
+    /// 文字を貼り付けて Enter（ログインのコードなど）
+    Send {
+        agent: String,
+        text: String,
+    },
+    /// ログインを始める（人間がボタンを押したとき）
+    Login,
+    /// 認証を確かめ直す
+    CheckAuth,
+    /// 設定が変わった（secret の割り当て・認証の扱いなど。次に起動するエージェントから反映）
+    AccountUpdated(Box<Account>),
+    /// オーケストレーターを止める（ccc2 の終了時など。ウィンドウを閉じただけでは送らない）
+    Shutdown,
+    Rt(Box<Event>),
+    RtDisconnected(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AgentView {
+    pub address: String,
+    pub live: bool,
+    pub status: Option<Status>,
+    pub turn: Option<u64>,
+    pub screen: Option<String>,
+    pub screen_at: Option<Instant>,
+    /// 端末のカーソル（`screen` の中の位置。TUI の画面に描く）
+    pub cursor: Option<ccc2_rt::ScreenCursor>,
+    /// `screen` と同じ行に SGR の飾りを付けたもの（TUI の画面で反転などを描く）
+    pub styled: Option<String>,
+    /// statusLine から受け取った状態（モデル・コンテキスト量・コストなど）
+    pub info: Option<AgentInfo>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum RtState {
+    #[default]
+    Starting,
+    Ready,
+    Error(String),
+}
+
+/// GUI と共有する状態。
+#[derive(Debug, Default)]
+pub struct Shared {
+    pub runtime: RtState,
+    pub agents: HashMap<String, AgentView>,
+    pub log: VecDeque<(i64, String)>,
+    /// 変更スタックの読み直し回数（GUI の再描画のきっかけ）
+    pub stack_rev: u64,
+    /// 会話の履歴を取り込んだ回数（会話の画面の読み直しのきっかけ）
+    pub chat_rev: u64,
+    pub auth: AuthState,
+    /// 認証切れで止まっているエージェント
+    pub auth_stalled: Vec<String>,
+    /// claude の設定に問題があり、エージェントを起動できない理由
+    pub profile_error: Option<String>,
+    /// 画面のボタンで選んだ答えを送っている・送れなかったこと（エージェントごと）
+    pub answers: HashMap<String, crate::answer::AnswerState>,
+    /// 人間の打鍵（TUI の画面の直接操作）を送る持ち手（オーケストレーターが作る）
+    pub typer: Option<crate::typer::Typer>,
+}
+
+impl Shared {
+    pub fn log(&mut self, s: impl Into<String>) {
+        let s = s.into();
+        eprintln!("ccc2: {s}");
+        self.log.push_back((now_ms(), s));
+        while self.log.len() > 200 {
+            self.log.pop_front();
+        }
+    }
+}
+
+pub type SharedRef = Arc<Mutex<Shared>>;
+
+pub struct Orchestrator {
+    account: Account,
+    paths: Paths,
+    runtime: Runtime,
+    board: Board,
+    /// 会話の履歴（開けなければ取り込まない）
+    chat: Option<ChatStore>,
+    last_ingest: Option<Instant>,
+    client: Option<Arc<Client>>,
+    /// 画面に出すための読み直し（別のスレッド）
+    screens: ScreenReader,
+    /// 人間の打鍵を送るスレッド（捨てると止まる）
+    _typer: crate::typer::TyperGuard,
+    shared: SharedRef,
+    tx: Sender<Cmd>,
+    rx: Receiver<Cmd>,
+    /// address → 名前
+    names: HashMap<String, String>,
+    /// 権限確認で要判断にした Epic
+    blocked_epics: HashSet<i64>,
+    /// 前の tick で動いていたエージェント（止まったら利用量の起動を閉じる）
+    live_agents: HashSet<String>,
+    /// 状態報告の無いエージェントの画面を最後に確かめた時刻
+    trust_checked: HashMap<String, Instant>,
+    /// 終わった Epic のエージェントを止める予定時刻
+    stop_at: HashMap<i64, Instant>,
+    main_started_at: Option<Instant>,
+    /// 起動中の Main session が知っている決まりごとの指紋（変わったら [ccc] で知らせる）
+    rules_seen: Option<u64>,
+    last_rules_check: Option<Instant>,
+    last_main_notify: Option<Instant>,
+    last_merge_check: Option<Instant>,
+    last_link_sync: Option<Instant>,
+    last_tidy: Option<Instant>,
+    last_connect_try: Option<Instant>,
+    auth: AuthState,
+    auth_checked_at: Option<Instant>,
+    /// ログインの後に続きを促した時刻（エージェントごと）。すぐまた認証エラーなら、ログインでは直らないとみなす
+    resumed_at: HashMap<String, Instant>,
+    /// 続きを促したが、まだ作業を始めていないエージェント（古い画面のエラーを拾わないよう、確かめない）
+    awaiting_work: HashSet<String>,
+    /// 認証切れで止まっているエージェント（ログインの後に続きを促す）
+    auth_stalled: HashSet<String>,
+    /// 画面に認証エラーが出ていないか確かめるエージェント
+    auth_scan: HashSet<String>,
+    last_profile_check: Option<Instant>,
+    /// 設定ファイルの更新時刻（ほかのウィンドウでの変更を読み直すため）
+    config_mtime: Option<std::time::SystemTime>,
+    /// 状態ファイルの更新時刻（エージェントごと）
+    info_mtime: HashMap<String, std::time::SystemTime>,
+    /// 作業ディレクトリ → (ブランチ, 読んだ時刻)
+    branches: HashMap<String, (Option<String>, Instant)>,
+}
+
+/// 決まりごとが変わったかを確かめ、変わっていれば Main session への知らせを送信待ちに入れる。
+/// `seen` は起動中の Main が知っている指紋（None なら今のものを基準にするだけ）。
+/// Main が自分で変えた分（MCP が残した指紋と同じ）は知らせない。新しい指紋と、知らせたかを返す。
+pub fn check_rules(board: &Board, common: &[MemoryItem], seen: Option<u64>) -> (Option<u64>, bool) {
+    let Ok(mine) = board.list_rules() else {
+        return (seen, false);
+    };
+    let fp = memory::rules_fingerprint(common, &mine);
+    if seen.is_none_or(|s| s == fp) {
+        return (Some(fp), false);
+    }
+    let ack = board.get_meta(memory::RULES_ACK_KEY).ok().flatten();
+    if ack.as_deref() == Some(fp.to_string().as_str()) {
+        return (Some(fp), false);
+    }
+    let sent = board
+        .enqueue(launch::MAIN, &rules_notice(common, &mine))
+        .is_ok();
+    (Some(fp), sent)
+}
+
+/// 決まりごとが変わったときの、Main session への知らせ。
+pub fn rules_notice(common: &[MemoryItem], mine: &[MemoryItem]) -> String {
+    format!(
+        "[ccc] 人間が ccc2 の画面で決まりごとを変えました。これからは次の一覧に従ってください（起動のときに渡した一覧より、こちらが新しい内容です）。\n\n{}",
+        memory::format_rules(common, mine)
+    )
+}
+
+/// 待機中の Epic（`ready`: 起動の順に並んだもの）のうち、今起動するものを決める。
+/// 返すのは（リモートの Project の Epic、起動する Epic）。
+/// - 手動の Epic は人間が今使いたいものなので、同時に動かせる数（`max_workers`）に数えず、待たせずに先に起動する
+/// - 普通の Epic は、動いている普通の Epic（実行中・要判断）の数が `max_workers` に届くまで、優先度の順に起動する
+fn start_order(ready: Vec<Epic>, all: &[Epic], max_workers: usize) -> (Vec<Epic>, Vec<Epic>) {
+    let running = all
+        .iter()
+        .filter(|t| !t.manual && matches!(t.state, EpicState::Running | EpicState::NeedsDecision))
+        .count();
+    let mut slots = max_workers.saturating_sub(running);
+    let (remote, local): (Vec<Epic>, Vec<Epic>) =
+        ready.into_iter().partition(|e| e.machine.is_some());
+    let (manual, normal): (Vec<Epic>, Vec<Epic>) = local.into_iter().partition(|e| e.manual);
+    let mut start = manual;
+    for e in normal {
+        if slots == 0 {
+            break;
+        }
+        slots -= 1;
+        start.push(e);
+    }
+    (remote, start)
+}
+
+const NOTIFY_INTERVAL: Duration = Duration::from_secs(2);
+/// 操作が続いても、定期処理はこの間隔で回す。
+const TICK_EVERY: Duration = Duration::from_millis(400);
+
+impl Orchestrator {
+    pub fn new(
+        account: Account,
+        paths: Paths,
+        runtime: Runtime,
+        shared: SharedRef,
+    ) -> (Self, Sender<Cmd>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let board = Board::open(&paths.board_db()).expect("open board");
+        let chat = ChatStore::open(&paths.chat_db()).ok();
+        // アカウント共通の決まりごと（無ければ作り、最初の内容を入れる）
+        if let Err(e) = CommonRules::open(&memory::common_rules_path(&crate::config::root())) {
+            eprintln!("ccc2: アカウント共通の決まりごとを開けません: {e}");
+        }
+        let screens = ScreenReader::spawn(runtime.socket(), shared.clone(), &account.name);
+        let (typer, typer_guard) = crate::typer::Typer::spawn(
+            runtime.socket(),
+            shared.clone(),
+            screens.requests(),
+            &account.name,
+        );
+        shared.lock().unwrap().typer = Some(typer);
+        let o = Orchestrator {
+            account,
+            paths,
+            runtime,
+            board,
+            chat,
+            last_ingest: None,
+            client: None,
+            screens,
+            _typer: typer_guard,
+            shared,
+            tx: tx.clone(),
+            rx,
+            names: HashMap::new(),
+            blocked_epics: HashSet::new(),
+            live_agents: HashSet::new(),
+            trust_checked: HashMap::new(),
+            stop_at: HashMap::new(),
+            main_started_at: None,
+            rules_seen: None,
+            last_rules_check: None,
+            last_main_notify: None,
+            last_merge_check: None,
+            last_link_sync: None,
+            last_tidy: None,
+            last_connect_try: None,
+            auth: AuthState::Unknown,
+            auth_checked_at: None,
+            resumed_at: HashMap::new(),
+            awaiting_work: HashSet::new(),
+            auth_stalled: HashSet::new(),
+            auth_scan: HashSet::new(),
+            last_profile_check: None,
+            config_mtime: std::fs::metadata(crate::config::Config::path())
+                .and_then(|m| m.modified())
+                .ok(),
+            info_mtime: HashMap::new(),
+            branches: HashMap::new(),
+        };
+        (o, tx)
+    }
+
+    /// Task Board への書き込みの失敗を記録に残す（処理は続ける）。
+    fn check<T, E: std::fmt::Display>(&self, r: Result<T, E>) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.log(format!("Task Board に書けません: {e}"));
+                None
+            }
+        }
+    }
+
+    /// ccc2 の記録を Task Board に書く（失敗は記録に残して続ける）。
+    fn post(&self, m: NewMessage) {
+        self.check(self.board.add_message(&m));
+    }
+
+    fn log(&self, s: impl Into<String>) {
+        self.shared().log(s);
+    }
+
+    /// GUI と共有する状態を開く（ほかのスレッドが持ったまま落ちていたら、ここも落ちる）。
+    fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap()
+    }
+
+    pub fn run(mut self) {
+        loop {
+            match self.rx.recv_timeout(TICK_EVERY) {
+                Ok(Cmd::Shutdown) => return,
+                Ok(cmd) => {
+                    let started = Instant::now();
+                    self.handle(cmd);
+                    // 溜まっているものはまとめて処理する。ただし定期処理（送信待ちの配達など）を止めないよう、
+                    // 一定時間で区切る（残りは次の回に）
+                    while started.elapsed() < TICK_EVERY
+                        && let Ok(cmd) = self.rx.try_recv()
+                    {
+                        if matches!(cmd, Cmd::Shutdown) {
+                            return;
+                        }
+                        self.handle(cmd);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            self.tick();
+        }
+    }
+
+    fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Rt(e) => self.on_event(*e),
+            Cmd::RtDisconnected(why) => self.drop_client(&why),
+            Cmd::Keys { agent, keys } => {
+                if let Some(c) = self.connect() {
+                    let k: Vec<&str> = keys.iter().map(String::as_str).collect();
+                    if let Err(e) = c.keys(&agent, &k) {
+                        self.log(format!("{agent} にキーを送れません: {e}"));
+                    }
+                    self.screens.request(&agent);
+                }
+            }
+            Cmd::Interrupt { agent } => {
+                if let Some(c) = self.connect()
+                    && let Err(e) = c.interrupt(&agent)
+                {
+                    self.log(format!("{agent} を止められません: {e}"));
+                }
+            }
+            Cmd::Read { agent } => self.screens.request(&agent),
+            Cmd::RestartMain => {
+                if let Some(c) = self.connect() {
+                    let _ = c.kill(launch::MAIN);
+                    let _ = c.rm(launch::MAIN);
+                    self.main_started_at = None;
+                    self.log("Main session を再起動します");
+                }
+            }
+            Cmd::RefreshStack => {
+                self.check_merged(true);
+            }
+            Cmd::Answer(job) => {
+                self.screens.request(&job.agent);
+                crate::answer::spawn(self.runtime.socket(), self.shared.clone(), *job);
+            }
+            Cmd::Send { agent, text } => {
+                if let Some(c) = self.connect() {
+                    if let Err(e) = c.send(&agent, &text) {
+                        self.log(format!("{agent} に送れません: {e}"));
+                    }
+                    self.screens.request(&agent);
+                }
+            }
+            Cmd::Login => {
+                if let Some(c) = self.connect() {
+                    self.start_login(&c, "人間がログインを始めました");
+                }
+            }
+            Cmd::CheckAuth => self.check_auth(),
+            Cmd::Shutdown => {}
+            Cmd::AccountUpdated(a) => {
+                self.account = *a;
+                self.log("設定を読み直しました（次に起動するエージェントから反映）");
+                self.check_auth();
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        self.read_infos();
+        self.track_runs();
+        self.ingest_chat();
+        self.watch_config();
+        self.watch_rules();
+        // 統合ツリーの作り直しは実行基盤を使わないので、つながっていなくても行う
+        self.rebuild_requested();
+        let Some(c) = self.connect() else { return };
+        self.check_profile();
+        self.ensure_auth(&c);
+        self.scan_auth(&c);
+        // 認証が切れている間は、新しく起動しても送っても失敗するだけなので待つ（送信待ちに溜めておく）
+        let blocked = self.auth.blocks() || self.profile_error().is_some();
+        if !blocked {
+            self.ensure_main(&c);
+        }
+        self.handle_trust(&c);
+        if !blocked {
+            self.start_ready_epics(&c);
+        }
+        self.watch_epics(&c);
+        if !blocked {
+            self.deliver_outbox(&c);
+            self.notify_main(&c);
+        }
+        self.process_bundles();
+        self.check_merged(false);
+        self.sync_links();
+        self.tidy_worktrees();
+    }
+
+    fn agent(&self, name: &str) -> Option<AgentView> {
+        self.shared().agents.get(name).cloned()
+    }
+}
+
+/// 前の回（`last`）から `every` 経っていれば、今を前の回にして true。まだなら何もせず false。
+fn due(last: &mut Option<Instant>, every: Duration) -> bool {
+    if last.is_some_and(|t| t.elapsed() < every) {
+        return false;
+    }
+    *last = Some(Instant::now());
+    true
+}
+
+fn apply_info(a: &mut AgentView, t: &TerminalInfo) {
+    a.address = t.address.clone();
+    a.live = t.is_live();
+    a.status = t.status.clone();
+    a.turn = t.turn;
+}
+
+pub fn is_trust_prompt(screen: &str) -> bool {
+    screen.contains("trust this folder") && screen.contains("Yes, I trust")
+}
