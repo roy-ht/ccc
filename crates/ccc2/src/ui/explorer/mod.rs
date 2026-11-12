@@ -563,7 +563,7 @@ impl Explorer {
 
     // ---- 開発用の命令 ------------------------------------------------------------
 
-    /// 画面確認用の命令（main.rs の `xp …`）。
+    /// 画面確認用の命令（dev.rs の `xp …`）。
     pub fn dev_command(&mut self, line: &str, cx: &mut Context<Self>) {
         let (a, rest) = line.split_once(' ').unwrap_or((line, ""));
         let rest = rest.trim();

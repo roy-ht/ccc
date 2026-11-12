@@ -229,7 +229,7 @@ impl DiffReview {
         cx.notify();
     }
 
-    /// 画面確認用の命令（main.rs の `dr …`）。
+    /// 画面確認用の命令（dev.rs の `dr …`）。
     pub fn dev_command(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (a, rest) = line.split_once(' ').unwrap_or((line, ""));
         let mut it = rest.splitn(3, ' ');

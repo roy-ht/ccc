@@ -77,7 +77,7 @@ fn dev_command(line: &str, cx: &mut App) {
                 let _ = h.update(cx, |v, window, cx| v.open(&id, window, cx));
             }
         }
-        // xp <命令>: 開いている Explorer の窓への命令（ui/explorer.rs の dev_command）
+        // xp <命令>: 開いている Explorer の窓への命令（ui/explorer/mod.rs の dev_command）
         "xp" => {
             for h in cx.windows() {
                 if let Some(w) = h.downcast::<ui::explorer::Explorer>() {
@@ -85,7 +85,7 @@ fn dev_command(line: &str, cx: &mut App) {
                 }
             }
         }
-        // dr <命令>: 開いている Diff のレビューの窓への命令（ui/diff_review.rs の dev_command）
+        // dr <命令>: 開いている Diff のレビューの窓への命令（ui/diff_review/mod.rs の dev_command）
         "dr" => {
             for h in cx.windows() {
                 if let Some(w) = h.downcast::<ui::diff_review::DiffReview>() {
