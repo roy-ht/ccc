@@ -57,13 +57,18 @@ impl Backlog {
     }
 
     fn over(&self, limit: usize) -> bool {
-        self.bytes.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|n| n > limit)
+        self.bytes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|n| n > limit)
     }
 
     /// Waits (never under the state lock) until at most `limit` bytes are queued or the writer stopped.
     fn wait(&self, limit: usize, timeout: Duration) {
         let bytes = self.bytes.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = self.changed.wait_timeout_while(bytes, timeout, |b| b.is_some_and(|n| n > limit));
+        let _ = self
+            .changed
+            .wait_timeout_while(bytes, timeout, |b| b.is_some_and(|n| n > limit));
     }
 }
 
@@ -141,7 +146,8 @@ impl Holder {
 
     fn wait_for_sweeps(&self) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self.sweeps.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        while self.sweeps.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(25));
         }
     }
@@ -149,11 +155,14 @@ impl Holder {
     /// Ends everything carrying `scope`, in the background.
     fn sweep(self: &Arc<Self>, scope: Option<String>) {
         let Some(scope) = scope else { return };
-        self.sweeps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.sweeps
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let holder = self.clone();
         std::thread::spawn(move || {
             crate::sweep::sweep(&[scope]);
-            holder.sweeps.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            holder
+                .sweeps
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
     }
 
@@ -189,7 +198,13 @@ impl Holder {
     }
 
     /// Writes one core's frames in order; a failed write means that core is gone.
-    fn write_to_core(&self, generation: u64, mut stream: Stream, frames: Receiver<Vec<u8>>, backlog: Arc<Backlog>) {
+    fn write_to_core(
+        &self,
+        generation: u64,
+        mut stream: Stream,
+        frames: Receiver<Vec<u8>>,
+        backlog: Arc<Backlog>,
+    ) {
         for frame in frames {
             if stream.write_all(&frame).is_err() {
                 break;
@@ -226,7 +241,13 @@ impl Holder {
                     .iter()
                     .map(|id| {
                         let t = &st.terms[id];
-                        HeldTerminal { id: *id, pid: t.pid, cols: t.cols, rows: t.rows, exit: t.exit }
+                        HeldTerminal {
+                            id: *id,
+                            pid: t.pid,
+                            cols: t.cols,
+                            rows: t.rows,
+                            exit: t.exit,
+                        }
                     })
                     .collect(),
             };
@@ -236,11 +257,19 @@ impl Holder {
                 out.extend(proto::frame(proto::TAIL, *id, &[a, b].concat()));
             }
             let (frames, queued) = std::sync::mpsc::channel();
-            let backlog = Arc::new(Backlog { bytes: Mutex::new(Some(0)), changed: Condvar::new() });
+            let backlog = Arc::new(Backlog {
+                bytes: Mutex::new(Some(0)),
+                changed: Condvar::new(),
+            });
             let (writer, kept) = (stream.try_clone()?, stream.try_clone()?);
             let (holder, written, generation) = (self.clone(), backlog.clone(), st.generation);
             std::thread::spawn(move || holder.write_to_core(generation, writer, queued, written));
-            st.core = Some(Core { generation, frames, backlog, stream: kept });
+            st.core = Some(Core {
+                generation,
+                frames,
+                backlog,
+                stream: kept,
+            });
             self.to_core(&mut st, &out);
             generation
         };
@@ -281,8 +310,15 @@ impl Holder {
                 }
                 proto::FOREGROUND => {
                     let mut st = self.lock();
-                    let pgid = st.terms.get(&id).filter(|t| t.exit.is_none()).map_or(-1, |t| t.pty.foreground());
-                    self.to_core(&mut st, &proto::json_frame(proto::FOREGROUND_IS, id, &proto::Foreground { pgid }));
+                    let pgid = st
+                        .terms
+                        .get(&id)
+                        .filter(|t| t.exit.is_none())
+                        .map_or(-1, |t| t.pty.foreground());
+                    self.to_core(
+                        &mut st,
+                        &proto::json_frame(proto::FOREGROUND_IS, id, &proto::Foreground { pgid }),
+                    );
                 }
                 proto::RELEASE => {
                     if let Some(t) = self.lock().terms.remove(&id)
@@ -294,7 +330,8 @@ impl Holder {
                     self.exit_if_drained();
                 }
                 proto::DRAIN => {
-                    self.draining.store(true, std::sync::atomic::Ordering::SeqCst);
+                    self.draining
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                     self.exit_if_drained();
                 }
                 proto::GOODBYE => {
@@ -311,7 +348,8 @@ impl Holder {
                     if mode == Goodbye::Shutdown {
                         // Whatever the core's stop missed (started since, or hiding) ends
                         // here, before the goodbye: the stop returns when all is gone.
-                        let scopes: Vec<Option<String>> = st.terms.values().map(|t| t.scope.clone()).collect();
+                        let scopes: Vec<Option<String>> =
+                            st.terms.values().map(|t| t.scope.clone()).collect();
                         drop(st);
                         scopes.into_iter().for_each(|scope| self.sweep(scope));
                         self.wait_for_sweeps();
@@ -344,7 +382,10 @@ impl Holder {
             .and_then(|(pty, child)| Ok((pty.reader()?, pty.writer()?, pty, child)));
         let frame = match started {
             Err(e) => {
-                let error = format!("cannot start {:?}: {e}", spec.argv.first().map_or("", |s| s.as_str()));
+                let error = format!(
+                    "cannot start {:?}: {e}",
+                    spec.argv.first().map_or("", |s| s.as_str())
+                );
                 eprintln!("holder: {}: {error}", crate::terminals::address(id));
                 proto::json_frame(proto::SPAWN_FAILED, id, &proto::SpawnFailed { error })
             }
@@ -394,13 +435,20 @@ impl Holder {
                 Err(_) => break, // EIO: every slave side closed
             };
             let mut st = self.lock();
-            let Some(t) = st.terms.get_mut(&id) else { break };
+            let Some(t) = st.terms.get_mut(&id) else {
+                break;
+            };
             t.tail.extend(&buf[..n]);
             let excess = t.tail.len().saturating_sub(TAIL_BYTES);
             t.tail.drain(..excess);
             self.to_core(&mut st, &proto::frame(proto::OUTPUT, id, &buf[..n]));
             // A core that falls behind slows its programs, as a PTY nobody reads would.
-            let Some(backlog) = st.core.as_ref().map(|c| c.backlog.clone()).filter(|b| b.over(BACKLOG_BYTES)) else {
+            let Some(backlog) = st
+                .core
+                .as_ref()
+                .map(|c| c.backlog.clone())
+                .filter(|b| b.over(BACKLOG_BYTES))
+            else {
                 continue;
             };
             st.terms.get_mut(&id).expect("just found").drains_since = None;
@@ -432,9 +480,11 @@ impl Holder {
         // goes too, before the exit is reported. If we die first, the core still
         // sees it live and ends what carries its scope itself.
         if let Some(scope) = scope {
-            self.sweeps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.sweeps
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             crate::sweep::sweep(&[scope]);
-            self.sweeps.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            self.sweeps
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
         let exited = Instant::now();
         let mut st = self.lock();
@@ -449,7 +499,11 @@ impl Holder {
             if left.is_zero() {
                 break;
             }
-            st = self.changed.wait_timeout(st, left).unwrap_or_else(|p| p.into_inner()).0;
+            st = self
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
         }
         if let Some(t) = st.terms.get_mut(&id) {
             t.exit = Some(exit);
@@ -469,9 +523,14 @@ impl Holder {
                 self.exit();
             }
             let now = Instant::now();
-            st.restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(300));
+            st.restarts
+                .retain(|t| now.duration_since(*t) < Duration::from_secs(300));
             let backoff = self.grace * 2u32.pow(st.restarts.len().min(6) as u32);
-            if st.restarts.last().is_some_and(|t| now.duration_since(*t) < backoff.min(Duration::from_secs(60))) {
+            if st
+                .restarts
+                .last()
+                .is_some_and(|t| now.duration_since(*t) < backoff.min(Duration::from_secs(60)))
+            {
                 continue;
             }
             st.restarts.push(now);

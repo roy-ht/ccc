@@ -11,7 +11,10 @@ use windows_sys::Win32::System::RemoteDesktop::*;
 use windows_sys::Win32::System::Threading::*;
 
 pub fn check_autostart() -> Result<(), RpcError> {
-    if !super::SSH_LOGIN.iter().any(|key| std::env::var_os(key).is_some()) {
+    if !super::SSH_LOGIN
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+    {
         return Ok(());
     }
     let message = match unsafe { elevated_desktop_user() } {
@@ -48,9 +51,22 @@ unsafe fn elevated_desktop_user() -> io::Result<bool> {
         if elevation.TokenIsElevated == 0 {
             return Ok(false);
         }
-        GetTokenInformation(token.as_raw_handle() as HANDLE, TokenUser, null_mut(), 0, &mut n);
+        GetTokenInformation(
+            token.as_raw_handle() as HANDLE,
+            TokenUser,
+            null_mut(),
+            0,
+            &mut n,
+        );
         let mut user = vec![0usize; (n as usize).div_ceil(size_of::<usize>())];
-        if GetTokenInformation(token.as_raw_handle() as HANDLE, TokenUser, user.as_mut_ptr().cast(), n, &mut n) == 0 {
+        if GetTokenInformation(
+            token.as_raw_handle() as HANDLE,
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            n,
+            &mut n,
+        ) == 0
+        {
             return Err(io::Error::last_os_error());
         }
         let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
@@ -59,39 +75,44 @@ unsafe fn elevated_desktop_user() -> io::Result<bool> {
         if WTSEnumerateSessionsW(null_mut(), 0, 1, &mut sessions, &mut count) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let found = std::slice::from_raw_parts(sessions, count as usize).iter().any(|session| {
-            if session.SessionId == 0 {
-                return false;
-            }
-            let name = session_text(session.SessionId, WTSUserName);
-            if name.is_empty() {
-                return false;
-            }
-            let domain = session_text(session.SessionId, WTSDomainName);
-            let account: Vec<u16> = format!("{domain}\\{name}").encode_utf16().chain(Some(0)).collect();
-            let (mut size, mut domain_size, mut kind) = (0, 0, 0);
-            LookupAccountNameW(
-                null(),
-                account.as_ptr(),
-                null_mut(),
-                &mut size,
-                null_mut(),
-                &mut domain_size,
-                &mut kind,
-            );
-            let mut other_sid = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
-            let mut domain = vec![0u16; domain_size as usize];
-            LookupAccountNameW(
-                null(),
-                account.as_ptr(),
-                other_sid.as_mut_ptr().cast(),
-                &mut size,
-                domain.as_mut_ptr(),
-                &mut domain_size,
-                &mut kind,
-            ) != 0
-                && EqualSid(sid, other_sid.as_ptr().cast_mut().cast()) != 0
-        });
+        let found = std::slice::from_raw_parts(sessions, count as usize)
+            .iter()
+            .any(|session| {
+                if session.SessionId == 0 {
+                    return false;
+                }
+                let name = session_text(session.SessionId, WTSUserName);
+                if name.is_empty() {
+                    return false;
+                }
+                let domain = session_text(session.SessionId, WTSDomainName);
+                let account: Vec<u16> = format!("{domain}\\{name}")
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect();
+                let (mut size, mut domain_size, mut kind) = (0, 0, 0);
+                LookupAccountNameW(
+                    null(),
+                    account.as_ptr(),
+                    null_mut(),
+                    &mut size,
+                    null_mut(),
+                    &mut domain_size,
+                    &mut kind,
+                );
+                let mut other_sid = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+                let mut domain = vec![0u16; domain_size as usize];
+                LookupAccountNameW(
+                    null(),
+                    account.as_ptr(),
+                    other_sid.as_mut_ptr().cast(),
+                    &mut size,
+                    domain.as_mut_ptr(),
+                    &mut domain_size,
+                    &mut kind,
+                ) != 0
+                    && EqualSid(sid, other_sid.as_ptr().cast_mut().cast()) != 0
+            });
         WTSFreeMemory(sessions.cast());
         Ok(found)
     }
@@ -104,7 +125,10 @@ unsafe fn session_text(session: u32, class: WTS_INFO_CLASS) -> String {
         if WTSQuerySessionInformationW(null_mut(), session, class, &mut text, &mut bytes) == 0 {
             return String::new();
         }
-        let result = String::from_utf16_lossy(std::slice::from_raw_parts(text, (bytes as usize / 2).saturating_sub(1)));
+        let result = String::from_utf16_lossy(std::slice::from_raw_parts(
+            text,
+            (bytes as usize / 2).saturating_sub(1),
+        ));
         WTSFreeMemory(text.cast());
         result
     }

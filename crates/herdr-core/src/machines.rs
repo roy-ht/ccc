@@ -35,7 +35,10 @@ pub struct Machine {
 
 impl Machine {
     pub fn reach(&self) -> Reach<'_> {
-        Reach { target: &self.target, via: self.via }
+        Reach {
+            target: &self.target,
+            via: self.via,
+        }
     }
 }
 
@@ -50,16 +53,27 @@ impl Reach<'_> {
     /// Says how to add it again, for hints.
     fn add(&self) -> String {
         match self.via {
-            true => format!("hc machine add --via '{}' --name <name>", self.target.replace('\'', r"'\''")),
+            true => format!(
+                "hc machine add --via '{}' --name <name>",
+                self.target.replace('\'', r"'\''")
+            ),
             false => format!("hc machine add {}", self.target),
         }
     }
 
     /// The command that runs `line` there.
-    fn command(&self, paths: &crate::paths::Paths, extra: &[&str], line: &str) -> std::process::Command {
+    fn command(
+        &self,
+        paths: &crate::paths::Paths,
+        extra: &[&str],
+        line: &str,
+    ) -> std::process::Command {
         if self.via {
             let mut cmd = std::process::Command::new("sh");
-            cmd.arg("-c").arg(format!("{} \"$1\"", self.target)).arg("sh").arg(line);
+            cmd.arg("-c")
+                .arg(format!("{} \"$1\"", self.target))
+                .arg("sh")
+                .arg(line);
             return cmd;
         }
         let mut cmd = ssh(paths, self.target, extra);
@@ -98,7 +112,9 @@ pub fn save(state: &Path, machines: &[Machine]) {
 /// `can@rohan:2222`, as people write a port, in the form ssh takes it
 /// (`ssh://can@rohan:2222`): ssh reads a plain `rohan:2222` as a host name.
 pub fn ssh_target(target: String) -> String {
-    let host = target.rsplit_once('@').map_or(target.as_str(), |(_, host)| host);
+    let host = target
+        .rsplit_once('@')
+        .map_or(target.as_str(), |(_, host)| host);
     match host.split_once(':') {
         Some((h, port))
             if !target.starts_with("ssh://")
@@ -117,10 +133,21 @@ pub fn default_name(target: &str, taken: impl Fn(&str) -> bool) -> Option<String
     let t = target.strip_prefix("ssh://").unwrap_or(target);
     let host = t.rsplit_once('@').map_or(t, |(_, host)| host);
     let host = host.split(':').next()?.to_ascii_lowercase();
-    let ip = host.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
-    let mut name = if ip { host } else { host.split('.').next()?.to_string() };
+    let ip = host
+        .split('.')
+        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+    let mut name = if ip {
+        host
+    } else {
+        host.split('.').next()?.to_string()
+    };
     if name.len() > 32 {
-        name = name.chars().take(32).collect::<String>().trim_end_matches('-').into();
+        name = name
+            .chars()
+            .take(32)
+            .collect::<String>()
+            .trim_end_matches('-')
+            .into();
     }
     check_name(&name).ok()?;
     let base = name.clone();
@@ -128,7 +155,11 @@ pub fn default_name(target: &str, taken: impl Fn(&str) -> bool) -> Option<String
     while taken(&name) {
         number += 1;
         let suffix = format!("-{number}");
-        name = format!("{}{}", base[..base.len().min(32 - suffix.len())].trim_end_matches('-'), suffix);
+        name = format!(
+            "{}{}",
+            base[..base.len().min(32 - suffix.len())].trim_end_matches('-'),
+            suffix
+        );
     }
     Some(name)
 }
@@ -139,12 +170,19 @@ pub fn check_target(to: Reach) -> Result<(), RpcError> {
     let target = to.target;
     if to.via {
         if cfg!(windows) || target.trim().is_empty() || target.chars().any(char::is_control) {
-            return Err(RpcError::invalid_params(format!("bad command {target:?}: one line, run by sh here")));
+            return Err(RpcError::invalid_params(format!(
+                "bad command {target:?}: one line, run by sh here"
+            )));
         }
         return Ok(());
     }
-    if target.is_empty() || target.starts_with('-') || target.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(RpcError::invalid_params(format!("bad ssh target {target:?}")));
+    if target.is_empty()
+        || target.starts_with('-')
+        || target.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(RpcError::invalid_params(format!(
+            "bad ssh target {target:?}"
+        )));
     }
     Ok(())
 }
@@ -156,7 +194,11 @@ fn control_path(paths: &crate::paths::Paths, target: &str) -> std::path::PathBuf
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     target.hash(&mut h);
-    paths.socket.parent().expect("socket has a dir").join(format!("ssh-{:012x}", h.finish() & 0xffff_ffff_ffff))
+    paths
+        .socket
+        .parent()
+        .expect("socket has a dir")
+        .join(format!("ssh-{:012x}", h.finish() & 0xffff_ffff_ffff))
 }
 
 /// `ssh` riding the shared login when there is one, with `extra` options; or
@@ -171,8 +213,14 @@ fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::proces
     let mut ssh = std::process::Command::new("ssh");
     #[cfg(unix)]
     {
-        let master = if extra.iter().any(|o| o.starts_with("ControlPersist")) { "auto" } else { "no" };
-        ssh.arg("-S").arg(control_path(paths, target)).args(["-o", &format!("ControlMaster={master}")]);
+        let master = if extra.iter().any(|o| o.starts_with("ControlPersist")) {
+            "auto"
+        } else {
+            "no"
+        };
+        ssh.arg("-S")
+            .arg(control_path(paths, target))
+            .args(["-o", &format!("ControlMaster={master}")]);
     }
     #[cfg(windows)]
     let _ = (paths, target); // Windows OpenSSH has no ControlMaster support.
@@ -191,12 +239,21 @@ pub fn login(paths: &crate::paths::Paths, to: Reach) -> Result<(), RpcError> {
     if to.via || cfg!(windows) {
         return Ok(());
     }
-    paths.create_dirs().map_err(|e| RpcError::internal(e.to_string()))?;
+    paths
+        .create_dirs()
+        .map_err(|e| RpcError::internal(e.to_string()))?;
     let mut cmd = ssh(paths, target, &["BatchMode=no", "ControlPersist=600"]);
-    cmd.env_remove("SSH_ASKPASS").env("SSH_ASKPASS_REQUIRE", "never").arg(target).arg("exit");
+    cmd.env_remove("SSH_ASKPASS")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .arg(target)
+        .arg("exit");
     match cmd.status() {
         Ok(s) if s.success() => Ok(()),
-        Ok(_) => Err(RpcError::new("needs_login", format!("logging in to {target} failed"), "ssh said why, above")),
+        Ok(_) => Err(RpcError::new(
+            "needs_login",
+            format!("logging in to {target} failed"),
+            "ssh said why, above",
+        )),
         Err(e) => Err(unreachable(to, &format!("cannot run ssh: {e}"))),
     }
 }
@@ -218,7 +275,11 @@ pub fn logout(paths: &crate::paths::Paths, to: Reach) {
 static WINDOWS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn is_windows(target: &str) -> bool {
-    WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|t| t == target)
+    WINDOWS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .any(|t| t == target)
 }
 
 /// Where install.ps1 puts hc, from the home folder an ssh session starts in.
@@ -230,21 +291,37 @@ const WINDOWS_HC: &str = r".\AppData\Local\Programs\herdr-core\herdr-core.exe";
 /// ~/.local/bin. On Windows, whose shell may be cmd or PowerShell, one line
 /// both read alike; the installer put hc on PATH. Never prompts: a login a
 /// person must type fails fast.
-fn pipe(paths: &crate::paths::Paths, to: Reach, session: Option<&str>, windows: bool) -> tokio::process::Command {
+fn pipe(
+    paths: &crate::paths::Paths,
+    to: Reach,
+    session: Option<&str>,
+    windows: bool,
+) -> tokio::process::Command {
     let remote = if windows {
-        let session = session.map(|s| format!(" --session {s}")).unwrap_or_default();
+        let session = session
+            .map(|s| format!(" --session {s}"))
+            .unwrap_or_default();
         format!(
             "cmd /d /c \"if exist {WINDOWS_HC} ({WINDOWS_HC} connect{session}) else (echo {NOT_HERE} 1>&2 & exit /b 127)\""
         )
     } else {
-        let session = session.map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
+        let session = session
+            .map(|s| format!("HC_SESSION={s} "))
+            .unwrap_or_default();
         format!(
             "sh -c 'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
         )
     };
-    let options = ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
+    let options = [
+        "BatchMode=yes",
+        "ConnectTimeout=10",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=4",
+    ];
     let mut cmd = tokio::process::Command::from(to.command(paths, &options, &remote));
-    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
     cmd
 }
@@ -256,7 +333,9 @@ fn unreachable(to: Reach, why: &str) -> RpcError {
     let target = to.target;
     let hint = match to.via {
         true => format!("check that `{target} echo ok` prints ok without asking anything"),
-        false => format!("check that `ssh {target}` logs in without a password prompt (keys or an agent)"),
+        false => format!(
+            "check that `ssh {target}` logs in without a password prompt (keys or an agent)"
+        ),
     };
     RpcError::new("unreachable", format!("cannot reach {target}: {why}"), hint)
 }
@@ -264,7 +343,9 @@ fn unreachable(to: Reach, why: &str) -> RpcError {
 /// ssh refused us a login only a person can give (code, password, key).
 fn wants_login(err: &str) -> bool {
     err.contains("Permission denied")
-        && ["publickey", "keyboard-interactive", "password"].iter().any(|k| err.contains(k))
+        && ["publickey", "keyboard-interactive", "password"]
+            .iter()
+            .any(|k| err.contains(k))
 }
 
 /// An open pipe to the core there, past its hello.
@@ -278,7 +359,11 @@ pub struct Dialed {
 }
 
 /// Dials, says hello and hangs up: the other core's hello, or why not.
-pub async fn hello(paths: &crate::paths::Paths, to: Reach<'_>, session: Option<&str>) -> Result<Value, RpcError> {
+pub async fn hello(
+    paths: &crate::paths::Paths,
+    to: Reach<'_>,
+    session: Option<&str>,
+) -> Result<Value, RpcError> {
     Ok(dial(paths, to, session, json!({})).await?.hello)
 }
 
@@ -290,11 +375,22 @@ pub async fn dial(
     hello: Value,
 ) -> Result<Dialed, RpcError> {
     let mut probe_windows = false;
-    match dial_once(paths, to, session, hello.clone(), is_windows(to.target), &mut probe_windows).await {
-        Err(e) if probe_windows => match dial_once(paths, to, session, hello, true, &mut probe_windows).await {
-            Err(_) if !is_windows(to.target) => Err(e),
-            result => result,
-        },
+    match dial_once(
+        paths,
+        to,
+        session,
+        hello.clone(),
+        is_windows(to.target),
+        &mut probe_windows,
+    )
+    .await
+    {
+        Err(e) if probe_windows => {
+            match dial_once(paths, to, session, hello, true, &mut probe_windows).await {
+                Err(_) if !is_windows(to.target) => Err(e),
+                result => result,
+            }
+        }
         other => other,
     }
 }
@@ -308,12 +404,19 @@ async fn dial_once(
     probe_windows: &mut bool,
 ) -> Result<Dialed, RpcError> {
     let target = to.target;
-    let mut child =
-        pipe(paths, to, session, windows).spawn().map_err(|e| unreachable(to, &format!("cannot run it: {e}")))?;
-    let (mut stdin, stdout, mut stderr) =
-        (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let mut child = pipe(paths, to, session, windows)
+        .spawn()
+        .map_err(|e| unreachable(to, &format!("cannot run it: {e}")))?;
+    let (mut stdin, stdout, mut stderr) = (
+        child.stdin.take().unwrap(),
+        child.stdout.take().unwrap(),
+        child.stderr.take().unwrap(),
+    );
     let mut params = json!({"generation": crate::api::GENERATION});
-    params.as_object_mut().unwrap().extend(hello.as_object().cloned().unwrap_or_default());
+    params
+        .as_object_mut()
+        .unwrap()
+        .extend(hello.as_object().cloned().unwrap_or_default());
     let req = json!({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": params});
     let _ = stdin.write_all(format!("{req}\n").as_bytes()).await;
     // A login may print a banner first: the reply is the first line that is one.
@@ -349,11 +452,15 @@ async fn dial_once(
             if !windows {
                 // Windows may find Git's sh but fail in its shim or mangle
                 // the script's quoting. Only our marker proves the script ran.
-                *probe_windows = status != Some(255) && !err.contains(NOT_HERE) && !wants_login(&err);
+                *probe_windows =
+                    status != Some(255) && !err.contains(NOT_HERE) && !wants_login(&err);
             }
             let missing_windows = windows && err.contains(NOT_HERE);
             if missing_windows && !is_windows(target) {
-                WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
+                WINDOWS
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(target.to_string());
             }
             // Some connection wrappers collapse all remote failures to exit code 1.
             if status == Some(127) || err.contains(NOT_HERE) {
@@ -368,7 +475,9 @@ async fn dial_once(
                     return Err(RpcError::new(
                         "needs_login",
                         format!("SSH authentication to {target} failed"),
-                        format!("check that `ssh {target}` logs in without a password prompt (keys or an agent)"),
+                        format!(
+                            "check that `ssh {target}` logs in without a password prompt (keys or an agent)"
+                        ),
                     ));
                 }
                 return Err(RpcError::new(
@@ -377,12 +486,18 @@ async fn dial_once(
                     format!("run `{}` in a terminal", to.add()),
                 ));
             }
-            let why = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("the connection closed");
+            let why = err
+                .lines()
+                .rfind(|l| !l.trim().is_empty())
+                .unwrap_or("the connection closed");
             return Err(unreachable(to, why.trim()));
         }
     };
     if windows && !is_windows(target) {
-        WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
+        WINDOWS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(target.to_string());
     }
     match reply.get("error") {
         Some(e) if e["data"]["kind"] == "unsupported_generation" => Err(RpcError::new(
@@ -391,7 +506,13 @@ async fn dial_once(
             format!("in a terminal, `{}` offers to update it", to.add()),
         )),
         Some(e) => Err(RpcError::from_json(e)),
-        None => Ok(Dialed { child, stdin, stdout: lines, stderr, hello: reply["result"].clone() }),
+        None => Ok(Dialed {
+            child,
+            stdin,
+            stdout: lines,
+            stderr,
+            hello: reply["result"].clone(),
+        }),
     }
 }
 
@@ -414,7 +535,12 @@ fn platform(uname: &str) -> String {
 
 /// Runs `command` there as its login shell takes it (riding the shared
 /// login), feeding it `input`: the last line it printed.
-fn run_there(paths: &crate::paths::Paths, to: Reach, command: &str, input: &[u8]) -> Result<String, RpcError> {
+fn run_there(
+    paths: &crate::paths::Paths,
+    to: Reach,
+    command: &str,
+    input: &[u8],
+) -> Result<String, RpcError> {
     let out = run_raw(paths, to, command, input)?;
     match out.status.success() {
         true => Ok(last_line(&out.stdout)),
@@ -427,7 +553,12 @@ fn run_there(paths: &crate::paths::Paths, to: Reach, command: &str, input: &[u8]
 }
 
 fn last_line(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string()
+    String::from_utf8_lossy(b)
+        .lines()
+        .rfind(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 fn run_raw(
@@ -438,12 +569,18 @@ fn run_raw(
 ) -> Result<std::process::Output, RpcError> {
     use std::io::Write;
     let mut cmd = to.command(paths, &["BatchMode=yes", "ConnectTimeout=10"], command);
-    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| unreachable(to, &format!("cannot run it: {e}")))?;
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| unreachable(to, &format!("cannot run it: {e}")))?;
     let mut stdin = child.stdin.take().expect("piped");
     let input = input.to_vec();
     let feeder = std::thread::spawn(move || stdin.write_all(&input));
-    let out = child.wait_with_output().map_err(|e| unreachable(to, &e.to_string()))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| unreachable(to, &e.to_string()))?;
     let _ = feeder.join();
     Ok(out)
 }
@@ -452,7 +589,11 @@ fn run_raw(
 /// ~/.local/bin/herdr-core (adding `hc` beside it only if there is none),
 /// and restarts hc there in `session`, so terminals there keep running.
 /// Returns what the installed one says it is.
-pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) -> Result<String, RpcError> {
+pub fn install(
+    paths: &crate::paths::Paths,
+    to: Reach,
+    session: Option<&str>,
+) -> Result<String, RpcError> {
     check_target(to)?;
     let target = to.target;
     if let Some(s) = session {
@@ -469,9 +610,16 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     };
     if windows {
         if to.via {
-            return Err(RpcError::new("install_failed", format!("{target} runs Windows"), "install hc there yourself"));
+            return Err(RpcError::new(
+                "install_failed",
+                format!("{target} runs Windows"),
+                "install hc there yourself",
+            ));
         }
-        WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
+        WINDOWS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(target.to_string());
         return install_windows(paths, target, session);
     }
     if !probe.status.success() {
@@ -488,7 +636,9 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     let current = std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| RpcError::internal(format!("cannot find this hc: {e}")))?;
-    let bin = if there == here && (bundle || !current.ends_with("Herdr Core.app/Contents/MacOS/herdr-core")) {
+    let bin = if there == here
+        && (bundle || !current.ends_with("Herdr Core.app/Contents/MacOS/herdr-core"))
+    {
         current
     } else {
         let version = env!("CARGO_PKG_VERSION");
@@ -504,7 +654,9 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     };
     let (exe, bundled) = install_payload(&bin, &scratch.0)?;
     let n = exe.len();
-    let session = session.map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
+    let session = session
+        .map(|s| format!("HC_SESSION={s} "))
+        .unwrap_or_default();
     if bundled {
         let script = format!(
             "set -e; d=$HOME/.local/bin; mkdir -p \"$d\"; t=$(mktemp -d); trap \"rm -rf \\\"$t\\\"\" EXIT; \
@@ -560,7 +712,11 @@ fn install_payload(bin: &Path, scratch: &Path) -> Result<(Vec<u8>, bool), RpcErr
 /// Windows there: this version's release zip and the installer go to its
 /// home folder, and the installer runs from them (no download there). It
 /// swaps an hc already there the planned way, so its terminals keep running.
-fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&str>) -> Result<String, RpcError> {
+fn install_windows(
+    paths: &crate::paths::Paths,
+    target: &str,
+    session: Option<&str>,
+) -> Result<String, RpcError> {
     let scratch = crate::releases::Scratch::new()?;
     let version = env!("CARGO_PKG_VERSION");
     let m = crate::releases::manifest(Some(version), &scratch.0).map_err(|_| {
@@ -574,21 +730,32 @@ fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&s
     let script = scratch.0.join("hc-install.ps1");
     std::fs::write(&script, include_str!("../distribution/install.ps1"))
         .map_err(|e| RpcError::internal(e.to_string()))?;
-    std::fs::copy(&zip, scratch.0.join("hc-install.zip")).map_err(|e| RpcError::internal(e.to_string()))?;
+    std::fs::copy(&zip, scratch.0.join("hc-install.zip"))
+        .map_err(|e| RpcError::internal(e.to_string()))?;
     let mut scp = std::process::Command::new("scp");
     scp.arg("-q");
     #[cfg(unix)]
     scp.arg("-o")
-        .arg(format!("ControlPath={}", control_path(paths, target).display()))
+        .arg(format!(
+            "ControlPath={}",
+            control_path(paths, target).display()
+        ))
         .args(["-o", "ControlMaster=no"]);
     scp.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
-    scp.arg(scratch.0.join("hc-install.zip")).arg(&script).arg(format!("{target}:"));
+    scp.arg(scratch.0.join("hc-install.zip"))
+        .arg(&script)
+        .arg(format!("{target}:"));
     let to = Reach { target, via: false };
-    let out = scp.output().map_err(|e| unreachable(to, &format!("cannot run scp: {e}")))?;
+    let out = scp
+        .output()
+        .map_err(|e| unreachable(to, &format!("cannot run scp: {e}")))?;
     if !out.status.success() {
         return Err(RpcError::new(
             "install_failed",
-            format!("copying hc to {target}: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            format!(
+                "copying hc to {target}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
             "nothing was changed there",
         ));
     }
@@ -597,7 +764,9 @@ fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&s
     run_there(
         paths,
         to,
-        &format!("powershell -NoProfile -ExecutionPolicy Bypass -File hc-install.ps1 hc-install.zip{session}"),
+        &format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -File hc-install.ps1 hc-install.zip{session}"
+        ),
         b"",
     )?;
     run_there(paths, to, &format!("{WINDOWS_HC} --version"), b"")
@@ -612,19 +781,47 @@ mod tests {
         let default_name = |target| super::default_name(target, |_| false);
         assert_eq!(default_name("rohan").as_deref(), Some("rohan"));
         assert_eq!(default_name("can@Rohan.lan").as_deref(), Some("rohan"));
-        assert_eq!(default_name("ssh://can@rohan:2222").as_deref(), Some("rohan"));
-        assert_eq!(ssh_target("can@10.0.0.7:4396".into()), "ssh://can@10.0.0.7:4396");
+        assert_eq!(
+            default_name("ssh://can@rohan:2222").as_deref(),
+            Some("rohan")
+        );
+        assert_eq!(
+            ssh_target("can@10.0.0.7:4396".into()),
+            "ssh://can@10.0.0.7:4396"
+        );
         assert_eq!(ssh_target("rohan:2222".into()), "ssh://rohan:2222");
-        for unchanged in ["rohan", "can@rohan", "ssh://can@rohan:2222", "can@fe80::1", "[::1]:22x", "can@rohan:"] {
+        for unchanged in [
+            "rohan",
+            "can@rohan",
+            "ssh://can@rohan:2222",
+            "can@fe80::1",
+            "[::1]:22x",
+            "can@rohan:",
+        ] {
             assert_eq!(ssh_target(unchanged.into()), unchanged);
         }
         assert_eq!(default_name("root@10.0.0.7").as_deref(), Some("10.0.0.7"));
         assert_eq!(default_name("[::1]"), None);
-        assert_eq!(default_name(&format!("{}-extra.example.com", "a".repeat(31))), Some("a".repeat(31)));
-        assert_eq!(super::default_name("rohan", |name| name == "rohan"), Some("rohan-2".into()));
+        assert_eq!(
+            default_name(&format!("{}-extra.example.com", "a".repeat(31))),
+            Some("a".repeat(31))
+        );
+        assert_eq!(
+            super::default_name("rohan", |name| name == "rohan"),
+            Some("rohan-2".into())
+        );
         let ssh = |target| Reach { target, via: false };
-        assert!(check_target(ssh("-oProxyCommand=x")).is_err() && check_target(ssh("a b")).is_err());
-        assert!(check_target(Reach { target: "fly ssh console -C", via: true }).is_ok() || cfg!(windows));
+        assert!(
+            check_target(ssh("-oProxyCommand=x")).is_err() && check_target(ssh("a b")).is_err()
+        );
+        assert!(
+            check_target(Reach {
+                target: "fly ssh console -C",
+                via: true
+            })
+            .is_ok()
+                || cfg!(windows)
+        );
         assert_eq!(platform("Darwin arm64"), "macos aarch64");
         assert_eq!(platform("Linux x86_64"), "linux x86_64");
         assert_eq!(platform("MINGW64_NT-10.0 x86_64"), "windows x86_64");
@@ -634,8 +831,22 @@ mod tests {
     #[test]
     fn a_windows_box_gets_one_line_cmd_and_powershell_read_alike() {
         let paths = crate::paths::Paths::from_env().unwrap();
-        let cmd = pipe(&paths, Reach { target: "winbox", via: false }, Some("s1"), true);
-        let line = cmd.as_std().get_args().last().unwrap().to_string_lossy().into_owned();
+        let cmd = pipe(
+            &paths,
+            Reach {
+                target: "winbox",
+                via: false,
+            },
+            Some("s1"),
+            true,
+        );
+        let line = cmd
+            .as_std()
+            .get_args()
+            .last()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(
             line,
             format!(

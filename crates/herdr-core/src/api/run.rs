@@ -8,7 +8,9 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         Some(name) => crate::templates::load(&core.paths, name)?,
         None => None,
     };
-    let first = template.as_ref().map(|t| crate::templates::first_message(t, &p.argv[1..].join(" ")));
+    let first = template
+        .as_ref()
+        .map(|t| crate::templates::first_message(t, &p.argv[1..].join(" ")));
     match (&template, p.line.take(), p.argv.is_empty()) {
         // A shell line (VAR=value prefixes, quotes, ~); sh replaces itself with a single command.
         (Some(t), None, _) => p.argv = vec!["sh".into(), "-c".into(), t.command.clone()],
@@ -20,7 +22,11 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     }
     let quiet_ready = template.as_ref().is_some_and(|t| t.ready_when_quiet);
     let caller = p.caller.clone();
-    let timeout = if p.wait { Some(wait_timeout(core, p.timeout)?) } else { None }; // checked before it starts
+    let timeout = if p.wait {
+        Some(wait_timeout(core, p.timeout)?)
+    } else {
+        None
+    }; // checked before it starts
     if p.wait {
         // A pager in a real terminal waits for a person: a waited run would hang on it.
         for pager in ["PAGER", "GIT_PAGER", "GH_PAGER"] {
@@ -30,7 +36,10 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     let started = start(core, p, template).await?;
     let id = started.id();
     let first_message = match first.filter(|text| !text.is_empty()) {
-        Some(text) => Some(core.first_message(id, quiet_ready, &text, caller.as_deref()).await),
+        Some(text) => Some(
+            core.first_message(id, quiet_ready, &text, caller.as_deref())
+                .await,
+        ),
         None => None,
     };
     if let Some(failed) = first_message.as_ref().filter(|f| !f.sent) {
@@ -45,7 +54,17 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         Some(timeout) => {
             // A template's task: wait for the turn it started, not the idle before it.
             let after_turn = first_message.as_ref().and_then(|f| f.turn);
-            let r = watch(core, caller.clone(), id, WaitSpec { output: None, timeout, after_turn }).await;
+            let r = watch(
+                core,
+                caller.clone(),
+                id,
+                WaitSpec {
+                    output: None,
+                    timeout,
+                    after_turn,
+                },
+            )
+            .await;
             let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
             let read = ReadParams {
                 terminal: crate::terminals::address(id),
@@ -55,13 +74,24 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
                 styled: false,
                 stitch: true,
             };
-            let text = tail(terminal_read(core, read).await.map(|r| r.text).unwrap_or_default(), id);
+            let text = tail(
+                terminal_read(core, read)
+                    .await
+                    .map(|r| r.text)
+                    .unwrap_or_default(),
+                id,
+            );
             has_seen(core, caller.as_deref(), id);
             (Some(r), Some(text))
         }
     };
     core.flush_saved().await?;
-    Ok(RunResult { terminal: Public(started), first_message, wait, output })
+    Ok(RunResult {
+        terminal: Public(started),
+        first_message,
+        wait,
+        output,
+    })
 }
 
 /// Output a run hands back: at most `RUN_OUTPUT` bytes, whole lines from the
@@ -86,7 +116,11 @@ pub(crate) fn tail(text: String, id: u32) -> String {
 /// A stopping core starts nothing: whatever it started now would outlive the stop.
 pub(crate) fn not_stopping(st: &crate::runtime::State) -> Result<(), RpcError> {
     match st.stopping {
-        true => Err(RpcError::new("unavailable", "the core is stopping", "run it again once it has stopped")),
+        true => Err(RpcError::new(
+            "unavailable",
+            "the core is stopping",
+            "run it again once it has stopped",
+        )),
         false => Ok(()),
     }
 }
@@ -107,7 +141,11 @@ pub(super) async fn start(
     let settings = crate::config::load(&core.paths.config)?;
     let (cols, rows) = match p.size {
         Some(size) if size.cols > 0 && size.rows > 0 => (size.cols, size.rows),
-        Some(_) => return Err(RpcError::invalid_params("size.cols and size.rows must be at least 1")),
+        Some(_) => {
+            return Err(RpcError::invalid_params(
+                "size.cols and size.rows must be at least 1",
+            ));
+        }
         None => settings.headless()?,
     };
     // A caller on another machine has no folder here: home, then.
@@ -125,9 +163,10 @@ pub(super) async fn start(
     let parent = match (&p.parent, &p.caller) {
         (Some(parent), _) => Some(crate::terminals::address(resolve(core, parent)?)),
         // Started from a terminal on the machine that dialed in: `desktop/t3`.
-        (None, Some(caller)) if !p.no_parent && from_afar => {
-            caller.split_once('/').and_then(|(_, t)| crate::terminals::parse_id(t)).map(|_| caller.clone())
-        }
+        (None, Some(caller)) if !p.no_parent && from_afar => caller
+            .split_once('/')
+            .and_then(|(_, t)| crate::terminals::parse_id(t))
+            .map(|_| caller.clone()),
         (None, Some(caller)) if !p.no_parent => crate::terminals::parse_id(caller)
             .filter(|id| core.lock().reg.terminals.contains_key(id))
             .map(crate::terminals::address),
@@ -173,15 +212,30 @@ pub(super) async fn start(
         st.reg.terminals.get_mut(&id).expect("just created").scope = Some(scope);
         let (tx, rx) = tokio::sync::oneshot::channel();
         st.pending.insert(id, tx);
-        st.reg.terminals.get_mut(&id).expect("just created").restart_env = p.env;
-        let spawn = proto::Spawn { argv: p.argv, env, cwd, cols, rows };
+        st.reg
+            .terminals
+            .get_mut(&id)
+            .expect("just created")
+            .restart_env = p.env;
+        let spawn = proto::Spawn {
+            argv: p.argv,
+            env,
+            cwd,
+            cols,
+            rows,
+        };
         st.reg.terminals.get_mut(&id).expect("just created").holder = Some(instance);
         // Queue the snapshot before spawning; the next start kills any unrecorded spawn.
         core.save(&st);
-        st.link(id).expect("assigned holder").send(&proto::json_frame(proto::SPAWN, id, &spawn));
+        st.link(id)
+            .expect("assigned holder")
+            .send(&proto::json_frame(proto::SPAWN, id, &spawn));
         (id, rx)
     };
-    let spawn_ms = std::env::var("HC_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
+    let spawn_ms = std::env::var("HC_SPAWN_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10_000);
     let spawned = tokio::time::timeout(Duration::from_millis(spawn_ms), rx).await;
     let mut st = core.lock();
     match spawned {
@@ -190,7 +244,9 @@ pub(super) async fn start(
         other => {
             st.pending.remove(&id);
             let keep = st.reg.terminals.get(&id).is_some_and(|t| {
-                t.keep && t.is_live() && (t.reason.is_some() || t.pid.is_some() || !matches!(&other, Ok(Ok(Err(_)))))
+                t.keep
+                    && t.is_live()
+                    && (t.reason.is_some() || t.pid.is_some() || !matches!(&other, Ok(Ok(Err(_)))))
             });
             if keep {
                 let t = st.reg.terminals.get_mut(&id).expect("kept live record");
@@ -206,7 +262,11 @@ pub(super) async fn start(
                 Ok(Ok(Err(e))) => e,
                 _ => "the holder did not answer".into(),
             };
-            Err(RpcError::new("spawn_failed", error, "check the program name and cwd"))
+            Err(RpcError::new(
+                "spawn_failed",
+                error,
+                "check the program name and cwd",
+            ))
         }
     }
 }
@@ -219,7 +279,10 @@ pub(crate) fn terminal_env(
     mut env: BTreeMap<String, String>,
 ) -> (BTreeMap<String, String>, String) {
     env.insert("HC_TERMINAL_ID".into(), crate::terminals::address(id));
-    env.insert("HC_TERMINAL_SOCKET".into(), core.paths.socket.display().to_string());
+    env.insert(
+        "HC_TERMINAL_SOCKET".into(),
+        core.paths.socket.display().to_string(),
+    );
     let scope = crate::sweep::token();
     env.insert(crate::sweep::VAR.into(), scope.clone());
     // Preserve the requested spelling, including symlinks.
@@ -229,12 +292,16 @@ pub(crate) fn terminal_env(
 
 /// The core's environment minus whoever started the core's identity, plus the
 /// caller's identity and this terminal's address.
-pub(crate) fn child_env(base: BTreeMap<String, String>, extra: BTreeMap<String, String>) -> BTreeMap<String, String> {
+pub(crate) fn child_env(
+    base: BTreeMap<String, String>,
+    extra: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = base
         .into_iter()
         .filter(|(k, _)| {
             !IDENTITY_VARS.contains(&k.as_str())
-                && !["HC_TERMINAL_ID", crate::sweep::VAR, crate::sweep::RUNTIME].contains(&k.as_str())
+                && !["HC_TERMINAL_ID", crate::sweep::VAR, crate::sweep::RUNTIME]
+                    .contains(&k.as_str())
         })
         .collect();
     crate::platform::merge_env(&mut env, extra);
@@ -244,8 +311,10 @@ pub(crate) fn child_env(base: BTreeMap<String, String>, extra: BTreeMap<String, 
     if let Some(lang) = crate::locale::for_programs(&env) {
         env.insert("LANG".into(), lang); // a core started from Finder has none
     }
-    env.entry("TERM".into()).or_insert_with(|| "xterm-256color".into());
-    env.entry("COLORTERM".into()).or_insert_with(|| "truecolor".into());
+    env.entry("TERM".into())
+        .or_insert_with(|| "xterm-256color".into());
+    env.entry("COLORTERM".into())
+        .or_insert_with(|| "truecolor".into());
     if env.get("TERM_PROGRAM").is_none_or(|p| p == "herdr") {
         env.insert("TERM_PROGRAM".into(), "ghostty".into());
         env.remove("TERM_PROGRAM_VERSION"); // the version belonged to whatever we replaced
@@ -259,7 +328,9 @@ mod tests {
     fn a_long_output_keeps_whole_lines_from_its_end_even_mid_character() {
         let text = "é".repeat(30_000) + "\nlast line";
         let cut = super::tail(text, 7);
-        assert!(cut.starts_with("[hc] earlier output cut: hc read t7") && cut.ends_with("\nlast line"));
+        assert!(
+            cut.starts_with("[hc] earlier output cut: hc read t7") && cut.ends_with("\nlast line")
+        );
         assert_eq!(super::tail("short".into(), 7), "short");
     }
 }

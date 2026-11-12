@@ -76,6 +76,28 @@ impl Board {
         )
     }
 
+    /// `after` より後のやり取り（番号の順、`limit` 件まで）。人間への通知が前回の続きから読む。
+    pub fn messages_after(&self, after: i64, limit: i64) -> Result<Vec<Message>> {
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM messages WHERE id > ?1 ORDER BY id LIMIT ?2",
+                Message::COLUMNS
+            ),
+            params![after, limit],
+            Message::from_row,
+        )
+    }
+
+    /// いちばん新しいやり取りの番号（無ければ 0）。
+    pub fn last_message_id(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| {
+                r.get(0)
+            })?)
+    }
+
     /// Main session にまだ知らせていないもの。
     pub fn pending_main_notifications(&self) -> Result<Vec<Message>> {
         query_list(

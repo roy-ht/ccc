@@ -175,6 +175,81 @@ pub struct Config {
     /// ccc2 が起動するエージェントとその子プロセス、ccc2 自身が走らせる git などに効く（search_path.rs）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_path: Vec<String>,
+    /// 人間への状態の通知（macOS の通知・Slack の Webhook）の設定。すべてのアカウントで共通（仮。docs/ccc2-notifications.md）。
+    /// Webhook の URL はここに書かない（Keychain の ccc2 の項目に置く）
+    #[serde(default)]
+    pub notify: NotifySettings,
+}
+
+/// 状態の通知の設定（通知の先ごと・出来事ごとの on/off）。既定はすべて on。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifySettings {
+    /// macOS の通知を出す
+    #[serde(default = "yes")]
+    pub mac: bool,
+    /// Slack の Webhook へ送る（URL を保存していなければ送らない）
+    #[serde(default = "yes")]
+    pub slack: bool,
+    /// macOS の通知を出さない出来事（`NotifyEvent` の名前。書いていないものは出す）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mac_off: Vec<ccc2_board::NotifyEvent>,
+    /// Slack へ送らない出来事
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slack_off: Vec<ccc2_board::NotifyEvent>,
+    /// Slack へは、出来事から この分数 経っても片付いていないときだけ送る（0 ならすぐ送る）
+    #[serde(default)]
+    pub slack_delay_min: u64,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for NotifySettings {
+    fn default() -> Self {
+        NotifySettings {
+            mac: true,
+            slack: true,
+            mac_off: vec![],
+            slack_off: vec![],
+            slack_delay_min: 0,
+        }
+    }
+}
+
+impl NotifySettings {
+    /// その先に、その出来事を出すか。
+    pub fn wants(&self, d: ccc2_board::Dest, e: ccc2_board::NotifyEvent) -> bool {
+        match d {
+            ccc2_board::Dest::Mac => self.mac && !self.mac_off.contains(&e),
+            ccc2_board::Dest::Slack => self.slack && !self.slack_off.contains(&e),
+        }
+    }
+
+    /// 出来事ごとの on/off を切り替える。
+    pub fn toggle(&mut self, d: ccc2_board::Dest, e: ccc2_board::NotifyEvent) {
+        let v = match d {
+            ccc2_board::Dest::Mac => &mut self.mac_off,
+            ccc2_board::Dest::Slack => &mut self.slack_off,
+        };
+        if let Some(i) = v.iter().position(|x| *x == e) {
+            v.remove(i);
+        } else {
+            v.push(e);
+        }
+    }
+}
+
+/// `root`（`~/.ccc2`）の設定から、通知の設定だけを読む（読めなければ既定）。
+pub fn notify_settings_at(root: &Path) -> NotifySettings {
+    #[derive(Deserialize)]
+    struct Only {
+        #[serde(default)]
+        notify: NotifySettings,
+    }
+    read_part::<Only>(root)
+        .map(|o| o.notify)
+        .unwrap_or_default()
 }
 
 /// `~/` で始まるパス（と `~` だけ）を、ホームの下のパスに直す。

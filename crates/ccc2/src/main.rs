@@ -6,6 +6,7 @@
 //!   メニューの「新しいウィンドウを開く」（⌘N）か Dock のアイコンの右クリックから開く
 //! - 画面を開かないコマンド（`ccc2 exec` / `ccc2 secret` / `ccc2 statusline` / `ccc2 --help-migration`）は cli.rs
 
+mod alerts;
 mod answer;
 mod auth;
 mod cli;

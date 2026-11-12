@@ -30,7 +30,11 @@ fn base() -> String {
 }
 
 fn unavailable(why: String) -> RpcError {
-    RpcError::new("unavailable", why, "check your connection; the releases are at releases.herdr.dev")
+    RpcError::new(
+        "unavailable",
+        why,
+        "check your connection; the releases are at releases.herdr.dev",
+    )
 }
 
 fn curl(url: &str, to: &Path) -> Result<(), RpcError> {
@@ -56,7 +60,8 @@ pub fn manifest(version: Option<&str>, scratch: &Path) -> Result<Manifest, RpcEr
     let file = scratch.join("manifest.json");
     curl(&url, &file)?;
     let bytes = std::fs::read(&file).map_err(|e| unavailable(e.to_string()))?;
-    serde_json::from_slice(&bytes).map_err(|e| unavailable(format!("{url} is not a release list: {e}")))
+    serde_json::from_slice(&bytes)
+        .map_err(|e| unavailable(format!("{url} is not a release list: {e}")))
 }
 
 /// Windows' own tar opens zips; Git Bash's GNU tar, often first on PATH there, can't.
@@ -74,29 +79,59 @@ fn sha256(file: &Path) -> Option<String> {
 
 #[cfg(unix)]
 fn sha256(file: &Path) -> Option<String> {
-    let run =
-        |cmd: &str, args: &[&str]| Command::new(cmd).args(args).arg(file).output().ok().filter(|o| o.status.success());
+    let run = |cmd: &str, args: &[&str]| {
+        Command::new(cmd)
+            .args(args)
+            .arg(file)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    };
     let out = run("sha256sum", &[]).or_else(|| run("shasum", &["-a", "256"]))?;
-    String::from_utf8_lossy(&out.stdout).split_whitespace().next().map(String::from)
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .map(String::from)
 }
 
 /// Downloads `m`'s build for `target` (`linux-x86_64`) into `scratch`,
 /// checks it against the list, unpacks it: the path of its herdr-core.
 /// Windows builds are a zip (the exe and its ConPTY); Windows' own tar
 /// unpacks it.
-pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Result<PathBuf, RpcError> {
+pub fn download(
+    m: &Manifest,
+    target: &str,
+    scratch: &Path,
+    bundle: bool,
+) -> Result<PathBuf, RpcError> {
     let tar = fetch(m, target, scratch)?;
-    let exe = if target.starts_with("windows") { "herdr-core.exe" } else { "herdr-core" };
-    let ok =
-        Command::new(tar_program()).arg("-xf").arg(&tar).arg("-C").arg(scratch).status().is_ok_and(|s| s.success());
+    let exe = if target.starts_with("windows") {
+        "herdr-core.exe"
+    } else {
+        "herdr-core"
+    };
+    let ok = Command::new(tar_program())
+        .arg("-xf")
+        .arg(&tar)
+        .arg("-C")
+        .arg(scratch)
+        .status()
+        .is_ok_and(|s| s.success());
     // Root executable remains in macOS archives for old updaters. New ones
     // carry the entire signed bundle through installation instead.
     let bundled = scratch.join("Herdr Core.app/Contents/MacOS/herdr-core");
-    let bin = if bundle && target.starts_with("macos-") && bundled.is_file() { bundled } else { scratch.join(exe) };
+    let bin = if bundle && target.starts_with("macos-") && bundled.is_file() {
+        bundled
+    } else {
+        scratch.join(exe)
+    };
     if !ok || !bin.is_file() {
         return Err(RpcError::new(
             "refused",
-            format!("hc {}'s download for {target} holds no herdr-core", m.version),
+            format!(
+                "hc {}'s download for {target} holds no herdr-core",
+                m.version
+            ),
             "",
         ));
     }
@@ -109,15 +144,26 @@ pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Res
 /// the list: its path, still packed.
 pub fn fetch(m: &Manifest, target: &str, scratch: &Path) -> Result<PathBuf, RpcError> {
     let t = m.targets.get(target).ok_or_else(|| {
-        RpcError::new("refused", format!("hc {} has no build for {target}", m.version), "install hc there yourself")
+        RpcError::new(
+            "refused",
+            format!("hc {} has no build for {target}", m.version),
+            "install hc there yourself",
+        )
     })?;
-    let archive = if target.starts_with("windows") { "zip" } else { "tar.gz" };
+    let archive = if target.starts_with("windows") {
+        "zip"
+    } else {
+        "tar.gz"
+    };
     let file = scratch.join(format!("herdr-core-{target}.{archive}"));
     curl(&t.url, &file)?;
     if sha256(&file).as_deref() != Some(t.sha256.as_str()) {
         return Err(RpcError::new(
             "refused",
-            format!("the download of hc {} for {target} is damaged (checksum mismatch)", m.version),
+            format!(
+                "the download of hc {} for {target} is damaged (checksum mismatch)",
+                m.version
+            ),
             "try again",
         ));
     }
@@ -129,8 +175,11 @@ pub struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub fn new() -> Result<Scratch, RpcError> {
-        let dir =
-            std::env::temp_dir().join(format!("hc-download-{}-{}", std::process::id(), crate::platform::random_hex()));
+        let dir = std::env::temp_dir().join(format!(
+            "hc-download-{}-{}",
+            std::process::id(),
+            crate::platform::random_hex()
+        ));
         std::fs::create_dir_all(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
         Ok(Scratch(dir))
     }

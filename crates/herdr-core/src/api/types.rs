@@ -50,17 +50,25 @@ mod label_map {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Label>, D::Error> {
-        Ok(BTreeMap::<String, String>::deserialize(d)?.into_iter().map(|(k, v)| Label(k, v)).collect())
+        Ok(BTreeMap::<String, String>::deserialize(d)?
+            .into_iter()
+            .map(|(k, v)| Label(k, v))
+            .collect())
     }
 }
 
 pub fn labels(labels: &[Label]) -> BTreeMap<String, String> {
-    labels.iter().map(|Label(k, v)| (k.clone(), v.clone())).collect()
+    labels
+        .iter()
+        .map(|Label(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 /// The word a person or agent types for a value (`idle`, `any`, ...).
 pub fn word<T: clap::ValueEnum>(v: &T) -> String {
-    v.to_possible_value().map(|p| p.get_name().to_string()).unwrap_or_default()
+    v.to_possible_value()
+        .map(|p| p.get_name().to_string())
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, clap::ValueEnum, Serialize, Deserialize, JsonSchema)]
@@ -89,8 +97,9 @@ fn cli_seconds(s: &str) -> Result<f64, String> {
 /// Seconds from a request, checked before anything happens.
 pub(super) fn seconds(s: Option<f64>) -> Result<Option<Duration>, RpcError> {
     s.map(|s| {
-        Duration::try_from_secs_f64(s)
-            .map_err(|_| RpcError::invalid_params(format!("timeout must be 0 or more seconds, not {s}")))
+        Duration::try_from_secs_f64(s).map_err(|_| {
+            RpcError::invalid_params(format!("timeout must be 0 or more seconds, not {s}"))
+        })
     })
     .transpose()
 }

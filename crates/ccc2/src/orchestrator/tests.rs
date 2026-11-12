@@ -245,3 +245,290 @@ fn open_board_returns_an_error_instead_of_panicking() {
         "{e}"
     );
 }
+
+// ---- 人間への通知（alerts.rs） ----------------------------------------------
+
+mod alert_flow {
+    use super::super::alerts::Alerter;
+    use crate::alerts::MacAlert;
+    use crate::config::NotifySettings;
+    use ccc2_board::*;
+
+    /// 題名・本文・相談の中身などに入れる、通知の文に出てはいけない言葉
+    const SECRET: &str = "ひみつ-XYZ";
+
+    fn setup() -> (Board, i64) {
+        let board = Board::open_in_memory().unwrap();
+        let p = board
+            .create_project(&NewProject {
+                name: "ccc".into(),
+                host: None,
+                dir: "/src/ccc".into(),
+                shared: vec![],
+                copied: vec![],
+                cleanup: vec![],
+            })
+            .unwrap();
+        let e = board
+            .create_epic(&NewEpic {
+                project_id: Some(p.id),
+                ..NewEpic::new(&format!("題名 {SECRET}"), &format!("目的 {SECRET}"))
+            })
+            .unwrap();
+        (board, e.id)
+    }
+
+    fn al<'a>(board: &'a Board, label: &'a str) -> Alerter<'a> {
+        Alerter {
+            board,
+            account_id: "max_plan",
+            account_label: label,
+        }
+    }
+
+    fn msg(board: &Board, epic: Option<i64>, kind: MessageKind, reference: Option<String>) {
+        board
+            .add_message(&NewMessage {
+                epic_id: epic,
+                kind,
+                author: "epic-1".into(),
+                body: format!("本文 {SECRET} /Users/x/secret-file.rs"),
+                reference,
+                notify_main: true,
+            })
+            .unwrap();
+    }
+
+    fn shown(v: &[MacAlert]) -> Vec<String> {
+        v.iter()
+            .filter_map(|a| match a {
+                MacAlert::Show { body, .. } => Some(body.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 出来事 → 台帳 → macOS・Slack。文はアカウント・Project・番号・状態だけで、重ねて送らない
+    #[test]
+    fn events_become_short_sentences_once() {
+        let (board, id) = setup();
+        let a = al(&board, "Claude Max");
+        let s = NotifySettings::default();
+        a.collect(false); // 使い始め
+        board.set_epic_state(id, EpicState::Reported).unwrap();
+        msg(&board, Some(id), MessageKind::Report, None);
+        a.collect(false);
+        let mac = a.plan_mac(&s, now_ms());
+        assert_eq!(
+            shown(&mac),
+            [format!("[Claude Max] ccc の #{id} が確認待ちで停止中")]
+        );
+        let MacAlert::Show { tag, .. } = &mac[0] else {
+            panic!()
+        };
+        assert_eq!(
+            crate::alerts::parse_tag(tag),
+            Some(("max_plan".into(), "epic".into(), id))
+        );
+        let slack = a.plan_slack(&s, true, now_ms());
+        assert_eq!(
+            slack,
+            [format!("[Claude Max] ccc の #{id} が確認待ちで停止中")]
+        );
+        // 何度拾っても、同じ出来事は送らない
+        a.collect(false);
+        a.collect(false);
+        assert!(a.plan_mac(&s, now_ms()).is_empty());
+        assert!(a.plan_slack(&s, true, now_ms()).is_empty());
+        // 完了にすると、確認待ちの通知を消して、完了を知らせる
+        board.set_epic_state(id, EpicState::Done).unwrap();
+        a.collect(false);
+        let mac = a.plan_mac(&s, now_ms());
+        assert_eq!(shown(&mac), [format!("[Claude Max] ccc の #{id} が完了")]);
+        assert!(mac.contains(&MacAlert::Dismiss { tag: tag.clone() }));
+        // 文に中身が入っていない
+        for n in board.notifications_pending(Dest::Slack).unwrap() {
+            assert!(!n.text.contains(SECRET) && !n.text.contains("題名"));
+        }
+    }
+
+    /// 要判断（相談・レビューの依頼）・Bundle の承認待ちと結果。どれも中身を出さない
+    #[test]
+    fn decisions_and_bundles_do_not_leak_contents() {
+        let (board, id) = setup();
+        let a = al(&board, "LLM 基盤");
+        let s = NotifySettings::default();
+        a.collect(false);
+        board.set_epic_state(id, EpicState::NeedsDecision).unwrap();
+        msg(&board, Some(id), MessageKind::Ask, None);
+        let t = board
+            .add_task_with(
+                id,
+                &NewTask {
+                    title: format!("Task {SECRET}"),
+                    created_by: "epic-1".into(),
+                    ..NewTask::default()
+                },
+            )
+            .unwrap();
+        board
+            .request_review(&NewReview {
+                epic_id: id,
+                task_seq: t.seq,
+                kind: ReviewKind::Files,
+                url: None,
+                files: vec!["/tmp/secret-file.rs".into()],
+                note: format!("見てほしい {SECRET}"),
+                created_by: "epic-1".into(),
+                base: None,
+                head: None,
+            })
+            .unwrap();
+        let c = board
+            .add_change(&NewChange {
+                epic_id: Some(id),
+                repo: "/src/ccc".into(),
+                branch: "b".into(),
+                base_rev: "a".into(),
+                head_rev: "c".into(),
+                change_id: "x1".into(),
+                title: format!("Change {SECRET}"),
+            })
+            .unwrap();
+        let b = board
+            .propose_bundle(&NewBundle {
+                repo: "/src/ccc".into(),
+                title: format!("Bundle {SECRET}"),
+                note: SECRET.into(),
+                change_ids: vec![c.id],
+                mode: BundleMode::Merge,
+                auto: false,
+                created_by: "main".into(),
+            })
+            .unwrap();
+        a.collect(false);
+        let lines = a.plan_slack(&s, true, now_ms());
+        assert_eq!(
+            lines,
+            [
+                format!("[LLM 基盤] ccc の #{id} が人間の判断待ち（相談）"),
+                format!("[LLM 基盤] ccc の #{id} が人間の判断待ち（レビューの依頼）"),
+                format!("[LLM 基盤] ccc の Bundle #{} が承認待ち", b.id),
+            ]
+        );
+        // マージに失敗した結果（やり取りから）
+        board
+            .fail_bundle(b.id, BundleFailure::Other, &format!("失敗 {SECRET}"))
+            .unwrap();
+        msg(
+            &board,
+            None,
+            MessageKind::Failure,
+            Some(format!("bundle:{}", b.id)),
+        );
+        a.collect(false);
+        let lines = a.plan_slack(&s, true, now_ms());
+        assert_eq!(
+            lines,
+            [format!("[LLM 基盤] ccc の Bundle #{} のマージに失敗", b.id)]
+        );
+        for n in board.notifications_open().unwrap() {
+            assert!(!n.text.contains(SECRET) && !n.text.contains("secret-file"));
+        }
+        // 承認待ちは失敗した時点で片付いている
+        assert!(
+            !board
+                .notifications_open()
+                .unwrap()
+                .iter()
+                .any(|n| n.event == NotifyEvent::BundleProposed)
+        );
+    }
+
+    /// 使い始めたときに今ある状態は知らせない（古い完了を一度に流さない）
+    #[test]
+    fn existing_states_are_not_told_when_starting() {
+        let (board, id) = setup();
+        board.set_epic_state(id, EpicState::Done).unwrap();
+        msg(&board, Some(id), MessageKind::Ask, None);
+        let a = al(&board, "x");
+        a.collect(false);
+        let s = NotifySettings::default();
+        assert!(a.plan_mac(&s, now_ms()).is_empty());
+        assert!(a.plan_slack(&s, true, now_ms()).is_empty());
+    }
+
+    /// 通知の先ごと・出来事ごとの on/off、URL が無いとき、Slack を遅らせる時間
+    #[test]
+    fn settings_switch_destinations_and_events() {
+        let (board, id) = setup();
+        let a = al(&board, "x");
+        a.collect(false);
+        board.set_epic_state(id, EpicState::Failed).unwrap();
+        a.collect(false);
+        // macOS は切る、Slack は失敗だけ切る
+        let mut s = NotifySettings {
+            mac: false,
+            ..Default::default()
+        };
+        s.toggle(Dest::Slack, NotifyEvent::EpicFailed);
+        assert!(!s.wants(Dest::Slack, NotifyEvent::EpicFailed));
+        assert!(s.wants(Dest::Slack, NotifyEvent::EpicDone));
+        assert!(a.plan_mac(&s, now_ms()).is_empty());
+        assert!(a.plan_slack(&s, true, now_ms()).is_empty());
+        let n = &board.notifications_open().unwrap()[0];
+        let n = board.notification_get(n.id).unwrap();
+        assert_eq!((n.mac_at, n.slack_at), (Some(SKIPPED), Some(SKIPPED)));
+        // 戻すと次の出来事から出る
+        s.toggle(Dest::Slack, NotifyEvent::EpicFailed);
+        assert!(s.wants(Dest::Slack, NotifyEvent::EpicFailed));
+        // URL が無ければ Slack には送らない（出さない印）
+        board.set_epic_state(id, EpicState::Cancelled).unwrap();
+        a.collect(false);
+        assert!(a.plan_slack(&s, false, now_ms()).is_empty());
+        // 遅らせる時間: 要対応は N 分経つまで決めない。片付いたら送らない
+        let s = NotifySettings {
+            slack_delay_min: 5,
+            ..Default::default()
+        };
+        board.set_epic_state(id, EpicState::NeedsDecision).unwrap();
+        msg(&board, Some(id), MessageKind::Ask, None);
+        a.collect(false);
+        let now = now_ms();
+        assert!(a.plan_slack(&s, true, now).is_empty());
+        assert_eq!(a.plan_slack(&s, true, now + 6 * 60_000).len(), 1);
+    }
+
+    /// アカウントごとに表示名が文の先頭に入る（どのアカウントの出来事か分かる）
+    #[test]
+    fn sentences_carry_the_account_label() {
+        for label in ["Claude Max", "会社 Claude", "LLM 基盤"] {
+            let (board, id) = setup();
+            let a = al(&board, label);
+            a.collect(false);
+            board.set_epic_state(id, EpicState::Reported).unwrap();
+            a.collect(false);
+            assert_eq!(
+                a.plan_slack(&NotifySettings::default(), true, now_ms()),
+                [format!("[{label}] ccc の #{id} が確認待ちで停止中")]
+            );
+        }
+    }
+
+    /// 設定ファイルの通知の項目に URL の欄は無い（URL は Keychain だけ）
+    #[test]
+    fn webhook_url_is_not_in_the_config() {
+        let mut c: crate::config::Config = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();
+        c.notify.slack_off.push(NotifyEvent::EpicDone);
+        let j = serde_json::to_value(&c).unwrap();
+        let keys: Vec<&String> = j["notify"].as_object().unwrap().keys().collect();
+        for k in &keys {
+            assert!(!k.contains("url") && !k.contains("webhook"), "{k}");
+        }
+        assert!(!j.to_string().contains("hooks.slack.com"));
+        // 古い設定（notify が無い）は既定（すべて on）
+        let c: crate::config::Config = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();
+        assert_eq!(c.notify, NotifySettings::default());
+        assert!(c.notify.mac && c.notify.slack);
+    }
+}

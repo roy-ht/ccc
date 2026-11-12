@@ -35,12 +35,18 @@ pub struct TemplateInfo {
 }
 
 pub fn dir(paths: &Paths) -> PathBuf {
-    paths.config.parent().expect("config file has a dir").join("templates")
+    paths
+        .config
+        .parent()
+        .expect("config file has a dir")
+        .join("templates")
 }
 
 fn parse(name: &str, text: &str) -> Result<Template, String> {
     let text = text.replace("\r\n", "\n");
-    let rest = text.strip_prefix("---\n").ok_or("no frontmatter (start the file with ---)")?;
+    let rest = text
+        .strip_prefix("---\n")
+        .ok_or("no frontmatter (start the file with ---)")?;
     let end = rest.find("\n---").ok_or("frontmatter never closes (---)")?;
     let (front, body) = (&rest[..end], &rest[end + 4..]);
     let mut t = Template {
@@ -54,7 +60,9 @@ fn parse(name: &str, text: &str) -> Result<Template, String> {
         paste_gap_ms: None,
     };
     for line in front.lines().filter(|l| !l.trim().is_empty()) {
-        let (key, value) = line.split_once(':').ok_or_else(|| format!("not `key: value`: {line:?}"))?;
+        let (key, value) = line
+            .split_once(':')
+            .ok_or_else(|| format!("not `key: value`: {line:?}"))?;
         let value = value.trim().to_string();
         match key.trim() {
             "name" => {} // the file name is the name
@@ -63,7 +71,9 @@ fn parse(name: &str, text: &str) -> Result<Template, String> {
             "ready" => t.ready_when_quiet = value == "quiet",
             "submit" => t.submit = Some(value),
             "stop" => t.stop = Some(value),
-            "paste_gap_ms" => t.paste_gap_ms = Some(value.parse().map_err(|_| "paste_gap_ms must be a number")?),
+            "paste_gap_ms" => {
+                t.paste_gap_ms = Some(value.parse().map_err(|_| "paste_gap_ms must be a number")?)
+            }
             _ => {} // unknown keys are someone else's
         }
     }
@@ -80,9 +90,13 @@ pub fn load(paths: &Paths, name: &str) -> Result<Option<Template>, RpcError> {
     }
     let path = dir(paths).join(format!("{name}.md"));
     match std::fs::read_to_string(&path) {
-        Ok(text) => parse(name, &text)
-            .map(Some)
-            .map_err(|e| RpcError::new("invalid_template", format!("{}: {e}", path.display()), "see hc templates")),
+        Ok(text) => parse(name, &text).map(Some).map_err(|e| {
+            RpcError::new(
+                "invalid_template",
+                format!("{}: {e}", path.display()),
+                "see hc templates",
+            )
+        }),
         Err(_) => Ok(None),
     }
 }
@@ -92,20 +106,35 @@ pub fn list(paths: &Paths) -> Vec<TemplateInfo> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".md").map(String::from))
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()?
+                .strip_suffix(".md")
+                .map(String::from)
+        })
         .collect();
     names.sort();
     names
         .into_iter()
         .map(|name| match load(paths, &name) {
-            Ok(Some(t)) => TemplateInfo { name, description: t.description, command: t.command, error: None },
+            Ok(Some(t)) => TemplateInfo {
+                name,
+                description: t.description,
+                command: t.command,
+                error: None,
+            },
             Ok(None) => TemplateInfo {
                 name,
                 description: String::new(),
                 command: String::new(),
                 error: Some("unreadable".into()),
             },
-            Err(e) => TemplateInfo { name, description: String::new(), command: String::new(), error: Some(e.message) },
+            Err(e) => TemplateInfo {
+                name,
+                description: String::new(),
+                command: String::new(),
+                error: Some(e.message),
+            },
         })
         .collect()
 }
@@ -125,7 +154,10 @@ pub struct FirstMessage {
 }
 
 pub(crate) fn ready_timeout() -> Duration {
-    let ms = std::env::var("HC_READY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000);
+    let ms = std::env::var("HC_READY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60_000);
     Duration::from_millis(ms)
 }
 
@@ -134,13 +166,28 @@ impl Core {
     /// its first status report (or, with `ready: quiet`, its output going quiet).
     /// Without that, nothing is typed: the screen may be a dialog.
     /// From an agent, it says who asked and how to answer.
-    pub async fn first_message(&self, id: u32, quiet: bool, text: &str, from: Option<&str>) -> FirstMessage {
-        let not_sent = |reason: String| FirstMessage { sent: false, started: None, reason: Some(reason), turn: None };
+    pub async fn first_message(
+        &self,
+        id: u32,
+        quiet: bool,
+        text: &str,
+        from: Option<&str>,
+    ) -> FirstMessage {
+        let not_sent = |reason: String| FirstMessage {
+            sent: false,
+            started: None,
+            reason: Some(reason),
+            turn: None,
+        };
         let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
         let deadline = tokio::time::Instant::now() + ready_timeout();
         if quiet {
             loop {
-                let quiet_since = self.lock().last_output.get(&id).map(|t| t.elapsed() >= crate::input::OUTPUT_SETTLE);
+                let quiet_since = self
+                    .lock()
+                    .last_output
+                    .get(&id)
+                    .map(|t| t.elapsed() >= crate::input::OUTPUT_SETTLE);
                 if quiet_since == Some(true) || !live(&self.lock()) {
                     break;
                 }
@@ -153,7 +200,12 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         } else {
-            let reported = |st: &State| st.reg.terminals.get(&id).is_none_or(|t| t.reported || !t.is_live());
+            let reported = |st: &State| {
+                st.reg
+                    .terminals
+                    .get(&id)
+                    .is_none_or(|t| t.reported || !t.is_live())
+            };
             let reported_now = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.reported);
             if !self.wait_for(ready_timeout(), reported).await || !reported_now(&self.lock()) {
                 if !live(&self.lock()) {
@@ -172,12 +224,18 @@ impl Core {
         loop {
             match self.send_first_task(id, &text).await {
                 Ok(sent) => {
-                    return FirstMessage { sent: true, started: sent.started, reason: None, turn: Some(sent.turn) };
+                    return FirstMessage {
+                        sent: true,
+                        started: sent.started,
+                        reason: None,
+                        turn: Some(sent.turn),
+                    };
                 }
                 // Only settle failures guarantee no input was typed. Never retry a paste.
                 Err(e)
                     if e.kind == "unavailable"
-                        && e.message.ends_with("is still starting: its output has not settled")
+                        && e.message
+                            .ends_with("is still starting: its output has not settled")
                         && tokio::time::Instant::now() < deadline =>
                 {
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -190,7 +248,11 @@ impl Core {
 
 /// The first message: instructions, then the task.
 pub fn first_message(t: &Template, prompt: &str) -> String {
-    [t.body.trim(), prompt.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
+    [t.body.trim(), prompt.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 #[cfg(test)]
@@ -203,8 +265,13 @@ mod tests {
                     submit: enter\nstop: ctrl-c\npaste_gap_ms: 10\n---\nFirst line.\nSecond line.\n";
         let expected = parse("reviewer", text).unwrap();
         assert_eq!(expected.body, "First line.\nSecond line.");
-        assert_eq!(parse("reviewer", &text.replace('\n', "\r\n")).unwrap(), expected);
-        let mixed = text.replacen("---\n", "---\r\n", 1).replace("Second line.\n", "Second line.\r\n");
+        assert_eq!(
+            parse("reviewer", &text.replace('\n', "\r\n")).unwrap(),
+            expected
+        );
+        let mixed = text
+            .replacen("---\n", "---\r\n", 1)
+            .replace("Second line.\n", "Second line.\r\n");
         assert_eq!(parse("reviewer", &mixed).unwrap(), expected);
     }
 
@@ -214,14 +281,24 @@ mod tests {
                     command: pi --provider openai-codex --model gpt-6-astra --thinking high\n---\n\
                     You are a focused review agent.\nReturn findings.\n";
         let t = parse("reviewer", text).unwrap();
-        assert_eq!(t.command, "pi --provider openai-codex --model gpt-6-astra --thinking high");
-        assert_eq!(t.description, "Read-only code review. Give it file paths and scope.");
+        assert_eq!(
+            t.command,
+            "pi --provider openai-codex --model gpt-6-astra --thinking high"
+        );
+        assert_eq!(
+            t.description,
+            "Read-only code review. Give it file paths and scope."
+        );
         assert_eq!(
             first_message(&t, "review src/relay.rs"),
             "You are a focused review agent.\nReturn findings.\n\nreview src/relay.rs"
         );
         assert!(!t.ready_when_quiet);
         assert!(parse("x", "no frontmatter").is_err());
-        assert!(parse("x", "---\ndescription: d\n---\n").unwrap_err().contains("no command"));
+        assert!(
+            parse("x", "---\ndescription: d\n---\n")
+                .unwrap_err()
+                .contains("no command")
+        );
     }
 }

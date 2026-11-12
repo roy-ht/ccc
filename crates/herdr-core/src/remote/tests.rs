@@ -8,7 +8,11 @@ fn automatic_input_requires_support_at_every_hop() {
     for features in [json!([]), json!(["automatic_input"])] {
         let (frames, _rx) = mpsc::unbounded_channel();
         let line = Line::new(frames, &json!({"features": features}));
-        for reply in [json!({}), json!({"automatic_input": false}), json!({"automatic_input": true})] {
+        for reply in [
+            json!({}),
+            json!({"automatic_input": false}),
+            json!({"automatic_input": true}),
+        ] {
             assert_eq!(
                 automatic_input(&line, &reply),
                 !features.as_array().unwrap().is_empty() && reply["automatic_input"] == true
@@ -32,7 +36,14 @@ async fn automatic_input_survives_relays_but_not_a_capability_downgrade() {
             config: root.join("config.toml"),
         };
         paths.create_dirs().unwrap();
-        let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+        let core = Core::start(
+            paths,
+            crate::api::CoreInfo {
+                id: "here".into(),
+                name: "here".into(),
+            },
+        )
+        .unwrap();
         let machine = Machine {
             name: "away".into(),
             target: "away".into(),
@@ -61,16 +72,30 @@ async fn automatic_input_survives_relays_but_not_a_capability_downgrade() {
         let frame = old_rx.recv().await.unwrap();
         assert_eq!(frame, wire::encode(9, wire::AUTOMATIC_INPUT, b"\x1b"));
         let (frames, mut rx) = mpsc::unbounded_channel();
-        let line = Line::new(frames, &json!({"features": if feature { vec!["automatic_input"] } else { vec![] }}));
+        let line = Line::new(
+            frames,
+            &json!({"features": if feature { vec!["automatic_input"] } else { vec![] }}),
+        );
         let task = tokio::spawn(reattach(core.clone(), machine, line.clone()));
         let request = rx.recv().await.unwrap();
         let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
-        line.take_reply(json!({"id": request["id"], "result": {"channel": 10, "automatic_input": confirmed}}));
+        line.take_reply(
+            json!({"id": request["id"], "result": {"channel": 10, "automatic_input": confirmed}}),
+        );
         task.await.unwrap();
         if feature && confirmed {
             assert!(core.lock().relayed.contains_key(&(conn_key(&conn), 7)));
-            assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
-            assert_eq!(rx.recv().await.unwrap(), wire::encode(10, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
+            assert!(relay_in(
+                &core,
+                &conn,
+                7,
+                wire::AUTOMATIC_INPUT,
+                b"[48;24;80t"
+            ));
+            assert_eq!(
+                rx.recv().await.unwrap(),
+                wire::encode(10, wire::AUTOMATIC_INPUT, b"[48;24;80t")
+            );
         } else {
             assert!(!core.lock().relayed.contains_key(&(conn_key(&conn), 7)));
             assert!(!lock(&line.streams).contains_key(&10));
@@ -112,22 +137,39 @@ async fn reconnect_rejects_downgrade_before_mapping_fallback_data() {
         });
         let request = rx.recv().await.unwrap();
         let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
-        line.take_reply(json!({"id": request["id"], "result": {"channel": 9, "resize_notifications": false}}));
+        line.take_reply(
+            json!({"id": request["id"], "result": {"channel": 9, "resize_notifications": false}}),
+        );
         // Model buffered DATA consumed before the awakened caller can run.
         if let Some((sink, here)) = lock(&line.streams).get(&9) {
             sink.with(|out| {
                 out.data(*here, b"unsupported fallback paint");
             });
         }
-        assert!(task.await.unwrap().is_err(), "downgraded reattach must be rejected");
+        assert!(
+            task.await.unwrap().is_err(),
+            "downgraded reattach must be rejected"
+        );
         conn.with(|out| {
-            assert_eq!(out.queued(7), 0, "rejected fallback DATA must not enter the downstream queue");
+            assert_eq!(
+                out.queued(7),
+                0,
+                "rejected fallback DATA must not enter the downstream queue"
+            );
             out.close(7, b"");
             let frame = out.next_frame().expect("CLOSE must not wait for credit");
-            assert_eq!(wire::decode_header(frame[..wire::HEADER].try_into().unwrap()).unwrap().1, wire::CLOSE);
+            assert_eq!(
+                wire::decode_header(frame[..wire::HEADER].try_into().unwrap())
+                    .unwrap()
+                    .1,
+                wire::CLOSE
+            );
             assert!(out.next_frame().is_none());
         });
-        assert!(!lock(&line.streams).contains_key(&9), "rejected stream must never be mapped");
+        assert!(
+            !lock(&line.streams).contains_key(&9),
+            "rejected stream must never be mapped"
+        );
     }
 }
 
@@ -145,7 +187,14 @@ async fn failed_reattach_drains_pending_data_before_close() {
         config: root.join("config.toml"),
     };
     paths.create_dirs().unwrap();
-    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let core = Core::start(
+        paths,
+        crate::api::CoreInfo {
+            id: "here".into(),
+            name: "here".into(),
+        },
+    )
+    .unwrap();
     let machine = Machine {
         name: "away".into(),
         target: "away".into(),
@@ -162,7 +211,10 @@ async fn failed_reattach_drains_pending_data_before_close() {
         assert!(out.data(7, &vec![b'x'; wire::WINDOW]));
         while out.next_frame().is_some() {}
         assert!(out.data(7, b"last output before the line dropped"));
-        assert!(out.next_frame().is_none(), "pending output must wait for credit");
+        assert!(
+            out.next_frame().is_none(),
+            "pending output must wait for credit"
+        );
     });
     let (old_frames, old_rx) = mpsc::unbounded_channel();
     let old_line = Line::new(old_frames, &json!({}));
@@ -193,10 +245,23 @@ async fn failed_reattach_drains_pending_data_before_close() {
     conn.with(|out| {
         out.credit(7, wire::WINDOW);
         let data = out.next_frame().expect("queued output before CLOSE");
-        assert_eq!(wire::decode_header(data[..wire::HEADER].try_into().unwrap()).unwrap().1, wire::DATA);
-        assert_eq!(&data[wire::HEADER..], b"last output before the line dropped");
+        assert_eq!(
+            wire::decode_header(data[..wire::HEADER].try_into().unwrap())
+                .unwrap()
+                .1,
+            wire::DATA
+        );
+        assert_eq!(
+            &data[wire::HEADER..],
+            b"last output before the line dropped"
+        );
         let close = out.next_frame().expect("CLOSE after queued output");
-        assert_eq!(wire::decode_header(close[..wire::HEADER].try_into().unwrap()).unwrap().1, wire::CLOSE);
+        assert_eq!(
+            wire::decode_header(close[..wire::HEADER].try_into().unwrap())
+                .unwrap()
+                .1,
+            wire::CLOSE
+        );
         assert!(out.next_frame().is_none());
     });
     drop(core);
@@ -217,7 +282,14 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
         config: root.join("config.toml"),
     };
     paths.create_dirs().unwrap();
-    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let core = Core::start(
+        paths,
+        crate::api::CoreInfo {
+            id: "here".into(),
+            name: "here".into(),
+        },
+    )
+    .unwrap();
     let machine = Machine {
         name: "rohan".into(),
         target: "rohan".into(),
@@ -234,21 +306,44 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
         let mut st = core.lock();
         st.events.seq = 7;
         st.machines.push(machine.clone());
-        core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
         core.subscribe(
             &mut st,
-            Filter { terminal: Some("t1".into()), ..Default::default() },
-            Sink::Plain { tx: filtered_tx, behind: Arc::new(AtomicBool::new(false)) },
+            Filter::default(),
+            Sink::Plain {
+                tx,
+                behind: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        core.subscribe(
+            &mut st,
+            Filter {
+                terminal: Some("t1".into()),
+                ..Default::default()
+            },
+            Sink::Plain {
+                tx: filtered_tx,
+                behind: Arc::new(AtomicBool::new(false)),
+            },
         );
     }
     let (frames, _rx) = mpsc::unbounded_channel();
     let line = Line::new(frames, &json!({}));
-    mirror_events(&core, &machine, &line, b"{\"method\":\"missed\",\"params\":{\"seq\":9999,\"terminals\":[]}}\n");
-    let msg: Value = serde_json::from_str(&rx.try_recv().expect("local missed notification")).unwrap();
+    mirror_events(
+        &core,
+        &machine,
+        &line,
+        b"{\"method\":\"missed\",\"params\":{\"seq\":9999,\"terminals\":[]}}\n",
+    );
+    let msg: Value =
+        serde_json::from_str(&rx.try_recv().expect("local missed notification")).unwrap();
     assert_eq!(msg["method"], "missed");
     assert_eq!(msg["params"]["seq"], 7);
     assert!(filtered_rx.try_recv().is_err());
-    mirror_replace(&core, &machine, vec![json!({"address":"t1", "state":"live", "status":{"state":"working"}})]);
+    mirror_replace(
+        &core,
+        &machine,
+        vec![json!({"address":"t1", "state":"live", "status":{"state":"working"}})],
+    );
     rx.try_recv().unwrap();
     let conn = Arc::new(Conn::default());
     conn.with(|out| {
@@ -259,8 +354,14 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
         let mut st = core.lock();
         core.subscribe(
             &mut st,
-            Filter { terminal: Some("renamed/t1".into()), ..Default::default() },
-            Sink::Framed { conn: conn.clone(), channel: 1 },
+            Filter {
+                terminal: Some("renamed/t1".into()),
+                ..Default::default()
+            },
+            Sink::Framed {
+                conn: conn.clone(),
+                channel: 1,
+            },
         );
         st.machines[0].name = "renamed".into();
         rename_mirror(&core, &mut st, &machine.id, "rohan", "renamed");
@@ -286,10 +387,20 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
     mirror_events(&core, &machine, &line, b"{\"method\":\"event\",\"params\":{\"type\":\"status\",\"terminal\":\"t1\",\"data\":{\"status\":{\"state\":\"blocked\"}}}}\n");
     let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
     assert_eq!(status["params"]["terminal"], "renamed/t1");
-    assert_eq!(core.lock().mirrors[&machine.id]["renamed/t1"]["status"]["state"], "blocked");
+    assert_eq!(
+        core.lock().mirrors[&machine.id]["renamed/t1"]["status"]["state"],
+        "blocked"
+    );
     core.lock().machines.clear();
-    mirror_event(&core, &machine, json!({"type": "doc", "data": {"name": "app", "version": 1}}));
-    assert!(rx.try_recv().is_err(), "removed machines must not emit doc events");
+    mirror_event(
+        &core,
+        &machine,
+        json!({"type": "doc", "data": {"name": "app", "version": 1}}),
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "removed machines must not emit doc events"
+    );
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -33,8 +33,13 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         params["resumed"] = true.into();
         negotiate_resize(&line, &mut params);
         let deadline = deadline_for(&core, "terminal.attach", &params);
-        let sink = ((r.conn.clone(), here), r.params["resize_notifications"] == true);
-        let reply = line.call_into(&m.name, "terminal.attach", params, Some(sink), deadline).await;
+        let sink = (
+            (r.conn.clone(), here),
+            r.params["resize_notifications"] == true,
+        );
+        let reply = line
+            .call_into(&m.name, "terminal.attach", params, Some(sink), deadline)
+            .await;
         let lost_resize = matches!(&reply, Err(e) if e.message == RESIZE_LOST);
         let mut st = core.lock();
         // Gone meanwhile (the viewer detached): nothing to resume.
@@ -42,18 +47,31 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
             continue;
         }
         let reply = reply.ok();
-        if r.automatic_input && reply.as_ref().is_some_and(|reply| !automatic_input(&line, reply)) {
+        if r.automatic_input
+            && reply
+                .as_ref()
+                .is_some_and(|reply| !automatic_input(&line, reply))
+        {
             st.relayed.remove(&(key, here));
             if let Some(there) = reply.as_ref().and_then(|reply| reply["channel"].as_u64()) {
                 lock(&line.streams).remove(&(there as u32));
-                let _ = line.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
+                let _ = line
+                    .frames
+                    .send(wire::encode(there as u32, wire::CLOSE, b""));
             }
             r.conn.with(|out| out.close(here, b""));
             continue;
         }
         match reply.and_then(|reply| reply["channel"].as_u64()) {
             Some(there) => {
-                st.relayed.insert((key, here), Relayed { line: line.clone(), there: there as u32, ..r });
+                st.relayed.insert(
+                    (key, here),
+                    Relayed {
+                        line: line.clone(),
+                        there: there as u32,
+                        ..r
+                    },
+                );
             }
             None => {
                 st.relayed.remove(&(key, here));
@@ -74,21 +92,34 @@ pub(super) fn automatic_input(line: &Line, reply: &Value) -> bool {
 }
 
 pub(super) fn negotiate_resize(line: &Line, params: &mut Value) {
-    if params["resize_notifications"] == true && !line.features.iter().any(|f| f == "resize_notifications") {
+    if params["resize_notifications"] == true
+        && !line.features.iter().any(|f| f == "resize_notifications")
+    {
         params["resize_notifications"] = false.into();
     }
 }
 
 /// Opens a viewer here on a terminal there: the stream channel there is
 /// relayed to a new channel on this connection, both ways.
-pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
+pub async fn attach(
+    core: &Core,
+    conn: &Arc<Conn>,
+    m: &Machine,
+    mut params: Value,
+) -> Result<Value, RpcError> {
     let line = line(core, m).await?;
     negotiate_resize(&line, &mut params);
     let here = conn.new_channel();
     conn.with(|out| out.open_paused(here));
     let deadline = deadline_for(core, "terminal.attach", &params);
     match line
-        .call_into(&m.name, "terminal.attach", params.clone(), Some(((conn.clone(), here), false)), deadline)
+        .call_into(
+            &m.name,
+            "terminal.attach",
+            params.clone(),
+            Some(((conn.clone(), here), false)),
+            deadline,
+        )
         .await
     {
         Ok(mut r) => {
@@ -100,7 +131,14 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
             params["resize_notifications"] = enabled.into();
             let automatic_input = automatic_input(&line, &r);
             r["automatic_input"] = automatic_input.into();
-            let viewer = Relayed { automatic_input, line, there, conn: conn.clone(), machine: m.id.clone(), params };
+            let viewer = Relayed {
+                automatic_input,
+                line,
+                there,
+                conn: conn.clone(),
+                machine: m.id.clone(),
+                params,
+            };
             core.lock().relayed.insert((conn_key(conn), here), viewer);
             r["channel"] = here.into();
             Ok(localize(core, &m.name, &[], r))
@@ -116,7 +154,9 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
 pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u8]) -> bool {
     let r = {
         let mut st = core.lock();
-        let Some(r) = st.relayed.get_mut(&(conn_key(conn), here)) else { return false };
+        let Some(r) = st.relayed.get_mut(&(conn_key(conn), here)) else {
+            return false;
+        };
         // What a reattach after a dropped line brings back.
         if kind == wire::RESIZE && payload.len() == 4 {
             r.params["cols"] = u16::from_le_bytes([payload[0], payload[1]]).into();
@@ -130,7 +170,12 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     };
     // Read here: our stream to the viewer may send more, and so may the one there to us.
     if kind == wire::CREDIT && payload.len() == 4 {
-        conn.with(|out| out.credit(here, u32::from_le_bytes(payload.try_into().unwrap()) as usize));
+        conn.with(|out| {
+            out.credit(
+                here,
+                u32::from_le_bytes(payload.try_into().unwrap()) as usize,
+            )
+        });
     }
     // While the line is down this goes nowhere: typing into a gap is lost, not queued.
     let _ = r.line.frames.send(wire::encode(r.there, kind, payload));

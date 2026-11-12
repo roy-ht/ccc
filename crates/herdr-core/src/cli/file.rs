@@ -17,12 +17,23 @@ pub(super) enum FileCmd {
 pub(super) fn piped(max: usize) -> Result<Vec<u8>, RpcError> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
-        return Err(RpcError::new("usage", "nothing piped in", "pipe it in: hc ... < file"));
+        return Err(RpcError::new(
+            "usage",
+            "nothing piped in",
+            "pipe it in: hc ... < file",
+        ));
     }
     let mut bytes = Vec::new();
-    stdin.lock().take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| RpcError::internal(e.to_string()))?;
+    stdin
+        .lock()
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| RpcError::internal(e.to_string()))?;
     if bytes.len() > max {
-        return Err(RpcError::invalid_params(format!("at most {} MB piped in", max >> 20)));
+        return Err(RpcError::invalid_params(format!(
+            "at most {} MB piped in",
+            max >> 20
+        )));
     }
     Ok(bytes)
 }
@@ -44,12 +55,16 @@ pub(super) fn file(
             here_unless_on(&mut p.at);
             let r = call("file.read", to(&p))?;
             if asked {
-                return Ok(Some(Out { json: r, human: String::new() }));
+                return Ok(Some(Out {
+                    json: r,
+                    human: String::new(),
+                }));
             }
             // Text, even when piped, as `hc read` does.
             use std::io::Write;
             let _ = std::io::stdout().write_all(r["text"].as_str().unwrap_or_default().as_bytes());
-            let (first, last, lines) = (r["first"].as_u64(), r["last"].as_u64(), r["lines"].as_u64());
+            let (first, last, lines) =
+                (r["first"].as_u64(), r["last"].as_u64(), r["lines"].as_u64());
             if first > Some(1) || last < lines {
                 eprintln!("[hc] lines {}-{} of {}", r["first"], r["last"], r["lines"]);
             }
@@ -59,15 +74,28 @@ pub(super) fn file(
             here_unless_on(&mut p.at);
             p.data = crate::put::encode(&piped(crate::files::MAX_BYTES)?);
             let r = call("file.write", to(&p))?;
-            let human = format!("wrote {} ({} bytes)", r["path"].as_str().unwrap_or_default(), r["bytes"]);
+            let human = format!(
+                "wrote {} ({} bytes)",
+                r["path"].as_str().unwrap_or_default(),
+                r["bytes"]
+            );
             Out { json: r, human }
         }
         FileCmd::Edit(mut p) => {
             here_unless_on(&mut p.at);
             if p.old.len() != p.new.len() {
-                return Err(RpcError::new("usage", "give a --new for each --old", "--old X --new Y"));
+                return Err(RpcError::new(
+                    "usage",
+                    "give a --new for each --old",
+                    "--old X --new Y",
+                ));
             }
-            p.edits = p.old.drain(..).zip(p.new.drain(..)).map(|(old, new)| Edit { old, new }).collect();
+            p.edits = p
+                .old
+                .drain(..)
+                .zip(p.new.drain(..))
+                .map(|(old, new)| Edit { old, new })
+                .collect();
             let r = call("file.edit", to(&p))?;
             let human = format!("edited {}", r["path"].as_str().unwrap_or_default());
             Out { json: r, human }

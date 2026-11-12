@@ -318,3 +318,109 @@ async fn claude_refuses_a_relay_with_another_certificate() {
     );
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// 127.0.0.1 の偽の Webhook（平文の HTTP）。受けた要求の本文を返し、`status` で答える。
+async fn fake_webhook(status: u16) -> (String, Arc<Mutex<Vec<(String, String)>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let got: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let g = got.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((s, _)) = l.accept().await else { return };
+            let g = g.clone();
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let g = g.clone();
+                    async move {
+                        let ct = req
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        g.lock()
+                            .unwrap()
+                            .push((ct, String::from_utf8_lossy(&body).into_owned()));
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::from_u16(status).unwrap())
+                                .body(Full::new(Bytes::from_static(b"ok")))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(s), svc)
+                    .await;
+            });
+        }
+    });
+    (format!("http://{addr}/services/T000/B000/secretpart"), got)
+}
+
+fn any_roots() -> Roots {
+    Roots::Files(vec![std::path::PathBuf::from(SYSTEM_CERT_FILE)])
+}
+
+#[tokio::test]
+async fn webhook_posts_json_to_fake_server() {
+    let (url, got) = fake_webhook(200).await;
+    let code = webhook::post_json(
+        &url,
+        r#"{"text":"[A] p の #1 が完了"}"#.into(),
+        any_roots(),
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 200);
+    let got = got.lock().unwrap().clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "application/json");
+    assert_eq!(got[0].1, r#"{"text":"[A] p の #1 が完了"}"#);
+}
+
+/// 失敗の文に URL（の秘密の部分）が入らない
+#[tokio::test]
+async fn webhook_errors_do_not_contain_the_url() {
+    let (url, _) = fake_webhook(403).await;
+    let e = webhook::post_json(
+        &url,
+        "{}".into(),
+        any_roots(),
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e, webhook::PostError::Status(403));
+    // つながらない先（空いているポートを閉じて使う）
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = format!("http://{}/services/T/B/secretpart", l.local_addr().unwrap());
+    drop(l);
+    let e2 = webhook::post_json(
+        &dead,
+        "{}".into(),
+        any_roots(),
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e2, webhook::PostError::Connect);
+    for e in [e, e2, webhook::PostError::BadUrl] {
+        let s = format!("{e} {e:?}");
+        assert!(!s.contains("secretpart") && !s.contains("127.0.0.1"), "{s}");
+    }
+    assert_eq!(
+        webhook::post_json(
+            "ftp://x/y",
+            "{}".into(),
+            any_roots(),
+            std::time::Duration::from_secs(1)
+        )
+        .await
+        .unwrap_err(),
+        webhook::PostError::BadUrl
+    );
+}

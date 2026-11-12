@@ -50,7 +50,10 @@ impl Status {
         };
         push("id", id);
         push("kind", self.kind.as_deref().unwrap_or(""));
-        push("progress", &self.progress.map(|p| p.to_string()).unwrap_or_default());
+        push(
+            "progress",
+            &self.progress.map(|p| p.to_string()).unwrap_or_default(),
+        );
         push("app", &self.app);
         push("title", &base64(self.title.as_bytes()));
         push("msg", &base64(self.msg.as_bytes()));
@@ -82,7 +85,10 @@ fn end_turn(t: &mut Terminal, was_working: bool) -> bool {
 }
 
 fn stuck(t: &Terminal) -> Option<&str> {
-    t.status.as_ref().map(|s| s.state.as_str()).filter(|w| *w == "blocked" || *w == "error")
+    t.status
+        .as_ref()
+        .map(|s| s.state.as_str())
+        .filter(|w| *w == "blocked" || *w == "error")
 }
 
 fn word(t: &Terminal) -> Option<String> {
@@ -105,7 +111,8 @@ pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
             t.records.clear();
         } else {
             let child = format!("{}/", r.id);
-            t.records.retain(|id, _| *id != r.id && !id.starts_with(&child));
+            t.records
+                .retain(|id, _| *id != r.id && !id.starts_with(&child));
         }
     } else if r.id.is_empty() {
         t.status = Some(Status::from(r));
@@ -133,16 +140,27 @@ pub fn reset(t: &mut Terminal) -> Change {
     t.status = None;
     t.records.clear();
     stamp(t, was_word);
-    Change { status: had, turn_ended: end_turn(t, was_working), ..Default::default() }
+    Change {
+        status: had,
+        turn_ended: end_turn(t, was_working),
+        ..Default::default()
+    }
 }
 
 fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
         for i in 0..4 {
-            out.push(if i <= chunk.len() { TABLE[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            out.push(if i <= chunk.len() {
+                TABLE[(n >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
         }
     }
     out
@@ -155,7 +173,11 @@ mod tests {
 
     fn terminal() -> Terminal {
         let mut r = Registry::default();
-        let new = NewTerminal { argv: vec!["x".into()], cwd: "/".into(), ..Default::default() };
+        let new = NewTerminal {
+            argv: vec!["x".into()],
+            cwd: "/".into(),
+            ..Default::default()
+        };
         let id = r.create(new, 0).unwrap();
         r.terminals.remove(&id).unwrap()
     }
@@ -185,7 +207,10 @@ mod tests {
         apply(&mut t, &report("working", ""));
         assert!(apply(&mut t, &report("clear", "")).turn_ended); // cleared
         apply(&mut t, &report("working", ""));
-        assert!(!apply(&mut t, &report("working", "sub")).turn_ended, "child records don't count");
+        assert!(
+            !apply(&mut t, &report("working", "sub")).turn_ended,
+            "child records don't count"
+        );
         assert!(reset(&mut t).turn_ended); // exited
         assert_eq!(t.turn, 5);
         assert!(t.status.is_none() && t.reported);
@@ -200,7 +225,11 @@ mod tests {
         t.status_ms = Some(1);
         apply(&mut t, &report("working", ""));
         apply(&mut t, &report("done", "sub"));
-        assert_eq!(t.status_ms, Some(1), "the same word again, or a child record");
+        assert_eq!(
+            t.status_ms,
+            Some(1),
+            "the same word again, or a child record"
+        );
         apply(&mut t, &report("done", ""));
         assert!(t.status_ms >= Some(since));
         t.status_ms = Some(1);
@@ -212,7 +241,10 @@ mod tests {
     fn getting_stuck_is_news_even_outside_a_turn() {
         let mut t = terminal();
         apply(&mut t, &report("idle", ""));
-        assert!(apply(&mut t, &report("error", "")).stuck, "e.g. it failed while starting");
+        assert!(
+            apply(&mut t, &report("error", "")).stuck,
+            "e.g. it failed while starting"
+        );
         assert!(!apply(&mut t, &report("error", "")).stuck, "once");
         assert!(apply(&mut t, &report("blocked", "")).stuck);
         assert!(!apply(&mut t, &report("idle", "")).stuck);

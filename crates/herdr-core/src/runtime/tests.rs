@@ -12,11 +12,26 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
     let (bye, _) = mpsc::channel();
     let id = {
         let mut st = core.lock();
-        let id =
-            st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
+        let id = st
+            .reg
+            .create(
+                crate::terminals::NewTerminal {
+                    argv: vec!["sh".into()],
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer,
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            bye,
+            bye_rx: None,
+        });
         id
     };
     let person = Arc::new(crate::wire::Conn::default());
@@ -41,19 +56,34 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
         let sending = core.send(id, "abc", false, None);
         tokio::pin!(sending);
         poll_fn(|cx| {
-            assert!(sending.as_mut().poll(cx).is_pending(), "the paste must pause before submit");
+            assert!(
+                sending.as_mut().poll(cx).is_pending(),
+                "the paste must pause before submit"
+            );
             Poll::Ready(())
         })
         .await;
-        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"abc"));
+        assert_eq!(
+            frames.try_recv().unwrap(),
+            proto::frame(proto::INPUT, id, b"abc")
+        );
         assert!(frames.try_recv().is_err());
         core.viewer_input(&person, channel, b"Z", false);
-        assert!(frames.try_recv().is_err(), "the person's keys must stay held");
+        assert!(
+            frames.try_recv().is_err(),
+            "the person's keys must stay held"
+        );
         core.output(&mut core.lock(), id, b"\x1b]7501;state=done\x1b\\");
         tokio::time::advance(crate::input::PASTE_GAP).await;
         sending.await.unwrap();
-        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\r"));
-        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"Z"));
+        assert_eq!(
+            frames.try_recv().unwrap(),
+            proto::frame(proto::INPUT, id, b"\r")
+        );
+        assert_eq!(
+            frames.try_recv().unwrap(),
+            proto::frame(proto::INPUT, id, b"Z")
+        );
     }
     // The injected Enter's acknowledgement arrives after the held draft was flushed.
     core.output(&mut core.lock(), id, b"\x1b]7501;state=working\x1b\\");
@@ -61,7 +91,10 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
         let next = core.type_in(id, Duration::ZERO, true, false, |_, _| Ok(((), vec![])));
         tokio::pin!(next);
         poll_fn(|cx| {
-            assert!(next.as_mut().poll(cx).is_pending(), "the delayed working report must preserve the fresh draft");
+            assert!(
+                next.as_mut().poll(cx).is_pending(),
+                "the delayed working report must preserve the fresh draft"
+            );
             Poll::Ready(())
         })
         .await;
@@ -84,11 +117,26 @@ async fn typing_from_a_gui_counts_as_the_persons() {
     let (bye, _) = mpsc::channel();
     let id = {
         let mut st = core.lock();
-        let id =
-            st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
+        let id = st
+            .reg
+            .create(
+                crate::terminals::NewTerminal {
+                    argv: vec!["sh".into()],
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer,
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            bye,
+            bye_rx: None,
+        });
         id
     };
     // While an agent's paste is going in, the person's typing waits for its Enter.
@@ -101,22 +149,48 @@ async fn typing_from_a_gui_counts_as_the_persons() {
             Poll::Ready(())
         })
         .await;
-        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"abc"));
-        assert!(core.type_as_person(id, &[Typed::Text("Z".into())]).unwrap(), "held while the agent types");
+        assert_eq!(
+            frames.try_recv().unwrap(),
+            proto::frame(proto::INPUT, id, b"abc")
+        );
+        assert!(
+            core.type_as_person(id, &[Typed::Text("Z".into())]).unwrap(),
+            "held while the agent types"
+        );
         assert!(frames.try_recv().is_err());
         tokio::time::advance(crate::input::PASTE_GAP).await;
         sending.await.unwrap();
-        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\r"));
-        assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"Z"));
+        assert_eq!(
+            frames.try_recv().unwrap(),
+            proto::frame(proto::INPUT, id, b"\r")
+        );
+        assert_eq!(
+            frames.try_recv().unwrap(),
+            proto::frame(proto::INPUT, id, b"Z")
+        );
     }
     // Otherwise straight through, encoded for the screen.
     let held = core
-        .type_as_person(id, &[Typed::Text("あa".into()), Typed::Key("shift+tab".into()), Typed::Key("left".into())])
+        .type_as_person(
+            id,
+            &[
+                Typed::Text("あa".into()),
+                Typed::Key("shift+tab".into()),
+                Typed::Key("left".into()),
+            ],
+        )
         .unwrap();
     assert!(!held);
-    assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, "あa\x1b[Z\x1b[D".as_bytes()));
+    assert_eq!(
+        frames.try_recv().unwrap(),
+        proto::frame(proto::INPUT, id, "あa\x1b[Z\x1b[D".as_bytes())
+    );
     // The person's unsent draft makes a non-waiting send refuse, and nothing is typed.
-    let refused = core.send_unless_typing(id, "from an agent", false, None).await.err().unwrap();
+    let refused = core
+        .send_unless_typing(id, "from an agent", false, None)
+        .await
+        .err()
+        .unwrap();
     assert_eq!(refused.kind, "person_typing");
     assert!(frames.try_recv().is_err());
     drop(core);
@@ -137,7 +211,9 @@ async fn server_exit_flushes_even_when_background_tasks_still_own_core() {
     core.save(&core.lock());
     let finish = crate::server::finish(&core);
     tokio::pin!(finish);
-    let waited = tokio::time::timeout(Duration::from_millis(10), &mut finish).await.is_err();
+    let waited = tokio::time::timeout(Duration::from_millis(10), &mut finish)
+        .await
+        .is_err();
     release.send(()).unwrap();
     if waited {
         finish.await.unwrap();
@@ -161,14 +237,21 @@ async fn server_stop_succeeds_even_when_the_registry_flush_times_out() {
         Ok(())
     })
     .unwrap();
-    let call = crate::api::Call { core: &core, conn: None, plain: None };
+    let call = crate::api::Call {
+        core: &core,
+        conn: None,
+        plain: None,
+    };
     let started = Instant::now();
     let stop = crate::api::dispatch(&call, "server.stop", json!({})).await;
     release.send(()).unwrap();
     core.flush_saved().await.unwrap();
     drop(core);
     remove_root(&root);
-    assert!(started.elapsed() >= Duration::from_secs(10), "stuck disks must still time out");
+    assert!(
+        started.elapsed() >= Duration::from_secs(10),
+        "stuck disks must still time out"
+    );
     assert_eq!(stop.unwrap()["stopped"], true);
 }
 
@@ -182,11 +265,26 @@ async fn a_full_screen_app_is_read_without_scrolling_and_after_its_frame() {
     let (bye, _) = mpsc::channel();
     let id = {
         let mut st = core.lock();
-        let id =
-            st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
+        let id = st
+            .reg
+            .create(
+                crate::terminals::NewTerminal {
+                    argv: vec!["sh".into()],
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(40, 6, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer,
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            bye,
+            bye_rx: None,
+        });
         id
     };
     // Like Claude Code's fullscreen mode: the alternate screen, the wheel taken, the cursor hidden
@@ -197,31 +295,48 @@ async fn a_full_screen_app_is_read_without_scrolling_and_after_its_frame() {
         b"\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[2J\x1b[Htitle\x1b[4;1H> hi\x1b[7m \x1b[27m\x1b[4;5H",
     );
     {
-        let call = crate::api::Call { core: &core, conn: None, plain: None };
-        let read = |stitch: bool| {
-            json!({"terminal": crate::terminals::address(id), "lines": 300, "cursor": true, "styled": true, "stitch": stitch})
+        let call = crate::api::Call {
+            core: &core,
+            conn: None,
+            plain: None,
         };
-        let r = crate::api::dispatch(&call, "terminal.read", read(false)).await.unwrap();
+        let read = |stitch: bool| json!({"terminal": crate::terminals::address(id), "lines": 300, "cursor": true, "styled": true, "stitch": stitch});
+        let r = crate::api::dispatch(&call, "terminal.read", read(false))
+            .await
+            .unwrap();
         assert_eq!(r["how"], "screen");
         assert_eq!(r["text"], "title\n\n\n> hi");
         assert_eq!(r["cursor"], json!({"line": 3, "col": 4, "visible": false}));
-        assert!(r["styled"].as_str().unwrap().contains("> hi\x1b[0m\x1b[7m "), "{r}");
+        assert!(
+            r["styled"]
+                .as_str()
+                .unwrap()
+                .contains("> hi\x1b[0m\x1b[7m "),
+            "{r}"
+        );
         assert!(frames.try_recv().is_err(), "nothing typed: no wheel");
 
         // Mid-frame (the cursor parked at the bottom): the read waits for the frame to end.
         core.output(&mut core.lock(), id, b"\x1b[?2026h\x1b[4;5Hx\x1b[6;1H");
         let reading = crate::api::dispatch(&call, "terminal.read", read(false));
         tokio::pin!(reading);
-        assert!(tokio::time::timeout(Duration::from_millis(15), &mut reading).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(15), &mut reading)
+                .await
+                .is_err()
+        );
         core.output(&mut core.lock(), id, b"\x1b[4;6H\x1b[?2026l");
         let r = reading.await.unwrap();
         assert_eq!(r["cursor"], json!({"line": 3, "col": 5, "visible": false}));
         // A frame that never ends doesn't hold the read for long.
         core.output(&mut core.lock(), id, b"\x1b[?2026h\x1b[6;1H");
-        let r = tokio::time::timeout(Duration::from_millis(500), crate::api::dispatch(&call, "terminal.read", read(false)))
-            .await
-            .unwrap()
-            .unwrap();
+        let r = tokio::time::timeout(
+            Duration::from_millis(500),
+            crate::api::dispatch(&call, "terminal.read", read(false)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(r["cursor"]["line"], 5);
     }
     drop(core);
@@ -237,7 +352,14 @@ fn test_core() -> (Arc<Core>, PathBuf) {
         holder_socket: root.join("run/core.holder.sock"),
     };
     paths.create_dirs().unwrap();
-    let core = Core::start(paths, CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let core = Core::start(
+        paths,
+        CoreInfo {
+            id: "test".into(),
+            name: "test".into(),
+        },
+    )
+    .unwrap();
     (core, root)
 }
 
@@ -256,18 +378,35 @@ async fn label_and_kill_reply_with_the_record_observed_before_flushing() {
             let mut st = core.lock();
             let id = st
                 .reg
-                .create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, now_ms())
+                .create(
+                    crate::terminals::NewTerminal {
+                        argv: vec!["sh".into()],
+                        ..Default::default()
+                    },
+                    now_ms(),
+                )
                 .unwrap();
             st.reg.finish(id, Some(0), None, "exited", now_ms());
             core.save(&st);
             id
         };
         let reply = {
-            let call = crate::api::Call { core: &core, conn: None, plain: None };
-            let request =
-                crate::api::dispatch(&call, method, json!({"terminal": crate::terminals::address(id), "labels": {}}));
+            let call = crate::api::Call {
+                core: &core,
+                conn: None,
+                plain: None,
+            };
+            let request = crate::api::dispatch(
+                &call,
+                method,
+                json!({"terminal": crate::terminals::address(id), "labels": {}}),
+            );
             tokio::pin!(request);
-            assert!(tokio::time::timeout(Duration::from_millis(10), &mut request).await.is_err());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), &mut request)
+                    .await
+                    .is_err()
+            );
             core.lock().reg.terminals.get_mut(&id).unwrap().turn = 1;
             // Label queued a second snapshot; kill reused the existing one.
             release.send(()).unwrap();
@@ -277,7 +416,10 @@ async fn label_and_kill_reply_with_the_record_observed_before_flushing() {
         let captured = reply["turn"].clone();
         drop(core);
         remove_root(&root);
-        assert_eq!(captured, 0, "{method} returned a turn observed after its barrier: {reply}");
+        assert_eq!(
+            captured, 0,
+            "{method} returned a turn observed after its barrier: {reply}"
+        );
     }
 }
 
@@ -293,10 +435,20 @@ fn a_blocked_registry_write_does_not_hold_the_core_lock() {
         holder_socket: root.join("run/core.holder.sock"),
     };
     paths.create_dirs().unwrap();
-    let core = Core::start(paths, CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let core = Core::start(
+        paths,
+        CoreInfo {
+            id: "test".into(),
+            name: "test".into(),
+        },
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !core.paths.state.join("terminals.json").exists() {
-        assert!(Instant::now() < deadline, "startup registry was not written");
+        assert!(
+            Instant::now() < deadline,
+            "startup registry was not written"
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
     let tmp = core.paths.state.join("terminals.tmp");
@@ -317,7 +469,10 @@ fn a_blocked_registry_write_does_not_hold_the_core_lock() {
     drop(core);
     drop(reader);
     remove_root(&root);
-    assert!(returned && unlocked, "saving to a stalled disk must leave output and input free to take the core lock");
+    assert!(
+        returned && unlocked,
+        "saving to a stalled disk must leave output and input free to take the core lock"
+    );
 }
 
 #[test]
@@ -339,7 +494,10 @@ fn host_shutdown_is_lost_without_overriding_explicit_actions() {
 #[cfg(unix)]
 #[test]
 fn a_new_holder_of_another_build_reports_both_identities() {
-    let root = PathBuf::from(format!("/var/tmp/hc-holder-build-{}", platform::random_hex()));
+    let root = PathBuf::from(format!(
+        "/var/tmp/hc-holder-build-{}",
+        platform::random_hex()
+    ));
     let paths = Paths {
         state: root.join("state"),
         config: root.join("config.toml"),
@@ -347,7 +505,14 @@ fn a_new_holder_of_another_build_reports_both_identities() {
         holder_socket: root.join("run/core.holder.sock"),
     };
     paths.create_dirs().unwrap();
-    let core = Core::start(paths, CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let core = Core::start(
+        paths,
+        CoreInfo {
+            id: "test".into(),
+            name: "test".into(),
+        },
+    )
+    .unwrap();
     let (stream, mut holder) = UnixStream::pair().unwrap();
     let fake = std::thread::spawn(move || {
         assert_eq!(proto::read(&mut holder).unwrap().unwrap().0, proto::HELLO);
@@ -362,7 +527,10 @@ fn a_new_holder_of_another_build_reports_both_identities() {
         io::Write::write_all(&mut holder, &proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
         assert_eq!(proto::read(&mut holder).unwrap().unwrap().0, proto::DRAIN);
     });
-    let err = core.take_over(stream, true, &root.join("run/core.holder.x.sock"), None).unwrap_err().to_string();
+    let err = core
+        .take_over(stream, true, &root.join("run/core.holder.x.sock"), None)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("other-build"), "{err}");
     assert!(err.contains(&crate::client::build_id()), "{err}");
     assert!(core.lock().holders.is_empty());
@@ -379,7 +547,10 @@ const GARBAGE: [u8; 9] = [proto::OUTPUT, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
 /// answered as told ("welcome", "garbage", or both), and the fake reports
 /// what it saw: connection number, then "hello", "no hello" or "closed".
 #[cfg(unix)]
-fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, mpsc::Receiver<String>) {
+fn on_fake_holder(
+    root: &std::path::Path,
+    answers: &[&str],
+) -> (Arc<Core>, u32, mpsc::Receiver<String>) {
     let paths = Paths {
         state: root.join("state"),
         config: root.join("config.toml"),
@@ -387,15 +558,31 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
         holder_socket: root.join("run/core.holder.sock"),
     };
     paths.create_dirs().unwrap();
-    let core = Core::start(paths, CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let core = Core::start(
+        paths,
+        CoreInfo {
+            id: "test".into(),
+            name: "test".into(),
+        },
+    )
+    .unwrap();
     let id = {
         let mut st = core.lock();
-        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let new = crate::terminals::NewTerminal {
+            argv: vec!["sh".into()],
+            ..Default::default()
+        };
         let id = st.reg.create(new, now_ms()).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         id
     };
-    let held = proto::HeldTerminal { id, pid: 0, cols: 80, rows: 24, exit: None };
+    let held = proto::HeldTerminal {
+        id,
+        pid: 0,
+        cols: 80,
+        rows: 24,
+        exit: None,
+    };
     let welcome = proto::Welcome {
         version: proto::VERSION,
         instance: "fake".into(),
@@ -411,7 +598,11 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
     let answers: Vec<Vec<u8>> = answers
         .iter()
         .map(|a| {
-            let mut frames = if a.contains("welcome") { welcome.clone() } else { vec![] };
+            let mut frames = if a.contains("welcome") {
+                welcome.clone()
+            } else {
+                vec![]
+            };
             if a.contains("garbage") {
                 frames.extend(GARBAGE);
             }
@@ -434,13 +625,16 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
             });
         }
     });
-    core.take_over(platform::connect(&socket).unwrap(), false, &socket, None).unwrap();
+    core.take_over(platform::connect(&socket).unwrap(), false, &socket, None)
+        .unwrap();
     (core, id, reports)
 }
 
 #[cfg(unix)]
 fn reported(reports: &mpsc::Receiver<String>, n: usize) -> Vec<String> {
-    let mut seen: Vec<String> = (0..n).map_while(|_| reports.recv_timeout(Duration::from_secs(5)).ok()).collect();
+    let mut seen: Vec<String> = (0..n)
+        .map_while(|_| reports.recv_timeout(Duration::from_secs(5)).ok())
+        .collect();
     seen.sort();
     seen
 }
@@ -448,13 +642,20 @@ fn reported(reports: &mpsc::Receiver<String>, n: usize) -> Vec<String> {
 /// Live and not ended by losing its holder: left for whoever adopts it next.
 #[cfg(unix)]
 fn still_live(core: &Core, id: u32) -> bool {
-    core.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && t.reason.is_none())
+    core.lock()
+        .reg
+        .terminals
+        .get(&id)
+        .is_some_and(|t| t.is_live() && t.reason.is_none())
 }
 
 #[cfg(unix)]
 #[test]
 fn a_link_whose_reading_fails_reconnects_but_not_twice_in_a_row() {
-    let root = PathBuf::from(format!("/var/tmp/hc-holder-relink-{}", platform::random_hex()));
+    let root = PathBuf::from(format!(
+        "/var/tmp/hc-holder-relink-{}",
+        platform::random_hex()
+    ));
     let (core, id, reports) = on_fake_holder(&root, &["welcome garbage", "welcome garbage", ""]);
     assert_eq!(
         reported(&reports, 5),
@@ -470,14 +671,23 @@ fn a_link_whose_reading_fails_reconnects_but_not_twice_in_a_row() {
 #[cfg(unix)]
 #[test]
 fn a_reconnect_the_holder_never_answers_gives_up_and_frees_holder_start() {
-    let root = PathBuf::from(format!("/var/tmp/hc-holder-relink-{}", platform::random_hex()));
+    let root = PathBuf::from(format!(
+        "/var/tmp/hc-holder-relink-{}",
+        platform::random_hex()
+    ));
     let (core, id, reports) = on_fake_holder(&root, &["welcome garbage", ""]);
-    assert_eq!(reported(&reports, 4), ["0 closed", "0 hello", "1 closed", "1 hello"]);
+    assert_eq!(
+        reported(&reports, 4),
+        ["0 closed", "0 hello", "1 closed", "1 hello"]
+    );
     let start = Instant::now();
     while core.holder_start.try_lock().is_err() && start.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(core.holder_start.try_lock().is_ok(), "runs and stops can start holders again");
+    assert!(
+        core.holder_start.try_lock().is_ok(),
+        "runs and stops can start holders again"
+    );
     assert!(still_live(&core, id));
     drop(core);
     remove_root(&root);
@@ -486,7 +696,10 @@ fn a_reconnect_the_holder_never_answers_gives_up_and_frees_holder_start() {
 #[cfg(unix)]
 #[test]
 fn a_reconnect_whose_handshake_is_done_is_not_cut_however_slow_the_rest() {
-    let root = PathBuf::from(format!("/var/tmp/hc-holder-relink-{}", platform::random_hex()));
+    let root = PathBuf::from(format!(
+        "/var/tmp/hc-holder-relink-{}",
+        platform::random_hex()
+    ));
     let (core, id, reports) = on_fake_holder(&root, &["welcome garbage", "welcome"]);
     while reports.recv_timeout(Duration::from_secs(5)).unwrap() != "1 hello" {}
     // Adopting waits for this lock: slow, but after the welcome came in time.
@@ -499,7 +712,10 @@ fn a_reconnect_whose_handshake_is_done_is_not_cut_however_slow_the_rest() {
     }
     std::thread::sleep(RELINK_WAIT * 2);
     assert_eq!(core.lock().holders.len(), 1, "the new link stays");
-    assert!(reports.try_iter().all(|r| r != "1 closed"), "and is not cut");
+    assert!(
+        reports.try_iter().all(|r| r != "1 closed"),
+        "and is not cut"
+    );
     assert!(still_live(&core, id));
     drop(core);
     remove_root(&root);
@@ -508,11 +724,20 @@ fn a_reconnect_whose_handshake_is_done_is_not_cut_however_slow_the_rest() {
 #[cfg(unix)]
 #[test]
 fn a_reconnect_that_fails_leaves_the_holders_terminals_live() {
-    let root = PathBuf::from(format!("/var/tmp/hc-holder-relink-{}", platform::random_hex()));
+    let root = PathBuf::from(format!(
+        "/var/tmp/hc-holder-relink-{}",
+        platform::random_hex()
+    ));
     let (core, id, reports) = on_fake_holder(&root, &["welcome garbage", "garbage"]);
-    assert_eq!(reported(&reports, 4), ["0 closed", "0 hello", "1 closed", "1 hello"]);
+    assert_eq!(
+        reported(&reports, 4),
+        ["0 closed", "0 hello", "1 closed", "1 hello"]
+    );
     assert!(core.lock().holders.is_empty());
-    assert!(still_live(&core, id), "its holder still answers: nothing ends");
+    assert!(
+        still_live(&core, id),
+        "its holder still answers: nothing ends"
+    );
     drop(core);
     remove_root(&root);
 }
@@ -520,7 +745,10 @@ fn a_reconnect_that_fails_leaves_the_holders_terminals_live() {
 #[cfg(unix)]
 #[tokio::test]
 async fn waiting_for_holder_start_does_not_block_the_core_executor() {
-    let root = PathBuf::from(format!("/var/tmp/hc-holder-start-{}", platform::random_hex()));
+    let root = PathBuf::from(format!(
+        "/var/tmp/hc-holder-start-{}",
+        platform::random_hex()
+    ));
     let paths = Paths {
         state: root.join("state"),
         config: root.join("config.toml"),
@@ -528,7 +756,14 @@ async fn waiting_for_holder_start_does_not_block_the_core_executor() {
         holder_socket: root.join("run/core.holder.sock"),
     };
     paths.create_dirs().unwrap();
-    let core = Core::start(paths, CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let core = Core::start(
+        paths,
+        CoreInfo {
+            id: "test".into(),
+            name: "test".into(),
+        },
+    )
+    .unwrap();
     let (ready, entered) = mpsc::channel();
     let (release, wait) = mpsc::channel();
     let c = core.clone();
@@ -549,7 +784,10 @@ async fn waiting_for_holder_start_does_not_block_the_core_executor() {
     assert!(start.await.unwrap().is_err());
     drop(core);
     remove_root(&root);
-    assert!(answered_while_starting, "holder startup blocked the core executor");
+    assert!(
+        answered_while_starting,
+        "holder startup blocked the core executor"
+    );
 }
 
 /// Holder threads can keep the core, and so its registry writer, alive a
@@ -560,7 +798,9 @@ fn remove_root(root: impl AsRef<std::path::Path>) {
         match std::fs::remove_dir_all(root.as_ref()) {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(_) if start.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) if start.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             Err(e) => panic!("removing {}: {e}", root.as_ref().display()),
         }
     }

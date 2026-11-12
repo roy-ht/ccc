@@ -20,8 +20,11 @@ pub fn serve() -> io::Result<()> {
     platform::raise_nofile_limit();
     let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
     paths.create_dirs()?;
-    let mut lock =
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join("core.lock"))?;
+    let mut lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths.state.join("core.lock"))?;
     // Someone else holds the lock: they serve (or are handing over to whoever
     // starts the next core). Waiting here would start an unwanted core after a stop.
     if !platform::try_lock(&lock) {
@@ -37,41 +40,49 @@ pub fn serve() -> io::Result<()> {
     let core = Core::start(paths, info)?;
     let bound = AsyncListener::bind(&socket)?;
 
-    tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-        let mut listener = AsyncListener::serve(bound)?;
-        let kept = core.clone();
-        tokio::spawn(async move {
-            kept.clone().recover_kept(true).await;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut listener = AsyncListener::serve(bound)?;
+            let kept = core.clone();
+            tokio::spawn(async move {
+                kept.clone().recover_kept(true).await;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    kept.clone().recover_kept(false).await;
+                }
+            });
+            if let Some(jobs) = core
+                .jobs_rx
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                tokio::spawn(core.clone().run_jobs(jobs));
+            }
+            crate::remote::start_all(&core);
+            tokio::spawn(core.clone().watch_foreground());
+            tokio::spawn(core.clone().save_when_due());
+            let term = platform::termination();
+            tokio::pin!(term);
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                kept.clone().recover_kept(false).await;
-            }
-        });
-        if let Some(jobs) = core.jobs_rx.lock().unwrap_or_else(|p| p.into_inner()).take() {
-            tokio::spawn(core.clone().run_jobs(jobs));
-        }
-        crate::remote::start_all(&core);
-        tokio::spawn(core.clone().watch_foreground());
-        tokio::spawn(core.clone().save_when_due());
-        let term = platform::termination();
-        tokio::pin!(term);
-        loop {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    let (read, write) = accepted?;
-                    tokio::spawn(connection(core.clone(), read, write));
-                }
-                _ = core.stop.notified() => break,
-                // SIGTERM is a planned restart: programs stay, screens are saved.
-                _ = &mut term => {
-                    core.restart.store(true, std::sync::atomic::Ordering::SeqCst);
-                    break;
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let (read, write) = accepted?;
+                        tokio::spawn(connection(core.clone(), read, write));
+                    }
+                    _ = core.stop.notified() => break,
+                    // SIGTERM is a planned restart: programs stay, screens are saved.
+                    _ = &mut term => {
+                        core.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+                        break;
+                    }
                 }
             }
-        }
-        platform::remove_endpoint(&socket);
-        finish(&core).await
-    })
+            platform::remove_endpoint(&socket);
+            finish(&core).await
+        })
 }
 
 /// Finish queued registry work before the runtime cancels its tasks (which still own Core).
@@ -109,24 +120,54 @@ fn load_identity(state: &Path, machine_id: Option<String>) -> io::Result<CoreInf
     let path = state.join("core.json");
     let saved: Option<Identity> = crate::paths::read_state(&path)?;
     let info = match saved {
-        Some(saved) if saved.machine_id.is_some() && machine_id.is_some() && saved.machine_id != machine_id => {
-            eprintln!("core: this disk came from another machine: a new identity, its terminals forgotten");
+        Some(saved)
+            if saved.machine_id.is_some()
+                && machine_id.is_some()
+                && saved.machine_id != machine_id =>
+        {
+            eprintln!(
+                "core: this disk came from another machine: a new identity, its terminals forgotten"
+            );
             // All gone before the new identity is written, or the next start tries again.
             for name in CLONE_FORGETS {
                 let p = state.join(name);
-                let gone = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-                if let Err(e) = gone.or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
-                    return Err(io::Error::new(e.kind(), format!("forgetting the copied {name}: {e}")));
+                let gone = if p.is_dir() {
+                    std::fs::remove_dir_all(&p)
+                } else {
+                    std::fs::remove_file(&p)
+                };
+                if let Err(e) = gone.or_else(|e| {
+                    if e.kind() == io::ErrorKind::NotFound {
+                        Ok(())
+                    } else {
+                        Err(e)
+                    }
+                }) {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("forgetting the copied {name}: {e}"),
+                    ));
                 }
             }
-            CoreInfo { id: platform::random_hex(), name: hostname() }
+            CoreInfo {
+                id: platform::random_hex(),
+                name: hostname(),
+            }
         }
-        Some(saved) if saved.machine_id == machine_id || machine_id.is_none() => return Ok(saved.info),
+        Some(saved) if saved.machine_id == machine_id || machine_id.is_none() => {
+            return Ok(saved.info);
+        }
         Some(saved) => saved.info,
-        None => CoreInfo { id: platform::random_hex(), name: hostname() },
+        None => CoreInfo {
+            id: platform::random_hex(),
+            name: hostname(),
+        },
     };
     let identity = Identity { info, machine_id };
-    crate::paths::write_atomic(&path, &serde_json::to_vec_pretty(&identity).map_err(io::Error::other)?)?;
+    crate::paths::write_atomic(
+        &path,
+        &serde_json::to_vec_pretty(&identity).map_err(io::Error::other)?,
+    )?;
     Ok(identity.info)
 }
 
@@ -137,7 +178,11 @@ fn hostname() -> String {
 
 /// A connection starts in plain mode (one JSON-RPC message per line);
 /// a successful `hello` with `framed: true` switches it to frames.
-async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Writer) -> io::Result<()> {
+async fn connection(
+    core: Arc<Core>,
+    read: platform::AsyncRead,
+    mut write: Writer,
+) -> io::Result<()> {
     let mut read = BufReader::new(read);
     let mut line = String::new();
     let plain = std::sync::Mutex::new(None);
@@ -145,7 +190,10 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
     loop {
         line.clear();
         match ahead.iter().position(|b| *b == b'\n') {
-            Some(at) => line = String::from_utf8_lossy(&ahead.drain(..=at).collect::<Vec<u8>>()).into_owned(),
+            Some(at) => {
+                line =
+                    String::from_utf8_lossy(&ahead.drain(..=at).collect::<Vec<u8>>()).into_owned()
+            }
             None => {
                 if read.read_line(&mut line).await? == 0 && ahead.is_empty() {
                     return Ok(());
@@ -224,12 +272,20 @@ async fn closed(read: &mut Reader, ahead: &mut Vec<u8>) {
 }
 
 pub fn heartbeat_every() -> std::time::Duration {
-    let ms = std::env::var("HC_HEARTBEAT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(15_000);
+    let ms = std::env::var("HC_HEARTBEAT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(15_000);
     std::time::Duration::from_millis(ms)
 }
 
 /// A plain connection after `events.subscribe`: notifications only, until it closes.
-async fn plain_events(core: &Arc<Core>, mut sub: api::PlainSub, mut read: Reader, mut write: Writer) -> io::Result<()> {
+async fn plain_events(
+    core: &Arc<Core>,
+    mut sub: api::PlainSub,
+    mut read: Reader,
+    mut write: Writer,
+) -> io::Result<()> {
     use std::sync::atomic::Ordering;
     let stuck = std::time::Duration::from_secs(30);
     let mut tick = tokio::time::interval(heartbeat_every());
@@ -321,7 +377,11 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
                 let request = serde_json::from_slice::<Value>(&payload).unwrap_or_default();
                 if request["method"] == "$/cancelRequest" {
                     let id = request["params"]["id"].to_string();
-                    execs.0.iter().filter(|(of, _)| *of == id).for_each(|(_, exec)| exec.abort());
+                    execs
+                        .0
+                        .iter()
+                        .filter(|(of, _)| *of == id)
+                        .for_each(|(_, exec)| exec.abort());
                     continue;
                 }
                 let (core, conn) = (core.clone(), conn.clone());
@@ -343,7 +403,9 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
                 });
                 if request["method"] == "machine.exec" {
                     execs.0.retain(|(_, exec)| !exec.is_finished());
-                    execs.0.push((request["id"].to_string(), task.abort_handle()));
+                    execs
+                        .0
+                        .push((request["id"].to_string(), task.abort_handle()));
                 }
             }
             (0, _) => {}
@@ -403,10 +465,19 @@ async fn handle(
     plain: Option<&std::sync::Mutex<Option<api::PlainSub>>>,
     message: &[u8],
 ) -> Handled {
-    let reply = |reply| Handled { reply: Some(reply), framed: false, stop: false };
+    let reply = |reply| Handled {
+        reply: Some(reply),
+        framed: false,
+        stop: false,
+    };
     let request: Value = match serde_json::from_slice(message) {
         Ok(v) => v,
-        Err(e) => return reply(rpc::response(Value::Null, Err(RpcError::parse_error(e.to_string())))),
+        Err(e) => {
+            return reply(rpc::response(
+                Value::Null,
+                Err(RpcError::parse_error(e.to_string())),
+            ));
+        }
     };
     let Some(method) = request["method"].as_str() else {
         let err = RpcError::invalid_request("missing method");
@@ -416,14 +487,16 @@ async fn handle(
     let params = crate::remote::from_peer(core, conn, request["params"].clone());
     let result = match crate::remote::route(core, method, &params) {
         _ if method == "$/orphaned" => crate::remote::orphaned(core, conn, &params).await,
-        Ok(Some((crate::remote::To::Machine(machine), params))) if method == "terminal.attach" => match conn {
-            Some(conn) => crate::remote::attach(core, conn, &machine, params).await,
-            None => Err(RpcError::new(
-                "needs_framed",
-                "attach needs a framed connection",
-                "send hello with framed: true first, or use `hc attach`",
-            )),
-        },
+        Ok(Some((crate::remote::To::Machine(machine), params))) if method == "terminal.attach" => {
+            match conn {
+                Some(conn) => crate::remote::attach(core, conn, &machine, params).await,
+                None => Err(RpcError::new(
+                    "needs_framed",
+                    "attach needs a framed connection",
+                    "send hello with framed: true first, or use `hc attach`",
+                )),
+            }
+        }
         Ok(Some((to, params))) => crate::remote::forward_to(core, &to, method, params).await,
         Ok(None) => api::dispatch(&call, method, params).await,
         Err(e) => Err(e),
@@ -432,8 +505,14 @@ async fn handle(
     let framed = ok && method == "hello" && result.as_ref().is_ok_and(|r| r["framed"] == true);
     let stop = ok && (method == "server.stop" || method == "server.restart");
     // Requests without an id are notifications: no reply.
-    let reply = request.get("id").map(|id| rpc::response(id.clone(), result));
-    Handled { reply, framed, stop }
+    let reply = request
+        .get("id")
+        .map(|id| rpc::response(id.clone(), result));
+    Handled {
+        reply,
+        framed,
+        stop,
+    }
 }
 
 #[cfg(test)]
@@ -456,14 +535,24 @@ mod tests {
         assert_ne!(copy, first, "a copy is another machine");
         assert_eq!(id(Some("b")), copy);
         let left = |f: &str| dir.join(f).exists();
-        assert!(!left("terminals.json") && !left("peers.json") && !left("screens"), "its life forgotten");
-        assert!(left("machines.json") && left("docs.json"), "its settings kept");
+        assert!(
+            !left("terminals.json") && !left("peers.json") && !left("screens"),
+            "its life forgotten"
+        );
+        assert!(
+            left("machines.json") && left("docs.json"),
+            "its settings kept"
+        );
 
         // A core.json from before machine ids adopts the current one, same id.
         std::fs::write(dir.join("core.json"), r#"{"id":"old","name":"x"}"#).unwrap();
         assert_eq!(id(Some("c")), "old");
         assert_eq!(id(Some("c")), "old");
-        assert_ne!(id(Some("d")), "old", "and from then on a copy is told apart");
+        assert_ne!(
+            id(Some("d")),
+            "old",
+            "and from then on a copy is told apart"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -13,8 +13,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const GENERATION: u32 = 1;
-pub const FEATURES: &[&str] =
-    &["framed", "attach", "events", "status", "shell", "resize_notifications", "automatic_input"];
+pub const FEATURES: &[&str] = &[
+    "framed",
+    "attach",
+    "events",
+    "status",
+    "shell",
+    "resize_notifications",
+    "automatic_input",
+];
 pub const FINISHED_LINES: usize = 1000;
 /// A terminal's identity: fixed at start from whoever starts it.
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
@@ -166,7 +173,11 @@ fn resolve(core: &Core, address: &str) -> Result<u32, RpcError> {
 fn record(core: &Core, id: u32) -> Result<Terminal, RpcError> {
     let st = core.lock();
     let mut t = st.reg.terminals.get(&id).cloned().ok_or_else(|| {
-        RpcError::new("not_found", format!("{} was removed", crate::terminals::address(id)), "see `hc ls --all`")
+        RpcError::new(
+            "not_found",
+            format!("{} was removed", crate::terminals::address(id)),
+            "see `hc ls --all`",
+        )
     })?;
     t.waiting_for_person = st.gates.get(&id).is_some_and(|g| g.waiting_for_person);
     Ok(t)
@@ -229,12 +240,15 @@ async fn server_stop(core: Ctx<'_>, _: Empty) -> Result<StopResult, RpcError> {
 }
 
 async fn server_restart(core: Ctx<'_>, _: Empty) -> Result<StopResult, RpcError> {
-    core.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+    core.restart
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(StopResult { stopped: true })
 }
 
 async fn templates_list(core: Ctx<'_>, _: Empty) -> Result<TemplatesResult, RpcError> {
-    Ok(TemplatesResult { templates: crate::templates::list(&core.paths) })
+    Ok(TemplatesResult {
+        templates: crate::templates::list(&core.paths),
+    })
 }
 
 async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcError> {
@@ -248,22 +262,45 @@ async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcEr
             .reg
             .terminals
             .values()
-            .filter(|t| p.labels.iter().all(|Label(k, v)| t.labels.get(k) == Some(v)))
+            .filter(|t| {
+                p.labels
+                    .iter()
+                    .all(|Label(k, v)| t.labels.get(k) == Some(v))
+            })
             .collect();
-        let hidden = if p.all { 0 } else { matching.iter().filter(|t| !t.is_live()).count() };
-        let terminals: Vec<serde_json::Value> =
-            matching.into_iter().filter(|t| p.all || t.is_live()).cloned().map(|t| json!(Public(t))).collect();
-        let machines = if afar { Vec::new() } else { st.machines.clone() };
+        let hidden = if p.all {
+            0
+        } else {
+            matching.iter().filter(|t| !t.is_live()).count()
+        };
+        let terminals: Vec<serde_json::Value> = matching
+            .into_iter()
+            .filter(|t| p.all || t.is_live())
+            .cloned()
+            .map(|t| json!(Public(t)))
+            .collect();
+        let machines = if afar {
+            Vec::new()
+        } else {
+            st.machines.clone()
+        };
         (terminals, hidden, machines)
     };
     // Each machine at once, each given a moment: a slow one never holds up the list.
     let asks: Vec<_> = machines
         .iter()
         .map(|m| {
-            let (core, m, params) = (core.core.clone(), m.clone(), serde_json::to_value(&p).unwrap_or_default());
+            let (core, m, params) = (
+                core.core.clone(),
+                m.clone(),
+                serde_json::to_value(&p).unwrap_or_default(),
+            );
             tokio::spawn(async move {
                 let ask = crate::remote::forward(&core, &m, "terminal.list", params);
-                tokio::time::timeout(Duration::from_secs(3), ask).await.ok().and_then(Result::ok)
+                tokio::time::timeout(Duration::from_secs(3), ask)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
             })
         })
         .collect();
@@ -275,10 +312,17 @@ async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcEr
     }
     let machines = {
         let st = core.lock();
-        machines.iter().map(|m| crate::remote::view(&st, m)).collect()
+        machines
+            .iter()
+            .map(|m| crate::remote::view(&st, m))
+            .collect()
     };
     core.flush_saved().await?;
-    Ok(ListResult { terminals, hidden_finished, machines })
+    Ok(ListResult {
+        terminals,
+        hidden_finished,
+        machines,
+    })
 }
 
 async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
@@ -291,7 +335,13 @@ async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcErr
 
 async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    if core.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
+    if core
+        .lock()
+        .reg
+        .terminals
+        .get(&id)
+        .is_some_and(|t| t.is_live())
+    {
         core.lock().killing.insert(id);
         core.kill(&[id]).await;
     }
@@ -315,7 +365,9 @@ async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<RemoveResult, R
         core.remove(&mut st, id);
     }
     core.flush_saved().await?;
-    Ok(RemoveResult { removed: crate::terminals::address(id) })
+    Ok(RemoveResult {
+        removed: crate::terminals::address(id),
+    })
 }
 
 async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
@@ -328,10 +380,19 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
         }
         t.keep = p.keep;
         let public = Public(t.clone());
-        let lost = (!p.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
+        let lost = (!p.keep && t.holder.is_none())
+            .then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
         core.emit(&mut st, "keep", id, json!({"keep": p.keep}));
         if let Some(reason) = lost {
-            core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, &reason);
+            core.record_finish(
+                &mut st,
+                id,
+                proto::Exit {
+                    code: None,
+                    signal: None,
+                },
+                &reason,
+            );
             core.changed.notify_waiters();
         }
         core.save(&st);
@@ -349,7 +410,13 @@ async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcErro
         st.reg.label(id, &labels(&p.labels))?;
         core.save(&st);
         let labels = serde_json::to_value(&st.reg.terminals[&id].labels).unwrap_or_default();
-        core.emit_from(&mut st, "labels", id, json!({"labels": labels}), was.as_ref());
+        core.emit_from(
+            &mut st,
+            "labels",
+            id,
+            json!({"labels": labels}),
+            was.as_ref(),
+        );
     }
     let result = record(core, id).map(Public);
     core.flush_saved().await?;
@@ -368,7 +435,12 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
     // inside it. Give the frame a moment to end (the output may arrive in pieces).
     if p.cursor {
         for _ in 0..SYNC_WAIT_STEPS {
-            if !core.lock().screens.get(&id).is_some_and(|s| s.dec_mode(2026)) {
+            if !core
+                .lock()
+                .screens
+                .get(&id)
+                .is_some_and(|s| s.dec_mode(2026))
+            {
                 break;
             }
             tokio::time::sleep(SYNC_WAIT_STEP).await;
@@ -380,10 +452,21 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
     if full_screen && p.lines > 0 && p.stitch {
         let lines = p.lines.min(FINISHED_LINES);
         let mut result = match core.stitch(id, lines).await {
-            Some((text, complete)) => ReadResult { text, complete, how: "stitched".into(), why: None, cursor: None, styled: None },
+            Some((text, complete)) => ReadResult {
+                text,
+                complete,
+                how: "stitched".into(),
+                why: None,
+                cursor: None,
+                styled: None,
+            },
             None => {
                 let st = core.lock();
-                let text = st.screens.get(&id).map(|s| crate::stitch::text(&s.screen_rows())).unwrap_or_default();
+                let text = st
+                    .screens
+                    .get(&id)
+                    .map(|s| crate::stitch::text(&s.screen_rows()))
+                    .unwrap_or_default();
                 let why = st
                     .reg
                     .terminals
@@ -391,11 +474,22 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
                     .and_then(|t| t.status.as_ref())
                     .filter(|s| matches!(s.state.as_str(), "working" | "blocked" | "error"))
                     .map(|s| s.state.clone());
-                ReadResult { text, complete: false, how: "screen".into(), why, cursor: None, styled: None }
+                ReadResult {
+                    text,
+                    complete: false,
+                    how: "screen".into(),
+                    why,
+                    cursor: None,
+                    styled: None,
+                }
             }
         };
         if p.cursor {
-            result.cursor = core.lock().screens.get(&id).and_then(|s| full_screen_cursor(s, &result.text));
+            result.cursor = core
+                .lock()
+                .screens
+                .get(&id)
+                .and_then(|s| full_screen_cursor(s, &result.text));
         }
         core.flush_saved().await?;
         return Ok(result);
@@ -403,12 +497,26 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
     let result = {
         let st = core.lock();
         let t = st.reg.terminals.get(&id).expect("resolved");
-        let lines = if t.is_live() { p.lines } else { p.lines.min(FINISHED_LINES) };
+        let lines = if t.is_live() {
+            p.lines
+        } else {
+            p.lines.min(FINISHED_LINES)
+        };
         let rows = t.rows as usize;
         let exact = t.screen == "exact";
         let text = core.screen_text(&st, id);
-        let at = if p.cursor { st.screens.get(&id).map(|s| (s.cursor(), s.cursor_in_text())) } else { None };
-        let styled_all = if p.styled { st.screens.get(&id).map(|s| s.styled_text()) } else { None };
+        let at = if p.cursor {
+            st.screens
+                .get(&id)
+                .map(|s| (s.cursor(), s.cursor_in_text()))
+        } else {
+            None
+        };
+        let styled_all = if p.styled {
+            st.screens.get(&id).map(|s| s.styled_text())
+        } else {
+            None
+        };
         let mut complete = exact && text.is_some();
         let text = text.unwrap_or_default();
         let all: Vec<&str> = text.trim_end_matches('\n').lines().collect();
@@ -422,9 +530,11 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
             complete = false;
         }
         let cursor = match at {
-            Some((c, Some((line, col)))) if line >= start => {
-                Some(ReadCursor { line: line - start, col, visible: c.visible })
-            }
+            Some((c, Some((line, col)))) if line >= start => Some(ReadCursor {
+                line: line - start,
+                col,
+                visible: c.visible,
+            }),
             _ => None,
         };
         // The same lines as `text` (styled keeps trailing spaces, so it may have more blank lines at the end)
@@ -435,7 +545,12 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
         ReadResult {
             text: all[start..].join("\n"),
             complete,
-            how: if p.lines == 0 || full_screen { "screen" } else { "history" }.into(),
+            how: if p.lines == 0 || full_screen {
+                "screen"
+            } else {
+                "history"
+            }
+            .into(),
             why: None,
             cursor,
             styled,
@@ -453,9 +568,21 @@ fn full_screen_cursor(screen: &ghostty_vt::Terminal, text: &str) -> Option<ReadC
         return None;
     }
     let c = screen.cursor();
-    let lines = if text.is_empty() { 0 } else { text.lines().count() };
-    let screen_lines = if shown.is_empty() { 0 } else { shown.lines().count() };
-    Some(ReadCursor { line: lines.saturating_sub(screen_lines) + c.y as usize, col: c.x as usize, visible: c.visible })
+    let lines = if text.is_empty() {
+        0
+    } else {
+        text.lines().count()
+    };
+    let screen_lines = if shown.is_empty() {
+        0
+    } else {
+        shown.lines().count()
+    };
+    Some(ReadCursor {
+        line: lines.saturating_sub(screen_lines) + c.y as usize,
+        col: c.x as usize,
+        visible: c.visible,
+    })
 }
 
 async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult, RpcError> {
@@ -500,7 +627,8 @@ async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcEr
     let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
     let only_if = p.only_if.map(|w| word(&w));
     let sent = if p.unless_typing {
-        core.send_unless_typing(id, &text, p.force, only_if.as_deref()).await?
+        core.send_unless_typing(id, &text, p.force, only_if.as_deref())
+            .await?
     } else {
         core.send(id, &text, p.force, only_if.as_deref()).await?
     };
@@ -530,12 +658,18 @@ async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcEr
     }
     core.saw(p.caller.as_deref(), id);
     if let Some(caller) = &p.caller {
-        core.lock().last_send.insert((caller.clone(), id), sent.turn);
+        core.lock()
+            .last_send
+            .insert((caller.clone(), id), sent.turn);
     }
     let wait = if p.wait && sent.started == Some(false) {
         Some(core.wait_result(id, false, "not_started", None))
     } else if p.wait {
-        let spec = WaitSpec { output: None, timeout, after_turn: Some(sent.turn) };
+        let spec = WaitSpec {
+            output: None,
+            timeout,
+            after_turn: Some(sent.turn),
+        };
         Some(watched(core, p.caller.clone(), id, spec).await)
     } else {
         None
@@ -555,7 +689,8 @@ async fn machine_exec(core: Ctx<'_>, p: ExecParams) -> Result<ExecResult, RpcErr
 }
 
 fn from_afar(core: Ctx<'_>) -> bool {
-    core.conn.is_some_and(|conn| crate::remote::is_peer(core, conn))
+    core.conn
+        .is_some_and(|conn| crate::remote::is_peer(core, conn))
 }
 
 async fn file_read(core: Ctx<'_>, p: FileReadParams) -> Result<FileReadResult, RpcError> {
@@ -573,16 +708,26 @@ async fn file_edit(core: Ctx<'_>, p: FileEditParams) -> Result<FileResult, RpcEr
     blocking(move || crate::files::edit(p, afar)).await
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, RpcError> + Send + 'static) -> Result<T, RpcError> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| RpcError::internal(e.to_string()))?
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
+) -> Result<T, RpcError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| RpcError::internal(e.to_string()))?
 }
 
 async fn terminal_put(core: Ctx<'_>, p: PutParams) -> Result<PutResult, RpcError> {
-    let too_big = || RpcError::invalid_params(format!("at most {} MB per put", crate::put::MAX_BYTES >> 20));
+    let too_big = || {
+        RpcError::invalid_params(format!(
+            "at most {} MB per put",
+            crate::put::MAX_BYTES >> 20
+        ))
+    };
     if p.data.len() / 4 * 3 > crate::put::MAX_BYTES + 3 {
         return Err(too_big());
     }
-    let bytes = crate::put::decode(&p.data).ok_or_else(|| RpcError::invalid_params("data is not base64"))?;
+    let bytes = crate::put::decode(&p.data)
+        .ok_or_else(|| RpcError::invalid_params("data is not base64"))?;
     if bytes.len() > crate::put::MAX_BYTES {
         return Err(too_big());
     }
@@ -596,7 +741,10 @@ async fn terminal_put(core: Ctx<'_>, p: PutParams) -> Result<PutResult, RpcError
     }
     let path = crate::put::stage(&core.paths.state, id, &p.name, &bytes)
         .map_err(|e| RpcError::internal(format!("cannot write the file: {e}")))?;
-    Ok(PutResult { path: path.display().to_string(), bytes: bytes.len() })
+    Ok(PutResult {
+        path: path.display().to_string(),
+        bytes: bytes.len(),
+    })
 }
 
 async fn terminal_keys(core: Ctx<'_>, p: KeysParams) -> Result<KeysResult, RpcError> {
@@ -613,7 +761,10 @@ async fn terminal_type(core: Ctx<'_>, p: TypeParams) -> Result<TypeResult, RpcEr
     Ok(TypeResult { held })
 }
 
-async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {
+async fn terminal_interrupt(
+    core: Ctx<'_>,
+    p: InterruptParams,
+) -> Result<InterruptResult, RpcError> {
     use crate::input::Interrupted;
     let timeout = seconds(p.timeout)?.unwrap_or(Duration::from_secs(10));
     let id = resolve(core, &p.terminal)?;
@@ -625,30 +776,50 @@ async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<Interru
         Interrupted::Unknown => "unknown",
     };
     core.flush_saved().await?;
-    Ok(InterruptResult { outcome: outcome.into(), key })
+    Ok(InterruptResult {
+        outcome: outcome.into(),
+        key,
+    })
 }
 
 async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<SubscribeResult, RpcError> {
     use crate::events::{Filter, Sink};
     // A terminal on a machine is named as it is here; one here, by its id.
-    let address = |t: &str| match t.split_once('/').filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m)) {
+    let address = |t: &str| match t
+        .split_once('/')
+        .filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m))
+    {
         Some(_) => Ok(t.to_string()),
         None => resolve(core, t).map(crate::terminals::address),
     };
     let terminal = p.terminal.as_deref().map(address).transpose()?;
     let children_of = p.children_of.as_deref().map(address).transpose()?;
-    let filter = Filter { terminal, children_of, labels: labels(&p.labels), here_only: from_afar(core) };
+    let filter = Filter {
+        terminal,
+        children_of,
+        labels: labels(&p.labels),
+        here_only: from_afar(core),
+    };
     let (sink, channel) = match (core.conn, core.plain) {
         (Some(conn), _) => {
             let channel = conn.new_channel();
             conn.with(|out| out.open(channel));
-            (Sink::Framed { conn: conn.clone(), channel }, Some(channel))
+            (
+                Sink::Framed {
+                    conn: conn.clone(),
+                    channel,
+                },
+                Some(channel),
+            )
         }
         (None, Some(slot)) => {
             let (tx, rx) = tokio::sync::mpsc::channel(crate::events::PLAIN_QUEUE);
             let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            *slot.lock().unwrap_or_else(|p| p.into_inner()) =
-                Some(PlainSub { rx, behind: behind.clone(), filter: filter.clone() });
+            *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(PlainSub {
+                rx,
+                behind: behind.clone(),
+                filter: filter.clone(),
+            });
             (Sink::Plain { tx, behind }, None)
         }
         (None, None) => return Err(RpcError::internal("no connection to deliver events on")),
@@ -660,15 +831,24 @@ async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<Subscribe
         (st.events.seq, terminals)
     };
     if let Some(channel) = channel {
-        crate::server::heartbeat(core.core.clone(), core.conn.expect("framed").clone(), channel);
+        crate::server::heartbeat(
+            core.core.clone(),
+            core.conn.expect("framed").clone(),
+            channel,
+        );
     }
-    Ok(SubscribeResult { seq, terminals, channel })
+    Ok(SubscribeResult {
+        seq,
+        terminals,
+        channel,
+    })
 }
 
 /// A machine name that is free: valid, not another machine's, not this core's own.
 fn free_name(core: &Core, st: &crate::runtime::State, name: &str) -> Result<(), RpcError> {
     crate::addr::check_name(name)?;
-    if name == core.info.name || name == core.info.id || st.machines.iter().any(|m| m.name == name) {
+    if name == core.info.name || name == core.info.id || st.machines.iter().any(|m| m.name == name)
+    {
         return Err(RpcError::new(
             "name_taken",
             format!("{name:?} is already a machine here"),
@@ -678,13 +858,19 @@ fn free_name(core: &Core, st: &crate::runtime::State, name: &str) -> Result<(), 
     Ok(())
 }
 
-async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machines::Machine, RpcError> {
+async fn machine_add(
+    core: Ctx<'_>,
+    p: MachineAddParams,
+) -> Result<crate::machines::Machine, RpcError> {
     let (target, via) = match (p.target, p.via) {
         (Some(target), None) => (crate::machines::ssh_target(target), false),
         (None, Some(command)) => (command, true),
         _ => return Err(RpcError::invalid_params("give either target or via")),
     };
-    let to = crate::machines::Reach { target: &target, via };
+    let to = crate::machines::Reach {
+        target: &target,
+        via,
+    };
     crate::machines::check_target(to)?;
     if let Some(session) = &p.session {
         crate::addr::check_name(session)?;
@@ -692,10 +878,13 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
     let name = |st: &crate::runtime::State| match &p.name {
         Some(name) => free_name(core, st, name).map(|_| name.clone()),
         None => (!via)
-            .then(|| crate::machines::default_name(&target, |name| free_name(core, st, name).is_err()))
+            .then(|| {
+                crate::machines::default_name(&target, |name| free_name(core, st, name).is_err())
+            })
             .flatten()
             .ok_or_else(|| {
-                RpcError::invalid_params(format!("can't make a name from {target:?}")).with_hint("give one with --name")
+                RpcError::invalid_params(format!("can't make a name from {target:?}"))
+                    .with_hint("give one with --name")
             }),
     };
     name(&core.lock())?;
@@ -713,8 +902,10 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
         version: hello["version"].as_str().unwrap_or_default().into(),
     };
     if machine.id == core.info.id {
-        return Err(RpcError::invalid_params(format!("{} is this core", machine.target))
-            .with_hint("add another machine, or another --session"));
+        return Err(
+            RpcError::invalid_params(format!("{} is this core", machine.target))
+                .with_hint("add another machine, or another --session"),
+        );
     }
     if let Some(m) = st.machines.iter().find(|m| m.id == machine.id) {
         // Reached another way yet the same core: a copy of that machine's disk
@@ -722,7 +913,10 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
         if (m.target.as_str(), m.via) != (machine.target.as_str(), machine.via) {
             return Err(RpcError::new(
                 "already_added",
-                format!("{} answers as {}'s core: it looks like a copy of {}", machine.target, m.name, m.name),
+                format!(
+                    "{} answers as {}'s core: it looks like a copy of {}",
+                    machine.target, m.name, m.name
+                ),
                 "on the copy, stop hc and delete its core.json in hc's state folder, then add it again",
             ));
         }
@@ -741,10 +935,19 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
 
 async fn machine_list(core: Ctx<'_>, _: Empty) -> Result<MachineListResult, RpcError> {
     let st = core.lock();
-    Ok(MachineListResult { machines: st.machines.iter().map(|m| crate::remote::view(&st, m)).collect() })
+    Ok(MachineListResult {
+        machines: st
+            .machines
+            .iter()
+            .map(|m| crate::remote::view(&st, m))
+            .collect(),
+    })
 }
 
-async fn machine_connect(core: Ctx<'_>, p: MachineParams) -> Result<crate::remote::MachineView, RpcError> {
+async fn machine_connect(
+    core: Ctx<'_>,
+    p: MachineParams,
+) -> Result<crate::remote::MachineView, RpcError> {
     let m = {
         let st = core.lock();
         st.machines
@@ -753,7 +956,10 @@ async fn machine_connect(core: Ctx<'_>, p: MachineParams) -> Result<crate::remot
             .cloned()
             .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?
     };
-    let connected = matches!(core.lock().lines.get(&m.id), Some(crate::remote::LineState::Connected(_)));
+    let connected = matches!(
+        core.lock().lines.get(&m.id),
+        Some(crate::remote::LineState::Connected(_))
+    );
     if !connected {
         crate::remote::keep_up(core.core, m.id.clone());
         crate::remote::dialed(core, &m.id).await;
@@ -761,7 +967,10 @@ async fn machine_connect(core: Ctx<'_>, p: MachineParams) -> Result<crate::remot
     Ok(crate::remote::view(&core.lock(), &m))
 }
 
-async fn machine_rename(core: Ctx<'_>, p: MachineRenameParams) -> Result<crate::machines::Machine, RpcError> {
+async fn machine_rename(
+    core: Ctx<'_>,
+    p: MachineRenameParams,
+) -> Result<crate::machines::Machine, RpcError> {
     let mut st = core.lock();
     let i = st
         .machines

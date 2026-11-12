@@ -39,6 +39,21 @@ pub(crate) const LAYOUT: Layout = Layout {
         "ALTER TABLE reviews ADD COLUMN base TEXT;
          ALTER TABLE reviews ADD COLUMN head TEXT;
          ALTER TABLE reviews ADD COLUMN line_comments TEXT NOT NULL DEFAULT '[]';",
+        // 15: 人間への通知の台帳（notification.rs）。同じ key の片付いていない行は 1 つだけ。
+        //     mac_at / slack_at は通知の先ごとに出した時刻（負なら出さないと決めた印）
+        "CREATE TABLE notifications (
+             id          INTEGER PRIMARY KEY,
+             key         TEXT NOT NULL,
+             event       TEXT NOT NULL,
+             epic_id     INTEGER,
+             bundle_id   INTEGER,
+             text        TEXT NOT NULL,
+             created_at  INTEGER NOT NULL,
+             mac_at      INTEGER,
+             slack_at    INTEGER,
+             resolved_at INTEGER
+         );
+         CREATE UNIQUE INDEX notifications_open_key ON notifications(key) WHERE resolved_at IS NULL;",
     ],
 };
 

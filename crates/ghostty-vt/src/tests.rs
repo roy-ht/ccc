@@ -2,7 +2,13 @@ use super::*;
 
 #[test]
 fn continuation_restores_split_sequences_and_long_strings_resume_at_ground() {
-    for prefix in [b"\x1b_Gm=1;AAAA".as_slice(), b"\x1b]2;title", b"\x1bP+q544", b"\x1b[31", b"\xf0\x9f"] {
+    for prefix in [
+        b"\x1b_Gm=1;AAAA".as_slice(),
+        b"\x1b]2;title",
+        b"\x1bP+q544",
+        b"\x1b[31",
+        b"\xf0\x9f",
+    ] {
         let mut screen = Terminal::new(80, 24, 1 << 20);
         screen.write(prefix);
         assert_eq!(screen.continuation().unwrap(), prefix);
@@ -12,7 +18,10 @@ fn continuation_restores_split_sequences_and_long_strings_resume_at_ground() {
     screen.write(&vec![b'A'; CONTINUATION_MAX_BYTES]);
     assert!(screen.continuation().is_none());
     assert_eq!(screen.write_until_ground(b"AAAA"), None);
-    assert_eq!(screen.write_until_ground(b"AA\x1b\\\x1b_Gm=1;BBBB"), Some(4));
+    assert_eq!(
+        screen.write_until_ground(b"AA\x1b\\\x1b_Gm=1;BBBB"),
+        Some(4)
+    );
     assert_eq!(screen.continuation(), Some(Vec::new()));
 }
 
@@ -21,7 +30,12 @@ fn display_changes_report_to_subscribers_and_queries_use_the_latest_facts() {
     let mut t = Terminal::new(80, 24, 0);
     t.write(b"\x1b[?2031h");
     t.take_responses(); // Enabling reporting may itself report the current scheme.
-    t.set_display(Some([1, 2, 3]), Some([255; 3]), Some([4, 5, 6]), Some((9, 18)));
+    t.set_display(
+        Some([1, 2, 3]),
+        Some([255; 3]),
+        Some([4, 5, 6]),
+        Some((9, 18)),
+    );
     assert_eq!(t.take_responses(), b"\x1b[?997;2n", "dark to light");
     t.set_display(None, Some([0; 3]), None, None);
     assert_eq!(t.take_responses(), b"\x1b[?997;1n", "light to dark");
@@ -31,9 +45,17 @@ fn display_changes_report_to_subscribers_and_queries_use_the_latest_facts() {
     assert_eq!(t.take_responses(), b"\x1b[?997;1n", "foreground changed");
     t.set_display(None, None, Some([10, 11, 12]), None);
     assert_eq!(t.take_responses(), b"\x1b[?997;1n", "cursor changed");
-    t.set_display(Some([7, 8, 9]), Some([0; 3]), Some([10, 11, 12]), Some((10, 20)));
+    t.set_display(
+        Some([7, 8, 9]),
+        Some([0; 3]),
+        Some([10, 11, 12]),
+        Some((10, 20)),
+    );
     t.set_display(None, None, None, None);
-    assert!(t.take_responses().is_empty(), "repeated colors and cell size are silent");
+    assert!(
+        t.take_responses().is_empty(),
+        "repeated colors and cell size are silent"
+    );
 
     t.write(b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b[?996n\x1b[16t");
     assert_eq!(
@@ -50,7 +72,10 @@ fn display_changes_do_not_report_without_a_subscription() {
     t.write(b"\x1b[?2031h\x1b[?2031l");
     t.take_responses();
     t.set_display(None, Some([0; 3]), None, None);
-    assert!(t.take_responses().is_empty(), "disabled subscription stays silent");
+    assert!(
+        t.take_responses().is_empty(),
+        "disabled subscription stays silent"
+    );
 }
 
 #[test]
@@ -65,7 +90,10 @@ fn a_repaint_into_a_dirty_viewer_turns_off_modes_the_screen_no_longer_has() {
     let mut mouse = Terminal::new(40, 10, 0);
     mouse.write(b"\x1b[?1000h");
     viewer.write(&mouse.paint(0));
-    assert!(viewer.dec_mode(1000), "and the screen's own modes come back");
+    assert!(
+        viewer.dec_mode(1000),
+        "and the screen's own modes come back"
+    );
 }
 
 #[test]
@@ -75,7 +103,10 @@ fn parses_reads_and_round_trips_a_snapshot() {
         t.write(format!("line {i}\r\n").as_bytes());
     }
     let text = t.plain_text();
-    assert!(text.contains("line 0") && text.contains("line 9"), "{text:?}");
+    assert!(
+        text.contains("line 0") && text.contains("line 9"),
+        "{text:?}"
+    );
 
     // Snapshot taken in the middle of an escape sequence finishes it after restore.
     t.write(b"\x1b[3");
@@ -101,13 +132,30 @@ fn a_painted_terminal_looks_the_same_on_a_fresh_one() {
     t.write(b"\x1b]2;my title\x07\x1b[?2026h\x1b[?1004hprompt> ");
     let mut fresh = Terminal::new(30, 4, 1 << 20);
     fresh.write(&t.paint(3));
-    let screen = |t: &Terminal| t.plain_text().lines().rev().take(4).map(String::from).collect::<Vec<_>>();
+    let screen = |t: &Terminal| {
+        t.plain_text()
+            .lines()
+            .rev()
+            .take(4)
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(screen(&fresh), screen(&t));
-    assert!(fresh.plain_text().contains("line 2"), "{:?}", fresh.plain_text());
-    assert!(!fresh.plain_text().contains("line 1\n"), "history beyond 3 lines");
+    assert!(
+        fresh.plain_text().contains("line 2"),
+        "{:?}",
+        fresh.plain_text()
+    );
+    assert!(
+        !fresh.plain_text().contains("line 1\n"),
+        "history beyond 3 lines"
+    );
     assert_eq!(fresh.title(), "my title");
     assert!(fresh.dec_mode(1004));
-    assert!(!fresh.dec_mode(2026), "synchronized output must not be replayed");
+    assert!(
+        !fresh.dec_mode(2026),
+        "synchronized output must not be replayed"
+    );
 
     let mut alt = Terminal::new(30, 4, 1 << 20);
     alt.write(b"main\r\n\x1b[?1049h\x1b[2;3Hfull screen");
@@ -160,9 +208,20 @@ fn program_status_reports_and_title_changes_reach_us() {
     t.write(b"\x1b]7501;state=clear\x1b\\\x1b]7501;state=bogus\x1b\\");
     let reports = t.take_status_reports();
     assert_eq!(reports.len(), 3, "{reports:?}");
-    assert_eq!((reports[0].state, reports[0].progress, reports[0].app.as_str()), ("working", Some(40), "claude-code"));
     assert_eq!(
-        (reports[1].kind, reports[1].id.as_str(), reports[1].message.as_str()),
+        (
+            reports[0].state,
+            reports[0].progress,
+            reports[0].app.as_str()
+        ),
+        ("working", Some(40), "claude-code")
+    );
+    assert_eq!(
+        (
+            reports[1].kind,
+            reports[1].id.as_str(),
+            reports[1].message.as_str()
+        ),
         (Some("permission"), "a/b", "Apply?")
     );
     assert_eq!(reports[2].state, "clear");
@@ -186,7 +245,11 @@ fn wheel_notches_follow_the_programs_mouse_mode_and_rows_keep_their_width() {
     let rows = t.screen_rows();
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[0], format!("{:<20}", "hello"));
-    assert!(rows[1].starts_with("world") && rows[1].chars().nth(18) == Some('│'), "{:?}", rows[1]);
+    assert!(
+        rows[1].starts_with("world") && rows[1].chars().nth(18) == Some('│'),
+        "{:?}",
+        rows[1]
+    );
     assert!(rows.iter().all(|r| r.chars().count() == 20));
 }
 
@@ -194,7 +257,12 @@ fn wheel_notches_follow_the_programs_mouse_mode_and_rows_keep_their_width() {
 fn answers_queries_like_ghostty_with_viewer_facts() {
     let mut t = Terminal::new(80, 24, 1 << 20);
     t.set_xtversion("WezTerm 20240203");
-    t.set_display(Some([1, 2, 3]), Some([0xff, 0xff, 0xff]), None, Some((9, 18)));
+    t.set_display(
+        Some([1, 2, 3]),
+        Some([0xff, 0xff, 0xff]),
+        None,
+        Some((9, 18)),
+    );
     let ask = |t: &mut Terminal, q: &[u8]| {
         t.write(q);
         String::from_utf8_lossy(&t.take_responses()).into_owned()
@@ -205,7 +273,11 @@ fn answers_queries_like_ghostty_with_viewer_facts() {
     assert_eq!(ask(&mut t, b"\x1b[3;5H\x1b[6n"), "\x1b[3;5R");
     assert!(ask(&mut t, b"\x1b]11;?\x07").contains("rgb:ffff/ffff/ffff"));
     assert!(ask(&mut t, b"\x1b]10;?\x07").contains("rgb:0101/0202/0303"));
-    assert_eq!(ask(&mut t, b"\x1b[?996n"), "\x1b[?997;2n", "light background");
+    assert_eq!(
+        ask(&mut t, b"\x1b[?996n"),
+        "\x1b[?997;2n",
+        "light background"
+    );
     assert_eq!(ask(&mut t, b"\x1b[16t"), "\x1b[6;18;9t");
     assert_eq!(ask(&mut t, b"\x1b[18t"), "\x1b[8;24;80t");
     assert_eq!(ask(&mut t, b"\x1b[?2004$p"), "\x1b[?2004;2$y");
@@ -216,7 +288,10 @@ fn answers_queries_like_ghostty_with_viewer_facts() {
 fn grapheme_clustering_is_on_like_ghostty() {
     let mut t = Terminal::new(10, 2, 0);
     t.write(b"\x1b[?2027$p");
-    assert_eq!(String::from_utf8_lossy(&t.take_responses()), "\x1b[?2027;1$y");
+    assert_eq!(
+        String::from_utf8_lossy(&t.take_responses()),
+        "\x1b[?2027;1$y"
+    );
     t.write("\u{270d}\u{fe0f}!".as_bytes());
     assert_eq!(t.plain_text().trim_end(), "\u{270d}\u{fe0f}!");
     t.write(b"\x1bc");
@@ -227,7 +302,12 @@ fn grapheme_clustering_is_on_like_ghostty() {
 fn at_cursor(t: &Terminal) -> (usize, String) {
     let (line, col) = t.cursor_in_text().unwrap();
     let text = t.plain_text();
-    let l = text.trim_end_matches('\n').lines().nth(line).unwrap_or("").to_string();
+    let l = text
+        .trim_end_matches('\n')
+        .lines()
+        .nth(line)
+        .unwrap_or("")
+        .to_string();
     (line, l.chars().take(col).collect())
 }
 
@@ -235,8 +315,19 @@ fn at_cursor(t: &Terminal) -> (usize, String) {
 fn cursor_is_found_in_the_joined_text() {
     let mut t = Terminal::new(10, 5, 1 << 20);
     t.write(b"one\r\n\r\ntwo");
-    assert_eq!(t.cursor(), Cursor { x: 3, y: 2, visible: true });
-    assert_eq!(at_cursor(&t), (2, "two".into()), "blank rows in between count");
+    assert_eq!(
+        t.cursor(),
+        Cursor {
+            x: 3,
+            y: 2,
+            visible: true
+        }
+    );
+    assert_eq!(
+        at_cursor(&t),
+        (2, "two".into()),
+        "blank rows in between count"
+    );
 
     // A soft-wrapped row: the cursor on the second row is further right on the joined line
     t.write(b"\r\n0123456789abc");

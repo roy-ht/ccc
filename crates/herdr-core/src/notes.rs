@@ -43,7 +43,12 @@ fn last_lines(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = text
         .lines()
         .rev()
-        .map(|l| l.chars().filter(|c| !c.is_control() || *c == '\t').take(WIDTH).collect::<String>())
+        .map(|l| {
+            l.chars()
+                .filter(|c| !c.is_control() || *c == '\t')
+                .take(WIDTH)
+                .collect::<String>()
+        })
         .filter(|l| !l.trim().is_empty())
         .take(LINES)
         .collect();
@@ -75,8 +80,18 @@ fn note(t: &Terminal, address: &str, last: &[String]) -> String {
         let kind = status.and_then(|s| s.kind.as_deref()).unwrap_or("waiting");
         (format!("is blocked ({kind})"), "See")
     } else if stuck(t) {
-        match status.and_then(|s| s.msg.lines().next()).map(|m| m.trim_end_matches('.')).filter(|m| !m.is_empty()) {
-            Some(msg) => (format!("hit an error: {}", msg.chars().take(200).collect::<String>()), "See"),
+        match status
+            .and_then(|s| s.msg.lines().next())
+            .map(|m| m.trim_end_matches('.'))
+            .filter(|m| !m.is_empty())
+        {
+            Some(msg) => (
+                format!(
+                    "hit an error: {}",
+                    msg.chars().take(200).collect::<String>()
+                ),
+                "See",
+            ),
             None => ("hit an error".into(), "See"),
         }
     } else {
@@ -87,7 +102,12 @@ fn note(t: &Terminal, address: &str, last: &[String]) -> String {
         };
         (format!("exited ({how})"), "Read")
     };
-    let name = t.name.as_ref().or(t.template.as_ref()).map(|n| format!(" {n}")).unwrap_or_default();
+    let name = t
+        .name
+        .as_ref()
+        .or(t.template.as_ref())
+        .map(|n| format!(" {n}"))
+        .unwrap_or_default();
     let gap = match last.is_empty() {
         true => ". ".to_string(),
         false => format!(". Last lines:\n{}\n", last.join("\n")),
@@ -110,7 +130,9 @@ impl Core {
 
     /// Something notable happened to `id` (a turn ended, it got stuck, it exited).
     pub fn news(&self, st: &mut State, id: u32) {
-        let Some(t) = st.reg.terminals.get_mut(&id) else { return };
+        let Some(t) = st.reg.terminals.get_mut(&id) else {
+            return;
+        };
         t.news += 1;
         if std::mem::take(&mut t.told_parent) && !stuck(t) && t.is_live() {
             t.seen = t.news; // a turn that ended after reporting to the parent
@@ -145,7 +167,10 @@ impl Core {
             return text.to_string();
         }
         let st = self.lock();
-        let sender = from.and_then(parse_id).filter(|f| *f != to).and_then(|f| st.reg.terminals.get(&f));
+        let sender = from
+            .and_then(parse_id)
+            .filter(|f| *f != to)
+            .and_then(|f| st.reg.terminals.get(&f));
         let target = st.reg.terminals.get(&to);
         // A child on another machine calling back (`rohan/t7`).
         if let Some(afar) = from.filter(|f| f.contains('/'))
@@ -155,7 +180,11 @@ impl Core {
         }
         match sender.filter(|s| s.reported && target.is_some_and(|t| t.reported)) {
             Some(s) if reach => {
-                format!("<hc from=\"{}\" reach=\"hc send {} when done or stuck\">{text}</hc>", who(s), s.address)
+                format!(
+                    "<hc from=\"{}\" reach=\"hc send {} when done or stuck\">{text}</hc>",
+                    who(s),
+                    s.address
+                )
             }
             Some(s) => format!("<hc from=\"{}\">{text}</hc>", who(s)),
             None => text.to_string(),
@@ -188,14 +217,22 @@ impl Core {
                 }
                 Job::NotesAfar(parent) => {
                     let mut st = self.lock();
-                    let Some(called) = crate::remote::called_there(&st, &parent) else { continue };
+                    let Some(called) = crate::remote::called_there(&st, &parent) else {
+                        continue;
+                    };
                     let kids = self.unseen(&st, &parent);
                     if kids.is_empty() {
                         continue;
                     }
                     let notes: Vec<String> = kids
                         .iter()
-                        .map(|id| self.note_for(&st, *id, &format!("{called}/{}", crate::terminals::address(*id))))
+                        .map(|id| {
+                            self.note_for(
+                                &st,
+                                *id,
+                                &format!("{called}/{}", crate::terminals::address(*id)),
+                            )
+                        })
                         .collect();
                     for id in &kids {
                         let t = st.reg.terminals.get_mut(id).expect("listed");
@@ -213,7 +250,9 @@ impl Core {
                             .terminals
                             .values()
                             .filter(|t| {
-                                t.is_live() && t.die_with_parent && t.parent.as_deref() == Some(address.as_str())
+                                t.is_live()
+                                    && t.die_with_parent
+                                    && t.parent.as_deref() == Some(address.as_str())
                             })
                             .map(Terminal::id)
                             .collect();
@@ -229,15 +268,27 @@ impl Core {
 
     /// Types notes into `parent` whenever it can take them, until there are none.
     fn notes_on(&self) -> bool {
-        crate::config::load(&self.paths.config).map(|c| c.notes.unwrap_or(true)).unwrap_or(true)
+        crate::config::load(&self.paths.config)
+            .map(|c| c.notes.unwrap_or(true))
+            .unwrap_or(true)
     }
 
     async fn deliver_notes(self: Arc<Self>, parent: u32) {
         let enabled = self.notes_on();
         loop {
-            let ready = |st: &State| st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || can_take_note(t));
+            let ready = |st: &State| {
+                st.reg
+                    .terminals
+                    .get(&parent)
+                    .is_none_or(|t| !t.is_live() || can_take_note(t))
+            };
             while !self.wait_for(Duration::from_secs(60), ready).await {}
-            let alive = self.lock().reg.terminals.get(&parent).is_some_and(|t| t.is_live());
+            let alive = self
+                .lock()
+                .reg
+                .terminals
+                .get(&parent)
+                .is_some_and(|t| t.is_live());
             if !alive || !enabled {
                 break;
             }
@@ -247,7 +298,11 @@ impl Core {
                 Err(_) => continue, // it got busy while we waited for quiet: try again
             }
             let mut st = self.lock();
-            if self.unseen(&st, &crate::terminals::address(parent)).is_empty() && !st.afar_notes.contains_key(&parent) {
+            if self
+                .unseen(&st, &crate::terminals::address(parent))
+                .is_empty()
+                && !st.afar_notes.contains_key(&parent)
+            {
                 st.note_tasks.remove(&parent);
                 return;
             }
@@ -272,11 +327,16 @@ impl Core {
                 if kids.is_empty() && afar.is_empty() {
                     return Ok((Vec::new(), Vec::new()));
                 }
-                let mut text: Vec<String> =
-                    kids.iter().map(|id| self.note_for(st, *id, &st.reg.terminals[id].address)).collect();
+                let mut text: Vec<String> = kids
+                    .iter()
+                    .map(|id| self.note_for(st, *id, &st.reg.terminals[id].address))
+                    .collect();
                 text.extend(afar.iter().cloned());
                 let bracketed = st.screens.get(&parent).is_some_and(|s| s.dec_mode(2004));
-                let told = kids.iter().map(|id| (*id, st.reg.terminals[id].news)).collect();
+                let told = kids
+                    .iter()
+                    .map(|id| (*id, st.reg.terminals[id].news))
+                    .collect();
                 let steps = vec![
                     Step::Write(paste(bracketed, &text.join("\n"))),
                     Step::Pause(crate::input::PASTE_GAP),
@@ -289,7 +349,11 @@ impl Core {
             Ok((told, _)) => told,
             Err(e) => {
                 if !afar.is_empty() {
-                    self.lock().afar_notes.entry(parent).or_default().splice(0..0, afar);
+                    self.lock()
+                        .afar_notes
+                        .entry(parent)
+                        .or_default()
+                        .splice(0..0, afar);
                 }
                 return Err(e);
             }
@@ -315,7 +379,14 @@ mod tests {
     fn notes_say_what_happened_and_where_to_look() {
         let mut r = Registry::default();
         let id = r
-            .create(NewTerminal { name: Some("reviewer".into()), argv: vec!["x".into()], ..Default::default() }, 0)
+            .create(
+                NewTerminal {
+                    name: Some("reviewer".into()),
+                    argv: vec!["x".into()],
+                    ..Default::default()
+                },
+                0,
+            )
             .unwrap();
         let t = r.terminals.get_mut(&id).unwrap();
         t.turn = 2;
@@ -329,7 +400,10 @@ mod tests {
         });
         t.status.as_mut().unwrap().state = "blocked".into();
         t.status.as_mut().unwrap().kind = Some("permission".into());
-        assert_eq!(note(t, "t1", &[]), "<hc>t1 reviewer is blocked (permission). See: hc read t1</hc>");
+        assert_eq!(
+            note(t, "t1", &[]),
+            "<hc>t1 reviewer is blocked (permission). See: hc read t1</hc>"
+        );
         t.status.as_mut().unwrap().state = "error".into();
         t.status.as_mut().unwrap().msg = format!("rate limited\n{}", "x".repeat(500));
         assert_eq!(
@@ -338,14 +412,21 @@ mod tests {
             "its first line"
         );
         t.status.as_mut().unwrap().msg.clear();
-        assert_eq!(note(t, "t1", &[]), "<hc>t1 reviewer hit an error. See: hc read t1</hc>");
+        assert_eq!(
+            note(t, "t1", &[]),
+            "<hc>t1 reviewer hit an error. See: hc read t1</hc>"
+        );
         r.finish(id, Some(3), None, "exited", 1);
         assert_eq!(
             note(&r.terminals[&id], "rohan/t1", &[]),
             "<hc>rohan/t1 reviewer exited (exit 3). Read: hc read rohan/t1</hc>"
         );
         let last = last_lines("a\n\n  \nb\x1b[201~\tc\n");
-        assert_eq!(last, ["a", "b[201~\tc"], "blanks and control characters dropped");
+        assert_eq!(
+            last,
+            ["a", "b[201~\tc"],
+            "blanks and control characters dropped"
+        );
         assert_eq!(
             note(&r.terminals[&id], "t1", &last),
             "<hc>t1 reviewer exited (exit 3). Last lines:\na\nb[201~\tc\nRead: hc read t1</hc>"

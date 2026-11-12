@@ -22,28 +22,45 @@ pub fn remember_exe() {
 /// The package manager this hc came from, or "system package manager" as a
 /// compatibility marker when its folder isn't writable. None for a replaceable install.
 pub fn installed_by() -> Option<&'static str> {
-    let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok())?;
+    let exe = EXE
+        .get()
+        .cloned()
+        .or_else(|| std::env::current_exe().ok())?;
     installed_by_path(&exe)
 }
 
 pub(crate) fn installed_by_path(exe: &std::path::Path) -> Option<&'static str> {
     let path = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
-    manager_of(&path.to_string_lossy()).or_else(|| (!platform::can_replace(&path)).then_some("system package manager"))
+    manager_of(&path.to_string_lossy())
+        .or_else(|| (!platform::can_replace(&path)).then_some("system package manager"))
 }
 
 fn manager_of(path: &str) -> Option<&'static str> {
-    [("/Cellar/", "homebrew"), ("/nix/store/", "nix"), ("/mise/installs/", "mise")]
-        .into_iter()
-        .find(|(mark, _)| path.contains(mark))
-        .map(|(_, manager)| manager)
+    [
+        ("/Cellar/", "homebrew"),
+        ("/nix/store/", "nix"),
+        ("/mise/installs/", "mise"),
+    ]
+    .into_iter()
+    .find(|(mark, _)| path.contains(mark))
+    .map(|(_, manager)| manager)
 }
 
 #[cfg(test)]
 #[test]
 fn the_package_manager_is_read_from_the_path() {
-    assert_eq!(manager_of("/opt/homebrew/Cellar/herdr-core/0.2.0/bin/herdr-core"), Some("homebrew"));
-    assert_eq!(manager_of("/nix/store/abc-herdr-core/bin/herdr-core"), Some("nix"));
-    assert_eq!(manager_of("/home/me/.local/share/mise/installs/herdr-core/0.2.0/herdr-core"), Some("mise"));
+    assert_eq!(
+        manager_of("/opt/homebrew/Cellar/herdr-core/0.2.0/bin/herdr-core"),
+        Some("homebrew")
+    );
+    assert_eq!(
+        manager_of("/nix/store/abc-herdr-core/bin/herdr-core"),
+        Some("nix")
+    );
+    assert_eq!(
+        manager_of("/home/me/.local/share/mise/installs/herdr-core/0.2.0/herdr-core"),
+        Some("mise")
+    );
     assert_eq!(manager_of("/home/me/.local/bin/herdr-core"), None);
 }
 
@@ -60,13 +77,19 @@ pub fn build_id() -> String {
                 return format!("elf:{id}");
             }
             let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok());
-            exe.and_then(|e| std::fs::metadata(e).ok()).map(|m| platform::file_identity(&m)).unwrap_or_default()
+            exe.and_then(|e| std::fs::metadata(e).ok())
+                .map(|m| platform::file_identity(&m))
+                .unwrap_or_default()
         })
         .clone()
 }
 
 fn unavailable(message: String) -> RpcError {
-    RpcError::new("unavailable", message, "check the core log in the state directory")
+    RpcError::new(
+        "unavailable",
+        message,
+        "check the core log in the state directory",
+    )
 }
 
 pub fn connect_existing(paths: &Paths) -> Option<Stream> {
@@ -100,19 +123,25 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
 }
 
 pub fn require_existing(paths: &Paths) -> Result<Stream, RpcError> {
-    platform::connect(&paths.socket)
-        .map_err(|e| platform::connect_error(&e, true).unwrap_or_else(|| unavailable(e.to_string())))
+    platform::connect(&paths.socket).map_err(|e| {
+        platform::connect_error(&e, true).unwrap_or_else(|| unavailable(e.to_string()))
+    })
 }
 
 /// This session's core runs, but on a socket this env doesn't point at.
 fn listening_elsewhere(paths: &Paths) -> Option<RpcError> {
-    let actual = std::path::PathBuf::from(std::fs::read_to_string(paths.state.join("core.lock")).ok()?);
+    let actual =
+        std::path::PathBuf::from(std::fs::read_to_string(paths.state.join("core.lock")).ok()?);
     if actual == paths.socket || platform::connect(&actual).is_err() {
         return None;
     }
     Some(RpcError::new(
         "unavailable",
-        format!("the core listens at {}, but this shell looks at {}", actual.display(), paths.socket.display()),
+        format!(
+            "the core listens at {}, but this shell looks at {}",
+            actual.display(),
+            paths.socket.display()
+        ),
         "XDG_RUNTIME_DIR or HC_SOCKET differs from where the core started; set HC_SOCKET to the first path",
     ))
 }
@@ -121,7 +150,11 @@ fn listening_elsewhere(paths: &Paths) -> Option<RpcError> {
 fn running_build_id() -> Option<String> {
     use std::io::Read;
     let mut head = Vec::new();
-    std::fs::File::open("/proc/self/exe").ok()?.take(64 << 10).read_to_end(&mut head).ok()?;
+    std::fs::File::open("/proc/self/exe")
+        .ok()?
+        .take(64 << 10)
+        .read_to_end(&mut head)
+        .ok()?;
     elf_build_id(&head)
 }
 
@@ -162,14 +195,19 @@ fn the_build_is_named_by_the_linkers_build_id() {
     let elf = std::fs::read("/proc/self/exe").unwrap();
     let id = elf_build_id(&elf).expect("the linker stamps a build id");
     assert_eq!(build_id(), format!("elf:{id}"));
-    let note = elf.windows(16).position(|w| w[12..] == *b"GNU\0" && w[8..12] == [3, 0, 0, 0]).unwrap() + 16;
+    let note = elf
+        .windows(16)
+        .position(|w| w[12..] == *b"GNU\0" && w[8..12] == [3, 0, 0, 0])
+        .unwrap()
+        + 16;
     assert_eq!(id.len() / 2, elf[note - 12] as usize);
     assert_eq!(&id[..2], format!("{:02x}", elf[note]));
     assert_eq!(elf_build_id(b"#!/bin/sh\n"), None);
 }
 
 pub fn spawn_core(paths: &Paths) -> Result<(), RpcError> {
-    spawn_detached(paths, &["serve"], "core.log").map_err(|e| unavailable(format!("cannot start core: {e}")))
+    spawn_detached(paths, &["serve"], "core.log")
+        .map_err(|e| unavailable(format!("cannot start core: {e}")))
 }
 
 /// Starts `herdr-core <args>` on its own (Linux: as a user service), logging
@@ -178,11 +216,17 @@ pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Resul
     paths.create_dirs()?;
     let log = paths.state.join(log);
     let exe = EXE.get().cloned().map_or_else(std::env::current_exe, Ok)?;
-    let exe = if args.first() == Some(&"serve") { platform::core_executable(&exe) } else { exe };
+    let exe = if args.first() == Some(&"serve") {
+        platform::core_executable(&exe)
+    } else {
+        exe
+    };
     let mut cmd = Command::new(exe);
     // A core or holder started from inside a terminal is not that terminal's:
     // ending the terminal must not end them.
-    cmd.args(args).env_remove(crate::sweep::VAR).env(crate::sweep::RUNTIME, "1");
+    cmd.args(args)
+        .env_remove(crate::sweep::VAR)
+        .env(crate::sweep::RUNTIME, "1");
     #[cfg(target_os = "linux")]
     if let Some(started) = platform::systemd::spawn(&cmd, &log) {
         return started;
@@ -190,7 +234,10 @@ pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Resul
     if platform::spawn_core_job(&mut cmd, &log) {
         return Ok(());
     }
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)?;
     platform::spawn_detached(cmd, log)
 }
 
@@ -239,7 +286,9 @@ pub fn explain_closed(paths: &Paths, err: RpcError) -> RpcError {
 pub fn call(stream: &Stream, method: &str, params: Value) -> Result<Value, RpcError> {
     let lost = |e: std::io::Error| unavailable(format!("lost the core: {e}"));
     let req = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-    (&*stream).write_all(format!("{req}\n").as_bytes()).map_err(lost)?;
+    (&*stream)
+        .write_all(format!("{req}\n").as_bytes())
+        .map_err(lost)?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).map_err(lost)?;
     if line.is_empty() {

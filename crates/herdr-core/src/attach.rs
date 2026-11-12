@@ -32,14 +32,23 @@ const RESET: &[u8] = b"\x1b[?2026l\x1b[?1049h\x1b[=0;1u\x1b[?1049l\x1b[?1047l\x1
 /// `CSI 27;M;code~`.
 fn find_detach(input: &[u8], key: DetachKey) -> Option<usize> {
     let code = key.code.to_string();
-    let ctrl_only = |mods: &str| mods.parse::<u32>().is_ok_and(|m| m >= 1 && (m - 1) & !(64 | 128) == 4);
+    let ctrl_only = |mods: &str| {
+        mods.parse::<u32>()
+            .is_ok_and(|m| m >= 1 && (m - 1) & !(64 | 128) == 4)
+    };
     (0..input.len()).find(|&i| {
         if input[i] == key.byte {
             return true;
         }
-        let Some(rest) = input[i..].strip_prefix(b"\x1b[") else { return false };
-        let Some(end) = rest.iter().position(|b| (0x40..=0x7e).contains(b)) else { return false };
-        let Ok(params) = std::str::from_utf8(&rest[..end]) else { return false };
+        let Some(rest) = input[i..].strip_prefix(b"\x1b[") else {
+            return false;
+        };
+        let Some(end) = rest.iter().position(|b| (0x40..=0x7e).contains(b)) else {
+            return false;
+        };
+        let Ok(params) = std::str::from_utf8(&rest[..end]) else {
+            return false;
+        };
         let fields: Vec<&str> = params.split(';').collect();
         match (rest[end], fields.as_slice()) {
             (b'u', [key, mods, ..]) => {
@@ -52,7 +61,9 @@ fn find_detach(input: &[u8], key: DetachKey) -> Option<usize> {
     })
 }
 
-pub(crate) use crate::platform::console::{RawMode, catch_termination, out, read_stdin, terminated, window_size};
+pub(crate) use crate::platform::console::{
+    RawMode, catch_termination, out, read_stdin, terminated, window_size,
+};
 
 /// Where a trailing escape sequence that hasn't fully arrived starts
 /// (`input.len()` when none): reads don't keep sequences whole.
@@ -65,7 +76,10 @@ pub(crate) fn incomplete_tail(input: &[u8]) -> usize {
         let len = match rest.first() {
             None => None,
             // CSI: parameters, then one final byte.
-            Some(b'[') => rest[1..].iter().position(|b| (0x40..=0x7e).contains(b)).map(|p| p + 2),
+            Some(b'[') => rest[1..]
+                .iter()
+                .position(|b| (0x40..=0x7e).contains(b))
+                .map(|p| p + 2),
             // OSC, DCS, APC: until BEL or ST; a runaway one is let through
             // rather than held forever.
             Some(b']' | b'P' | b'_') => (1..rest.len())
@@ -113,9 +127,14 @@ fn take_replies(input: &[u8], facts: &mut Display) -> (Vec<u8>, bool) {
     let mut i = 0;
     while i < input.len() {
         let tail = &input[i..];
-        let osc = [b"\x1b]10;", b"\x1b]11;", b"\x1b]12;"].iter().position(|p| tail.starts_with(*p));
+        let osc = [b"\x1b]10;", b"\x1b]11;", b"\x1b]12;"]
+            .iter()
+            .position(|p| tail.starts_with(*p));
         if let Some(which) = osc {
-            let end = tail.windows(2).position(|w| w == b"\x1b\\").map(|p| (p, p + 2));
+            let end = tail
+                .windows(2)
+                .position(|w| w == b"\x1b\\")
+                .map(|p| (p, p + 2));
             let end = end.or_else(|| tail.iter().position(|b| *b == 0x07).map(|p| (p, p + 1)));
             if let Some((body_end, len)) = end {
                 let color = parse_rgb(&tail[5..body_end]);
@@ -131,8 +150,11 @@ fn take_replies(input: &[u8], facts: &mut Display) -> (Vec<u8>, bool) {
         if let Some(body) = tail.strip_prefix(b"\x1b[6;")
             && let Some(t) = body.iter().position(|b| *b == b't')
         {
-            let nums: Vec<u32> =
-                std::str::from_utf8(&body[..t]).unwrap_or("").split(';').filter_map(|n| n.parse().ok()).collect();
+            let nums: Vec<u32> = std::str::from_utf8(&body[..t])
+                .unwrap_or("")
+                .split(';')
+                .filter_map(|n| n.parse().ok())
+                .collect();
             if let [h, w] = nums[..] {
                 facts.cell = Some([w, h]);
             }
@@ -162,12 +184,21 @@ fn parse_rgb(body: &[u8]) -> Option<String> {
     Some(format!("#{:02x}{:02x}{:02x}", byte(r)?, byte(g)?, byte(b)?))
 }
 
-pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Result<String, RpcError> {
+pub fn run(
+    paths: &Paths,
+    terminal: &str,
+    observe: bool,
+    history: usize,
+) -> Result<String, RpcError> {
     use std::io::IsTerminal;
     let detach_key = crate::config::load(&paths.config)?.detach_key()?;
     let tty = std::io::stdin().is_terminal();
     if !tty && !observe {
-        return Err(RpcError::new("usage", "attach needs a terminal", "use --observe to watch from a pipe"));
+        return Err(RpcError::new(
+            "usage",
+            "attach needs a terminal",
+            "use --observe to watch from a pipe",
+        ));
     }
     let _raw = tty.then(RawMode::enter);
     catch_termination();
@@ -195,14 +226,19 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
     let lost = |e: std::io::Error| RpcError::new("unavailable", format!("lost the core: {e}"), "");
     let mut reader = BufReader::new(stream.try_clone().map_err(lost)?);
     (&stream)
-        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n")
+        .write_all(
+            b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n",
+        )
         .map_err(lost)?;
     reader.read_line(&mut String::new()).map_err(lost)?;
     let writer = Arc::new(Mutex::new(stream));
     let send = {
         let writer = writer.clone();
         move |channel: u32, kind: u8, payload: &[u8]| {
-            let _ = writer.lock().unwrap_or_else(|p| p.into_inner()).write_all(&wire::encode(channel, kind, payload));
+            let _ = writer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .write_all(&wire::encode(channel, kind, payload));
         }
     };
 
@@ -213,8 +249,8 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
     send(0, wire::DATA, req.to_string().as_bytes());
     let mut early_frames = Vec::new();
     let channel = loop {
-        let (ch, kind, payload) =
-            read_frame(&mut reader).ok_or_else(|| lost(std::io::ErrorKind::UnexpectedEof.into()))?;
+        let (ch, kind, payload) = read_frame(&mut reader)
+            .ok_or_else(|| lost(std::io::ErrorKind::UnexpectedEof.into()))?;
         if ch == 0 && kind == wire::DATA {
             let reply: Value = serde_json::from_slice(&payload).unwrap_or_default();
             if let Some(err) = reply.get("error") {
@@ -234,8 +270,10 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
     let output = {
         let (done, ending, send) = (done.clone(), ending.clone(), send.clone());
         std::thread::spawn(move || {
-            let mut frames =
-                early_frames.into_iter().map(Some).chain(std::iter::from_fn(|| Some(read_frame(&mut reader))));
+            let mut frames = early_frames
+                .into_iter()
+                .map(Some)
+                .chain(std::iter::from_fn(|| Some(read_frame(&mut reader))));
             while let Some(Some((ch, kind, payload))) = frames.next() {
                 match (ch == channel, kind) {
                     (true, wire::DATA) => {
@@ -243,7 +281,8 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
                         send(channel, wire::CREDIT, &(payload.len() as u32).to_le_bytes());
                     }
                     (true, wire::CLOSE) => {
-                        *ending.lock().unwrap_or_else(|p| p.into_inner()) = serde_json::from_slice(&payload).ok();
+                        *ending.lock().unwrap_or_else(|p| p.into_inner()) =
+                            serde_json::from_slice(&payload).ok();
                         break;
                     }
                     _ => {}
@@ -288,7 +327,11 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
             asking = None;
         }
         if asking.is_none() && facts != sent {
-            send(channel, wire::FACTS, serde_json::to_string(&facts).unwrap_or_default().as_bytes());
+            send(
+                channel,
+                wire::FACTS,
+                serde_json::to_string(&facts).unwrap_or_default().as_bytes(),
+            );
             sent = facts.clone();
         }
         let detach = find_detach(&input, detach_key);
@@ -330,7 +373,10 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
     }
     let ending = ending.lock().unwrap_or_else(|p| p.into_inner()).take();
     Ok(match ending {
-        Some(end) => format!("[{address} finished: {}]", end["reason"].as_str().unwrap_or("ended")),
+        Some(end) => format!(
+            "[{address} finished: {}]",
+            end["reason"].as_str().unwrap_or("ended")
+        ),
         None if detached => format!("[detached from {address}]"),
         None => format!("[lost the core; it keeps {address} running: hc attach {address}]"),
     })
@@ -352,10 +398,22 @@ mod tests {
     #[test]
     fn a_sequence_cut_off_at_the_end_of_a_read_is_held_back() {
         assert_eq!(incomplete_tail(b"ab\x1b[92;"), 2, "a key half there");
-        assert_eq!(incomplete_tail(b"ab\x1b]11;rgb:ff"), 2, "a color reply half there");
-        assert_eq!(incomplete_tail(b"ab\x1b]11;rgb:ff\x1b"), 2, "cut inside its terminator");
+        assert_eq!(
+            incomplete_tail(b"ab\x1b]11;rgb:ff"),
+            2,
+            "a color reply half there"
+        );
+        assert_eq!(
+            incomplete_tail(b"ab\x1b]11;rgb:ff\x1b"),
+            2,
+            "cut inside its terminator"
+        );
         assert_eq!(incomplete_tail(b"\x1b[Aab\x1b[1;5"), 5, "after a whole one");
-        assert_eq!(incomplete_tail(b"ab\x1b"), 2, "maybe a lone Esc: decided by the clock");
+        assert_eq!(
+            incomplete_tail(b"ab\x1b"),
+            2,
+            "maybe a lone Esc: decided by the clock"
+        );
         assert_eq!(incomplete_tail(b"ab\x1b[A"), 5);
         assert_eq!(incomplete_tail(b"\x1b]11;rgb:ff\x1b\\x"), 14, "ended by ST");
         assert_eq!(incomplete_tail(b"\x1bx"), 2, "alt+x");
@@ -383,8 +441,16 @@ mod tests {
             t.screen_rows().iter().position(|r| r.starts_with('@'))
         };
         assert_eq!(row_of_at(b""), Some(8), "a main-screen program");
-        assert_eq!(row_of_at(b"\x1b[3;20r\x1b[8;13H"), Some(8), "one that left a scroll region");
-        assert_eq!(row_of_at(b"\x1b[?1049h\x1b[2;3Hfull screen"), Some(8), "a full-screen program");
+        assert_eq!(
+            row_of_at(b"\x1b[3;20r\x1b[8;13H"),
+            Some(8),
+            "one that left a scroll region"
+        );
+        assert_eq!(
+            row_of_at(b"\x1b[?1049h\x1b[2;3Hfull screen"),
+            Some(8),
+            "a full-screen program"
+        );
     }
 
     #[test]
@@ -399,7 +465,10 @@ mod tests {
 
     #[test]
     fn conpty_never_switches_our_keys_to_win32_input_mode() {
-        assert_eq!(&*shown(b"\x1b[?9001h\x1b[?1004hhi\x1b[?9001l"), b"\x1b[?1004hhi");
+        assert_eq!(
+            &*shown(b"\x1b[?9001h\x1b[?1004hhi\x1b[?9001l"),
+            b"\x1b[?1004hhi"
+        );
     }
     #[test]
     fn detach_chord_is_found_in_every_keyboard_encoding() {
@@ -411,19 +480,39 @@ mod tests {
             b"ab\x1b[92;133:2u",
             b"ab\x1b[27;5;92~",
         ] {
-            assert_eq!(find_detach(input, BACKSLASH), Some(2), "{:?}", String::from_utf8_lossy(input));
+            assert_eq!(
+                find_detach(input, BACKSLASH),
+                Some(2),
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
         }
-        for input in [&b"\x1b[92;5:3u"[..], b"\x1b[92;7u", b"\x1b[93;5u", b"\x1b[92u", b"\\"] {
-            assert_eq!(find_detach(input, BACKSLASH), None, "{:?}", String::from_utf8_lossy(input));
+        for input in [
+            &b"\x1b[92;5:3u"[..],
+            b"\x1b[92;7u",
+            b"\x1b[93;5u",
+            b"\x1b[92u",
+            b"\\",
+        ] {
+            assert_eq!(
+                find_detach(input, BACKSLASH),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
         }
     }
 
-    const BACKSLASH: DetachKey = DetachKey { byte: 0x1c, code: 92 };
+    const BACKSLASH: DetachKey = DetachKey {
+        byte: 0x1c,
+        code: 92,
+    };
 
     #[test]
     fn display_replies_are_taken_out_of_typed_input() {
         let mut facts = Display::default();
-        let input = b"a\x1b]11;rgb:ffff/8080/0000\x1b\\b\x1b]10;rgb:11/22/33\x07\x1b[6;18;9t\x1b[?62;22cc";
+        let input =
+            b"a\x1b]11;rgb:ffff/8080/0000\x1b\\b\x1b]10;rgb:11/22/33\x07\x1b[6;18;9t\x1b[?62;22cc";
         let (rest, done) = take_replies(input, &mut facts);
         assert_eq!(rest, b"abc");
         assert!(done);

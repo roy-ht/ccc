@@ -87,14 +87,21 @@ fn strip(bytes: &[u8]) -> String {
 
 impl Core {
     /// A wait's answer from the terminal's current facts; `word` overrides its status.
-    pub fn wait_result(&self, id: u32, ended: bool, reason: &str, word: Option<Option<String>>) -> WaitResult {
+    pub fn wait_result(
+        &self,
+        id: u32,
+        ended: bool,
+        reason: &str,
+        word: Option<Option<String>>,
+    ) -> WaitResult {
         let st = self.lock();
         let t = st.reg.terminals.get(&id);
         WaitResult {
             terminal: crate::terminals::address(id),
             ended,
             reason: reason.into(),
-            status: word.unwrap_or_else(|| t.and_then(|t| t.status.as_ref().map(|s| s.state.clone()))),
+            status: word
+                .unwrap_or_else(|| t.and_then(|t| t.status.as_ref().map(|s| s.state.clone()))),
             turn: t.map_or(0, |t| t.turn),
             exit_code: t.and_then(|t| t.exit_code),
             signal: t.and_then(|t| t.signal),
@@ -112,7 +119,10 @@ impl Core {
             let mut st = self.lock();
             self.subscribe(
                 &mut st,
-                Filter { terminal: Some(crate::terminals::address(id)), ..Default::default() },
+                Filter {
+                    terminal: Some(crate::terminals::address(id)),
+                    ..Default::default()
+                },
                 Sink::Waiter(tx),
             );
             if spec.output.is_some() {
@@ -120,8 +130,9 @@ impl Core {
             }
             st.reg.terminals.get(&id).cloned()
         };
-        let result =
-            |ended: bool, reason: &str, word: Option<Option<String>>| self.wait_result(id, ended, reason, word);
+        let result = |ended: bool, reason: &str, word: Option<Option<String>>| {
+            self.wait_result(id, ended, reason, word)
+        };
         let Some(start) = start.filter(|t| t.is_live() && !t.program_lost()) else {
             return result(true, "exit", None);
         };
@@ -133,8 +144,11 @@ impl Core {
         // idle then is the old turn's word.
         let now = start.status.as_ref().map(|s| s.state.as_str());
         let pending = spec.after_turn.is_some() && !stuck(now);
-        let already =
-            if spec.output.is_some() { stuck(now) } else { start.reported && !pending && ends(Some("working"), now) };
+        let already = if spec.output.is_some() {
+            stuck(now)
+        } else {
+            start.reported && !pending && ends(Some("working"), now)
+        };
         if already {
             return result(true, "status", None);
         }
@@ -146,7 +160,10 @@ impl Core {
             tokio::pin!(changed);
             changed.as_mut().enable();
             if let Some(from) = waiter.and_then(|w| self.lock().messages.remove(&w)) {
-                return WaitResult { from, ..result(false, "message", None) };
+                return WaitResult {
+                    from,
+                    ..result(false, "message", None)
+                };
             }
             tokio::select! {
                 _ = changed, if waiter.is_some() => {}
@@ -201,7 +218,10 @@ mod tests {
         assert!(ends(Some("working"), Some("idle")));
         assert!(ends(Some("working"), Some("error")));
         assert!(ends(Some("working"), None), "cleared counts as not working");
-        assert!(!ends(Some("idle"), Some("idle")), "a repeated word is no change");
+        assert!(
+            !ends(Some("idle"), Some("idle")),
+            "a repeated word is no change"
+        );
         assert!(!ends(Some("idle"), Some("working")));
         assert!(ends(Some("idle"), Some("done")));
     }

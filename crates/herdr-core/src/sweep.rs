@@ -73,7 +73,11 @@ pub fn members(_: &[String]) -> Vec<i32> {
 /// remain or KILL had its time.
 #[cfg(unix)]
 pub fn sweep(tokens: &[String]) {
-    for (signal, wait) in [(libc::SIGHUP, 500), (libc::SIGTERM, 500), (libc::SIGKILL, 2000)] {
+    for (signal, wait) in [
+        (libc::SIGHUP, 500),
+        (libc::SIGTERM, 500),
+        (libc::SIGKILL, 2000),
+    ] {
         let pids = members(tokens);
         if pids.is_empty() {
             return;
@@ -100,12 +104,20 @@ pub fn members(tokens: &[String]) -> Vec<i32> {
     if tokens.is_empty() {
         return Vec::new();
     }
-    let entries: std::collections::HashSet<Vec<u8>> =
-        tokens.iter().map(|t| format!("{VAR}={t}").into_bytes()).collect();
+    let entries: std::collections::HashSet<Vec<u8>> = tokens
+        .iter()
+        .map(|t| format!("{VAR}={t}").into_bytes())
+        .collect();
     let runtime = format!("{RUNTIME}=1").into_bytes();
     let me = std::process::id() as i32;
-    let (mut set, mut hc) = (std::collections::HashSet::new(), std::collections::HashSet::new());
-    let live: Vec<(i32, i32, u64)> = processes().into_iter().filter(|(pid, ..)| *pid != me).collect();
+    let (mut set, mut hc) = (
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+    );
+    let live: Vec<(i32, i32, u64)> = processes()
+        .into_iter()
+        .filter(|(pid, ..)| *pid != me)
+        .collect();
     let oldest = oldest(tokens);
     for &(pid, ..) in live.iter().filter(|(.., started)| *started >= oldest) {
         let Some(env) = environ(pid) else { continue };
@@ -138,18 +150,26 @@ fn processes() -> Vec<(i32, i32, u64)> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
         let (state, ppid) = (*fields.first()?, fields.get(1)?.parse().ok()?);
-        let started = fields.get(19).and_then(|t| t.parse().ok()).unwrap_or(u64::MAX); // field 22, in ticks
+        let started = fields
+            .get(19)
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(u64::MAX); // field 22, in ticks
         (state != "Z" && state != "X").then_some((pid, ppid, started))
     };
-    let pids =
-        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok());
+    let pids = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok());
     pids.filter_map(stat).collect()
 }
 
 /// NUL-separated `KEY=value` entries; a zombie has none.
 #[cfg(target_os = "linux")]
 fn environ(pid: i32) -> Option<Vec<u8>> {
-    std::fs::read(format!("/proc/{pid}/environ")).ok().filter(|env| !env.is_empty())
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .ok()
+        .filter(|env| !env.is_empty())
 }
 
 #[cfg(target_os = "macos")]
@@ -164,12 +184,24 @@ fn processes() -> Vec<(i32, i32, u64)> {
         .filter_map(|pid| {
             let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
             let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-            let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+            let got = unsafe {
+                libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+            };
             const SZOMB: u32 = 5;
             let mut usage: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
-            let read = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, (&raw mut usage).cast()) };
-            let started = if read == 0 { usage.ri_proc_start_abstime } else { u64::MAX };
-            (got == size && info.pbi_status != SZOMB).then_some((pid, info.pbi_ppid as i32, started))
+            let read = unsafe {
+                libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, (&raw mut usage).cast())
+            };
+            let started = if read == 0 {
+                usage.ri_proc_start_abstime
+            } else {
+                u64::MAX
+            };
+            (got == size && info.pbi_status != SZOMB).then_some((
+                pid,
+                info.pbi_ppid as i32,
+                started,
+            ))
         })
         .collect()
 }
@@ -187,7 +219,12 @@ mod tests {
     fn finds_only_processes_carrying_the_token() {
         let tokens = [token()];
         // Not macOS's own `sleep`: it hides its environment.
-        let sleeper = |scope: &str| python("import time; time.sleep(30)").env(VAR, scope).spawn().unwrap();
+        let sleeper = |scope: &str| {
+            python("import time; time.sleep(30)")
+                .env(VAR, scope)
+                .spawn()
+                .unwrap()
+        };
         let (mut ours, mut other) = (sleeper(&tokens[0]), sleeper("someone-else"));
         assert_eq!(members_settled(&tokens, 1), [ours.id() as i32]);
         sweep(&tokens);
@@ -203,7 +240,11 @@ mod tests {
         // Like an agent running a tool shell that no longer shows the token.
         let child = "import os, subprocess; env = dict(os.environ); env.pop('HC_SCOPE'); subprocess.run(['sleep', '30'], env=env)";
         let mut parent = python(child).env(VAR, &tokens[0]).spawn().unwrap();
-        assert_eq!(members_settled(&tokens, 2).len(), 2, "the shell and its sleep");
+        assert_eq!(
+            members_settled(&tokens, 2).len(),
+            2,
+            "the shell and its sleep"
+        );
         sweep(&tokens);
         parent.wait().unwrap();
         assert!(members(&tokens).is_empty());
@@ -213,11 +254,27 @@ mod tests {
     fn a_process_older_than_its_token_is_never_read() {
         // A process older than the token cannot carry it, so its environment need not be read.
         let later = now() * 2 + 1_000_000;
-        let (tokens, found) = ([format!("{later}-{}", crate::platform::random_hex())], [token()]);
-        let mut sleeper = python("import time; time.sleep(30)").env(VAR, &tokens[0]).spawn().unwrap();
-        let mut seen = python("import time; time.sleep(30)").env(VAR, &found[0]).spawn().unwrap();
-        assert_eq!(members_settled(&found, 1), [seen.id() as i32], "a fresh token finds its own");
-        assert!(members(&tokens).is_empty(), "a token from far ahead is newer than every process");
+        let (tokens, found) = (
+            [format!("{later}-{}", crate::platform::random_hex())],
+            [token()],
+        );
+        let mut sleeper = python("import time; time.sleep(30)")
+            .env(VAR, &tokens[0])
+            .spawn()
+            .unwrap();
+        let mut seen = python("import time; time.sleep(30)")
+            .env(VAR, &found[0])
+            .spawn()
+            .unwrap();
+        assert_eq!(
+            members_settled(&found, 1),
+            [seen.id() as i32],
+            "a fresh token finds its own"
+        );
+        assert!(
+            members(&tokens).is_empty(),
+            "a token from far ahead is newer than every process"
+        );
         for child in [&mut sleeper, &mut seen] {
             child.kill().unwrap();
             child.wait().unwrap();
@@ -248,7 +305,10 @@ mod tests {
     #[ignore = "run by the test above, inside a time namespace"]
     fn a_fresh_token_finds_its_own() {
         let tokens = [token()];
-        let mut ours = python("import time; time.sleep(30)").env(VAR, &tokens[0]).spawn().unwrap();
+        let mut ours = python("import time; time.sleep(30)")
+            .env(VAR, &tokens[0])
+            .spawn()
+            .unwrap();
         assert_eq!(members_settled(&tokens, 1), [ours.id() as i32]);
         ours.kill().unwrap();
         ours.wait().unwrap();

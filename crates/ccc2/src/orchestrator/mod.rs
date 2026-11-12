@@ -4,6 +4,7 @@
 //! - 送信待ち（outbox）を、届けられるようになった時点で届ける（切断中は溜めておく）
 //! - Task Board に入った報告・相談・質問を、まとめて Main session に知らせる
 //! - 終わった Epic の成果を変更スタックに積み、承認された Bundle から PR 用ブランチを作る
+//! - 人間が対応する出来事を、macOS の通知と Slack の Webhook で知らせる（alerts.rs）
 //! - 認証を確かめ、認証切れならログインして、止まっていたエージェントに続きを促す（auth.rs）
 
 use crate::auth::{self, AuthState};
@@ -20,6 +21,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod alerts;
 mod bundles;
 mod epics;
 mod login;
@@ -109,6 +111,8 @@ pub struct Shared {
     pub answers: HashMap<String, crate::answer::AnswerState>,
     /// 人間の打鍵（TUI の画面の直接操作）を送る持ち手（オーケストレーターが作る）
     pub typer: Option<crate::typer::Typer>,
+    /// GUI が出す・消す macOS の通知（GUI が取り出す。alerts.rs）
+    pub mac_alerts: Vec<crate::alerts::MacAlert>,
 }
 
 impl Shared {
@@ -155,6 +159,9 @@ pub struct Orchestrator {
     rules_seen: Option<u64>,
     last_rules_check: Option<Instant>,
     last_main_notify: Option<Instant>,
+    /// 人間への通知（台帳の更新と配り）を最後に行った時刻
+    last_alerts: Option<Instant>,
+    last_alert_prune: Option<Instant>,
     last_merge_check: Option<Instant>,
     last_link_sync: Option<Instant>,
     last_tidy: Option<Instant>,
@@ -279,6 +286,8 @@ impl Orchestrator {
             rules_seen: None,
             last_rules_check: None,
             last_main_notify: None,
+            last_alerts: None,
+            last_alert_prune: None,
             last_merge_check: None,
             last_link_sync: None,
             last_tidy: None,
@@ -416,6 +425,8 @@ impl Orchestrator {
         self.watch_rules();
         // 統合ツリーの作り直しは実行基盤を使わないので、つながっていなくても行う
         self.rebuild_requested();
+        // 人間への通知は Task Board だけを使うので、実行基盤につながっていなくても行う
+        self.alerts();
         let Some(c) = self.connect() else { return };
         self.check_profile();
         self.ensure_auth(&c);

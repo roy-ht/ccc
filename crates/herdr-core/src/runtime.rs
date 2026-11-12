@@ -145,7 +145,9 @@ const RELINK_GAP: Duration = Duration::from_secs(5);
 const RELINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn finish_reason(killed: bool, stopping: bool, host_shutdown: bool) -> &'static str {
@@ -182,7 +184,13 @@ impl Core {
             restart: Default::default(),
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
             paths,
-            state: Mutex::new(State { reg, docs, machines, peers, ..Default::default() }),
+            state: Mutex::new(State {
+                reg,
+                docs,
+                machines,
+                peers,
+                ..Default::default()
+            }),
             changed: Notify::new(),
             jobs,
             jobs_rx: Mutex::new(Some(jobs_rx)),
@@ -214,7 +222,10 @@ impl Core {
     }
 
     fn snapshot_path(&self, id: u32) -> PathBuf {
-        self.paths.state.join("screens").join(format!("{}.snap", crate::terminals::address(id)))
+        self.paths
+            .state
+            .join("screens")
+            .join(format!("{}.snap", crate::terminals::address(id)))
     }
 
     pub fn save(&self, st: &State) {
@@ -261,7 +272,9 @@ impl Core {
     /// A holder of our build for new terminals, started if there is none.
     pub async fn ensure_holder(self: &Arc<Self>) -> io::Result<()> {
         let core = self.clone();
-        tokio::task::spawn_blocking(move || core.start_holder()).await.map_err(io::Error::other)?
+        tokio::task::spawn_blocking(move || core.start_holder())
+            .await
+            .map_err(io::Error::other)?
     }
 
     fn start_holder(self: &Arc<Self>) -> io::Result<()> {
@@ -273,11 +286,16 @@ impl Core {
             return Ok(());
         }
         // 8 hex: unique enough among one session's holders, and socket paths are short (macOS: 104 bytes).
-        let socket =
-            format!("{}{}.sock", self.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
+        let socket = format!(
+            "{}{}.sock",
+            self.holder_prefix(),
+            &crate::platform::random_hex()[..crate::paths::HOLDER_ID]
+        );
         crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], "holder.log")?;
-        let stream = crate::client::wait_for_socket(socket.as_ref(), "holder").map_err(io::Error::other)?;
-        self.take_over(stream, true, socket.as_ref(), None).map(drop)
+        let stream =
+            crate::client::wait_for_socket(socket.as_ref(), "holder").map_err(io::Error::other)?;
+        self.take_over(stream, true, socket.as_ref(), None)
+            .map(drop)
     }
 
     /// Holder sockets are `<session>.holder.<id>.sock`, next to `<session>.holder.sock`
@@ -299,7 +317,8 @@ impl Core {
             .map(|e| e.path())
             .filter(|p| {
                 let p = p.display().to_string();
-                p == self.paths.holder_socket.display().to_string() || (p.starts_with(&prefix) && p.ends_with(".sock"))
+                p == self.paths.holder_socket.display().to_string()
+                    || (p.starts_with(&prefix) && p.ends_with(".sock"))
             })
             .collect();
         sockets.sort();
@@ -313,18 +332,32 @@ impl Core {
             }
         }
         let mut st = self.lock();
-        let lost: Vec<u32> =
-            st.reg.terminals.values().filter(|t| t.is_live() && !adopted.contains(&t.id())).map(|t| t.id()).collect();
-        for id in lost {
-            self.record_finish(&mut st, id, Exit { code: None, signal: None }, "stopped_by_restart");
-        }
-        // Whatever lost holders left running, even if a crash cut an earlier
-        // cleanup short: sweeping again is harmless.
-        let leftovers = st
+        let lost: Vec<u32> = st
             .reg
             .terminals
             .values()
-            .filter(|t| matches!(t.reason.as_deref(), Some("holder_lost" | "stopped_by_restart")));
+            .filter(|t| t.is_live() && !adopted.contains(&t.id()))
+            .map(|t| t.id())
+            .collect();
+        for id in lost {
+            self.record_finish(
+                &mut st,
+                id,
+                Exit {
+                    code: None,
+                    signal: None,
+                },
+                "stopped_by_restart",
+            );
+        }
+        // Whatever lost holders left running, even if a crash cut an earlier
+        // cleanup short: sweeping again is harmless.
+        let leftovers = st.reg.terminals.values().filter(|t| {
+            matches!(
+                t.reason.as_deref(),
+                Some("holder_lost" | "stopped_by_restart")
+            )
+        });
         self.sweep_in_background(leftovers.filter_map(|t| t.scope.clone()).collect());
         crate::exec::sweep_leftovers(&self.paths.state);
         self.prune(&mut st);
@@ -343,7 +376,13 @@ impl Core {
     ) -> io::Result<Vec<u32>> {
         std::io::Write::write_all(
             &mut stream,
-            &proto::json_frame(proto::HELLO, 0, &proto::Hello { version: proto::VERSION }),
+            &proto::json_frame(
+                proto::HELLO,
+                0,
+                &proto::Hello {
+                    version: proto::VERSION,
+                },
+            ),
         )?;
         let welcome: proto::Welcome = match proto::read(&mut stream)? {
             Some((proto::WELCOME, _, payload)) => proto::parse(&payload)?,
@@ -362,7 +401,10 @@ impl Core {
         let current = welcome.build == build;
         if require_current && !current {
             io::Write::write_all(&mut stream, &proto::frame(proto::DRAIN, 0, &[]))?;
-            return Err(io::Error::other(format!("holder build {} differs from core build {build}", welcome.build)));
+            return Err(io::Error::other(format!(
+                "holder build {} differs from core build {build}",
+                welcome.build
+            )));
         }
         let (writer, frames) = mpsc::channel::<Vec<u8>>();
         let mut socket = stream.try_clone()?;
@@ -373,8 +415,14 @@ impl Core {
                 }
             }
         });
-        let link =
-            Link { writer, pid: welcome.pid, instance: welcome.instance.clone(), current, bye, bye_rx: Some(bye_rx) };
+        let link = Link {
+            writer,
+            pid: welcome.pid,
+            instance: welcome.instance.clone(),
+            current,
+            bye,
+            bye_rx: Some(bye_rx),
+        };
         if !current {
             // Another build: it keeps what it runs, takes nothing new, exits when empty.
             link.send(&proto::frame(proto::DRAIN, 0, &[]));
@@ -410,8 +458,9 @@ impl Core {
         let handover = welcome.previous == "handover";
         // Records from before holders were tracked per terminal name one holder for all.
         let legacy = st.reg.holder.clone();
-        let ours =
-            |t: &crate::terminals::Terminal| t.is_live() && t.holder.as_deref().or(legacy.as_deref()) == Some(instance);
+        let ours = |t: &crate::terminals::Terminal| {
+            t.is_live() && t.holder.as_deref().or(legacy.as_deref()) == Some(instance)
+        };
         let mut nudge = Vec::new();
         let mut exited = Vec::new();
         let mut adopted = Vec::new();
@@ -419,8 +468,18 @@ impl Core {
             let id = h.id;
             if !st.reg.terminals.get(&id).is_some_and(ours) {
                 // Spawned for a core that never recorded it: nobody can address it.
-                let link = st.holders.iter().find(|l| l.instance == instance).expect("attached");
-                link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
+                let link = st
+                    .holders
+                    .iter()
+                    .find(|l| l.instance == instance)
+                    .expect("attached");
+                link.send(&proto::json_frame(
+                    proto::SIGNAL,
+                    id,
+                    &proto::Signal {
+                        signal: signal::KILL,
+                    },
+                ));
                 link.send(&proto::frame(proto::RELEASE, id, &[]));
                 continue;
             }
@@ -432,7 +491,8 @@ impl Core {
                 .flatten()
                 .and_then(|bytes| Screen::restore(&bytes, self.history_bytes()));
             let exact = saved.is_some();
-            let mut screen = saved.unwrap_or_else(|| Screen::new(h.cols, h.rows, self.history_bytes()));
+            let mut screen =
+                saved.unwrap_or_else(|| Screen::new(h.cols, h.rows, self.history_bytes()));
             // Through a relay, like live output, so requests the screen doesn't keep are seen.
             let mut relay = Relay::default();
             relay.feed(&mut screen, &tail);
@@ -467,19 +527,32 @@ impl Core {
             } else {
                 // A crash tail repeats reports we already counted: take its final word,
                 // but count at most the one turn that may have ended while we were down.
-                let (turn, was, since) = (rec.turn, rec.status.as_ref().map(|s| s.state.clone()), rec.status_ms);
+                let (turn, was, since) = (
+                    rec.turn,
+                    rec.status.as_ref().map(|s| s.state.clone()),
+                    rec.status_ms,
+                );
                 for r in &reports {
                     crate::status::apply(rec, r);
                 }
                 let now = rec.status.as_ref().map(|s| s.state.clone());
-                rec.turn = turn + (was.as_deref() == Some("working") && now.as_deref() != Some("working")) as u64;
+                rec.turn = turn
+                    + (was.as_deref() == Some("working") && now.as_deref() != Some("working"))
+                        as u64;
                 if now == was {
                     rec.status_ms = since;
                 }
                 // Only a changed final word/turn proves new activity in a crash replay.
                 // A repeated done, or done -> idle, entirely during downtime can remain unobservable.
                 let root_report = rec.turn != turn || now != was;
-                self.status_changed(st, id, crate::status::Change { root_report, ..Default::default() });
+                self.status_changed(
+                    st,
+                    id,
+                    crate::status::Change {
+                        root_report,
+                        ..Default::default()
+                    },
+                );
             }
             if spawning {
                 self.spawn_result(st, instance, id, Ok(h.pid));
@@ -500,7 +573,11 @@ impl Core {
     fn nudge(&self, terminals: Vec<(u32, u16, u16)>) {
         let send = |id, cols, rows| {
             if let Some(link) = self.lock().link(id) {
-                link.send(&proto::json_frame(proto::RESIZE, id, &proto::Size { cols, rows }));
+                link.send(&proto::json_frame(
+                    proto::RESIZE,
+                    id,
+                    &proto::Size { cols, rows },
+                ));
             }
         };
         for &(id, cols, rows) in &terminals {
@@ -513,8 +590,9 @@ impl Core {
     }
 
     fn read_holder(self: Arc<Self>, mut stream: UnixStream, instance: String, socket: PathBuf) {
-        let ended =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.holder_frames(&mut stream, &instance)));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.holder_frames(&mut stream, &instance)
+        }));
         if matches!(ended, Ok(Ok(true))) {
             return;
         }
@@ -522,12 +600,15 @@ impl Core {
         let _ = stream.shutdown(std::net::Shutdown::Both);
         // Only our reading failed (a panic, a bad frame): a holder still there takes us
         // back. Not while stopping: the goodbye holds `holder_start` until this link ends.
-        let stopping = || self.lock().stopping || self.restart.load(std::sync::atomic::Ordering::SeqCst);
+        let stopping =
+            || self.lock().stopping || self.restart.load(std::sync::atomic::Ordering::SeqCst);
         let mut relink = !matches!(ended, Ok(Ok(false))) && !stopping();
         let _starting = relink.then(|| self.holder_start.lock().unwrap_or_else(|p| p.into_inner()));
         relink &= !stopping(); // a stop that began meanwhile
         let mut st = self.lock();
-        let Some(at) = st.holders.iter().position(|l| l.instance == instance) else { return };
+        let Some(at) = st.holders.iter().position(|l| l.instance == instance) else {
+            return;
+        };
         // Kept to the end: dropping it wakes a goodbye, which must find the sweep below counted.
         let link = st.holders.remove(at);
         let current = link.current;
@@ -551,9 +632,22 @@ impl Core {
             .map(|t| t.id())
             .collect();
         // Its programs may have outlived it (closing the PTY is only a hangup).
-        self.sweep_in_background(theirs.iter().filter_map(|id| st.reg.terminals[id].scope.clone()).collect());
+        self.sweep_in_background(
+            theirs
+                .iter()
+                .filter_map(|id| st.reg.terminals[id].scope.clone())
+                .collect(),
+        );
         for id in theirs {
-            self.record_finish(&mut st, id, Exit { code: None, signal: None }, "holder_lost");
+            self.record_finish(
+                &mut st,
+                id,
+                Exit {
+                    code: None,
+                    signal: None,
+                },
+                "holder_lost",
+            );
         }
         if current {
             for (_, tx) in st.pending.drain() {
@@ -595,14 +689,17 @@ impl Core {
             eprintln!("core: lost the link to holder {instance}, reconnected");
             return;
         }
-        eprintln!("core: lost the link to holder {instance} for good; its terminals wait for the next core start");
+        eprintln!(
+            "core: lost the link to holder {instance} for good; its terminals wait for the next core start"
+        );
         // Closed, so the holder sees us leave instead of waiting on a link nobody reads.
         if let Ok(ours) = ours {
             let _ = ours.shutdown(std::net::Shutdown::Both);
         }
         let mut st = self.lock();
         st.holders.retain(|l| l.instance != instance);
-        st.disconnected.insert(instance.into(), socket.to_path_buf());
+        st.disconnected
+            .insert(instance.into(), socket.to_path_buf());
     }
 
     /// Handles the holder's frames until it says goodbye (true) or the link ends (false).
@@ -613,9 +710,12 @@ impl Core {
                 proto::OUTPUT => self.output(&mut st, id, &payload),
                 proto::SPAWNED | proto::SPAWN_FAILED => {
                     let result = if kind == proto::SPAWNED {
-                        proto::parse::<proto::Spawned>(&payload).map(|s| s.pid).map_err(|e| e.to_string())
+                        proto::parse::<proto::Spawned>(&payload)
+                            .map(|s| s.pid)
+                            .map_err(|e| e.to_string())
                     } else {
-                        Err(proto::parse::<proto::SpawnFailed>(&payload).map_or_else(|e| e.to_string(), |f| f.error))
+                        Err(proto::parse::<proto::SpawnFailed>(&payload)
+                            .map_or_else(|e| e.to_string(), |f| f.error))
                     };
                     self.spawn_result(&mut st, instance, id, result);
                 }
@@ -656,15 +756,27 @@ impl Core {
                 t.exit_code = None;
                 t.signal = None;
                 let created = t.clone();
-                let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
-                self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
+                let public = serde_json::to_value(crate::terminals::Public(created.clone()))
+                    .unwrap_or_default();
+                self.emit(
+                    st,
+                    if restarted { "restarted" } else { "created" },
+                    id,
+                    public,
+                );
                 self.save(st);
                 Ok(created)
             }
             (Ok(_), _) => {
                 // Its run gave up waiting: nobody can address it, so it must not live.
                 if let Some(link) = st.holders.iter().find(|l| l.instance == instance) {
-                    link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
+                    link.send(&proto::json_frame(
+                        proto::SIGNAL,
+                        id,
+                        &proto::Signal {
+                            signal: signal::KILL,
+                        },
+                    ));
                     link.send(&proto::frame(proto::RELEASE, id, &[]));
                 }
                 Err("removed while starting".into())
@@ -682,7 +794,11 @@ impl Core {
 
     /// A program ended: record it, keep its final screen on disk, let the holder forget it.
     pub fn finish(&self, st: &mut State, id: u32, exit: Exit) {
-        let reason = finish_reason(st.killing.contains(&id), st.stopping, platform::host_shutdown_in_progress());
+        let reason = finish_reason(
+            st.killing.contains(&id),
+            st.stopping,
+            platform::host_shutdown_in_progress(),
+        );
         if let Some(link) = st.link(id) {
             link.send(&proto::frame(proto::RELEASE, id, &[]));
         }
@@ -697,7 +813,11 @@ impl Core {
         }
         let reason = if st.killing.remove(&id) {
             "killed"
-        } else if reason == "exited" && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some() {
+        } else if reason == "exited"
+            && st.reg.terminals[&id].keep
+            && exit.code.is_none()
+            && exit.signal.is_some()
+        {
             "signaled"
         } else {
             reason
@@ -711,7 +831,12 @@ impl Core {
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();
-        self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
+        self.emit(
+            st,
+            if pending { "lost" } else { "finished" },
+            id,
+            end.clone(),
+        );
         if pending {
             let t = st.reg.terminals.get_mut(&id).expect("lost");
             t.news += 1;
@@ -726,17 +851,26 @@ impl Core {
         }
         self.queue_resize_paints(st, id, None);
         for v in st.viewers.remove(&id).unwrap_or_default() {
-            v.conn.with(|out| out.finish(v.channel, end.to_string().as_bytes()));
+            v.conn
+                .with(|out| out.finish(v.channel, end.to_string().as_bytes()));
         }
         st.relays.remove(&id);
         if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
             && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
         {
-            eprintln!("core: cannot save screen of {}: {e}", crate::terminals::address(id));
+            eprintln!(
+                "core: cannot save screen of {}: {e}",
+                crate::terminals::address(id)
+            );
         }
         // `--rm`: gone now, unless its parent is waiting for the exit code.
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {
-            !t.is_live() && t.rm && !t.parent.as_ref().is_some_and(|p| st.waiting.contains_key(&(p.clone(), id)))
+            !t.is_live()
+                && t.rm
+                && !t
+                    .parent
+                    .as_ref()
+                    .is_some_and(|p| st.waiting.contains_key(&(p.clone(), id)))
         });
         if rm {
             self.remove(st, id);
@@ -766,7 +900,9 @@ impl Core {
     pub fn remove(&self, st: &mut State, id: u32) {
         // Gone before it is announced: a fresh snapshot for a subscriber that
         // fell behind must not bring it back.
-        let Some(was) = st.reg.terminals.remove(&id) else { return };
+        let Some(was) = st.reg.terminals.remove(&id) else {
+            return;
+        };
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         let _ = std::fs::remove_file(self.snapshot_path(id));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
@@ -775,7 +911,11 @@ impl Core {
 
     pub fn signal(&self, st: &State, id: u32, signal: i32) {
         if let Some(link) = st.link(id) {
-            link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal }));
+            link.send(&proto::json_frame(
+                proto::SIGNAL,
+                id,
+                &proto::Signal { signal },
+            ));
         }
     }
 
@@ -798,28 +938,52 @@ impl Core {
     /// Hang up, then escalate. Returns once the program ended or KILL timed out.
     pub async fn kill(&self, ids: &[u32]) {
         let all_done = |st: &State| {
-            ids.iter().all(|id| !st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some()))
+            ids.iter().all(|id| {
+                !st.reg
+                    .terminals
+                    .get(id)
+                    .is_some_and(|t| t.is_live() && t.holder.is_some())
+            })
         };
         {
             let mut st = self.lock();
             for &id in ids {
-                if st
-                    .reg
-                    .terminals
-                    .get(&id)
-                    .is_some_and(|t| t.is_live() && (t.holder.is_none() || (t.reason.is_some() && t.pid.is_none())))
-                {
-                    let reason = if st.killing.contains(&id) { "killed" } else { "server_stop" };
+                if st.reg.terminals.get(&id).is_some_and(|t| {
+                    t.is_live() && (t.holder.is_none() || (t.reason.is_some() && t.pid.is_none()))
+                }) {
+                    let reason = if st.killing.contains(&id) {
+                        "killed"
+                    } else {
+                        "server_stop"
+                    };
                     if let Some(link) = st.link(id) {
-                        link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
+                        link.send(&proto::json_frame(
+                            proto::SIGNAL,
+                            id,
+                            &proto::Signal {
+                                signal: signal::KILL,
+                            },
+                        ));
                         link.send(&proto::frame(proto::RELEASE, id, &[]));
                     }
-                    self.record_finish(&mut st, id, Exit { code: None, signal: None }, reason);
+                    self.record_finish(
+                        &mut st,
+                        id,
+                        Exit {
+                            code: None,
+                            signal: None,
+                        },
+                        reason,
+                    );
                 }
             }
             self.save(&st);
         }
-        for (signal, wait) in [(signal::HUP, 500), (signal::TERM, 500), (signal::KILL, 2000)] {
+        for (signal, wait) in [
+            (signal::HUP, 500),
+            (signal::TERM, 500),
+            (signal::KILL, 2000),
+        ] {
             {
                 let st = self.lock();
                 for &id in ids {
@@ -846,21 +1010,40 @@ impl Core {
                 .collect()
         };
         if mode == Goodbye::Shutdown {
-            let sockets: Vec<_> = self.lock().disconnected.drain().map(|(_, path)| path).collect();
+            let sockets: Vec<_> = self
+                .lock()
+                .disconnected
+                .drain()
+                .map(|(_, path)| path)
+                .collect();
             for path in sockets {
                 if let Ok(mut stream) = platform::connect(&path) {
-                    let Ok(watch) = stream.try_clone() else { continue };
+                    let Ok(watch) = stream.try_clone() else {
+                        continue;
+                    };
                     let (done, waiting) = mpsc::channel::<()>();
                     std::thread::spawn(move || {
-                        if waiting.recv_timeout(Duration::from_secs(6)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                        if waiting.recv_timeout(Duration::from_secs(6))
+                            == Err(mpsc::RecvTimeoutError::Timeout)
+                        {
                             let _ = watch.shutdown(std::net::Shutdown::Both);
                         }
                     });
                     // The welcome may be unreadable (the reason relink failed).
                     // Shutdown needs no inventory: the holder sweeps everything it owns.
-                    let hello = proto::json_frame(proto::HELLO, 0, &proto::Hello { version: proto::VERSION });
+                    let hello = proto::json_frame(
+                        proto::HELLO,
+                        0,
+                        &proto::Hello {
+                            version: proto::VERSION,
+                        },
+                    );
                     if io::Write::write_all(&mut stream, &hello).is_ok()
-                        && io::Write::write_all(&mut stream, &proto::json_frame(proto::GOODBYE, 0, &mode)).is_ok()
+                        && io::Write::write_all(
+                            &mut stream,
+                            &proto::json_frame(proto::GOODBYE, 0, &mode),
+                        )
+                        .is_ok()
                     {
                         let _ = io::copy(&mut stream, &mut io::sink());
                     }
@@ -880,7 +1063,8 @@ impl Core {
         if scopes.is_empty() {
             return;
         }
-        self.sweeps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.sweeps
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let sweeps = self.sweeps.clone();
         std::thread::spawn(move || {
             crate::sweep::sweep(&scopes);
@@ -890,7 +1074,8 @@ impl Core {
 
     fn wait_for_sweeps(&self) {
         let deadline = Instant::now() + Duration::from_secs(6);
-        while self.sweeps.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        while self.sweeps.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(25));
         }
     }
@@ -903,7 +1088,9 @@ impl Core {
         {
             let mut st = self.lock();
             st.holders.clear();
-            let State { screens, relays, .. } = &mut *st;
+            let State {
+                screens, relays, ..
+            } = &mut *st;
             for (id, screen) in screens.iter_mut() {
                 if let Some(relay) = relays.get_mut(id) {
                     relay.flush(screen);
@@ -922,7 +1109,12 @@ impl Core {
         let live: Vec<u32> = {
             let mut st = self.lock();
             st.stopping = true;
-            st.reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect()
+            st.reg
+                .terminals
+                .values()
+                .filter(|t| t.is_live())
+                .map(|t| t.id())
+                .collect()
         };
         self.changed.notify_waiters(); // execs end
         self.kill(&live).await;
@@ -933,7 +1125,15 @@ impl Core {
         {
             let mut st = self.lock();
             for id in live {
-                self.record_finish(&mut st, id, Exit { code: None, signal: None }, "server_stop");
+                self.record_finish(
+                    &mut st,
+                    id,
+                    Exit {
+                        code: None,
+                        signal: None,
+                    },
+                    "server_stop",
+                );
             }
             self.save(&st);
         }

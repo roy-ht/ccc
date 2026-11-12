@@ -15,7 +15,10 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=ZIG");
 
-    let (target, host) = (std::env::var("TARGET").unwrap(), std::env::var("HOST").unwrap());
+    let (target, host) = (
+        std::env::var("TARGET").unwrap(),
+        std::env::var("HOST").unwrap(),
+    );
     let windows = target.contains("windows");
     let mut zig = PathBuf::from(std::env::var("ZIG").unwrap_or_else(|_| "zig".into()));
     // Zig on Windows fails starting its helpers when PATH holds certain links
@@ -23,15 +26,28 @@ fn main() {
     // needs Windows itself and its own folder.
     let mut clean_path = None;
     if cfg!(windows) {
-        zig = which(&zig).unwrap_or_else(|| panic!("{zig:?} not found on PATH (Zig 0.16 required; or set ZIG)"));
-        let root = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()));
-        clean_path =
-            Some(std::env::join_paths([zig.parent().unwrap().to_path_buf(), root.join("System32"), root]).unwrap());
+        zig = which(&zig)
+            .unwrap_or_else(|| panic!("{zig:?} not found on PATH (Zig 0.16 required; or set ZIG)"));
+        let root =
+            PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()));
+        clean_path = Some(
+            std::env::join_paths([
+                zig.parent().unwrap().to_path_buf(),
+                root.join("System32"),
+                root,
+            ])
+            .unwrap(),
+        );
     }
     let mut build = Command::new(&zig);
     // Baseline CPU, never this machine's: hc is copied to other machines
     // (releases, `hc machine add`), whose CPUs may lack this one's features.
-    build.current_dir(&src).args(["build", "-Demit-lib-vt", "-Doptimize=ReleaseFast", "-Dcpu=baseline"]);
+    build.current_dir(&src).args([
+        "build",
+        "-Demit-lib-vt",
+        "-Doptimize=ReleaseFast",
+        "-Dcpu=baseline",
+    ]);
     // ccc2: xcframework は Xcode 本体が必要で、静的ライブラリしか使わないので作らない
     build.arg("-Demit-xcframework=false");
     if let Some(path) = clean_path {
@@ -49,16 +65,30 @@ fn main() {
         .arg(out.join("zig-cache"))
         .status()
         .unwrap_or_else(|e| panic!("cannot run {zig:?} (Zig 0.16 required): {e}"));
-    assert!(status.success(), "zig build of libghostty-vt failed: {status}");
+    assert!(
+        status.success(),
+        "zig build of libghostty-vt failed: {status}"
+    );
 
     // Keep only the static archive in the search path so the linker can't pick
     // the shared one. On Windows (MSVC) the static one has its own name.
     let lib = out.join("lib");
     std::fs::create_dir_all(&lib).unwrap();
-    let name = if windows { "ghostty-vt-static.lib" } else { "libghostty-vt.a" };
+    let name = if windows {
+        "ghostty-vt-static.lib"
+    } else {
+        "libghostty-vt.a"
+    };
     std::fs::copy(out.join("zig-out/lib").join(name), lib.join(name)).unwrap();
     println!("cargo:rustc-link-search=native={}", lib.display());
-    println!("cargo:rustc-link-lib=static={}", if windows { "ghostty-vt-static" } else { "ghostty-vt" });
+    println!(
+        "cargo:rustc-link-lib=static={}",
+        if windows {
+            "ghostty-vt-static"
+        } else {
+            "ghostty-vt"
+        }
+    );
 }
 
 /// Cargo's target triple as Zig names it: `x86_64-unknown-linux-musl` ->
@@ -73,7 +103,9 @@ fn zig_target(triple: &str) -> String {
     } else {
         "linux"
     };
-    let abi = ["musl", "gnu", "msvc"].into_iter().find(|abi| triple.ends_with(abi));
+    let abi = ["musl", "gnu", "msvc"]
+        .into_iter()
+        .find(|abi| triple.ends_with(abi));
     abi.map_or(format!("{arch}-{os}"), |abi| format!("{arch}-{os}-{abi}"))
 }
 

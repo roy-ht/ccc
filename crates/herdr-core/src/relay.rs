@@ -38,7 +38,10 @@ impl Relay {
         let mut i = 0;
         while i < replies.len() {
             if let Some(rest) = replies[i..].strip_prefix(b"\x1b[48;") {
-                let n = rest.iter().take_while(|b| b.is_ascii_digit() || **b == b';').count();
+                let n = rest
+                    .iter()
+                    .take_while(|b| b.is_ascii_digit() || **b == b';')
+                    .count();
                 if rest.get(n) == Some(&b't') {
                     i += 5 + n + 1;
                     continue;
@@ -98,7 +101,11 @@ impl Relay {
 
     /// A viewer missed a sequence too large to replay. Consume just its tail,
     /// capturing a repaint at ground even if this read also starts another image.
-    pub fn feed_to_ground(&mut self, screen: &mut Screen, input: &[u8]) -> (Vec<u8>, Option<(usize, Vec<u8>)>) {
+    pub fn feed_to_ground(
+        &mut self,
+        screen: &mut Screen,
+        input: &[u8],
+    ) -> (Vec<u8>, Option<(usize, Vec<u8>)>) {
         let mut bytes = std::mem::take(&mut self.held);
         bytes.extend_from_slice(input);
         let Some(n) = screen.write_until_ground(&bytes) else {
@@ -123,9 +130,9 @@ impl Relay {
         let last = *h.last().expect("held starts with ESC");
         match h.get(1) {
             None => Seq::Pending,
-            Some(b'[') if h.len() > 2 && (0x40..=0x7e).contains(&last) => {
-                Seq::Done { maybe_query: b"cnpqtu".contains(&last) }
-            }
+            Some(b'[') if h.len() > 2 && (0x40..=0x7e).contains(&last) => Seq::Done {
+                maybe_query: b"cnpqtu".contains(&last),
+            },
             Some(b'[') if h.len() > MAX_CSI => Seq::Done { maybe_query: false },
             Some(b'[') => Seq::Pending,
             Some(b']') | Some(b'P') => {
@@ -156,7 +163,10 @@ fn win32_input(seq: &[u8]) -> Option<bool> {
         b'l' => false,
         _ => return None,
     };
-    params.split(|b| *b == b';').any(|p| p == b"9001").then_some(on)
+    params
+        .split(|b| *b == b';')
+        .any(|p| p == b"9001")
+        .then_some(on)
 }
 
 fn pass(screen: &mut Screen, out: &mut Vec<u8>, bytes: &[u8]) {
@@ -171,7 +181,10 @@ mod tests {
     use super::*;
 
     fn feed_bytewise(relay: &mut Relay, screen: &mut Screen, input: &[u8]) -> Vec<u8> {
-        input.iter().flat_map(|b| relay.feed(screen, std::slice::from_ref(b))).collect()
+        input
+            .iter()
+            .flat_map(|b| relay.feed(screen, std::slice::from_ref(b)))
+            .collect()
     }
 
     #[test]
@@ -180,8 +193,11 @@ mod tests {
             let mut screen = Screen::new(80, 24, 1 << 20);
             let mut relay = Relay::default();
             let input = b"hi \x1b[31mred\x1b[0m \x1b[c\x1b]11;?\x07\x1b[6n\x1bP+q544e\x1b\\\x1b]2;title\x07 end";
-            let out =
-                if split { feed_bytewise(&mut relay, &mut screen, input) } else { relay.feed(&mut screen, input) };
+            let out = if split {
+                feed_bytewise(&mut relay, &mut screen, input)
+            } else {
+                relay.feed(&mut screen, input)
+            };
             // Answered here: DA1, background color, cursor position. Not answered: XTGETTCAP.
             assert_eq!(
                 String::from_utf8_lossy(&out),
@@ -189,7 +205,10 @@ mod tests {
                 "split={split}"
             );
             let replies = String::from_utf8_lossy(&screen.take_responses()).into_owned();
-            assert!(replies.starts_with("\x1b[?62;22c\x1b]11;rgb:") && replies.ends_with("R"), "{replies:?}");
+            assert!(
+                replies.starts_with("\x1b[?62;22c\x1b]11;rgb:") && replies.ends_with("R"),
+                "{replies:?}"
+            );
             assert_eq!(screen.title(), "title");
         }
     }
@@ -214,21 +233,32 @@ mod tests {
             let mut screen = Screen::new(80, 24, 1 << 20);
             let mut relay = Relay::default();
             let input = b"a\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\b\x1b_Gi=7,a=T,f=100;iVBORw0KGgo=\x1b\\c\x1b[6n";
-            let out =
-                if split { feed_bytewise(&mut relay, &mut screen, input) } else { relay.feed(&mut screen, input) };
+            let out = if split {
+                feed_bytewise(&mut relay, &mut screen, input)
+            } else {
+                relay.feed(&mut screen, input)
+            };
             assert_eq!(
                 String::from_utf8_lossy(&out),
                 String::from_utf8_lossy(&input[..input.len() - 4]),
                 "split={split}"
             );
             let replies = String::from_utf8_lossy(&screen.take_responses()).into_owned();
-            assert!(replies.ends_with('R') && !replies.contains("_G"), "only the cursor report: {replies:?}");
+            assert!(
+                replies.ends_with('R') && !replies.contains("_G"),
+                "only the cursor report: {replies:?}"
+            );
         }
     }
 
     #[test]
     fn recovery_finds_ground_between_images_even_when_every_read_ends_mid_image() {
-        for opener in [b"\x1b_Gm=1;".as_slice(), b"\x1b]2;", b"\x1bPtmux;", b"\x1b^"] {
+        for opener in [
+            b"\x1b_Gm=1;".as_slice(),
+            b"\x1b]2;",
+            b"\x1bPtmux;",
+            b"\x1b^",
+        ] {
             for split_st in [false, true] {
                 let mut screen = Screen::new(80, 24, 1 << 20);
                 let mut relay = Relay::default();
@@ -240,10 +270,17 @@ mod tests {
                 }
                 let passed = relay.feed(&mut screen, &prefix);
                 assert!(screen.continuation().is_none());
-                let tail = if split_st { b"\\\x1b_Gm=1;AAAA".as_slice() } else { b"AA\x1b\\\x1b_Gm=1;AAAA" };
+                let tail = if split_st {
+                    b"\\\x1b_Gm=1;AAAA".as_slice()
+                } else {
+                    b"AA\x1b\\\x1b_Gm=1;AAAA"
+                };
                 let (out, recovered) = relay.feed_to_ground(&mut screen, tail);
                 let (at, paint) = recovered.expect("ground inside the read, not at its end");
-                assert_eq!([passed, out.clone()].concat(), [prefix, tail.to_vec()].concat());
+                assert_eq!(
+                    [passed, out.clone()].concat(),
+                    [prefix, tail.to_vec()].concat()
+                );
                 let mut viewer = Screen::new(80, 24, 1 << 20);
                 viewer.write(b"\x1b_Gm=1;partial");
                 viewer.write(b"\x18");
@@ -251,9 +288,15 @@ mod tests {
                 viewer.write(&out[at..]);
                 viewer.write(&relay.feed(&mut screen, b"AAAA\x1b\\\r\nafter"));
                 let text = viewer.plain_text();
-                assert!(text.contains("before") && text.contains("after"), "{text:?}");
+                assert!(
+                    text.contains("before") && text.contains("after"),
+                    "{text:?}"
+                );
                 assert!(!text.contains("AAAA"), "image data leaked: {text:?}");
-                assert!(screen.take_responses().is_empty(), "no core kitty acknowledgements");
+                assert!(
+                    screen.take_responses().is_empty(),
+                    "no core kitty acknowledgements"
+                );
             }
         }
     }

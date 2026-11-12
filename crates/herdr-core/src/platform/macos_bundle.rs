@@ -5,14 +5,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const EXECUTABLE: &str = "Contents/MacOS/herdr-core";
-const REQUIREMENT: &str =
-    "=identifier \"dev.herdr.core\" and anchor apple generic and certificate leaf[subject.OU] = \"2W9652Q7QR\"";
-const LSREGISTER: &str =
-    "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+const REQUIREMENT: &str = "=identifier \"dev.herdr.core\" and anchor apple generic and certificate leaf[subject.OU] = \"2W9652Q7QR\"";
+const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 fn bundle(exe: &Path) -> Option<&Path> {
     let root = exe.parent()?.parent()?.parent()?;
-    (exe.strip_prefix(root).ok()? == Path::new(EXECUTABLE) && root.file_name()? == "Herdr Core.app").then_some(root)
+    (exe.strip_prefix(root).ok()? == Path::new(EXECUTABLE) && root.file_name()? == "Herdr Core.app")
+        .then_some(root)
 }
 
 fn checked(program: &str, args: &[&std::ffi::OsStr]) -> io::Result<()> {
@@ -20,7 +19,10 @@ fn checked(program: &str, args: &[&std::ffi::OsStr]) -> io::Result<()> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(io::Error::other(format!("{program}: {}", String::from_utf8_lossy(&out.stderr))))
+        Err(io::Error::other(format!(
+            "{program}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )))
     }
 }
 
@@ -28,7 +30,13 @@ pub fn verify(path: &Path, local: bool) -> io::Result<()> {
     let verify = |requirement: &str| {
         checked(
             "/usr/bin/codesign",
-            &["--verify".as_ref(), "--strict".as_ref(), "-R".as_ref(), requirement.as_ref(), path.as_os_str()],
+            &[
+                "--verify".as_ref(),
+                "--strict".as_ref(),
+                "-R".as_ref(),
+                requirement.as_ref(),
+                path.as_os_str(),
+            ],
         )
     };
     if verify(REQUIREMENT).is_ok() {
@@ -36,12 +44,20 @@ pub fn verify(path: &Path, local: bool) -> io::Result<()> {
     }
     // Explicit local builds can be ad-hoc, but another team's signature is never ours.
     if local {
-        let out = Command::new("/usr/bin/codesign").arg("-dv").arg(path).output()?;
-        if String::from_utf8_lossy(&out.stderr).lines().any(|line| line == "Signature=adhoc") {
+        let out = Command::new("/usr/bin/codesign")
+            .arg("-dv")
+            .arg(path)
+            .output()?;
+        if String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .any(|line| line == "Signature=adhoc")
+        {
             return verify("=identifier \"dev.herdr.core\"");
         }
     }
-    Err(io::Error::other("expected Herdr's Developer ID signature (dev.herdr.core, team 2W9652Q7QR)"))
+    Err(io::Error::other(
+        "expected Herdr's Developer ID signature (dev.herdr.core, team 2W9652Q7QR)",
+    ))
 }
 
 struct Link {
@@ -81,7 +97,11 @@ impl Link {
         if !self.published {
             return Ok(());
         }
-        if self.existed { std::fs::rename(&self.backup, &self.dest) } else { std::fs::remove_file(&self.dest) }
+        if self.existed {
+            std::fs::rename(&self.backup, &self.dest)
+        } else {
+            std::fs::remove_file(&self.dest)
+        }
     }
 }
 
@@ -93,7 +113,8 @@ impl Drop for Link {
 }
 
 pub fn bundle_destination(dest: &Path) -> bool {
-    (unsafe { libc::geteuid() != 0 }) && std::env::var_os("HOME").is_some_and(|home| dest.starts_with(home))
+    (unsafe { libc::geteuid() != 0 })
+        && std::env::var_os("HOME").is_some_and(|home| dest.starts_with(home))
 }
 
 fn executable_is_gone(error: &io::Error) -> bool {
@@ -109,7 +130,8 @@ fn live_executables() -> io::Result<Vec<PathBuf>> {
     }
     let mut pids = vec![0i32; bytes as usize / 4 + 4096];
     let capacity = (pids.len() * 4) as i32;
-    let bytes = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast(), capacity) };
+    let bytes =
+        unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast(), capacity) };
     if bytes <= 0 || bytes >= capacity {
         return Err(io::Error::other("incomplete process list"));
     }
@@ -145,7 +167,10 @@ fn reclaim(previous: &Path, live: io::Result<Vec<PathBuf>>) -> io::Result<()> {
 
 fn base_directory(root: &Path) -> &Path {
     let parent = root.parent().unwrap();
-    if parent.parent().is_some_and(|p| p.file_name().is_some_and(|n| n == "versions")) {
+    if parent
+        .parent()
+        .is_some_and(|p| p.file_name().is_some_and(|n| n == "versions"))
+    {
         parent.parent().unwrap().parent().unwrap()
     } else if parent.file_name().is_some_and(|n| n == "active") {
         parent.parent().unwrap()
@@ -164,7 +189,13 @@ fn activate(staged: &Path, active: &Path) -> io::Result<()> {
     // The old executable's vnode stays reachable in the staging slot. A crash
     // leaves either the old or new active bundle, never a missing active entry.
     if unsafe {
-        libc::renameatx_np(libc::AT_FDCWD, staged.as_ptr(), libc::AT_FDCWD, active.as_ptr(), libc::RENAME_SWAP)
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            staged.as_ptr(),
+            libc::AT_FDCWD,
+            active.as_ptr(),
+            libc::RENAME_SWAP,
+        )
     } != 0
     {
         return Err(io::Error::last_os_error());
@@ -176,7 +207,9 @@ fn activate(staged: &Path, active: &Path) -> io::Result<()> {
 /// reachable after an atomic rename into retained storage.
 pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
     if unsafe { libc::geteuid() } == 0 {
-        return Err(io::Error::other("install Herdr Core as your user, not with sudo"));
+        return Err(io::Error::other(
+            "install Herdr Core as your user, not with sudo",
+        ));
     }
     if dest.exists()
         && let Some(manager) = crate::client::installed_by_path(dest)
@@ -186,9 +219,12 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
             dest.display()
         )));
     }
-    let source = bundle(source).ok_or_else(|| io::Error::other("source is not a core app bundle"))?;
+    let source =
+        bundle(source).ok_or_else(|| io::Error::other("source is not a core app bundle"))?;
     verify(source, true)?;
-    let enclosing_app = dest.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
+    let enclosing_app = dest
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"));
     if let Some(app) = enclosing_app {
         if bundle(dest) != Some(app) {
             return Err(io::Error::other("refusing to replace a host application"));
@@ -204,7 +240,11 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     };
     std::fs::create_dir_all(&base)?;
     let base = base.canonicalize()?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(base.join("install.lock"))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(base.join("install.lock"))?;
     if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -239,9 +279,12 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     if bundle(dest).is_none() {
         entries.push(dest.to_path_buf());
         let hc = dest.with_file_name("hc");
-        let ours = hc.canonicalize().ok().is_some_and(|p| dest.canonicalize().ok().as_ref() == Some(&p));
-        let on_path =
-            std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("hc").exists()));
+        let ours = hc
+            .canonicalize()
+            .ok()
+            .is_some_and(|p| dest.canonicalize().ok().as_ref() == Some(&p));
+        let on_path = std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("hc").exists()));
         if ours || (hc.symlink_metadata().is_err() && !on_path) {
             entries.push(hc);
         }
@@ -257,7 +300,9 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
         for dir in dirs {
             for name in ["herdr-core", "hc"] {
                 let entry = dir.join(name);
-                if entry.is_symlink() && entry.canonicalize().ok().as_deref() == Some(dest) && !entries.contains(&entry)
+                if entry.is_symlink()
+                    && entry.canonicalize().ok().as_deref() == Some(dest)
+                    && !entries.contains(&entry)
                 {
                     entries.push(entry);
                 }
@@ -276,8 +321,17 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
         }
         let mut links = Vec::new();
         for (target, entry) in std::iter::once((active.clone(), current.clone()))
-            .chain(entries.into_iter().map(|entry| (current.join(EXECUTABLE), entry)))
-            .chain(legacy.symlink_metadata().is_err().then(|| (current.clone(), legacy.clone())))
+            .chain(
+                entries
+                    .into_iter()
+                    .map(|entry| (current.join(EXECUTABLE), entry)),
+            )
+            .chain(
+                legacy
+                    .symlink_metadata()
+                    .is_err()
+                    .then(|| (current.clone(), legacy.clone())),
+            )
         {
             if let Some(link) = Link::stage(&target, &entry)? {
                 links.push(link);
@@ -294,7 +348,11 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
                         rollback_error = Some(error);
                     }
                 }
-                let restored = if replacing { activate(&staged, &active) } else { std::fs::rename(&active, &staged) };
+                let restored = if replacing {
+                    activate(&staged, &active)
+                } else {
+                    std::fs::rename(&active, &staged)
+                };
                 restored?;
                 activated = false;
                 return Err(rollback_error.unwrap_or(error));
@@ -331,10 +389,15 @@ pub fn installer_startup() -> bool {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
     let result = if args.len() == 2 {
         install(Path::new(&args[0]), Path::new(&args[1]), |exe| {
-            Command::new(exe).arg("--version").status().is_ok_and(|s| s.success())
+            Command::new(exe)
+                .arg("--version")
+                .status()
+                .is_ok_and(|s| s.success())
         })
     } else {
-        Err(io::Error::other("expected source executable and destination entry point"))
+        Err(io::Error::other(
+            "expected source executable and destination entry point",
+        ))
     };
     if let Err(error) = result {
         eprintln!("hc: bundle install failed: {error}");
@@ -344,13 +407,17 @@ pub fn installer_startup() -> bool {
 }
 
 pub fn needs_bundle_update() -> bool {
-    std::env::current_exe().and_then(|p| p.canonicalize()).is_ok_and(|exe| {
-        bundle(&exe).is_none()
-            && !exe.ancestors().any(|p| p.extension().is_some_and(|e| e == "app"))
-            && bundle_destination(&exe)
-            && crate::client::installed_by().is_none()
-            && verify(&exe, false).is_ok()
-    })
+    std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .is_ok_and(|exe| {
+            bundle(&exe).is_none()
+                && !exe
+                    .ancestors()
+                    .any(|p| p.extension().is_some_and(|e| e == "app"))
+                && bundle_destination(&exe)
+                && crate::client::installed_by().is_none()
+                && verify(&exe, false).is_ok()
+        })
 }
 
 pub fn legacy_notice(state: &Path) {
@@ -361,7 +428,11 @@ pub fn legacy_notice(state: &Path) {
 
 fn legacy_notice_once(state: &Path, out: &mut impl std::io::Write) {
     if super::private_dir(state).is_ok()
-        && std::fs::OpenOptions::new().write(true).create_new(true).open(state.join("bundle-upgrade-notice")).is_ok()
+        && std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(state.join("bundle-upgrade-notice"))
+            .is_ok()
     {
         let _ = writeln!(out, "hc: run hc update to finish installing Herdr Core");
     }
@@ -404,10 +475,16 @@ mod tests {
     #[test]
     fn only_missing_processes_or_executables_are_safe_to_skip() {
         for code in [libc::ESRCH, libc::ENOENT] {
-            assert!(executable_is_gone(&io::Error::from_raw_os_error(code)), "errno {code}");
+            assert!(
+                executable_is_gone(&io::Error::from_raw_os_error(code)),
+                "errno {code}"
+            );
         }
         for code in [libc::EPERM, libc::EACCES, libc::EIO] {
-            assert!(!executable_is_gone(&io::Error::from_raw_os_error(code)), "errno {code}");
+            assert!(
+                !executable_is_gone(&io::Error::from_raw_os_error(code)),
+                "errno {code}"
+            );
         }
         assert!(!executable_is_gone(&io::Error::other("unknown failure")));
     }
@@ -437,7 +514,8 @@ mod tests {
     #[test]
     fn atomic_activation_preserves_old_inodes_and_recovers_interrupted_slots() {
         use std::os::unix::fs::MetadataExt;
-        let root = std::env::temp_dir().join(format!("hc-activation-{}", super::super::random_hex()));
+        let root =
+            std::env::temp_dir().join(format!("hc-activation-{}", super::super::random_hex()));
         let active = root.join("active/Herdr Core.app");
         let versions = root.join("versions");
         let first = versions.join("first/Herdr Core.app");
@@ -451,7 +529,10 @@ mod tests {
         std::fs::write(second.join("image"), "B").unwrap();
         activate(&second, &active).unwrap();
         assert_eq!(std::fs::read_to_string(active.join("image")).unwrap(), "B");
-        assert_eq!(std::fs::metadata(second.join("image")).unwrap().ino(), inode);
+        assert_eq!(
+            std::fs::metadata(second.join("image")).unwrap().ino(),
+            inode
+        );
         assert!(activate(&root.join("missing"), &active).is_err());
         assert_eq!(std::fs::read_to_string(active.join("image")).unwrap(), "B");
         // A crash after the exchange leaves the old app in its staging slot.

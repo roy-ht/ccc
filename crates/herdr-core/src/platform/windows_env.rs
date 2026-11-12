@@ -12,7 +12,12 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 pub(super) fn refresh(env: &mut BTreeMap<String, String>) -> io::Result<()> {
     unsafe {
         let mut token = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) == 0 {
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY | TOKEN_DUPLICATE,
+            &mut token,
+        ) == 0
+        {
             return Err(io::Error::last_os_error());
         }
         let token = OwnedHandle::from_raw_handle(token.cast());

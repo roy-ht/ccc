@@ -190,7 +190,12 @@ mod ffi {
     }
 
     unsafe extern "C" {
-        pub fn ghostty_terminal_new(alloc: *const c_void, out: *mut Terminal, cols: u16, rows: u16) -> i32;
+        pub fn ghostty_terminal_new(
+            alloc: *const c_void,
+            out: *mut Terminal,
+            cols: u16,
+            rows: u16,
+        ) -> i32;
         pub fn ghostty_terminal_free(t: Terminal);
         pub fn ghostty_terminal_set(t: Terminal, opt: i32, value: *const c_void) -> i32;
         pub fn ghostty_terminal_get(t: Terminal, data: i32, out: *mut c_void) -> i32;
@@ -207,7 +212,12 @@ mod ffi {
             out: *mut *mut u8,
             len: *mut usize,
         ) -> i32;
-        pub fn ghostty_color_scheme_report_encode(scheme: i32, buf: *mut u8, cap: usize, len: *mut usize) -> i32;
+        pub fn ghostty_color_scheme_report_encode(
+            scheme: i32,
+            buf: *mut u8,
+            cap: usize,
+            len: *mut usize,
+        ) -> i32;
         pub fn ghostty_terminal_resize(t: Terminal, cols: u16, rows: u16, cw: u32, ch: u32) -> i32;
         pub fn ghostty_terminal_grid_ref(t: Terminal, point: Point, out: *mut GridRef) -> i32;
         pub fn ghostty_grid_ref_row(r: *const GridRef, out: *mut u64) -> i32;
@@ -333,7 +343,9 @@ unsafe impl Send for Terminal {}
 
 extern "C" fn on_write_pty(_: ffi::Terminal, ud: *mut c_void, data: *const u8, len: usize) {
     let hooks = unsafe { &mut *ud.cast::<Hooks>() };
-    hooks.responses.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+    hooks
+        .responses
+        .extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
 }
 
 fn string(s: &ffi::Str) -> String {
@@ -346,10 +358,17 @@ fn string(s: &ffi::Str) -> String {
 extern "C" fn on_program_status(_: ffi::Terminal, ud: *mut c_void, r: *const ffi::ProgramStatus) {
     let hooks = unsafe { &mut *ud.cast::<Hooks>() };
     let r = unsafe { &*r };
-    let Some(state) = ["idle", "working", "done", "blocked", "error", "clear"].get(r.state as usize) else { return };
+    let Some(state) =
+        ["idle", "working", "done", "blocked", "error", "clear"].get(r.state as usize)
+    else {
+        return;
+    };
     hooks.statuses.push(StatusReport {
         state,
-        kind: [None, Some("permission"), Some("question"), Some("auth")].get(r.kind as usize).copied().flatten(),
+        kind: [None, Some("permission"), Some("question"), Some("auth")]
+            .get(r.kind as usize)
+            .copied()
+            .flatten(),
         progress: u8::try_from(r.progress).ok(),
         id: string(&r.id),
         app: string(&r.app),
@@ -364,7 +383,10 @@ extern "C" fn on_title_changed(_: ffi::Terminal, ud: *mut c_void) {
 
 extern "C" fn on_xtversion(_: ffi::Terminal, ud: *mut c_void) -> ffi::Str {
     let hooks = unsafe { &*ud.cast::<Hooks>() };
-    ffi::Str { ptr: hooks.xtversion.as_ptr(), len: hooks.xtversion.len() }
+    ffi::Str {
+        ptr: hooks.xtversion.as_ptr(),
+        len: hooks.xtversion.len(),
+    }
 }
 
 extern "C" fn on_size(t: ffi::Terminal, ud: *mut c_void, out: *mut ffi::SizeReport) -> bool {
@@ -373,7 +395,12 @@ extern "C" fn on_size(t: ffi::Terminal, ud: *mut c_void, out: *mut ffi::SizeRepo
     unsafe {
         ffi::ghostty_terminal_get(t, ffi::DATA_COLS, (&raw mut cols).cast());
         ffi::ghostty_terminal_get(t, ffi::DATA_ROWS, (&raw mut rows).cast());
-        *out = ffi::SizeReport { rows, columns: cols, cell_width: hooks.cell.0, cell_height: hooks.cell.1 };
+        *out = ffi::SizeReport {
+            rows,
+            columns: cols,
+            cell_width: hooks.cell.0,
+            cell_height: hooks.cell.1,
+        };
     }
     true
 }
@@ -385,7 +412,11 @@ extern "C" fn on_color_scheme(_: ffi::Terminal, ud: *mut c_void, out: *mut i32) 
 }
 
 /// Answers like Ghostty: `CSI ? 62 ; 22 c` and `CSI > 1 ; 10 ; 0 c`.
-extern "C" fn on_device_attributes(_: ffi::Terminal, _: *mut c_void, out: *mut ffi::DeviceAttributes) -> bool {
+extern "C" fn on_device_attributes(
+    _: ffi::Terminal,
+    _: *mut c_void,
+    out: *mut ffi::DeviceAttributes,
+) -> bool {
     let mut features = [0u16; 64];
     features[0] = 22;
     unsafe {
@@ -405,7 +436,8 @@ extern "C" fn on_device_attributes(_: ffi::Terminal, _: *mut c_void, out: *mut f
 impl Terminal {
     pub fn new(cols: u16, rows: u16, scrollback_bytes: usize) -> Terminal {
         let mut raw = ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_terminal_new(ptr::null(), &mut raw, cols.max(1), rows.max(1)) };
+        let rc =
+            unsafe { ffi::ghostty_terminal_new(ptr::null(), &mut raw, cols.max(1), rows.max(1)) };
         assert_eq!(rc, ffi::SUCCESS, "ghostty_terminal_new failed");
         Terminal::wrap(raw, scrollback_bytes)
     }
@@ -424,17 +456,29 @@ impl Terminal {
         let continuation = CONTINUATION_MAX_BYTES;
         unsafe {
             let set = |opt, value: *const c_void| ffi::ghostty_terminal_set(raw, opt, value);
-            set(ffi::OPT_SCROLLBACK_MAX_BYTES, (&raw const scrollback_bytes).cast());
-            set(ffi::OPT_CONTINUATION_MAX_BYTES, (&raw const continuation).cast());
+            set(
+                ffi::OPT_SCROLLBACK_MAX_BYTES,
+                (&raw const scrollback_bytes).cast(),
+            );
+            set(
+                ffi::OPT_CONTINUATION_MAX_BYTES,
+                (&raw const continuation).cast(),
+            );
             // On from the start, as in Ghostty and the app: VS16 makes ✍️ two cells wide.
-            let cluster = ffi::ModeConfig { mode: 2027, value: true };
+            let cluster = ffi::ModeConfig {
+                mode: 2027,
+                value: true,
+            };
             set(ffi::OPT_MODE_DEFAULT, (&raw const cluster).cast());
             set(ffi::OPT_USERDATA, ud.cast());
             set(ffi::OPT_WRITE_PTY, on_write_pty as *const c_void);
             set(ffi::OPT_XTVERSION, on_xtversion as *const c_void);
             set(ffi::OPT_SIZE, on_size as *const c_void);
             set(ffi::OPT_COLOR_SCHEME, on_color_scheme as *const c_void);
-            set(ffi::OPT_DEVICE_ATTRIBUTES, on_device_attributes as *const c_void);
+            set(
+                ffi::OPT_DEVICE_ATTRIBUTES,
+                on_device_attributes as *const c_void,
+            );
             set(ffi::OPT_PROGRAM_STATUS, on_program_status as *const c_void);
             set(ffi::OPT_TITLE_CHANGED, on_title_changed as *const c_void);
         }
@@ -449,14 +493,21 @@ impl Terminal {
 
     /// Bytes that reconstruct the unfinished parser state; unavailable past the tracking limit.
     pub fn continuation(&self) -> Option<Vec<u8>> {
-        alloc_call(|out, len| unsafe { ffi::ghostty_terminal_continuation_alloc(self.raw, ptr::null(), out, len) })
+        alloc_call(|out, len| unsafe {
+            ffi::ghostty_terminal_continuation_alloc(self.raw, ptr::null(), out, len)
+        })
     }
 
     /// Consumes through the first clean parser boundary, or the entire slice if none is reached.
     pub fn write_until_ground(&mut self, bytes: &[u8]) -> Option<usize> {
         let mut consumed = 0;
         let rc = unsafe {
-            ffi::ghostty_terminal_vt_write_until_ground(self.raw, bytes.as_ptr(), bytes.len(), &mut consumed)
+            ffi::ghostty_terminal_vt_write_until_ground(
+                self.raw,
+                bytes.as_ptr(),
+                bytes.len(),
+                &mut consumed,
+            )
         };
         (rc == ffi::SUCCESS).then_some(consumed)
     }
@@ -505,10 +556,15 @@ impl Terminal {
             ffi::ghostty_key_event_set_unshifted_codepoint(ev, unshifted);
             let mut buf = [0u8; 128];
             let mut len = 0usize;
-            let rc = ffi::ghostty_key_encoder_encode(enc, ev, buf.as_mut_ptr(), buf.len(), &mut len);
+            let rc =
+                ffi::ghostty_key_encoder_encode(enc, ev, buf.as_mut_ptr(), buf.len(), &mut len);
             ffi::ghostty_key_event_free(ev);
             ffi::ghostty_key_encoder_free(enc);
-            if rc == ffi::SUCCESS { buf[..len].to_vec() } else { Vec::new() }
+            if rc == ffi::SUCCESS {
+                buf[..len].to_vec()
+            } else {
+                Vec::new()
+            }
         }
     }
 
@@ -541,15 +597,22 @@ impl Terminal {
             ffi::ghostty_mouse_encoder_setopt(enc, 2, (&raw const size).cast());
             ffi::ghostty_mouse_event_set_action(ev, 0);
             ffi::ghostty_mouse_event_set_button(ev, if up { 4 } else { 5 });
-            let at =
-                ffi::MousePosition { x: (cols / 2) as f32 * cw as f32 + 1.0, y: (rows / 2) as f32 * ch as f32 + 1.0 };
+            let at = ffi::MousePosition {
+                x: (cols / 2) as f32 * cw as f32 + 1.0,
+                y: (rows / 2) as f32 * ch as f32 + 1.0,
+            };
             ffi::ghostty_mouse_event_set_position(ev, at);
             let mut buf = [0u8; 64];
             let mut len = 0usize;
-            let rc = ffi::ghostty_mouse_encoder_encode(enc, ev, buf.as_mut_ptr(), buf.len(), &mut len);
+            let rc =
+                ffi::ghostty_mouse_encoder_encode(enc, ev, buf.as_mut_ptr(), buf.len(), &mut len);
             ffi::ghostty_mouse_event_free(ev);
             ffi::ghostty_mouse_encoder_free(enc);
-            if rc == ffi::SUCCESS { buf[..len].to_vec() } else { Vec::new() }
+            if rc == ffi::SUCCESS {
+                buf[..len].to_vec()
+            } else {
+                Vec::new()
+            }
         }
     }
 
@@ -557,10 +620,17 @@ impl Terminal {
     pub fn screen_rows(&self) -> Vec<String> {
         let (cols, rows) = self.size();
         let last = (cols.saturating_sub(1), rows.saturating_sub(1) as u32);
-        let Some(sel) = self.select(ffi::POINT_ACTIVE, (0, 0), last) else { return Vec::new() };
-        let text = String::from_utf8_lossy(&self.format_with(ffi::FORMAT_PLAIN, Some(&sel), false, false)).into_owned();
-        let mut out: Vec<String> =
-            text.split('\n').take(rows as usize).map(|r| format!("{r:<w$}", w = cols as usize)).collect();
+        let Some(sel) = self.select(ffi::POINT_ACTIVE, (0, 0), last) else {
+            return Vec::new();
+        };
+        let text =
+            String::from_utf8_lossy(&self.format_with(ffi::FORMAT_PLAIN, Some(&sel), false, false))
+                .into_owned();
+        let mut out: Vec<String> = text
+            .split('\n')
+            .take(rows as usize)
+            .map(|r| format!("{r:<w$}", w = cols as usize))
+            .collect();
         out.resize(rows as usize, " ".repeat(cols as usize));
         out
     }
@@ -578,16 +648,35 @@ impl Terminal {
     /// Display facts from a viewer: default colors and cell size in pixels.
     /// `None` keeps what was known before. Changed colors queue a mode 2031 report
     /// for subscribers, even within the same light/dark scheme (they may re-query).
-    pub fn set_display(&mut self, fg: Option<Rgb>, bg: Option<Rgb>, cursor: Option<Rgb>, cell: Option<(u32, u32)>) {
+    pub fn set_display(
+        &mut self,
+        fg: Option<Rgb>,
+        bg: Option<Rgb>,
+        cursor: Option<Rgb>,
+        cell: Option<(u32, u32)>,
+    ) {
         let mut changed = false;
         for (opt, data, rgb) in [
-            (ffi::OPT_COLOR_FOREGROUND, ffi::DATA_COLOR_FOREGROUND_DEFAULT, fg),
-            (ffi::OPT_COLOR_BACKGROUND, ffi::DATA_COLOR_BACKGROUND_DEFAULT, bg),
-            (ffi::OPT_COLOR_CURSOR, ffi::DATA_COLOR_CURSOR_DEFAULT, cursor),
+            (
+                ffi::OPT_COLOR_FOREGROUND,
+                ffi::DATA_COLOR_FOREGROUND_DEFAULT,
+                fg,
+            ),
+            (
+                ffi::OPT_COLOR_BACKGROUND,
+                ffi::DATA_COLOR_BACKGROUND_DEFAULT,
+                bg,
+            ),
+            (
+                ffi::OPT_COLOR_CURSOR,
+                ffi::DATA_COLOR_CURSOR_DEFAULT,
+                cursor,
+            ),
         ] {
             if let Some(c) = rgb {
                 let mut old: Rgb = [0; 3];
-                let rc = unsafe { ffi::ghostty_terminal_get(self.raw, data, old.as_mut_ptr().cast()) };
+                let rc =
+                    unsafe { ffi::ghostty_terminal_get(self.raw, data, old.as_mut_ptr().cast()) };
                 changed |= rc != ffi::SUCCESS || old != c;
                 unsafe { ffi::ghostty_terminal_set(self.raw, opt, c.as_ptr().cast()) };
             }
@@ -602,7 +691,12 @@ impl Terminal {
             let mut buf = [0u8; 16];
             let mut len = 0;
             let rc = unsafe {
-                ffi::ghostty_color_scheme_report_encode(self.hooks.dark as i32, buf.as_mut_ptr(), buf.len(), &mut len)
+                ffi::ghostty_color_scheme_report_encode(
+                    self.hooks.dark as i32,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut len,
+                )
             };
             if rc == ffi::SUCCESS {
                 self.hooks.responses.extend_from_slice(&buf[..len]);
@@ -626,20 +720,29 @@ impl Terminal {
 
     pub fn alt_screen(&self) -> bool {
         let mut screen: i32 = 0;
-        unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_ACTIVE_SCREEN, (&raw mut screen).cast()) };
+        unsafe {
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_ACTIVE_SCREEN, (&raw mut screen).cast())
+        };
         screen == 1
     }
 
     /// A DEC private mode (e.g. 1004 focus reporting).
     pub fn dec_mode(&self, mode: u16) -> bool {
-        let mut cfg = ffi::ModeConfig { mode: mode & 0x7FFF, value: false };
+        let mut cfg = ffi::ModeConfig {
+            mode: mode & 0x7FFF,
+            value: false,
+        };
         unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_MODE, (&raw mut cfg).cast()) };
         cfg.value
     }
 
     pub fn title(&self) -> String {
-        let mut s = ffi::Str { ptr: ptr::null(), len: 0 };
-        let rc = unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_TITLE, (&raw mut s).cast()) };
+        let mut s = ffi::Str {
+            ptr: ptr::null(),
+            len: 0,
+        };
+        let rc =
+            unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_TITLE, (&raw mut s).cast()) };
         if rc != ffi::SUCCESS || s.ptr.is_null() {
             return String::new();
         }
@@ -652,7 +755,11 @@ impl Terminal {
         unsafe {
             ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_X, (&raw mut x).cast());
             ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_Y, (&raw mut y).cast());
-            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_VISIBLE, (&raw mut visible).cast());
+            ffi::ghostty_terminal_get(
+                self.raw,
+                ffi::DATA_CURSOR_VISIBLE,
+                (&raw mut visible).cast(),
+            );
         }
         Cursor { x, y, visible }
     }
@@ -707,9 +814,20 @@ impl Terminal {
     }
 
     fn grid_ref(&self, tag: i32, x: u16, y: u32) -> Option<ffi::GridRef> {
-        let point = ffi::Point { tag, value: ffi::PointValue { coord: ffi::Coord { x, y } } };
-        let mut out = ffi::GridRef { size: size_of::<ffi::GridRef>(), node: ptr::null_mut(), x: 0, y: 0 };
-        (unsafe { ffi::ghostty_terminal_grid_ref(self.raw, point, &mut out) } == ffi::SUCCESS).then_some(out)
+        let point = ffi::Point {
+            tag,
+            value: ffi::PointValue {
+                coord: ffi::Coord { x, y },
+            },
+        };
+        let mut out = ffi::GridRef {
+            size: size_of::<ffi::GridRef>(),
+            node: ptr::null_mut(),
+            x: 0,
+            y: 0,
+        };
+        (unsafe { ffi::ghostty_terminal_grid_ref(self.raw, point, &mut out) } == ffi::SUCCESS)
+            .then_some(out)
     }
 
     fn history_rows(&self) -> u32 {
@@ -723,7 +841,13 @@ impl Terminal {
     }
 
     /// `joined`: soft-wrapped lines joined and trailing space trimmed.
-    fn format_with(&self, emit: i32, selection: Option<&ffi::Selection>, extras: bool, joined: bool) -> Vec<u8> {
+    fn format_with(
+        &self,
+        emit: i32,
+        selection: Option<&ffi::Selection>,
+        extras: bool,
+        joined: bool,
+    ) -> Vec<u8> {
         let screen = ffi::ScreenExtra {
             size: size_of::<ffi::ScreenExtra>(),
             cursor: extras,
@@ -752,15 +876,24 @@ impl Terminal {
             selection: selection.map_or(ptr::null(), |s| s as *const _),
         };
         let mut f = ptr::null_mut();
-        if unsafe { ffi::ghostty_formatter_terminal_new(ptr::null(), &mut f, self.raw, opts) } != ffi::SUCCESS {
+        if unsafe { ffi::ghostty_formatter_terminal_new(ptr::null(), &mut f, self.raw, opts) }
+            != ffi::SUCCESS
+        {
             return Vec::new();
         }
-        let bytes = alloc_call(|out, len| unsafe { ffi::ghostty_formatter_format_alloc(f, ptr::null(), out, len) });
+        let bytes = alloc_call(|out, len| unsafe {
+            ffi::ghostty_formatter_format_alloc(f, ptr::null(), out, len)
+        });
         unsafe { ffi::ghostty_formatter_free(f) };
         bytes.unwrap_or_default()
     }
 
-    fn select(&self, tag: i32, (x0, y0): (u16, u32), (x1, y1): (u16, u32)) -> Option<ffi::Selection> {
+    fn select(
+        &self,
+        tag: i32,
+        (x0, y0): (u16, u32),
+        (x1, y1): (u16, u32),
+    ) -> Option<ffi::Selection> {
         Some(ffi::Selection {
             size: size_of::<ffi::Selection>(),
             start: self.grid_ref(tag, x0, y0)?,
@@ -800,7 +933,10 @@ impl Terminal {
             // Alternate-screen aliases can disagree with the active screen. Replay
             // only the screen chosen above, not the formatter's independent mode bits.
             // Synchronized output belongs to the old viewer and would freeze a new one.
-            out.extend(strip(&screen, &[b"\x1b[?2026h", b"\x1b[?47h", b"\x1b[?1047h", b"\x1b[?1049h"]));
+            out.extend(strip(
+                &screen,
+                &[b"\x1b[?2026h", b"\x1b[?47h", b"\x1b[?1047h", b"\x1b[?1049h"],
+            ));
         }
         let title = self.title();
         if !title.is_empty() {
@@ -811,13 +947,17 @@ impl Terminal {
 
     /// Complete binary snapshot, including any half-received escape sequence.
     pub fn snapshot(&self) -> Option<Vec<u8>> {
-        alloc_call(|out, len| unsafe { ffi::ghostty_snapshot_encode_alloc(self.raw, ptr::null(), out, len) })
+        alloc_call(|out, len| unsafe {
+            ffi::ghostty_snapshot_encode_alloc(self.raw, ptr::null(), out, len)
+        })
     }
 
     /// Restores a snapshot; `None` if it doesn't decode (e.g. another Ghostty version).
     pub fn restore(bytes: &[u8], scrollback_bytes: usize) -> Option<Terminal> {
         let mut d = ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_snapshot_decoder_new_buf(ptr::null(), &mut d, bytes.as_ptr(), bytes.len()) };
+        let rc = unsafe {
+            ffi::ghostty_snapshot_decoder_new_buf(ptr::null(), &mut d, bytes.as_ptr(), bytes.len())
+        };
         if rc != ffi::SUCCESS {
             return None;
         }
@@ -841,7 +981,10 @@ fn strip(haystack: &[u8], needles: &[&[u8]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(haystack.len());
     let mut i = 0;
     while i < haystack.len() {
-        if let Some(needle) = needles.iter().find(|needle| haystack[i..].starts_with(needle)) {
+        if let Some(needle) = needles
+            .iter()
+            .find(|needle| haystack[i..].starts_with(needle))
+        {
             i += needle.len();
         } else {
             out.push(haystack[i]);

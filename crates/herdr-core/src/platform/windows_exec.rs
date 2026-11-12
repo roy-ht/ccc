@@ -17,13 +17,20 @@ use windows_sys::Win32::System::Threading::*;
 /// prompt does, after the person's own prompt ran (it reads `$?`).
 pub fn own_shell() -> Vec<String> {
     let on_path = |exe: &str| {
-        std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(exe).is_file()))
+        std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(exe).is_file()))
     };
-    let exe = if on_path("pwsh.exe") { "pwsh.exe" } else { "powershell.exe" };
+    let exe = if on_path("pwsh.exe") {
+        "pwsh.exe"
+    } else {
+        "powershell.exe"
+    };
     let hook = "$global:__hc_prompt = $function:prompt; function global:prompt { $p = & $global:__hc_prompt; \
                 $l = $ExecutionContext.SessionState.Path.CurrentLocation; \
                 if ($l.Provider.Name -eq 'FileSystem') { try { [Environment]::CurrentDirectory = $l.ProviderPath } catch {} }; $p }";
-    [exe, "-NoExit", "-Command", hook].map(String::from).to_vec()
+    [exe, "-NoExit", "-Command", hook]
+        .map(String::from)
+        .to_vec()
 }
 
 /// Windows has no display to reach: nothing to drop.
@@ -41,7 +48,10 @@ pub fn shell_line(line: &str) -> Vec<String> {
 /// usual argument quoting, so its line must go raw.
 pub fn is_shell_line(argv: &[String]) -> bool {
     let is_cmd = |program: &String| {
-        let name = std::path::Path::new(program).file_name().and_then(|f| f.to_str()).unwrap_or_default();
+        let name = std::path::Path::new(program)
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or_default();
         name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd")
     };
     argv.len() == 5 && is_cmd(&argv[0]) && argv[1..4] == ["/d", "/s", "/c"]
@@ -98,7 +108,8 @@ unsafe fn join_job(process: HANDLE) -> Option<OwnedHandle> {
             (&raw const limits).cast(),
             size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         );
-        (set != 0 && AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0).then_some(job)
+        (set != 0 && AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0)
+            .then_some(job)
     }
 }
 

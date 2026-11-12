@@ -17,7 +17,10 @@ pub type Listener = std::os::unix::net::UnixListener;
 /// write permission on the binary itself.
 pub fn can_replace(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    let Some(dir) = path.parent().and_then(|p| std::ffi::CString::new(p.as_os_str().as_bytes()).ok()) else {
+    let Some(dir) = path
+        .parent()
+        .and_then(|p| std::ffi::CString::new(p.as_os_str().as_bytes()).ok())
+    else {
         return false;
     };
     unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
@@ -100,14 +103,25 @@ pub fn endpoints(state: &Path) -> (PathBuf, String) {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         // Logins without XDG_RUNTIME_DIR (some ssh setups) must still find the core.
-        .or_else(|| Some(PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }))).filter(|p| p.is_dir()));
-    (run.map_or_else(|| state.to_path_buf(), |run| run.join("herdr-core")), String::new())
+        .or_else(|| {
+            Some(PathBuf::from(format!("/run/user/{}", unsafe {
+                libc::getuid()
+            })))
+            .filter(|p| p.is_dir())
+        });
+    (
+        run.map_or_else(|| state.to_path_buf(), |run| run.join("herdr-core")),
+        String::new(),
+    )
 }
 
 /// A directory only this user can enter.
 pub fn private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
 }
 
 /// Takes the lock on `file` unless someone else holds it.
@@ -128,7 +142,10 @@ pub fn file_identity(m: &std::fs::Metadata) -> String {
 // --- Processes -------------------------------------------------------------
 
 pub(super) fn raise_nofile_limit() -> io::Result<()> {
-    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -213,8 +230,15 @@ pub fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
 
 /// This machine's own shell, as a person here gets it.
 pub fn own_shell() -> Vec<String> {
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    if cfg!(target_os = "macos") { vec![shell, "-l".into()] } else { vec![shell] }
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
+    if cfg!(target_os = "macos") {
+        vec![shell, "-l".into()]
+    } else {
+        vec![shell]
+    }
 }
 
 /// Drops displays whose local servers no longer accept connections.
@@ -236,12 +260,16 @@ pub fn drop_unreachable_displays(env: &mut std::collections::BTreeMap<String, St
 /// Only probe local X transports. Host displays may use TCP or SSH forwarding
 /// without any corresponding Unix socket.
 fn display_is_live(display: &str, sockets: &Path) -> bool {
-    let Some((host, rest)) = display.rsplit_once(':') else { return true };
+    let Some((host, rest)) = display.rsplit_once(':') else {
+        return true;
+    };
     if !matches!(host, "" | "unix") {
         return true;
     }
     let number = rest.split('.').next().unwrap_or(rest);
-    let Ok(number) = number.parse::<u32>() else { return true };
+    let Ok(number) = number.parse::<u32>() else {
+        return true;
+    };
     let path = sockets.join(format!("X{number}"));
     if socket_is_live(&path, false) {
         return true;
@@ -282,9 +310,10 @@ fn socket_is_live(path: &Path, abstract_socket: bool) -> bool {
     for (dest, byte) in address.sun_path[prefix..].iter_mut().zip(name) {
         *dest = *byte as libc::c_char;
     }
-    let length =
-        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + prefix + name.len() + usize::from(!abstract_socket))
-            as libc::socklen_t;
+    let length = (std::mem::offset_of!(libc::sockaddr_un, sun_path)
+        + prefix
+        + name.len()
+        + usize::from(!abstract_socket)) as libc::socklen_t;
     #[cfg(target_os = "macos")]
     {
         address.sun_len = length as u8;
@@ -307,7 +336,10 @@ fn socket_is_live(path: &Path, abstract_socket: bool) -> bool {
     if unsafe { libc::connect(fd.as_raw_fd(), (&raw const address).cast(), length) } == 0 {
         return true;
     }
-    !matches!(io::Error::last_os_error().raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED))
+    !matches!(
+        io::Error::last_os_error().raw_os_error(),
+        Some(libc::ENOENT | libc::ECONNREFUSED)
+    )
 }
 
 /// A shell line as this machine runs one.
@@ -330,7 +362,10 @@ mod tests {
         // Concurrent tests may fork with this listener open; CLOEXEC closes it at exec, not fork.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while live() {
-            assert!(std::time::Instant::now() < deadline, "display socket stayed live after listener drop");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "display socket stayed live after listener drop"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -365,7 +400,9 @@ mod tests {
 
         let sockets = dir("abstract-x11");
         let path = sockets.join("X1");
-        let address = std::os::unix::net::SocketAddr::from_abstract_name(path.as_os_str().as_bytes()).unwrap();
+        let address =
+            std::os::unix::net::SocketAddr::from_abstract_name(path.as_os_str().as_bytes())
+                .unwrap();
         let listener = Listener::bind_addr(&address).unwrap();
         assert!(!path.exists());
         assert!(display_is_live(":1", &sockets));
@@ -428,7 +465,10 @@ mod tests {
         drop(wait);
         drop(listener);
         let live = wayland_is_live("wayland-0", Some(&runtime));
-        assert!(live, "fork keeps the listener open until the child closes it");
+        assert!(
+            live,
+            "fork keeps the listener open until the child closes it"
+        );
         io::Write::write_all(&mut &release, b"x").unwrap();
         assert_socket_gone(|| wayland_is_live("wayland-0", Some(&runtime)));
         assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
@@ -443,7 +483,10 @@ mod tests {
         let listener = Listener::bind(&path).unwrap();
         assert!(wayland_is_live("wayland-0", Some(&runtime)));
         assert!(wayland_is_live(path.to_str().unwrap(), None));
-        assert!(wayland_is_live(path.to_str().unwrap(), Some(Path::new("/nonexistent"))));
+        assert!(wayland_is_live(
+            path.to_str().unwrap(),
+            Some(Path::new("/nonexistent"))
+        ));
         assert!(wayland_is_live("wayland-0", None));
         drop(listener);
         assert_socket_gone(|| wayland_is_live("wayland-0", Some(&runtime)));
@@ -463,7 +506,9 @@ pub async fn exited(child: &mut tokio::process::Child) {
     let _ = tokio::task::spawn_blocking(move || {
         loop {
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let done = unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) } == 0;
+            let done =
+                unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) }
+                    == 0;
             if done || io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
                 return;
             }
@@ -502,7 +547,9 @@ impl ExecGroup {
 }
 
 pub fn random_bytes(bytes: &mut [u8]) {
-    File::open("/dev/urandom").and_then(|mut f| io::Read::read_exact(&mut f, bytes)).expect("/dev/urandom readable");
+    File::open("/dev/urandom")
+        .and_then(|mut f| io::Read::read_exact(&mut f, bytes))
+        .expect("/dev/urandom readable");
 }
 
 /// Resolves when the process is asked to end (SIGTERM): a planned restart.
@@ -527,7 +574,10 @@ pub fn hostname() -> String {
 pub fn machine_id() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("ioreg").args(["-rd1", "-c", "IOPlatformExpertDevice"]).output().ok()?;
+        let out = std::process::Command::new("ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .output()
+            .ok()?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let line = text.lines().find(|l| l.contains("\"IOPlatformUUID\""))?;
         line.rsplit('"').nth(1).map(String::from)
@@ -558,8 +608,21 @@ pub fn spawn_pty(
 ) -> io::Result<(Pty, Process)> {
     let program = argv.first().ok_or_else(|| io::Error::other("empty argv"))?;
     let (mut master, mut slave) = (0, 0);
-    let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
-    if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size) } != 0
+    let mut size = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    if unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut size,
+        )
+    } != 0
     {
         return Err(io::Error::last_os_error());
     }
@@ -598,7 +661,12 @@ impl Pty {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
-        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
         unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) };
     }
 
@@ -708,7 +776,11 @@ pub mod console {
     /// Waits up to `ms` for stdin; returns what arrived (empty: nothing yet,
     /// None: stdin is closed).
     pub fn read_stdin(ms: i32) -> Option<Vec<u8>> {
-        let mut fds = [libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 }];
+        let mut fds = [libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        }];
         if unsafe { libc::poll(fds.as_mut_ptr(), 1, ms) } <= 0 {
             return Some(Vec::new());
         }
