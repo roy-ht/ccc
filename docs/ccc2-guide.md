@@ -110,6 +110,8 @@ PATH 以外の環境変数は、アカウントの `env`（secret でないも�
 ### secret（環境変数で渡す秘密の値）
 
 - 値は macOS の Keychain に、名前を付けて保存する（すべてのアカウントで共通の保管庫）。設定ファイルには名前しか書かない
+- Keychain の項目は ccc2 全体で 1 つ（サービス名 `ccc2`・アカウント `vault`）。secret と通知の Slack の Webhook の URL を
+  まとめて入れる。以前の版の項目（secret ごとの `ccc2 secret`）は、起動のときに自動で移して消す
 - 設定ウィンドウ（全アカウントで共通。どのアカウントのウィンドウから開いても同じ）で、secret を保存し、
   どのアカウントのどの環境変数に渡すかを決める（例: `ANTHROPIC_CUSTOM_HEADERS ← proxy-headers` を全アカウントに）。
   割り当て先は複数選べる。同じ値を全アカウントで使うなら 1 つの secret を全部に、値が違うなら別々の secret を割り当てる
@@ -118,7 +120,7 @@ PATH 以外の環境変数は、アカウントの `env`（secret でないも�
 - コマンドでも扱える: `ccc2 secret list` / `ccc2 secret set <名前>`（値は入力を表示せずに読む）/ `ccc2 secret rm <名前>`
 - エージェントは `ccc2 exec` を挟んで起動し、起動の瞬間に Keychain から読んで渡す。値はディスクに残らない
 - Keychain の値は、保存した ccc2 の実行ファイルだけが確認なしで読める。ccc2 を作り直すと（開発中のビルドなど）、
-  最初の読み出しで macOS が「Keychain へのアクセスを許可するか」を尋ねる。「常に許可」を選ぶ
+  最初の読み出しで macOS が「Keychain へのアクセスを許可するか」を尋ねる。「常に許可」を選ぶ（項目は 1 つなので、聞かれるのは 1 回）
 - 割り当てた secret が Keychain に無いと、エージェントは起動せず、その理由を Epic に残す
 
 ### API の中継が信頼する追加の CA 証明書
@@ -131,6 +133,12 @@ PATH 以外の環境変数は、アカウントの `env`（secret でないも�
 - 次に起動するエージェントから反映される（動いている Main session は起動し直す）
 - 環境変数 `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE` でも指定できるが、Finder から起動したときにログインシェルの設定に
   左右されるので、この設定を使うほうが確実
+
+### 状態の通知（macOS の通知・Slack）
+
+- 確認待ち・人間の判断待ち・失敗・Bundle の承認待ちなどを、macOS の通知と Slack の Incoming Webhook で知らせる。
+  文は「[アカウントの表示名] Project の #番号 が状態」だけ（題名・本文は出さない）。詳しくは `docs/ccc2-notifications.md`
+- 設定ウィンドウの「状態の通知」で、通知の先ごと・出来事ごとの on/off と、Slack の Webhook の URL（Keychain に置く）を決める
 
 ## 3. 画面
 

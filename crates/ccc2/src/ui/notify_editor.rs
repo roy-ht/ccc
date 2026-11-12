@@ -242,7 +242,7 @@ impl Render for NotifyEditor {
                 .text_color(theme::dim())
                 .child(t.to_string())
         };
-        let label = |t: &str| div().w(px(150.)).child(t.to_string());
+        let label = |t: &str| div().w(px(280.)).child(t.to_string());
         // 全体の on/off と遅らせる時間
         let mut top = div()
             .flex()
