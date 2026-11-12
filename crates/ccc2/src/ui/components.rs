@@ -200,6 +200,49 @@ pub(crate) fn notice_text(
         .into_any_element()
 }
 
+/// メニュー（右クリック・☰）の枠。置く場所（`absolute()`・`left`・`top` など）は呼ぶ側で決める。
+pub(crate) fn menu_panel(width: Pixels) -> Div {
+    div()
+        .w(width)
+        .p_1()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::panel())
+        .shadow_lg()
+        .occlude()
+        .flex()
+        .flex_col()
+}
+
+/// メニューの先頭の、何についてのメニューかを示す小さな文字。
+pub(crate) fn menu_title(text: impl Into<SharedString>) -> Div {
+    div()
+        .px_3()
+        .py_1()
+        .text_xs()
+        .text_color(theme::dim())
+        .child(text.into())
+}
+
+/// メニューの 1 行。`enabled` が偽なら薄くして、押せる見た目にしない。
+pub(crate) fn menu_item(
+    id: &str,
+    label: impl Into<SharedString>,
+    enabled: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(SharedString::from(id.to_string()))
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(|d| d.bg(theme::card_hover()))
+        })
+        .when(!enabled, |d| d.text_color(theme::muted()))
+        .child(label.into())
+}
+
 #[cfg(test)]
 mod notice_tests {
     use super::*;

@@ -6,7 +6,7 @@
 //! - 中身の文字はマウスで選んで ⌘C でコピーでき、選んだ範囲をパス・行の範囲付きで Epic Agent
 //!   （または Main session）への入力欄に引用できる
 
-use super::components::{Flash, toast};
+use super::components::{Flash, menu_item, menu_panel, menu_title, toast};
 use super::highlight::{self, Lang, Spans};
 use super::markdown::{self, Align, Block, Rich};
 use super::selectable::{CopySelection, Key, Pos, SelectAllText, Selection};
@@ -975,7 +975,7 @@ impl Explorer {
             v.push(
                 menu_item(
                     "m-quote-epic",
-                    &format!("選んだ範囲を Epic Agent（#{id}）へ引用して話す"),
+                    format!("選んだ範囲を Epic Agent（#{id}）へ引用して話す"),
                     has,
                 )
                 .on_mouse_down(
@@ -1098,47 +1098,16 @@ impl Explorer {
         };
         Some(
             gpui::deferred(
-                div()
+                menu_panel(px(360.))
                     .absolute()
                     .left(at.x)
                     .top(at.y)
-                    .w(px(360.))
-                    .p_1()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme::border())
-                    .bg(theme::panel())
-                    .shadow_lg()
-                    .occlude()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .px_3()
-                            .py_1()
-                            .text_xs()
-                            .truncate()
-                            .text_color(theme::dim())
-                            .child(title),
-                    )
+                    .child(menu_title(title).truncate())
                     .children(items),
             )
             .into_any_element(),
         )
     }
-}
-
-fn menu_item(id: &str, label: &str, enabled: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(SharedString::from(id.to_string()))
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|d| d.bg(theme::card_hover()))
-        })
-        .when(!enabled, |d| d.text_color(theme::muted()))
-        .child(label.to_string())
 }
 
 /// Markdown の 1 まとまりを描く（文字は `sel` に登録して選べるようにする）。

@@ -29,7 +29,10 @@ mod side;
 mod stack_filter;
 mod tui;
 
-use super::components::{Flash, button, chip, notice_text, screen_box, section_title, toast};
+use super::components::{
+    Flash, button, chip, menu_item, menu_panel, menu_title, notice_text, screen_box, section_title,
+    toast,
+};
 use super::text_input::{Submitted, TextInput, input, multiline_input};
 use super::workspace;
 use super::{ago, kind_color, short_path, state_color, task_color, theme};
