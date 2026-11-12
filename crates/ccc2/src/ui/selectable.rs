@@ -72,7 +72,7 @@ impl Selection {
     /// 選べる文字のまとまりを作る（表示の順に呼ぶこと）。
     pub fn text(&self, key: Key, rich: &Rich, sep: &'static str, prefix: &str) -> SelText {
         let mut inner = self.0.borrow_mut();
-        let sel = Self::range_of(&inner, key, rich.text.len());
+        let sel = Self::range_of(&inner, key, &rich.text);
         let slot = Rc::new(RefCell::new(None));
         let text = SharedString::from(rich.text.clone());
         inner.segs.push(Seg {
@@ -97,13 +97,25 @@ impl Selection {
         Some(if a <= h { (a, h) } else { (h, a) })
     }
 
-    fn range_of(inner: &Inner, key: Key, len: usize) -> Option<Range<usize>> {
+    /// `text` のうち選んでいる範囲。端は `text` の文字の境目に合わせる
+    /// （TUI の画面の行のように、同じ鍵のまま中身が変わると、前の中身で選んだ位置が
+    /// 文字の途中に当たることがある）。
+    fn range_of(inner: &Inner, key: Key, text: &str) -> Option<Range<usize>> {
         let (s, e) = Self::ordered(inner)?;
         if key < s.key || key > e.key {
             return None;
         }
-        let start = if key == s.key { s.idx.min(len) } else { 0 };
-        let end = if key == e.key { e.idx.min(len) } else { len };
+        let len = text.len();
+        let start = if key == s.key {
+            floor_char(text, s.idx)
+        } else {
+            0
+        };
+        let end = if key == e.key {
+            floor_char(text, e.idx)
+        } else {
+            len
+        };
         (start < end).then_some(start..end)
     }
 
@@ -198,7 +210,7 @@ impl Selection {
         let mut out = String::new();
         let mut first = true;
         for seg in &inner.segs {
-            let Some(r) = Self::range_of(&inner, seg.key, seg.text.len()) else {
+            let Some(r) = Self::range_of(&inner, seg.key, &seg.text) else {
                 continue;
             };
             if !first {
@@ -453,6 +465,32 @@ mod tests {
         assert_eq!(t.sel, Some(0..3));
         s.clear();
         assert_eq!(s.selected_text(), None);
+    }
+
+    #[test]
+    fn range_snaps_to_char_boundary_when_text_changes() {
+        // 同じ鍵のまま中身が変わり、前に選んだ位置が文字の途中に当たる（TUI の画面の行）
+        let s = Selection::default();
+        s.begin();
+        let _ = s.text((0, 0), &Rich::plain("abcdef"), "\n", "");
+        {
+            let mut i = s.0.borrow_mut();
+            i.anchor = Some(Pos {
+                key: (0, 0),
+                idx: 1,
+            });
+            i.head = Some(Pos {
+                key: (0, 0),
+                idx: 5,
+            });
+        }
+        s.begin();
+        let t = s.text((0, 0), &Rich::plain("あいう"), "\n", "");
+        assert_eq!(t.sel, Some(0..3));
+        assert_eq!(s.selected_text().as_deref(), Some("あ"));
+        // 描き方の並びも文字の境目で切れる（gpui の StyledText が受け付ける）
+        let runs = to_runs(t.text.len(), &t.runs, t.sel.as_ref(), &TextStyle::default());
+        let _ = StyledText::new(t.text.clone()).with_runs(runs);
     }
 
     #[test]
