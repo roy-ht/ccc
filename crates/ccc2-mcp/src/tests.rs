@@ -1490,6 +1490,11 @@ fn golden_manual_epic_notes_and_overview() {
     );
     call(&w, "report_progress", json!({"text":"x","task":"7"}));
     call(&w, "report_progress", json!({}));
+    call(
+        &w,
+        "review_request",
+        json!({"task":"1","kind":"image","note":"見て"}),
+    );
     call(&w, "my_epic", json!({}));
     let other = as_worker(as_main(w), manual + 1);
     call(&other, "epic_define", json!({"title":"x"}));

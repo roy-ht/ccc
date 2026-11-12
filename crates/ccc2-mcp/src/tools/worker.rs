@@ -137,7 +137,7 @@ pub(super) fn review_request(
     let seq = task_seq(epic_id, arg_str(args, "task")?)?;
     let kind = arg_str(args, "kind")?;
     let kind = ReviewKind::parse(kind)
-        .ok_or_else(|| format!("kind は web / files のどちらかです: {kind}"))?;
+        .ok_or_else(|| format!("kind は web / files / diff のどれかです: {kind}"))?;
     let epic = board.get_epic(epic_id).map_err(e)?;
     let files = match kind {
         ReviewKind::Files => review_files(&epic, &args["files"], true)?,

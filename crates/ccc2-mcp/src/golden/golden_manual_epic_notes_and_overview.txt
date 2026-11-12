@@ -68,6 +68,10 @@ x
 --> error
 text が必要です
 =====
+[worker#1] review_request {"kind":"image","note":"見て","task":"1"}
+--> error
+kind は web / files / diff のどれかです: image
+=====
 [worker#1] my_epic {}
 --> ok
 # Epic #1 白紙から
