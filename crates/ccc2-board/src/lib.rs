@@ -27,7 +27,7 @@ pub use review::{line_comments_text, valid_review_url};
 
 use db::{query_list, query_one};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -73,55 +73,6 @@ pub struct Board {
 
 const FOCUS_KEY: &str = "main_focus";
 
-/// `path` の SQLite の版が `first` より前（0 は新しいファイルなので除く）なら、
-/// `<名前>.v<版>.bak.db` に退避する（-wal / -shm も）。作りの変わった古い DB を消さずに残すため。
-pub(crate) fn set_aside_old(path: &Path, first: i64) -> Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let v: i64 = {
-        let c = Connection::open(path)?;
-        c.query_row("PRAGMA user_version", [], |r| r.get(0))?
-    };
-    if v == 0 || v >= first {
-        return Ok(());
-    }
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let bak = path.with_file_name(format!("{stem}.v{v}.bak.db"));
-    std::fs::rename(path, &bak).map_err(|e| Error::Invalid(format!("{}: {e}", bak.display())))?;
-    for ext in ["-wal", "-shm"] {
-        let side = PathBuf::from(format!("{}{ext}", path.display()));
-        if side.exists() {
-            let _ = std::fs::rename(&side, PathBuf::from(format!("{}{ext}", bak.display())));
-        }
-    }
-    Ok(())
-}
-
-/// 開いた直後の準備（WAL への切り替え・表の作成）を、ほかのプロセスと重なって鍵が取れなければ少し待ってやり直す。
-/// 切り替えの最中は busy_timeout が効かずにすぐ「locked」が返ることがあるため。
-pub(crate) fn retry_locked<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
-    let mut last = None;
-    for _ in 0..100 {
-        match f() {
-            Err(Error::Db(e))
-                if matches!(
-                    e.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                ) =>
-            {
-                last = Some(e);
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            r => return r,
-        }
-    }
-    Err(Error::Db(last.expect("retried")))
-}
-
 /// 空白を除き、空のものを捨てて JSON の配列にする。
 fn json_list(v: &[String]) -> String {
     let v: Vec<&str> = v
@@ -153,12 +104,7 @@ fn bad_relative(p: &str) -> Option<&'static str> {
 
 impl Board {
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
-        }
-        set_aside_old(path, schema::FIRST_VERSION)?;
-        retry_locked(|| Self::init(Connection::open(path)?))
+        db::open_file(path, Some(schema::FIRST_VERSION), Self::init)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -171,7 +117,7 @@ impl Board {
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(db::BUSY_TIMEOUT)?;
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if v < schema::VERSION {
             return Err(Error::Invalid(
@@ -182,8 +128,7 @@ impl Board {
     }
 
     fn init(conn: Connection) -> Result<Self> {
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        db::use_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         schema::LAYOUT.apply(&conn)?;
         Ok(Board { conn })

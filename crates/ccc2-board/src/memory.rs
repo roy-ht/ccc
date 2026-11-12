@@ -99,11 +99,7 @@ pub struct CommonRules {
 impl CommonRules {
     /// 開く（無ければ作り、最初の内容を入れる）。ccc2 のアプリだけが使う。
     pub fn open(path: &Path) -> Result<CommonRules> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
-        }
-        crate::retry_locked(|| Self::init(Connection::open(path)?))
+        crate::db::open_file(path, None, Self::init)
     }
 
     pub fn open_in_memory() -> Result<CommonRules> {
@@ -111,8 +107,7 @@ impl CommonRules {
     }
 
     fn init(conn: Connection) -> Result<CommonRules> {
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        crate::db::use_wal(&conn)?;
         COMMON_LAYOUT.apply(&conn)?;
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
@@ -144,7 +139,7 @@ impl CommonRules {
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(crate::db::BUSY_TIMEOUT)?;
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if v < COMMON_LAYOUT.base_version {
             return Ok(vec![]);

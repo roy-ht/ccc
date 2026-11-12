@@ -107,12 +107,7 @@ struct Entry {
 
 impl ChatStore {
     pub fn open(path: &Path) -> crate::Result<ChatStore> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| crate::Error::Invalid(format!("{}: {e}", dir.display())))?;
-        }
-        crate::set_aside_old(path, LAYOUT.base_version)?;
-        crate::retry_locked(|| Self::init(Connection::open(path)?))
+        crate::db::open_file(path, Some(LAYOUT.base_version), Self::init)
     }
 
     pub fn open_in_memory() -> crate::Result<ChatStore> {
@@ -120,8 +115,7 @@ impl ChatStore {
     }
 
     fn init(conn: Connection) -> crate::Result<ChatStore> {
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        crate::db::use_wal(&conn)?;
         LAYOUT.apply(&conn)?;
         Ok(ChatStore { conn })
     }

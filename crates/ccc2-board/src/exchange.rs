@@ -161,13 +161,8 @@ pub struct Exchange {
 
 impl Exchange {
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
-        }
         // Task を単位にしていた版（1）の台帳は退避して作り直す
-        crate::set_aside_old(path, LAYOUT.base_version)?;
-        crate::retry_locked(|| Self::init(Connection::open(path)?))
+        crate::db::open_file(path, Some(LAYOUT.base_version), Self::init)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -175,8 +170,7 @@ impl Exchange {
     }
 
     fn init(conn: Connection) -> Result<Self> {
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        crate::db::use_wal(&conn)?;
         LAYOUT.apply(&conn)?;
         Ok(Exchange { conn })
     }
