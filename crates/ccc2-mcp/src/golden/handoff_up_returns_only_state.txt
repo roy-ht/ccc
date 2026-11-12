@@ -1,0 +1,50 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"p","title":"元"}
+--> ok
+p の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 元
+=====
+[main] peer_overview {"account":"a1"}
+--> error
+レベル B からレベル A のアカウント「会社」の内容は読めません
+=====
+[main] accounts_list {}
+--> ok
+自分: b1（レベル B）
+- 「会社」（a1・レベル A） — 上のレベル: 引き継げる（読めない）
+- 「b2」（b2・レベル B） — 同じレベル: 読める・引き継げる・請け負える
+
+=====
+[main] link_handoff {"account":"a1","epic_id":1,"goal":"これをして","title":"秘密の作業"}
+--> ok
+link #1 として 「会社」（a1・レベル A） に引き継ぎを頼みました。相手の ccc2 が開いていれば、相手の Main session に届きます。以後は状態だけが知らされます。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+アカウント 「会社」（a1・レベル A） へ引き継ぎを頼みました（link #1「秘密の作業」）
+=====
+[main] link_list {}
+--> ok
+- link #1 [受付待ち] 「個人」（b1・レベル B）から引き継ぎ の #1 「秘密の作業」: これをして
+=====
+[main] link_accept {"link_id":1,"project":"p"}
+--> error
+criteria（完了条件）を 1 つ以上書いてください
+=====
+[main] link_accept {"criteria":["c"],"link_id":1,"project":"p"}
+--> ok
+link #1 を受け、Epic #1 にしました。相手には状態だけが伝わります。
+=====
+[main] link_list {}
+--> ok
+- link #1 [待機] 自分の #1 について、「会社」（a1・レベル A） へ引き継ぎ「秘密の作業」（相手の作業の内容は見えません）
+=====
+[main] link_accept {"criteria":["c"],"link_id":1,"project":"p"}
+--> error
+link #1 は待機です
+=====
+[main] link_withdraw {"link_id":1}
+--> error
+invalid: link #1 は取り下げられません（受付待ちのものだけ）
+=====
+[main] link_handoff {"account":"b1","goal":"y","title":"x"}
+--> error
+invalid: レベル A からレベル B へは引き継げません（内容を下のレベルへ渡すことになるため）
