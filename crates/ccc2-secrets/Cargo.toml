@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
 # Keychain は Security.framework を直接呼ぶ。依存は GPUI と同じ版の core-foundation だけにする
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
