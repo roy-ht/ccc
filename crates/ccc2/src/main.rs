@@ -18,6 +18,7 @@ mod profile;
 mod prompt;
 mod relay_exec;
 mod screen_reader;
+mod search_path;
 mod stack;
 mod statusline;
 mod tray;
@@ -36,6 +37,8 @@ fn main() {
     }
     record_panics();
     launch::import_login_env();
+    // 設定で PATH に足すディレクトリを、ccc2 が起動するもの（実行基盤・git など）に効かせる
+    search_path::init();
     let wanted = args
         .iter()
         .position(|a| a == "--account")
@@ -251,6 +254,22 @@ fn dev_command(line: &str, cx: &mut App) {
             if let Some(h) = cx.global::<Workspace>().chooser {
                 let id = rest.trim().to_string();
                 let _ = h.update(cx, |v, window, cx| v.open(&id, window, cx));
+            }
+        }
+        // xp <命令>: 開いている Explorer の窓への命令（ui/explorer.rs の dev_command）
+        "xp" => {
+            for h in cx.windows() {
+                if let Some(w) = h.downcast::<ui::explorer::Explorer>() {
+                    let _ = w.update(cx, |v, _, cx| v.dev_command(rest, cx));
+                }
+            }
+        }
+        // dr <命令>: 開いている Diff のレビューの窓への命令（ui/diff_review.rs の dev_command）
+        "dr" => {
+            for h in cx.windows() {
+                if let Some(w) = h.downcast::<ui::diff_review::DiffReview>() {
+                    let _ = w.update(cx, |v, window, cx| v.dev_command(rest, window, cx));
+                }
             }
         }
         "settings" => {

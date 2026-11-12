@@ -1060,6 +1060,84 @@ fn epic_agent_requests_a_review_and_main_relays_the_result() {
     assert_eq!(t.state, ccc2_board::TaskState::Doing);
 }
 
+/// diff のレビュー: 基準は分岐元（無ければ base が要る）、消したファイルも入れられ、行ごとのコメントが Epic Agent に届く
+#[test]
+fn diff_review_carries_line_comments() {
+    let (w, id) = epic_with(json!(["文書が直っている"]));
+    let (err, text) = call(
+        &w,
+        "task_add",
+        json!({"title":"手引き","goal":"直っている"}),
+    );
+    assert!(!err, "{text}");
+    let (err, text) = call(
+        &w,
+        "review_request",
+        json!({"task":"1","kind":"diff","files":["docs/a.md"],"note":"文言の変更を見て"}),
+    );
+    assert!(
+        err && text.contains("base"),
+        "分岐元が分からなければ base が要る: {text}"
+    );
+    let (err, text) = call(
+        &w,
+        "review_request",
+        json!({"task":"1","kind":"diff","files":["../outside.md"],"base":"abc1234","note":"見て"}),
+    );
+    assert!(err, "作業ディレクトリの外: {text}");
+    let (err, text) = call(
+        &w,
+        "review_request",
+        json!({"task":"1","kind":"diff","files":["docs/a.md","src/removed.rs"],"base":"abc1234","head":"HEAD","note":"文言の変更を見て"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("行ごとのコメント"), "{text}");
+    let r = w.board.get_review(1).unwrap();
+    assert_eq!(r.kind, ccc2_board::ReviewKind::Diff);
+    assert_eq!(
+        r.files,
+        vec!["/src/web/docs/a.md", "/src/web/src/removed.rs"]
+    );
+    assert_eq!(
+        (r.base.as_deref(), r.head.as_deref()),
+        (Some("abc1234"), Some("HEAD"))
+    );
+
+    // Main session が、人間がこの会話で言った行の指摘を返す
+    let main = as_main(w);
+    let (err, text) = call(
+        &main,
+        "review_resolve",
+        json!({"review_id":1,"verdict":"changes_requested","line_comments":[
+            {"file":"docs/a.md","line":3,"text":"「選ぶ」にそろえて"},
+            {"file":"src/removed.rs","line":10,"old":true,"text":"これは残して"}
+        ]}),
+    );
+    assert!(
+        !err,
+        "行ごとのコメントがあれば全体のコメントは無くてよい: {text}"
+    );
+    let out = main.board.pending_outbox().unwrap();
+    let msg = &out
+        .iter()
+        .find(|o| o.target == format!("epic-{id}"))
+        .unwrap()
+        .text;
+    assert!(msg.contains("- docs/a.md:3: 「選ぶ」にそろえて"), "{msg}");
+    assert!(
+        msg.contains("- src/removed.rs:10（変更前）: これは残して"),
+        "{msg}"
+    );
+    let (_, detail) = call(&main, "epic_get", json!({"epic_id": id}));
+    assert!(detail.contains("docs/a.md:3"), "{detail}");
+    let (err, text) = call(
+        &main,
+        "review_resolve",
+        json!({"review_id":1,"verdict":"approved","line_comments":[{"file":"a"}]}),
+    );
+    assert!(err, "{text}");
+}
+
 /// bundle_propose は mode（pr / merge）を選べる。既定は pr。stack_status に mode と基準のブランチが出る
 #[test]
 fn bundle_propose_chooses_pr_or_merge() {

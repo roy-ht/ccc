@@ -140,6 +140,24 @@ impl Client {
         Ok(read_text(&v))
     }
 
+    /// 画面（と履歴）を、カーソルの位置と飾り（SGR の付いた同じ行）と一緒に読む。
+    /// 返さない古い実行基盤なら、カーソル・飾りは `None`。
+    pub fn read_screen(&self, terminal: &str, lines: u32) -> Result<ScreenRead, RpcError> {
+        let v = self.call(
+            "terminal.read",
+            json!({"terminal": terminal, "lines": lines, "cursor": true, "styled": true}),
+        )?;
+        let cursor = v
+            .get("cursor")
+            .and_then(|c| serde_json::from_value(c.clone()).ok());
+        let styled = v.get("styled").and_then(Value::as_str).map(str::to_string);
+        Ok(ScreenRead {
+            text: read_text(&v),
+            cursor,
+            styled,
+        })
+    }
+
     pub fn kill(&self, terminal: &str) -> Result<(), RpcError> {
         self.call("terminal.kill", json!({"terminal": terminal}))
             .map(|_| ())

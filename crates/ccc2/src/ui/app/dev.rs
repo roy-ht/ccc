@@ -140,6 +140,8 @@ impl BoardApp {
                 self.answer_review(b.parse().unwrap_or(0), verdict == "approve", cx)
             }
             ("view-file", _) => self.view_review_file(b, c, cx),
+            // diff-review <番号>: Diff のレビューの窓を開く（レビュー依頼の「Diff を見る」）
+            ("diff-review", _) => self.open_diff_review(b.parse().unwrap_or(0), cx),
             ("review-comment", _) => {
                 let t = format!("{b} {c}").trim().to_string();
                 self.review_input.update(cx, |i, cx| i.set_text(&t, cx));

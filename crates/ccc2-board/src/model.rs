@@ -163,6 +163,7 @@ impl Handoff {
 text_enum!(ReviewKind {
     Web => "web", "web";
     Files => "files", "ファイル";
+    Diff => "diff", "Diff";
 });
 
 // レビュー依頼の状態。
@@ -181,11 +182,39 @@ pub struct NewReview {
     pub kind: ReviewKind,
     /// web のとき、開く URL（http / https）
     pub url: Option<String>,
-    /// ファイルのとき、見てほしいファイル（絶対パス）
+    /// ファイル・Diff のとき、見てほしいファイル（絶対パス。Diff では消したファイルも入れられる）
     pub files: Vec<String>,
     /// 何を・どう見てほしいか
     pub note: String,
     pub created_by: String,
+    /// Diff のとき、比べる基準のコミット（既定は Epic のブランチの分岐元）
+    pub base: Option<String>,
+    /// Diff のとき、比べる先のコミット（無ければ作業ディレクトリの今の中身）
+    pub head: Option<String>,
+}
+
+/// Diff のレビューで人間が付けた、行ごとのコメント。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LineComment {
+    /// ファイル（作業ディレクトリからの相対パス）
+    pub file: String,
+    /// 行（1 始まり。`old` なら変更前の行、でなければ変更後の行）
+    pub line: i64,
+    #[serde(default)]
+    pub old: bool,
+    pub text: String,
+}
+
+impl LineComment {
+    /// 「docs/a.md:12」（変更前の行なら「docs/a.md:12（変更前）」）
+    pub fn place(&self) -> String {
+        format!(
+            "{}:{}{}",
+            self.file,
+            self.line,
+            if self.old { "（変更前）" } else { "" }
+        )
+    }
 }
 
 /// Epic Agent から人間へのレビュー依頼。Task に結び付き、出している間その Task は「待ち」になる。
@@ -206,11 +235,16 @@ pub struct Review {
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Diff のとき、比べる基準と先のコミット（先が無ければ作業ディレクトリ）
+    pub base: Option<String>,
+    pub head: Option<String>,
+    /// Diff のとき、人間が付けた行ごとのコメント
+    pub line_comments: Vec<LineComment>,
 }
 
 impl Review {
     pub(crate) const COLUMNS: &'static str = "id, epic_id, task_seq, kind, url, files, note, state,
-        response, responded_by, created_by, created_at, updated_at";
+        response, responded_by, created_by, created_at, updated_at, base, head, line_comments";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let kind: String = r.get(3)?;
@@ -230,6 +264,9 @@ impl Review {
             created_by: r.get(10)?,
             created_at: r.get(11)?,
             updated_at: r.get(12)?,
+            base: r.get(13)?,
+            head: r.get(14)?,
+            line_comments: serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or_default(),
         })
     }
 
@@ -243,8 +280,34 @@ impl Review {
         match self.kind {
             ReviewKind::Web => self.url.clone().unwrap_or_default(),
             ReviewKind::Files => self.files.join(", "),
+            ReviewKind::Diff => format!(
+                "{}（{}..{}）",
+                self.files.join(", "),
+                short_rev(self.base.as_deref().unwrap_or("")),
+                self.head
+                    .as_deref()
+                    .map_or("作業ディレクトリ".into(), short_rev)
+            ),
         }
     }
+}
+
+/// コミットの名前を短く（40 桁の値なら先頭 10 桁）。
+pub fn short_rev(r: &str) -> String {
+    if r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()) {
+        r[..10].to_string()
+    } else {
+        r.to_string()
+    }
+}
+
+/// Diff の基準・先に使えるコミットの名前か（git の引数として安全なもの。- で始まらず、空白・制御文字を含まない）。
+pub fn valid_rev(r: &str) -> bool {
+    !r.is_empty()
+        && r.len() <= 200
+        && !r.starts_with('-')
+        && r.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/~^@{}-+".contains(c))
 }
 
 text_enum!(ChangeState {

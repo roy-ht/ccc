@@ -22,7 +22,7 @@ pub use exchange::{Exchange, Link, LinkOrigin};
 pub use level::Level;
 pub use memory::{CommonRules, MemoryItem, RuleScope};
 pub use model::*;
-pub use review::valid_review_url;
+pub use review::{line_comments_text, valid_review_url};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};

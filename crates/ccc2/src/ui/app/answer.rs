@@ -2,7 +2,7 @@
 //!
 //! - 何を聞かれているかは `prompt::find`（状態の報告・中継の中身・画面が合うときだけボタンを出す）
 //! - 押した答えは `Cmd::Answer` でオーケストレーターに渡し、確かめながら送る（answer.rs）
-//! - 合わない・わからないときは「ターミナルで答えてください」と、画面の下の方とキーの操作を出す
+//! - 合わない・わからないときは失敗扱いにせず、「TUI の画面で答えてください」と案内し、押すと TUI の画面にフォーカスが入る
 //! - claude が止まっていなくなったら（ターミナルで答えた・送り終わった）欄を消す
 
 use super::*;
@@ -254,11 +254,6 @@ impl BoardApp {
     ) -> Option<AnyElement> {
         let v = self.prompts.get(agent)?;
         let state = self.answer_state(agent, &v.msg);
-        let screen = self
-            .agents
-            .get(agent)
-            .and_then(|a| a.screen.clone())
-            .unwrap_or_default();
         // 枠は「表題」「文（body。長ければ枠の中でスクロール）」「答える操作（controls。常に見える）」の順に並べる。
         // 会話の欄の下で高さが足りないときは body だけが縮む（chat.rs の枠が高さの上限を持つ）
         let card = div()
@@ -321,33 +316,30 @@ impl BoardApp {
             _ => None,
         };
         if let Some(why) = terminal {
+            // ボタンで答えられない確認は失敗ではない。TUI の画面で直接答えるよう案内する（↑↓・Enter・文字がそのまま届く）
             let msg =
                 (!v.msg.is_empty()).then(|| dim_notice(format!("{prefix}-prompt-msg"), &v.msg, cx));
+            let a = agent.to_string();
             return Some(
                 card.child(
                     body()
+                        .child(div().text_xs().text_color(theme::text()).child(
+                            "TUI の画面で答えてください（画面を押すと、↑↓ で選んで Enter で決められます。文字もそのまま打てます）",
+                        ))
+                        .children(msg)
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme::text())
-                                .child(format!("ターミナルで答えてください（{why}）")),
-                        )
-                        .children(msg),
+                                .text_color(theme::muted())
+                                .child(format!("ボタンを出していない理由: {why}")),
+                        ),
                 )
-                // 画面の下の方（選択肢が出る）とキーの操作は答えるのに要るので、文の欄の外に置いて常に見せる。
-                // 高さが足りないときは画面も縮む（下寄せなので、選択肢の出る下の行から残る）
-                .child(
-                    div()
-                        .flex_shrink(50.)
-                        .min_h(px(96.))
-                        .h(px(200.))
-                        .child(screen_box(&screen, 12)),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(key_row(agent, &format!("{prefix}-prompt"), cx)),
-                )
+                .child(div().flex().flex_shrink_0().child(button(
+                    &format!("{prefix}-prompt-tui"),
+                    "TUI で答える",
+                    theme::accent(),
+                    cx.listener(move |this, _, window, cx| this.answer_in_tui(&a, window, cx)),
+                )))
                 .into_any_element(),
             );
         }
@@ -504,6 +496,26 @@ impl BoardApp {
         d.into_any_element()
     }
 
+    /// 左の欄をそのエージェントの TUI の画面にして、キーボードのフォーカスを入れる（そのまま ↑↓・Enter で答えられる）。
+    pub(super) fn answer_in_tui(
+        &mut self,
+        agent: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if agent == launch::MAIN {
+            self.side = Side::Main;
+        } else if let Some(id) = agent.strip_prefix("epic-").and_then(|n| n.parse().ok()) {
+            self.side = Side::Agent(id);
+            self.agent_task = None;
+        }
+        self.show_tui = true;
+        self.chat_sig = (0, 0, 0, false);
+        let f = self.term.read(cx).focus.clone();
+        window.focus(&f, cx);
+        cx.notify();
+    }
+
     pub(super) fn dev_pick(&mut self, agent: &str, q: usize, i: usize, cx: &mut Context<Self>) {
         self.pick(agent, q, i, cx);
     }
@@ -526,6 +538,20 @@ impl BoardApp {
                 },
                 "Bash",
                 " Bash command\n   cargo test -p ccc2\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for: cargo test *\n   3. No\n",
+            ),
+            // gutter: 改行を含む質問文（Claude Code は左に │ の線を付けて描く）
+            "gutter" => (
+                "question",
+                ToolDetail::Questions {
+                    questions: vec![Question {
+                        question: "どの方式で進めますか?\n2 行目の補足です。".into(),
+                        header: "方式".into(),
+                        options: vec![choice("A 案", "速いが粗い"), choice("B 案", "遅いが丁寧")],
+                        multi_select: false,
+                    }],
+                },
+                "AskUserQuestion",
+                " ☐ 方式\n\n│ どの方式で進めますか?\n│ 2 行目の補足です。\n\n❯ 1. A 案\n     速いが粗い\n  2. B 案\n     遅いが丁寧\n  3. Type something.\n─────\n  4. Chat about this\n",
             ),
             _ => (
                 "question",

@@ -64,6 +64,10 @@ pub struct AgentView {
     pub turn: Option<u64>,
     pub screen: Option<String>,
     pub screen_at: Option<Instant>,
+    /// 端末のカーソル（`screen` の中の位置。TUI の画面に描く）
+    pub cursor: Option<ccc2_rt::ScreenCursor>,
+    /// `screen` と同じ行に SGR の飾りを付けたもの（TUI の画面で反転などを描く）
+    pub styled: Option<String>,
     /// statusLine から受け取った状態（モデル・コンテキスト量・コストなど）
     pub info: Option<AgentInfo>,
 }

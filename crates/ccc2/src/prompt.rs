@@ -322,9 +322,9 @@ pub fn permission_options(screen: &str) -> Option<Vec<PermOption>> {
 
 /// 画面の最後の番号付きの並びが、この質問の選択肢の順になっているか。
 fn options_on_screen(screen: &str, q: &Question) -> bool {
-    let rows = last_rows(screen);
+    let rows = last_rows_with_rest(screen);
     rows.len() > q.options.len()
-        && q.options.iter().zip(&rows).all(|(o, (_, text))| {
+        && q.options.iter().zip(&rows).all(|(o, (_, text, rest))| {
             let t = if q.multi_select {
                 match text
                     .strip_prefix(UNCHECKED)
@@ -336,8 +336,14 @@ fn options_on_screen(screen: &str, q: &Question) -> bool {
             } else {
                 text.as_str()
             };
-            label_matches(t, &o.label)
+            label_matches(t, &o.label) || wrapped_label_matches(t, rest, &o.label)
         })
+}
+
+/// 長い選択肢の名前が画面の幅で折り返されたとき: 番号の行と、その下の行（説明が続く）をつないだものが名前で始まる。
+fn wrapped_label_matches(shown: &str, rest: &str, label: &str) -> bool {
+    let (s, l) = (compact(shown), compact(label));
+    !s.is_empty() && l.starts_with(&s) && format!("{s}{}", compact(rest)).starts_with(&l)
 }
 
 /// 画面の行の文字が選択肢の名前か（長い名前は画面で切れて「…」になる）。
@@ -350,6 +356,31 @@ fn label_matches(shown: &str, label: &str) -> bool {
         Some(p) => !p.is_empty() && l.starts_with(p),
         None => false,
     }
+}
+
+/// `last_rows` と同じ並びに、それぞれの行の下の、次の番号の行までの文字（折り返し・説明）を付けたもの。
+fn last_rows_with_rest(screen: &str) -> Vec<(u32, String, String)> {
+    let mut group: Vec<(u32, String, String)> = vec![];
+    let mut in_group = false;
+    for line in left_column(screen) {
+        match numbered(&line) {
+            Some((1, text)) => {
+                group = vec![(1, text, String::new())];
+                in_group = true;
+            }
+            Some((n, text)) if group.last().is_some_and(|(m, ..)| *m + 1 == n) => {
+                group.push((n, text, String::new()));
+                in_group = true;
+            }
+            Some(_) => in_group = false,
+            None => {
+                if in_group && let Some(last) = group.last_mut() {
+                    last.2.push_str(&line);
+                }
+            }
+        }
+    }
+    group
 }
 
 /// 画面の最後の、1 から始まる番号付きの行の並び（番号と文字）。
@@ -378,11 +409,26 @@ fn numbered(line: &str) -> Option<(u32, String)> {
 }
 
 /// 画面の各行の、左の欄（右に別の欄があると `│` で区切られている）。
+///
+/// 行の頭の `│` は区切りではなく、複数行の質問文の左に付く線（gutter）なので外して読む
+/// （Claude Code 2.1.322 は改行を含む質問文を `│ 1 行目` `│ 2 行目` と描く）。
 fn left_column(screen: &str) -> Vec<String> {
     screen
         .lines()
-        .map(|l| l.split('│').next().unwrap_or("").trim_end().to_string())
+        .map(|l| {
+            let l = gutter_text(l).unwrap_or(l);
+            l.split('│').next().unwrap_or("").trim_end().to_string()
+        })
         .collect()
+}
+
+/// 行の頭（空白 2 つまで）に付いた `│` の線の右の文字。右の欄との区切りの `│` は、左の欄の幅だけ空白が並んだ後に来るので、ここには当たらない。
+fn gutter_text(line: &str) -> Option<&str> {
+    let rest = line.trim_start_matches(' ');
+    if line.len() - rest.len() > 2 {
+        return None;
+    }
+    rest.strip_prefix('│')
 }
 
 /// 画面にこの文字が出ているか（空白を除いて比べる。`|` で区切ればどれか 1 つ）。
@@ -440,6 +486,67 @@ fn key(k: impl Into<String>) -> Step {
 mod tests {
     use super::*;
     use ccc2_relay::Choice;
+
+    // 自己テスト（epic-29）で読み取った画面: 改行を含む質問文は、左に `│` の線が付く
+    const GUTTER: &str = "────────────────────────────────────────\n\
+ ☐ 自己テスト1\n\
+\n\
+│ 自己テスト1: `prompt.rs` の照合を確かめます。\n\
+│ 2 行目の説明です。**強調** もあります。どれにしますか?\n\
+\n\
+❯ 1. `code` を含む選択肢\n\
+     バッククォート付き\n\
+  2. とても長い選択肢の名前です。端末の幅で折り返されるかどうかを確かめるために、わざと長くしています。まだ続きます。\n\
+     長い名前\n\
+  3. 普通の選択肢 (Recommended)\n\
+     推奨の印付き\n\
+  4. Type something.\n\
+────────────────────────────────────────\n\
+  5. Chat about this\n\
+\n\
+Enter to select · ↑/↓ to navigate · Esc to cancel\n";
+
+    #[test]
+    fn a_long_label_wrapped_on_the_screen_still_matches() {
+        let long = "とても長い選択肢の名前です。端末の幅で折り返されるかどうかを確かめるために、わざと長くしています。";
+        let qs = [q("どれにしますか?", false, &["短い", long])];
+        let screen = "どれにしますか?\n❯ 1. 短い\n  2. とても長い選択肢の名前です。端末の幅で折り返される\n     かどうかを確かめるために、わざと長くしています。\n     説明の行\n  3. Type something.\n";
+        assert!(options_on_screen(screen, &qs[0]));
+        // 違う名前は合わない
+        let other = [q(
+            "どれにしますか?",
+            false,
+            &["短い", "とても長い選択肢の名前です。別の続き"],
+        )];
+        assert!(!options_on_screen(screen, &other[0]));
+    }
+
+    #[test]
+    fn multi_line_question_with_a_gutter_is_found() {
+        let qs = vec![q(
+            "自己テスト1: `prompt.rs` の照合を確かめます。\n2 行目の説明です。**強調** もあります。どれにしますか?",
+            false,
+            &[
+                "`code` を含む選択肢",
+                "とても長い選択肢の名前です。端末の幅で折り返されるかどうかを確かめるために、わざと長くしています。まだ続きます。",
+                "普通の選択肢 (Recommended)",
+            ],
+        )];
+        let detail = ToolDetail::Questions {
+            questions: qs.clone(),
+        };
+        let calls = [Call {
+            name: "AskUserQuestion",
+            detail: &detail,
+        }];
+        let found = find(Some("question"), &question_msg(&qs), &calls, GUTTER);
+        assert_eq!(found, Found::Questions(qs.clone()));
+        // 送るときの確かめ（質問文の頭）も、線の右を読む
+        assert!(contains(GUTTER, &head(&qs[0].question)));
+        // 右に別の欄がある画面の区切りは、今まで通り左の欄だけを読む
+        assert_eq!(gutter_text("      │ 31"), None);
+        assert_eq!(gutter_text("│ 2 行目"), Some(" 2 行目"));
+    }
 
     fn q(text: &str, multi: bool, labels: &[&str]) -> Question {
         Question {

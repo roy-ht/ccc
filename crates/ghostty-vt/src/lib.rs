@@ -50,7 +50,10 @@ mod ffi {
     pub const OPT_MODE_DEFAULT: i32 = 33;
     pub const DATA_COLS: i32 = 1;
     pub const DATA_ROWS: i32 = 2;
+    pub const DATA_CURSOR_X: i32 = 3;
+    pub const DATA_CURSOR_Y: i32 = 4;
     pub const DATA_ACTIVE_SCREEN: i32 = 6;
+    pub const DATA_CURSOR_VISIBLE: i32 = 7;
     pub const DATA_SCROLLBAR: i32 = 9;
     pub const DATA_TITLE: i32 = 12;
     pub const DATA_COLOR_FOREGROUND_DEFAULT: i32 = 22;
@@ -60,6 +63,8 @@ mod ffi {
     pub const FORMAT_PLAIN: i32 = 0;
     pub const FORMAT_VT: i32 = 1;
     pub const POINT_ACTIVE: i32 = 0;
+    pub const POINT_SCREEN: i32 = 2;
+    pub const ROW_DATA_WRAP_CONTINUATION: i32 = 2;
     pub const POINT_HISTORY: i32 = 3;
 
     #[repr(C)]
@@ -205,6 +210,8 @@ mod ffi {
         pub fn ghostty_color_scheme_report_encode(scheme: i32, buf: *mut u8, cap: usize, len: *mut usize) -> i32;
         pub fn ghostty_terminal_resize(t: Terminal, cols: u16, rows: u16, cw: u32, ch: u32) -> i32;
         pub fn ghostty_terminal_grid_ref(t: Terminal, point: Point, out: *mut GridRef) -> i32;
+        pub fn ghostty_grid_ref_row(r: *const GridRef, out: *mut u64) -> i32;
+        pub fn ghostty_row_get(row: u64, data: i32, out: *mut c_void) -> i32;
         pub fn ghostty_formatter_terminal_new(
             alloc: *const c_void,
             out: *mut Formatter,
@@ -279,6 +286,15 @@ const DEFAULT_FG: Rgb = [0xff, 0xff, 0xff];
 const DEFAULT_BG: Rgb = [0x28, 0x2c, 0x34];
 
 pub type Rgb = [u8; 3];
+
+/// The cursor of the active area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub x: u16,
+    pub y: u16,
+    /// DEC mode 25 (programs hide it while drawing, or for good)
+    pub visible: bool,
+}
 
 /// One OSC 7501 report, exactly as the program sent it (strings decoded).
 #[derive(Clone, Debug, PartialEq)]
@@ -628,6 +644,61 @@ impl Terminal {
             return String::new();
         }
         String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(s.ptr, s.len) }).into_owned()
+    }
+
+    /// The cursor: position within the active area (0-indexed cells) and DEC mode 25.
+    pub fn cursor(&self) -> Cursor {
+        let (mut x, mut y, mut visible) = (0u16, 0u16, false);
+        unsafe {
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_X, (&raw mut x).cast());
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_Y, (&raw mut y).cast());
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_VISIBLE, (&raw mut visible).cast());
+        }
+        Cursor { x, y, visible }
+    }
+
+    /// Where the cursor is in `plain_text`: (line, cell column within that line).
+    /// Lines are soft-wrap joined, so a cursor on a wrapped row lands further
+    /// right on the joined line. The line may be past the text's end when the
+    /// cursor sits on trailing blank rows (trimmed from the text).
+    pub fn cursor_in_text(&self) -> Option<(usize, usize)> {
+        let cols = self.size().0 as usize;
+        let c = self.cursor();
+        let row = self.history_rows() + c.y as u32;
+        let mut line = 0usize;
+        let mut wrapped = 0usize;
+        for r in 0..=row {
+            if self.row_continues(r)? {
+                wrapped += 1;
+            } else {
+                if r > 0 {
+                    line += 1;
+                }
+                wrapped = 0;
+            }
+        }
+        Some((line, c.x as usize + wrapped * cols))
+    }
+
+    /// Whether a row (screen coordinates: scrollback then the active area)
+    /// continues the soft-wrapped row above it.
+    fn row_continues(&self, y: u32) -> Option<bool> {
+        let r = self.grid_ref(ffi::POINT_SCREEN, 0, y)?;
+        let mut row = 0u64;
+        let mut cont = false;
+        unsafe {
+            if ffi::ghostty_grid_ref_row(&r, &mut row) != ffi::SUCCESS {
+                return None;
+            }
+            ffi::ghostty_row_get(row, ffi::ROW_DATA_WRAP_CONTINUATION, (&raw mut cont).cast());
+        }
+        Some(cont)
+    }
+
+    /// `plain_text` with the SGR styles (colors, bold, inverse …) as escape
+    /// sequences: the same lines, soft wraps joined and trailing space trimmed.
+    pub fn styled_text(&self) -> String {
+        String::from_utf8_lossy(&self.format_with(ffi::FORMAT_VT, None, false, true)).into_owned()
     }
 
     /// The active screen and its scrollback as plain text, soft wraps joined.
