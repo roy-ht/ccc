@@ -240,6 +240,8 @@ pub struct BoardApp {
     /// TUI の画面で選んでいる文字（⌘C でコピー）と、スクロール
     tui_select: crate::ui::selectable::Selection,
     tui_scroll: ScrollHandle,
+    /// TUI の画面を開いて下の端へ送ったエージェント（開いた・切り替えたときに一度だけ送る）
+    tui_opened: Option<String>,
     ticks: u64,
     accounts_open: bool,
     /// Main の欄のメニュー（☰）を開いているか
@@ -344,7 +346,8 @@ impl BoardApp {
             )
             .multiline()
         });
-        let term = cx.new(|cx| tui::TermKeys::new(shared.clone(), cx));
+        let tui_scroll = ScrollHandle::new();
+        let term = cx.new(|cx| tui::TermKeys::new(shared.clone(), tui_scroll.clone(), cx));
         let mut subs = vec![];
         for i in [
             &pf_name,
@@ -496,7 +499,8 @@ impl BoardApp {
             term,
             tui_focused: false,
             tui_select: Default::default(),
-            tui_scroll: ScrollHandle::new(),
+            tui_scroll,
+            tui_opened: None,
             ticks: 0,
             accounts_open: false,
             main_menu_open: false,

@@ -216,4 +216,6 @@ pub struct ScreenRead {
     pub cursor: Option<ScreenCursor>,
     /// `text` と同じ行に、SGR（反転・太字・色など）のエスケープを付けたもの
     pub styled: Option<String>,
+    /// claude の画面を上へ送って履歴を読んだ（`how: "stitched"`。`stitch: false` を知らない古い実行基盤）
+    pub stitched: bool,
 }
