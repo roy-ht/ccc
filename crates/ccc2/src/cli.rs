@@ -3,7 +3,7 @@
 //! - `ccc2 exec [--relay <アカウントの保存場所> --agent <名前> [--epic <番号>]] --secret 環境変数=名前 … -- コマンド …`:
 //!   Keychain から secret を読んで環境変数に入れ、コマンドを動かす（エージェントの起動に使う）。
 //!   `--relay` が無ければコマンドに置き換わる。あれば API の中継を動かしながら子として動かす（relay_exec）
-//! - `ccc2 secret list` / `ccc2 secret set <名前>`（値は標準入力から）/ `ccc2 secret rm <名前>`
+//! - `ccc2 secret list` / `ccc2 secret set <名前>`（値は標準入力から）/ `ccc2 secret rm <名前>`（割り当ても外す）
 //! - `ccc2 statusline`: claude の statusLine から呼ばれ、状態を ccc2 に渡す
 //! - `ccc2 --help-migration`: 初めて使うときの設定の用意の手順（エージェントに読ませる）
 
@@ -141,9 +141,21 @@ fn secret(args: &[String]) -> i32 {
                 return 2;
             }
         },
-        (Some("rm"), Some(name)) => store.delete(name).map(|()| {
-            eprintln!("secret「{name}」を消しました");
-        }),
+        // 設定（config.json）の割り当ても全アカウントから外す（config.rs の delete_secret_at）
+        (Some("rm"), Some(name)) => {
+            match crate::config::delete_secret_at(&crate::config::Config::path(), &store, name) {
+                Ok(gone) if gone.is_empty() => eprintln!("secret「{name}」を消しました"),
+                Ok(gone) => eprintln!(
+                    "secret「{name}」を消し、割り当て（{}）も外しました",
+                    crate::config::describe_uses(&gone)
+                ),
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            }
+            Ok(())
+        }
         _ => {
             eprintln!(
                 "使い方: ccc2 secret list | ccc2 secret set <名前>（値は標準入力から） | ccc2 secret rm <名前>"
