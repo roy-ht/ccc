@@ -176,16 +176,22 @@ pub fn run(opts: RelayOpts, mut command: std::process::Command) -> i32 {
     });
     let sink: Arc<dyn Sink> = Arc::new(Both(hub.clone(), recorder));
 
+    // ccc2 の設定で足した CA（`~/.ccc2/accounts/<ID>` の 2 つ上が `~/.ccc2`）
+    let extra_ca = opts
+        .account_dir
+        .parent()
+        .and_then(Path::parent)
+        .map(crate::config::extra_ca_certs_at)
+        .unwrap_or_default();
+    let roots = root_files(|k| std::env::var_os(k), &extra_ca);
+    // 利用者が信頼させたい CA（環境変数と ccc2 の設定）。claude にも渡す
+    let user_ca = user_ca_pem(std::env::var_os("NODE_EXTRA_CA_CERTS"), &extra_ca);
+
     let started = rt.block_on(async {
         let up = Upstream::parse(&upstream_url(config_dir.as_deref())).map_err(str::to_string)?;
-        let (relay, task) = ccc2_relay::start(
-            up,
-            Roots::Files(ccc2_relay::system_root_files(|k| std::env::var_os(k))),
-            sink,
-            now(),
-        )
-        .await
-        .map_err(|_| "中継を起動できません".to_string())?;
+        let (relay, task) = ccc2_relay::start(up, Roots::Files(roots), sink, now())
+            .await
+            .map_err(|_| "中継を起動できません".to_string())?;
         hub.listen(&ccc2_relay::socket_path(&opts.account_dir, &opts.agent))
             .map_err(|_| "配信の socket を作れません".to_string())?;
         Ok::<_, String>((relay, task))
@@ -193,10 +199,7 @@ pub fn run(opts: RelayOpts, mut command: std::process::Command) -> i32 {
     let (relay_task, state) = match started {
         Ok((relay, task)) => {
             // 元から信頼させている CA（会社の CA など）があれば、まとめて渡す
-            let mut ca = std::env::var_os("NODE_EXTRA_CA_CERTS")
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .map(|s| format!("{}\n", s.trim_end()))
-                .unwrap_or_default();
+            let mut ca = user_ca.clone();
             ca.push_str(&relay.ca_pem);
             let settings = serde_json::json!({"env": {"ANTHROPIC_BASE_URL": relay.base_url()}});
             let written = write_private(&files.ca, &ca).and_then(|()| {
@@ -225,6 +228,10 @@ pub fn run(opts: RelayOpts, mut command: std::process::Command) -> i32 {
     if !state.enabled {
         // 元の URL のまま動かす（--settings のファイルは空の設定にする）
         let _ = write_private(&files.settings, "{}");
+        // claude が直接つなぐので、ccc2 の設定で足した CA は claude に渡す
+        if !extra_ca.is_empty() && write_private(&files.ca, &user_ca).is_ok() {
+            command.env("NODE_EXTRA_CA_CERTS", &files.ca);
+        }
         eprintln!(
             "[ccc2] {}。一文字ずつの表示は無効のまま claude を起動します",
             state.reason.as_deref().unwrap_or("")
@@ -238,6 +245,37 @@ pub fn run(opts: RelayOpts, mut command: std::process::Command) -> i32 {
     let _ = std::fs::remove_file(&files.state);
     let _ = std::fs::remove_file(ccc2_relay::socket_path(&opts.account_dir, &opts.agent));
     code
+}
+
+/// 上流を確かめるのに使う PEM のファイル: macOS のルート証明書・環境変数で指定したファイル・ccc2 の設定で足したファイル。
+fn root_files(var: impl Fn(&str) -> Option<std::ffi::OsString>, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let mut v = ccc2_relay::system_root_files(var);
+    for p in extra {
+        if !v.contains(p) {
+            v.push(p.clone());
+        }
+    }
+    v
+}
+
+/// 利用者が信頼させたい CA の PEM（`NODE_EXTRA_CA_CERTS` のファイルと ccc2 の設定のファイルをつなげたもの）。
+/// 読めないファイルは飛ばす。
+fn user_ca_pem(env: Option<std::ffi::OsString>, extra: &[PathBuf]) -> String {
+    let mut files: Vec<PathBuf> = env
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    for p in extra {
+        if !files.contains(p) {
+            files.push(p.clone());
+        }
+    }
+    files
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .map(|s| format!("{}\n", s.trim_end()))
+        .collect()
 }
 
 fn disabled(why: &str) -> RelayState {
@@ -330,6 +368,32 @@ fn exit_code(s: std::process::ExitStatus) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_ca_files_are_added_to_roots_and_to_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.pem"), dir.path().join("b.pem"));
+        std::fs::write(&a, "A\n\n").unwrap();
+        std::fs::write(&b, "B").unwrap();
+        // 上流の確認: 環境変数のファイルと重ならないように足す
+        let env_a = |k: &str| (k == "NODE_EXTRA_CA_CERTS").then(|| a.clone().into_os_string());
+        let roots = root_files(env_a, &[a.clone(), b.clone()]);
+        assert_eq!(
+            roots,
+            [
+                PathBuf::from(ccc2_relay::SYSTEM_CERT_FILE),
+                a.clone(),
+                b.clone()
+            ]
+        );
+        // claude に渡す PEM: 同じファイルは 1 回だけ、読めないファイルは飛ばす
+        let missing = dir.path().join("none.pem");
+        assert_eq!(
+            user_ca_pem(Some(a.clone().into_os_string()), &[a.clone(), b, missing]),
+            "A\nB\n"
+        );
+        assert_eq!(user_ca_pem(None, &[]), "");
+    }
 
     #[test]
     fn upstream_comes_from_the_claude_settings() {

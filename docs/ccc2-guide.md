@@ -37,6 +37,12 @@
 | `auth` | 認証の扱い（`auto` / `login` / `external`） |
 | `login_args` | `claude auth login` に足す引数（例: `["--sso"]`） |
 
+アカウントに属さない、ccc2 全体の項目:
+
+| 項目 | 意味 |
+|---|---|
+| `extra_ca_certs` | API の中継が信頼する追加の CA 証明書（PEM のファイルのパスの一覧。`~/` で始めてよい）。会社の TLS 検査の CA など（[2 章](#api-の中継が信頼する追加の-ca-証明書)） |
+
 ## 2. 認証と secret
 
 ### claude の設定
@@ -81,6 +87,17 @@
 - Keychain の値は、保存した ccc2 の実行ファイルだけが確認なしで読める。ccc2 を作り直すと（開発中のビルドなど）、
   最初の読み出しで macOS が「Keychain へのアクセスを許可するか」を尋ねる。「常に許可」を選ぶ
 - 割り当てた secret が Keychain に無いと、エージェントは起動せず、その理由を Epic に残す
+
+### API の中継が信頼する追加の CA 証明書
+
+- 会社のネットワークが TLS を検査している（Palo Alto などのプロキシが証明書を発行し直す）と、中継は API の証明書を
+  信頼できず、claude に `ccc2 relay: the upstream TLS certificate is not trusted…`（502）を返す
+- 設定ウィンドウの「API の中継が信頼する追加の CA 証明書」に、その CA の証明書（PEM）のファイルのパスを足す。
+  会社から配られている CA のファイル（OpenSSL 用など）をそのまま指定すればよい。足したファイルの証明書の件数が出る（読めなければ「読めません」）
+- 中継は macOS のルート証明書（`/etc/ssl/cert.pem`）に加えてこのファイルを使い、claude にも同じ CA を渡す。キーチェーンは読まない
+- 次に起動するエージェントから反映される（動いている Main session は起動し直す）
+- 環境変数 `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE` でも指定できるが、Finder から起動したときにログインシェルの設定に
+  左右されるので、この設定を使うほうが確実
 
 ## 3. 画面
 

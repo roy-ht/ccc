@@ -167,6 +167,40 @@ pub struct Config {
     pub accounts: Vec<Account>,
     #[serde(default)]
     pub default_account: Option<String>,
+    /// API の中継が上流を確かめるときに足す CA の証明書（PEM のファイルのパス。`~/` で始めてよい）。
+    /// 会社の TLS 検査の CA など。ログインシェルの環境変数（`NODE_EXTRA_CA_CERTS`）に頼らずに済む
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ca_certs: Vec<String>,
+}
+
+/// `~/` で始まるパスを、ホームの下のパスに直す。
+pub fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => home().join(rest),
+        None => PathBuf::from(p),
+    }
+}
+
+/// `root`（`~/.ccc2`）の設定から、追加の CA の証明書のパスを読む（`ccc2 exec` の中継が使う）。
+/// 設定が読めなければ空。アカウントの検査はしない（設定の別の不備で中継を止めないため）
+pub fn extra_ca_certs_at(root: &Path) -> Vec<PathBuf> {
+    #[derive(Deserialize)]
+    struct Only {
+        #[serde(default)]
+        extra_ca_certs: Vec<String>,
+    }
+    std::fs::read_to_string(root.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Only>(&s).ok())
+        .map(|o| {
+            o.extra_ca_certs
+                .iter()
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .map(expand_home)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// ファイルを丸ごと置き換える（ccc2-board と共有する）。
@@ -230,6 +264,14 @@ impl Config {
             std::fs::create_dir_all(d)?;
         }
         write_atomic(&path, &serde_json::to_string_pretty(self).unwrap())
+    }
+
+    /// 設定ファイルを読み直し、全体の設定を書き換えて保存する（ほかの画面の変更を消さないため）。
+    pub fn update(f: impl FnOnce(&mut Config)) -> std::io::Result<Config> {
+        let mut c = Config::load().map_err(std::io::Error::other)?;
+        f(&mut c);
+        c.save()?;
+        Ok(c)
     }
 
     /// 設定ファイルを読み直し、1 つのアカウントを書き換えて保存する（ほかのアカウントの変更を消さないため）。
@@ -404,5 +446,31 @@ mod tests {
         assert_eq!(a.label(), "社内 proxy");
         assert!(valid_id("max_plan") && valid_id("llm-kiban2"));
         assert!(!valid_id("Max") && !valid_id("") && !valid_id("a/b"));
+    }
+
+    #[test]
+    fn extra_ca_certs_are_read_without_validating_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        // 無い・壊れているときは空
+        assert!(extra_ca_certs_at(dir.path()).is_empty());
+        std::fs::write(dir.path().join("config.json"), "{").unwrap();
+        assert!(extra_ca_certs_at(dir.path()).is_empty());
+        // アカウントが無くても読める。空の行は飛ばし、`~/` はホームの下にする
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"extra_ca_certs":["/etc/a.pem"," ","~/b.pem"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            extra_ca_certs_at(dir.path()),
+            [PathBuf::from("/etc/a.pem"), home().join("b.pem")]
+        );
+        // 空なら設定ファイルに書かない（今の設定ファイルを変えない）
+        let c: Config = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();
+        assert!(
+            !serde_json::to_string(&c)
+                .unwrap()
+                .contains("extra_ca_certs")
+        );
     }
 }

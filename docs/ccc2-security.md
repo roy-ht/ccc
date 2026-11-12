@@ -110,7 +110,7 @@ EDR の検知ではないが、同じく「エージェントの環境がログ�
 | 振る舞い | 変えたこと | 理由 |
 |---|---|---|
 | launchd への登録 | core を launchd のジョブにせず、ほかの Unix と同じく `setsid` で直接切り離して起動する。herdr-core の `macos_launchd.rs` を外した（`crates/herdr-core/CCC2-CHANGES.md`） | 要らない登録をやめる。`launchctl` も一時 plist も使わない。アプリを閉じても、setsid で切り離した子は残ることを確かめた（2.1 の目的は保つ） |
-| キーチェーン（API の中継） | 上流の TLS は、キーチェーンを開かずに PEM のファイルで確かめる: `/etc/ssl/cert.pem`（macOS のルート証明書の一覧）と、利用者が `SSL_CERT_FILE`・`NODE_EXTRA_CA_CERTS` で指定したファイル | エージェントを起動するたびにキーチェーンを開いていた。claude（Node）も同梱のルート証明書と `NODE_EXTRA_CA_CERTS` を使うので、信頼する先がそろう |
+| キーチェーン（API の中継） | 上流の TLS は、キーチェーンを開かずに PEM のファイルで確かめる: `/etc/ssl/cert.pem`（macOS のルート証明書の一覧）と、利用者が ccc2 の設定（`extra_ca_certs`）・`SSL_CERT_FILE`・`NODE_EXTRA_CA_CERTS` で指定したファイル | エージェントを起動するたびにキーチェーンを開いていた。claude（Node）も同梱のルート証明書と `NODE_EXTRA_CA_CERTS` を使うので、信頼する先がそろう |
 | キーチェーン（secret） | 認証の確認では、認証に関わる環境変数（`ANTHROPIC_*`・`CLAUDE_*`・`AWS_*`・`GOOGLE_*`・`CLOUD_ML_*`・`VERTEX_*`）に割り当てた secret だけを読む。ほかの secret はエージェントを起動するときにだけ読む | 読む回数を必要な最小限にする。キーチェーン自体は使い続ける（トークンを平文のファイルに置かないため） |
 | git の資格情報のヘルパー | ccc2 が自分で走らせる git には `-c credential.helper=` と `GIT_TERMINAL_PROMPT=0` を付ける（`ccc2_stack::local_git`） | ローカルだけで済む操作で、キーチェーンに触れる道を残さない。エージェントが動かす git（push など）は、利用者の設定どおりに動く（変えない） |
 | シェルを介した実行 | ログインシェルは残す。ただし、Finder などから起動したとき（`SHLVL` が無い）だけ、GUI の起動のときに 1 回、`$SHELL -l -c 'exec /usr/bin/env -0'` という決まった形で走らせる。端末から起動したときは走らせない。10 秒で応答が無ければあきらめる | エージェントの環境変数（PATH など）を、利用者が端末で使う環境（ログインシェル）と同じにするため。Finder から起動したアプリは launchd の最小限の環境しか持たず、そのままでは claude・git・ビルドの道具が見つからない、または別の版が使われる。`/etc/paths` などから組み立てる方法では、`~/.zprofile` の設定（Nix・mise など）との差が出るため採らなかった。文字列を組み立ててシェルに渡すことはしない |
@@ -135,12 +135,13 @@ EDR の検知ではないが、同じく「エージェントの環境がログ�
 ### 3.2 TLS 検査（会社のプロキシなど）がある環境
 
 API の中継は、OS のキーチェーンにだけ入っている CA を信頼しない。TLS を検査するプロキシがある環境では、
-その CA の証明書（PEM）のファイルを `NODE_EXTRA_CA_CERTS` で指定してから ccc2 を起動する
-（claude 自身も同じ指定を必要とする）。Finder から起動するときは、ログインシェル（`~/.zprofile` など）で
-`export NODE_EXTRA_CA_CERTS=/path/to/company-ca.pem` としておけば、ccc2 が取り込む。
+その CA の証明書（PEM）のファイルのパスを、設定ウィンドウの「API の中継が信頼する追加の CA 証明書」
+（設定ファイルの `extra_ca_certs`）に足す。中継はそのファイルで上流を確かめ、claude にも同じ CA を渡す。
+環境変数 `NODE_EXTRA_CA_CERTS` でも指定できる（Finder から起動するときは、ログインシェル（`~/.zprofile` など）で
+export しておけば ccc2 が取り込む）が、設定のほうが起動のしかたに左右されない。
 
 信頼できないときは、中継が claude に次の文を返す（502）:
-`ccc2 relay: the upstream TLS certificate is not trusted. If your network inspects TLS (a company proxy), set NODE_EXTRA_CA_CERTS to a PEM file with its CA certificate before starting ccc2 (see docs/ccc2-security.md).`
+`ccc2 relay: the upstream TLS certificate is not trusted. If your network inspects TLS (a company proxy), add a PEM file with its CA certificate in ccc2 settings (extra CA certificates), or set NODE_EXTRA_CA_CERTS before starting ccc2 (see docs/ccc2-security.md).`
 
 ### 3.3 しないこと
 

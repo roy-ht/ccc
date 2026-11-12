@@ -143,10 +143,18 @@ pub fn system_root_files(
     v
 }
 
+/// PEM のファイルに入っている証明書の数（読めない・PEM でなければ 0）。設定の画面で確かめるのに使う。
+pub fn count_certs(path: &std::path::Path) -> usize {
+    rustls_native_certs::load_certs_from_paths(Some(path), None)
+        .certs
+        .len()
+}
+
 /// 上流の証明書を信頼できなかったときに claude へ返す文。
 pub const UNTRUSTED_UPSTREAM: &str = "ccc2 relay: the upstream TLS certificate is not trusted. \
-If your network inspects TLS (a company proxy), set NODE_EXTRA_CA_CERTS to a PEM file with its CA \
-certificate before starting ccc2 (see docs/ccc2-security.md).";
+If your network inspects TLS (a company proxy), add a PEM file with its CA certificate in \
+ccc2 settings (extra CA certificates), or set NODE_EXTRA_CA_CERTS before starting ccc2 \
+(see docs/ccc2-security.md).";
 
 /// 中継を始める。待ち受けは 127.0.0.1 の空いているポート。
 /// 戻り値の JoinHandle は待ち受けが終わる（壊れる）と終わる。

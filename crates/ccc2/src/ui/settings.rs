@@ -3,6 +3,7 @@
 //! ```text
 //! ┌ secret（Keychain）: 保存している名前の一覧（どのアカウントが使っているか）/ 追加・上書き / 削除 ┐
 //! │ エージェントに渡す secret: 全アカウントの割り当て / 割り当て先を選んで追加（複数可）          │
+//! │ API の中継が信頼する追加の CA: PEM のファイルのパスの一覧 / 追加・外す                        │
 //! │ アカウント: [会社 Claude] [LLM 基盤] [Claude Max]  ← タブで選ぶ                            │
 //! │   認証（状態・扱い・ログイン）/ 環境変数 / claude の設定（profile）を開く                   │
 //! └───────────────────────────────────────────────────────────────────────────────┘
@@ -13,7 +14,7 @@ use super::components::{button, chip, section_title};
 use super::text_input::{Submitted, TextInput};
 use super::theme;
 use crate::auth::AuthState;
-use crate::config::{Account, AuthMode, Config};
+use crate::config::{Account, AuthMode, Config, expand_home};
 use crate::orchestrator::Cmd;
 use ccc2_secrets::{Store, valid_env_name, valid_name};
 use gpui::{
@@ -48,6 +49,9 @@ pub struct Settings {
     assign_env: Entity<TextInput>,
     env_key: Entity<TextInput>,
     env_value: Entity<TextInput>,
+    /// API の中継が信頼する追加の CA（設定ファイルの `extra_ca_certs`）
+    extra_ca: Vec<String>,
+    ca_path: Entity<TextInput>,
     /// Main session の記憶（決まりごと・短期の記憶・直近の会話の上限）
     memory: Entity<super::memory::MemoryEditor>,
     scroll: gpui::ScrollHandle,
@@ -66,7 +70,16 @@ impl Settings {
         let env_key = cx.new(|cx| TextInput::new(cx, "名前（例: AWS_PROFILE）"));
         let env_value =
             cx.new(|cx| TextInput::new(cx, "値（Shift+Enter で追加・Enter で改行）").multiline());
+        let ca_path = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                "PEM のファイルのパス（例: /opt/homebrew/etc/openssl@3/certs/ca.pem）",
+            )
+        });
         let subs = vec![
+            cx.subscribe(&ca_path, |this, _, ev: &Submitted, cx| {
+                this.add_ca(Some(ev.0.clone()), cx)
+            }),
             cx.subscribe(&new_value, |this, _, ev: &Submitted, cx| {
                 this.save_secret(Some(ev.0.clone()), cx)
             }),
@@ -107,6 +120,8 @@ impl Settings {
             assign_env,
             env_key,
             env_value,
+            extra_ca: vec![],
+            ca_path,
             memory,
             scroll: gpui::ScrollHandle::new(),
             _subs: subs,
@@ -155,6 +170,7 @@ impl Settings {
     fn reload_accounts(&mut self) {
         if let Ok(c) = Config::load() {
             self.accounts = c.accounts;
+            self.extra_ca = c.extra_ca_certs;
         }
     }
 
@@ -388,6 +404,47 @@ impl Settings {
             a.env.remove(&k2);
         }) {
             self.ok(format!("環境変数 {key} を外しました"));
+        }
+        cx.notify();
+    }
+
+    fn add_ca(&mut self, value: Option<String>, cx: &mut Context<Self>) {
+        let path = value
+            .unwrap_or_else(|| self.ca_path.read(cx).text())
+            .trim()
+            .to_string();
+        if path.is_empty() {
+            self.err("PEM のファイルのパスを入れてください");
+        } else if self.extra_ca.contains(&path) {
+            self.err(format!("{path} は追加済みです"));
+        } else if ccc2_relay::count_certs(&expand_home(&path)) == 0 {
+            self.err(format!("{path} から証明書（PEM）を読めません"));
+        } else {
+            let p2 = path.clone();
+            match Config::update(|c| c.extra_ca_certs.push(p2)) {
+                Ok(c) => {
+                    self.extra_ca = c.extra_ca_certs;
+                    self.ca_path.update(cx, |i, cx| i.clear(cx));
+                    self.ok(format!(
+                        "{path} を追加しました（次に起動するエージェントから使います）"
+                    ));
+                }
+                Err(e) => self.err(format!("設定を保存できません: {e}")),
+            }
+        }
+        cx.notify();
+    }
+
+    fn remove_ca(&mut self, path: String, cx: &mut Context<Self>) {
+        let p2 = path.clone();
+        match Config::update(|c| c.extra_ca_certs.retain(|p| *p != p2)) {
+            Ok(c) => {
+                self.extra_ca = c.extra_ca_certs;
+                self.ok(format!(
+                    "{path} を外しました（次に起動するエージェントから）"
+                ));
+            }
+            Err(e) => self.err(format!("設定を保存できません: {e}")),
         }
         cx.notify();
     }
@@ -825,6 +882,78 @@ impl Settings {
             .into_any_element()
     }
 
+    fn ca_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = div().flex().flex_col().gap_1();
+        if self.extra_ca.is_empty() {
+            rows = rows.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child("まだありません"),
+            );
+        }
+        for (i, p) in self.extra_ca.iter().enumerate() {
+            let n = ccc2_relay::count_certs(&expand_home(p));
+            let p1 = p.clone();
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme::card())
+                    .child(div().font_family(theme::mono()).child(p.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if n == 0 {
+                                theme::danger()
+                            } else {
+                                theme::dim()
+                            })
+                            .child(if n == 0 {
+                                "読めません".to_string()
+                            } else {
+                                format!("証明書 {n} 件")
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(button(
+                        &format!("ca-del-{i}"),
+                        "外す",
+                        theme::dim(),
+                        cx.listener(move |this, _, _, cx| this.remove_ca(p1.clone(), cx)),
+                    )),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title("API の中継が信頼する追加の CA 証明書"))
+            .child(div().text_xs().text_color(theme::dim()).child(
+                "会社の TLS 検査の CA など。中継が API を確かめるときと、claude に渡すときに足す\
+                         （macOS のルート証明書に加えて使う。キーチェーンは読まない）",
+            ))
+            .child(rows)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().child(self.ca_path.clone()))
+                    .child(button(
+                        "ca-add",
+                        "追加",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.add_ca(None, cx)),
+                    )),
+            )
+            .into_any_element()
+    }
+
     fn env_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let sel = self.sel();
         let mut rows = div().flex().flex_col().gap_1();
@@ -942,6 +1071,7 @@ impl Render for Settings {
             })
             .child(self.secrets_section(cx))
             .child(self.assign_section(cx))
+            .child(self.ca_section(cx))
             .child(self.account_section(cx))
             .child(self.memory.clone())
     }
