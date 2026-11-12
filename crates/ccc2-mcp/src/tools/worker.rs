@@ -2,7 +2,8 @@
 
 use super::args::*;
 use super::format::*;
-use super::{e, msg};
+use super::main::check_not_finished;
+use super::{e, record, record_ref, report_to_main};
 use ccc2_board::{
     Board, CriterionResult, CriterionState, EpicState, Handoff, MessageKind, NewArtifact,
     NewReview, NewTask, ReviewKind, TaskState,
@@ -199,14 +200,13 @@ pub(super) fn report_progress(
         Some(t) => Some(format!("task:{epic_id}.{}", task_seq(epic_id, t)?)),
         None => None,
     };
-    msg(
+    record_ref(
         board,
         Some(epic_id),
         MessageKind::Progress,
         author,
         arg_str(args, "text")?,
         r,
-        false,
     )?;
     Ok("記録しました。".into())
 }
@@ -217,43 +217,33 @@ pub(super) fn epic_define(
     args: &Value,
     author: &str,
 ) -> Result<String, String> {
-    let t = board.get_epic(epic_id).map_err(e)?;
-    if !t.manual {
+    let epic = board.get_epic(epic_id).map_err(e)?;
+    if !epic.manual {
         return Err(
             "epic_define は手動の Epic だけで使えます。完了条件を変えたいときは ask で Main session に相談してください。"
                 .into(),
         );
     }
-    if t.state.is_finished() {
-        return Err(format!("Epic #{} は{}です", t.id, t.state.label()));
-    }
+    check_not_finished(&epic)?;
     let mut done = vec![];
     if let Some(title) = opt_str(args, "title") {
-        board.set_epic_title(t.id, title).map_err(e)?;
+        board.set_epic_title(epic.id, title).map_err(e)?;
         done.push(format!("タイトル「{}」", title.trim()));
     }
     if let Some(goal) = opt_str(args, "goal") {
-        board.set_epic_goal(t.id, goal).map_err(e)?;
+        board.set_epic_goal(epic.id, goal).map_err(e)?;
         done.push("目的".to_string());
     }
     let criteria = arg_str_list(args, "criteria");
     for c in &criteria {
-        let c = board.add_criterion(t.id, c, author).map_err(e)?;
+        let c = board.add_criterion(epic.id, c, author).map_err(e)?;
         done.push(format!("完了条件 {}「{}」", c.seq, c.text));
     }
     if done.is_empty() {
         return Err("書く項目（title / goal / criteria）がありません".into());
     }
     let body = format!("人間と決めた内容を書きました: {}", done.join("、"));
-    msg(
-        board,
-        Some(t.id),
-        MessageKind::System,
-        author,
-        &body,
-        None,
-        false,
-    )?;
+    record(board, Some(epic.id), MessageKind::System, author, &body)?;
     Ok(format!("{body}。"))
 }
 
@@ -280,9 +270,9 @@ pub(super) fn report_done(
     }
     // 手動の Epic は、人間と決めたタイトル・目的・完了条件が無いまま完了にしない
     // （Main session が確かめる基準と、変更スタックの Change の名前になるため）
-    let t = board.get_epic(epic_id).map_err(e)?;
-    if t.manual {
-        let missing = manual_missing(board, &t)?;
+    let epic = board.get_epic(epic_id).map_err(e)?;
+    if epic.manual {
+        let missing = manual_missing(board, &epic)?;
         if !missing.is_empty() {
             return Err(format!(
                 "手動の Epic の{}がまだありません。人間と話して決め、epic_define で書いてから報告してください。",
@@ -350,15 +340,7 @@ pub(super) fn report_done(
             }
         ));
     }
-    msg(
-        board,
-        Some(epic_id),
-        MessageKind::Report,
-        author,
-        &body,
-        None,
-        true,
-    )?;
+    report_to_main(board, epic_id, MessageKind::Report, author, &body)?;
     let mut out = String::from(
         "完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。",
     );
@@ -379,15 +361,7 @@ pub(super) fn report_failed(
     board
         .set_epic_state(epic_id, EpicState::Failed)
         .map_err(e)?;
-    msg(
-        board,
-        Some(epic_id),
-        MessageKind::Failure,
-        author,
-        reason,
-        None,
-        true,
-    )?;
+    report_to_main(board, epic_id, MessageKind::Failure, author, reason)?;
     Ok("失敗を報告しました。".into())
 }
 
@@ -397,14 +371,12 @@ pub(super) fn ask(
     args: &Value,
     author: &str,
 ) -> Result<String, String> {
-    let q = msg(
+    let q = report_to_main(
         board,
-        Some(epic_id),
+        epic_id,
         MessageKind::Ask,
         author,
         arg_str(args, "question")?,
-        None,
-        true,
     )?;
     board
         .set_epic_state(epic_id, EpicState::NeedsDecision)

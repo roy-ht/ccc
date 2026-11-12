@@ -2,7 +2,7 @@
 
 use super::args::*;
 use super::format::*;
-use super::{e, msg};
+use super::{e, record, record_ref};
 use ccc2_board::{
     Board, BundleMode, Epic, EpicState, MessageKind, NewBundle, NewEpic, NewTask, Priority,
     Project, TaskState,
@@ -41,7 +41,7 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
         created_by: author.into(),
         ..NewEpic::new(arg_str(args, "title")?, arg_str(args, "goal")?)
     };
-    let (t, p) = create_in_project(
+    let (epic, p) = create_in_project(
         board,
         arg_str(args, "project")?,
         args["cwd"].as_str().unwrap_or(""),
@@ -50,114 +50,101 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
     Ok(if p.is_remote() {
         format!(
             "{} の Epic #{} を作成しました。リモートでの実行はまだ対応していないため、Epic Agent は起動せず待機のままになります。",
-            p.name, t.id
+            p.name, epic.id
         )
     } else {
         format!(
             "{} の Epic #{} を作成しました。ccc2 が Epic Agent を起動します。",
-            p.name, t.id
+            p.name, epic.id
         )
     })
 }
 
 pub(super) fn epic_update(board: &Board, args: &Value, author: &str) -> Result<String, String> {
-    let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
-    focus_epic(board, t.id);
+    let epic = focused_epic(board, args)?;
     let mut done = vec![];
     if let Some(title) = opt_str(args, "title") {
-        board.set_epic_title(t.id, title).map_err(e)?;
+        board.set_epic_title(epic.id, title).map_err(e)?;
         done.push(format!("タイトルを「{}」に", title.trim()));
     }
     if let Some(p) = arg_priority(args)? {
-        board.set_epic_priority(t.id, p).map_err(e)?;
+        board.set_epic_priority(epic.id, p).map_err(e)?;
         done.push(format!("優先度を{}に", p.label()));
     }
     if done.is_empty() {
         return Err("変える項目（title / priority）がありません".into());
     }
-    msg(
+    record(
         board,
-        Some(t.id),
+        Some(epic.id),
         MessageKind::System,
         author,
         &format!("{}しました。", done.join("、")),
-        None,
-        false,
     )?;
-    Ok(format!("Epic #{} の{}しました。", t.id, done.join("、")))
+    Ok(format!("Epic #{} の{}しました。", epic.id, done.join("、")))
 }
 
 pub(super) fn criterion_add(board: &Board, args: &Value, author: &str) -> Result<String, String> {
-    let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
-    focus_epic(board, t.id);
+    let epic = focused_epic(board, args)?;
     let c = board
-        .add_criterion(t.id, arg_str(args, "text")?, author)
+        .add_criterion(epic.id, arg_str(args, "text")?, author)
         .map_err(e)?;
-    board
-        .enqueue(
-            &t.agent_name(),
-            &format!(
-                "[ccc] Main session が完了条件 {}「{}」を足しました。my_epic で確認してください。",
-                c.seq, c.text
-            ),
-        )
-        .map_err(e)?;
-    if t.state == EpicState::Reported {
-        board.set_epic_state(t.id, EpicState::Running).map_err(e)?;
-    }
+    notify_and_resume(
+        board,
+        &epic,
+        &format!(
+            "[ccc] Main session が完了条件 {}「{}」を足しました。my_epic で確認してください。",
+            c.seq, c.text
+        ),
+    )?;
     Ok(format!(
         "Epic #{} に完了条件 {} を足し、Epic Agent に知らせました。",
-        t.id, c.seq
+        epic.id, c.seq
     ))
 }
 
 pub(super) fn epic_instruct(board: &Board, args: &Value, author: &str) -> Result<String, String> {
-    let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
-    focus_epic(board, t.id);
+    let epic = focused_epic(board, args)?;
     let text = arg_str(args, "text")?;
-    if t.state.is_finished() {
-        return Err(format!("Epic #{} は{}です", t.id, t.state.label()));
-    }
+    check_not_finished(&epic)?;
     let task = match opt_str(args, "task") {
-        Some(s) => Some(board.get_task(t.id, task_seq(t.id, s)?).map_err(e)?),
+        Some(s) => Some(board.get_task(epic.id, task_seq(epic.id, s)?).map_err(e)?),
         None => None,
     };
-    msg(
+    record_ref(
         board,
-        Some(t.id),
+        Some(epic.id),
         MessageKind::Instruction,
         author,
         text,
         task.as_ref()
             .map(|x| format!("task:{}.{}", x.epic_id, x.seq)),
-        false,
     )?;
     let about = task
         .as_ref()
         .map(|x| format!("（Task {}「{}」について）", x.label(), x.title))
         .unwrap_or_default();
-    board
-        .enqueue(
-            &t.agent_name(),
-            &format!("[ccc] Main session からの指示{about}: {text}"),
-        )
-        .map_err(e)?;
     // 確認待ちの Epic に指示したら、作業に戻す
-    if t.state == EpicState::Reported {
-        board.set_epic_state(t.id, EpicState::Running).map_err(e)?;
-    }
+    notify_and_resume(
+        board,
+        &epic,
+        &format!("[ccc] Main session からの指示{about}: {text}"),
+    )?;
     Ok("指示を送りました。".into())
 }
 
 pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<String, String> {
-    let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
-    focus_epic(board, t.id);
-    if t.state.is_finished() {
-        return Err(format!("Epic #{} は既に{}です", t.id, t.state.label()));
+    let epic = focused_epic(board, args)?;
+    if epic.state.is_finished() {
+        return Err(format!(
+            "Epic #{} は既に{}です",
+            epic.id,
+            epic.state.label()
+        ));
     }
     // Epic は Task がすべて終わったら完了。終わっていない Task は、理由を書いて取り下げないと閉じられない
     let open: Vec<ccc2_board::Task> = board
-        .list_tasks(t.id)
+        .list_tasks(epic.id)
         .map_err(e)?
         .into_iter()
         .filter(|x| !x.state.is_closed())
@@ -186,7 +173,7 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
                 .collect()
         })
         .unwrap_or_default();
-    let criteria = board.list_criteria(t.id).map_err(e)?;
+    let criteria = board.list_criteria(epic.id).map_err(e)?;
     if let Some((n, _)) = waive
         .iter()
         .find(|(n, _)| !criteria.iter().any(|c| c.seq == *n))
@@ -208,13 +195,13 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
         ));
     }
     for (n, reason) in &waive {
-        board.waive_criterion(t.id, *n, reason).map_err(e)?;
+        board.waive_criterion(epic.id, *n, reason).map_err(e)?;
     }
     if let Some(reason) = drop_reason {
         for x in &open {
             board
                 .update_task(
-                    t.id,
+                    epic.id,
                     x.seq,
                     &ccc2_board::TaskUpdate {
                         state: Some(TaskState::Dropped),
@@ -225,14 +212,14 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
                 .map_err(e)?;
         }
     }
-    board.set_epic_state(t.id, EpicState::Done).map_err(e)?;
+    board.set_epic_state(epic.id, EpicState::Done).map_err(e)?;
     let mut note = args["note"].as_str().unwrap_or("").trim().to_string();
     for (n, reason) in &waive {
         note.push_str(&format!("（完了条件 {n} を見送り: {reason}）"));
     }
-    msg(
+    record(
         board,
-        Some(t.id),
+        Some(epic.id),
         MessageKind::System,
         author,
         &format!(
@@ -247,12 +234,10 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
                 )
             }
         ),
-        None,
-        false,
     )?;
     Ok(format!(
         "Epic #{} を閉じました。成果は変更スタックに積まれ、Epic Agent は止まります。",
-        t.id
+        epic.id
     ))
 }
 
@@ -260,11 +245,11 @@ pub(super) fn epic_reopen(board: &Board, args: &Value, author: &str) -> Result<S
     let id = arg_i64(args, "epic_id")?;
     focus_epic(board, id);
     let reason = arg_str(args, "reason")?;
-    let t = board.reopen_epic_by(id, author, reason).map_err(e)?;
+    let epic = board.reopen_epic_by(id, author, reason).map_err(e)?;
     Ok(format!(
         "Epic #{} を開き直しました。ccc2 が Epic Agent を起こし直し、前の会話を続けます。追加の成果は{}。",
-        t.id,
-        if t.change_round > 0 {
+        epic.id,
+        if epic.change_round > 0 {
             "新しい Change として積まれます"
         } else {
             "前の Change に足されます"
@@ -276,11 +261,11 @@ pub(super) fn epic_retry(board: &Board, args: &Value, author: &str) -> Result<St
     let id = arg_i64(args, "epic_id")?;
     focus_epic(board, id);
     let reason = args["reason"].as_str().unwrap_or("");
-    let t = board.retry_epic_by(id, author, reason).map_err(e)?;
+    let epic = board.retry_epic_by(id, author, reason).map_err(e)?;
     Ok(format!(
         "Epic #{} をやり直します。待機に戻したので、空きができ次第 ccc2 が同じ作業ディレクトリ{}で Epic Agent を起こし直します。終わった Task は終わったままです。Epic Agent は止まった箇所を調べ、その結果と再開の方針をやり取りに残してから続けます。",
-        t.id,
-        t.branch
+        epic.id,
+        epic.branch
             .as_deref()
             .map(|b| format!("（ブランチ {b}）"))
             .unwrap_or_default()
@@ -288,13 +273,11 @@ pub(super) fn epic_retry(board: &Board, args: &Value, author: &str) -> Result<St
 }
 
 pub(super) fn task_add(board: &Board, args: &Value, author: &str) -> Result<String, String> {
-    let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
-    if t.state.is_finished() {
-        return Err(format!("Epic #{} は{}です", t.id, t.state.label()));
-    }
+    let epic = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
+    check_not_finished(&epic)?;
     let task = board
         .add_task_with(
-            t.id,
+            epic.id,
             &NewTask {
                 title: arg_str(args, "title")?.into(),
                 detail: args["detail"].as_str().unwrap_or("").into(),
@@ -304,16 +287,15 @@ pub(super) fn task_add(board: &Board, args: &Value, author: &str) -> Result<Stri
             },
         )
         .map_err(e)?;
-    board
-        .enqueue(
-            &t.agent_name(),
-            &format!(
-                "[ccc] Main session が Task {}「{}」を足しました。my_epic で確認してください。",
-                task.label(),
-                task.title
-            ),
-        )
-        .map_err(e)?;
+    notify_agent(
+        board,
+        &epic,
+        &format!(
+            "[ccc] Main session が Task {}「{}」を足しました。my_epic で確認してください。",
+            task.label(),
+            task.title
+        ),
+    )?;
     Ok(format!(
         "Task {} を足し、Epic Agent に知らせました。",
         task.label()
@@ -321,60 +303,52 @@ pub(super) fn task_add(board: &Board, args: &Value, author: &str) -> Result<Stri
 }
 
 pub(super) fn epic_cancel(board: &Board, args: &Value, author: &str) -> Result<String, String> {
-    let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
-    focus_epic(board, t.id);
+    let epic = focused_epic(board, args)?;
     let reason = args["reason"].as_str().unwrap_or("");
     board
-        .set_epic_state(t.id, EpicState::Cancelled)
+        .set_epic_state(epic.id, EpicState::Cancelled)
         .map_err(e)?;
-    msg(
+    record(
         board,
-        Some(t.id),
+        Some(epic.id),
         MessageKind::System,
         author,
         &format!("中止しました。{reason}"),
-        None,
-        false,
     )?;
-    Ok(format!("Epic #{} を中止しました。", t.id))
+    Ok(format!("Epic #{} を中止しました。", epic.id))
 }
 
 pub(super) fn answer(board: &Board, args: &Value, author: &str) -> Result<String, String> {
     let q = board.get_message(arg_i64(args, "message_id")?).map_err(e)?;
     let text = arg_str(args, "text")?;
-    msg(
+    record_ref(
         board,
         q.epic_id,
         MessageKind::Answer,
         author,
         text,
         Some(format!("msg:{}", q.id)),
-        false,
     )?;
     if q.kind == MessageKind::Ask
         && let Some(tid) = q.epic_id
     {
-        let t = board.get_epic(tid).map_err(e)?;
-        if t.state == EpicState::NeedsDecision {
+        let epic = board.get_epic(tid).map_err(e)?;
+        if epic.state == EpicState::NeedsDecision {
             board.set_epic_state(tid, EpicState::Running).map_err(e)?;
         }
-        board
-            .enqueue(&t.agent_name(), &format!("[ccc] 相談への答え: {text}"))
-            .map_err(e)?;
+        notify_agent(board, &epic, &format!("[ccc] 相談への答え: {text}"))?;
     }
     Ok("答えを記録しました。".into())
 }
 
 pub(super) fn note(board: &Board, args: &Value, author: &str) -> Result<String, String> {
     let epic = args["epic_id"].as_i64();
-    msg(
+    record(
         board,
         epic,
         MessageKind::System,
         author,
         arg_str(args, "text")?,
-        None,
-        false,
     )?;
     Ok("記録しました。".into())
 }
@@ -465,17 +439,21 @@ pub(super) fn project_cleanup(board: &Board, args: &Value) -> Result<String, Str
 }
 
 pub(super) fn worktree_cleanup(board: &Board, args: &Value) -> Result<String, String> {
-    let t = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
-    if !t.state.is_finished() {
-        return Err(format!("Epic #{} はまだ{}です", t.id, t.state.label()));
+    let epic = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
+    if !epic.state.is_finished() {
+        return Err(format!(
+            "Epic #{} はまだ{}です",
+            epic.id,
+            epic.state.label()
+        ));
     }
-    if t.workdir.is_none() {
-        return Err(format!("Epic #{} には worktree がありません", t.id));
+    if epic.workdir.is_none() {
+        return Err(format!("Epic #{} には worktree がありません", epic.id));
     }
-    board.set_cleanup_requested(t.id, true).map_err(e)?;
+    board.set_cleanup_requested(epic.id, true).map_err(e)?;
     Ok(format!(
         "Epic #{} の worktree の片付けを頼みました（ccc2 が数秒のうちに消します）。",
-        t.id
+        epic.id
     ))
 }
 
@@ -649,6 +627,38 @@ pub(crate) fn resolve_cwd(p: &Project, cwd: &str) -> Result<String, String> {
         return Err("cwd に .. は使えません".into());
     }
     Ok(format!("{base}/{cwd}"))
+}
+
+/// 引数の epic_id の Epic を読み、その Project を Main session の対象にする。
+fn focused_epic(board: &Board, args: &Value) -> Result<Epic, String> {
+    let epic = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
+    focus_epic(board, epic.id);
+    Ok(epic)
+}
+
+/// 終わった Epic には足したり指示したりできない。
+pub(super) fn check_not_finished(epic: &Epic) -> Result<(), String> {
+    if epic.state.is_finished() {
+        return Err(format!("Epic #{} は{}です", epic.id, epic.state.label()));
+    }
+    Ok(())
+}
+
+/// Epic Agent に知らせる（送信待ちに入れる）。
+fn notify_agent(board: &Board, epic: &Epic, text: &str) -> Result<(), String> {
+    board.enqueue(&epic.agent_name(), text).map_err(e)?;
+    Ok(())
+}
+
+/// Epic Agent に知らせ、確認待ちの Epic なら作業に戻す。
+fn notify_and_resume(board: &Board, epic: &Epic, text: &str) -> Result<(), String> {
+    notify_agent(board, epic, text)?;
+    if epic.state == EpicState::Reported {
+        board
+            .set_epic_state(epic.id, EpicState::Running)
+            .map_err(e)?;
+    }
+    Ok(())
 }
 
 /// Epic に触ったら、その Project を Main session の対象にする。

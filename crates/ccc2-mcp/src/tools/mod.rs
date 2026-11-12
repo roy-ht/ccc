@@ -63,14 +63,25 @@ pub(crate) fn e(err: ccc2_board::Error) -> String {
     err.to_string()
 }
 
-fn msg(
+/// やり取りに書く（参照なし。Main session には知らせない）。
+fn record(
     board: &Board,
     epic: Option<i64>,
     kind: MessageKind,
     author: &str,
     body: &str,
-    r: Option<String>,
-    notify: bool,
+) -> Result<Message, String> {
+    record_ref(board, epic, kind, author, body, None)
+}
+
+/// やり取りに、参照（`task:3.1`・`msg:5` など）を付けて書く（Main session には知らせない）。
+fn record_ref(
+    board: &Board,
+    epic: Option<i64>,
+    kind: MessageKind,
+    author: &str,
+    body: &str,
+    reference: Option<String>,
 ) -> Result<Message, String> {
     board
         .add_message(&NewMessage {
@@ -78,8 +89,28 @@ fn msg(
             kind,
             author: author.into(),
             body: body.into(),
-            reference: r,
-            notify_main: notify,
+            reference,
+            notify_main: false,
+        })
+        .map_err(e)
+}
+
+/// やり取りに書き、Main session に知らせる（Epic Agent の報告・相談）。
+fn report_to_main(
+    board: &Board,
+    epic_id: i64,
+    kind: MessageKind,
+    author: &str,
+    body: &str,
+) -> Result<Message, String> {
+    board
+        .add_message(&NewMessage {
+            epic_id: Some(epic_id),
+            kind,
+            author: author.into(),
+            body: body.into(),
+            reference: None,
+            notify_main: true,
         })
         .map_err(e)
 }
