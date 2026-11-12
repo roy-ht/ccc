@@ -365,7 +365,12 @@ pub fn kind_color(k: MessageKind) -> Rgba {
 
 /// 「3 分前」の形。
 pub fn ago(ms: i64) -> String {
-    let d = (ccc2_board::now_ms() - ms).max(0) / 1000;
+    ago_at(ccc2_board::now_ms(), ms)
+}
+
+/// `now`（ミリ秒）から見た `ms` の経過時間の表示（`ago` の中身。テストのため時刻を受け取る）。
+fn ago_at(now: i64, ms: i64) -> String {
+    let d = (now - ms).max(0) / 1000;
     match d {
         0..=59 => format!("{d} 秒前"),
         60..=3599 => format!("{} 分前", d / 60),
@@ -398,6 +403,19 @@ pub fn tail_lines(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ago_picks_the_unit() {
+        let now = 1_000_000_000;
+        assert_eq!(ago_at(now, now), "0 秒前");
+        assert_eq!(ago_at(now, now + 5_000), "0 秒前", "先の時刻は 0 秒前");
+        assert_eq!(ago_at(now, now - 59_999), "59 秒前");
+        assert_eq!(ago_at(now, now - 60_000), "1 分前");
+        assert_eq!(ago_at(now, now - 3_599_000), "59 分前");
+        assert_eq!(ago_at(now, now - 3_600_000), "1 時間前");
+        assert_eq!(ago_at(now, now - 86_399_000), "23 時間前");
+        assert_eq!(ago_at(now, now - 86_400_000 * 3), "3 日前");
+    }
 
     #[test]
     fn tail_lines_drops_trailing_blank() {

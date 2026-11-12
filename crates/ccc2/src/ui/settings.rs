@@ -1088,7 +1088,12 @@ impl Render for Settings {
 
 /// 残り時間を「3 時間 20 分」のように。
 fn remaining(at_ms: i64) -> String {
-    let left = (at_ms - ccc2_board::now_ms()) / 1000;
+    remaining_at(ccc2_board::now_ms(), at_ms)
+}
+
+/// `now`（ミリ秒）から `at_ms` までの残りの表示（`remaining` の中身。テストのため時刻を受け取る）。
+fn remaining_at(now: i64, at_ms: i64) -> String {
+    let left = (at_ms - now) / 1000;
     if left <= 0 {
         return "期限切れ".into();
     }
@@ -1099,5 +1104,23 @@ fn remaining(at_ms: i64) -> String {
         format!("{h} 時間 {m} 分")
     } else {
         format!("{m} 分")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remaining_picks_the_unit() {
+        let now = 1_000_000_000;
+        assert_eq!(remaining_at(now, now), "期限切れ");
+        assert_eq!(remaining_at(now, now - 1), "期限切れ");
+        assert_eq!(remaining_at(now, now + 30_000), "0 分");
+        assert_eq!(remaining_at(now, now + 125 * 60_000), "2 時間 5 分");
+        assert_eq!(
+            remaining_at(now, now + (2 * 86_400 + 3 * 3_600 + 59) * 1000),
+            "2 日 3 時間"
+        );
     }
 }
