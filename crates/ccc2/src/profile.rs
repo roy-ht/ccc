@@ -139,15 +139,7 @@ pub fn settings_json(paths: &Paths, exe: &str, peers: &Peers) -> Result<Vec<u8>,
         json!({"type": "command", "command": format!("'{exe}' statusline"), "padding": 0}),
     );
     // 設定への書き込みを禁じる（うっかりを防ぐ。すり抜けたものは照合で戻す）
-    let perms = obj
-        .entry("permissions")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !perms.is_object() {
-        *perms = Value::Object(Map::new());
-    }
-    let deny = perms
-        .as_object_mut()
-        .unwrap()
+    let deny = obj_entry(obj, "permissions")
         .entry("deny")
         .or_insert_with(|| Value::Array(vec![]));
     if !deny.is_array() {
@@ -306,21 +298,9 @@ pub fn prepare_claude_json(paths: &Paths, dirs: &[&str]) -> Result<(), String> {
     let before = v.clone();
     let obj = v.as_object_mut().unwrap();
     obj.insert("hasCompletedOnboarding".into(), Value::Bool(true));
-    let projects = obj
-        .entry("projects")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !projects.is_object() {
-        *projects = Value::Object(Map::new());
-    }
-    let projects = projects.as_object_mut().unwrap();
+    let projects = obj_entry(obj, "projects");
     for d in dirs {
-        let p = projects
-            .entry(d.to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !p.is_object() {
-            *p = Value::Object(Map::new());
-        }
-        let p = p.as_object_mut().unwrap();
+        let p = obj_entry(projects, d);
         p.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
         p.insert("hasCompletedProjectOnboarding".into(), Value::Bool(true));
     }
@@ -336,6 +316,15 @@ pub fn prepare_claude_json(paths: &Paths, dirs: &[&str]) -> Result<(), String> {
 pub fn mcp_config(paths: &Paths) -> Option<PathBuf> {
     let p = paths.profile().join("mcp.json");
     p.is_file().then_some(p)
+}
+
+/// `map` の `key` の値を、JSON のオブジェクトとして返す（無い・オブジェクトでないときは空のオブジェクトにする）。
+fn obj_entry<'a>(map: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
+    let v = map.entry(key).or_insert_with(|| Value::Object(Map::new()));
+    if !v.is_object() {
+        *v = Value::Object(Map::new());
+    }
+    v.as_object_mut().unwrap()
 }
 
 fn create_private_dir(p: &Path) -> std::io::Result<()> {
