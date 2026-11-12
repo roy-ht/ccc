@@ -1,0 +1,66 @@
+[main] bundle_propose {"change_ids":[1,2],"mode":"merge","repo":"/src/web","title":"まとめ"}
+--> ok
+Bundle #1 を提案しました。人間の承認を待ちます（承認されたら分岐元のブランチへマージします）。
+=====
+[main] stack_status {}
+--> ok
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- bundle #1 [提案中] まとめ mode=merge branch=-
+  - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1)
+  - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2)
+
+## Change（Epic の成果。所属する Bundle を bundles= に示す）
+- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1) bundles=#1
+- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2) bundles=#1
+- change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3) bundles=なし
+
+## 基準のブランチ（mode=merge のマージ先）
+- /src/web: ?
+
+=====
+[main] bundle_retry {"bundle_id":1}
+--> error
+invalid: Bundle #1 は提案中です（再挑戦できるのは失敗した Bundle だけ）
+=====
+[main] stack_status {}
+--> ok
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- bundle #1 [失敗] まとめ mode=merge branch=- 失敗の理由=未コミットの変更
+  - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1)
+  - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2)
+  結果: 未コミットの変更で中止
+
+## Change（Epic の成果。所属する Bundle を bundles= に示す）
+- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1) bundles=#1
+- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2) bundles=#1
+- change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3) bundles=なし
+
+## 基準のブランチ（mode=merge のマージ先）
+- /src/web: ?
+
+=====
+[main] bundle_retry {"bundle_id":1}
+--> ok
+Bundle #1 を承認待ちに戻しました（同じ Bundle のまま再挑戦）。人間が承認すると作り直します。
+--- message epic=None kind=System author=main ref=Some("bundle:1") notify=0
+Main session が Bundle #1 を承認待ちに戻しました（再挑戦）（前回の失敗: 未コミットの変更）。人間が承認すると作り直します。
+=====
+[main] stack_status {}
+--> ok
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- bundle #1 [提案中] まとめ mode=merge branch=- 前回の失敗の理由=未コミットの変更
+  - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1)
+  - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2)
+
+## Change（Epic の成果。所属する Bundle を bundles= に示す）
+- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1) bundles=#1
+- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2) bundles=#1
+- change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3) bundles=なし
+
+## 基準のブランチ（mode=merge のマージ先）
+- /src/web: ?
+
+=====
+[main] bundle_retry {"bundle_id":1}
+--> error
+invalid: Change #2「二つ目」が衝突したままです（a.txt）。先に change_resolve(2) で競合を解消してください

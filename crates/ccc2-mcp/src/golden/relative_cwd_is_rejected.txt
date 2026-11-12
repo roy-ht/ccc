@@ -1,0 +1,3 @@
+[main] epic_create {"criteria":["c"],"cwd":"rel","goal":"g","project":"x","title":"x"}
+--> error
+Project「x」はありません。Project がまだ 1 つもないので、ccc2 の画面で作るよう人間に頼んでください。

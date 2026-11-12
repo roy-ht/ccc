@@ -1,0 +1,92 @@
+[main] epic_create {"criteria":["画面ができている"],"goal":"g","priority":"high","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[worker#1] task_add {"goal":"一覧が出る","title":"一覧の画面"}
+--> ok
+Task #1.1 を足しました。
+=====
+[worker#1] review_request {"kind":"web","note":"見て","task":"1","url":"file:///etc/passwd"}
+--> error
+invalid: url は http:// か https:// で始まる URL にしてください: file:///etc/passwd
+=====
+[worker#1] review_request {"kind":"web","note":"一覧の並びを見てほしい","task":"1","url":"http://127.0.0.1:5173/"}
+--> ok
+レビュー #1 を依頼しました（Task #1.1 は待ちになります）。結果は入力として届きます。待つ間はほかの Task を進めてかまいません。web のサービスは結果が届くまで止めないでください。
+--- message epic=Some(1) kind=Review author=epic-1 ref=Some("review:1") notify=1
+レビュー #1（Task #1.1「一覧の画面」）: 一覧の並びを見てほしい
+ブラウザで http://127.0.0.1:5173/ を開いて見てください
+=====
+[worker#1] my_epic {}
+--> ok
+# Epic #1 目標
+- Project: web
+- 状態: 待機
+- 優先度: 高
+- 作業ディレクトリ: /src/web
+- 担当: （未起動）
+
+## 目的
+g
+
+## 完了条件
+- 1. [未確認] 画面ができている
+
+## Task（1 件）
+- #1.1 [待ち] 一覧の画面
+  - 待っているもの: 人間のレビュー待ち（レビュー #1）
+  - 完了条件: 一覧が出る
+
+## レビュー依頼（新しい順）
+- レビュー #1 [レビュー待ち] Task #1.1（web）: http://127.0.0.1:5173/ — 一覧の並びを見てほしい
+
+## やり取り
+- msg #1 [記録] main: Epic を作成しました: 目標
+- msg #2 [レビュー依頼] epic-1: レビュー #1（Task #1.1「一覧の画面」）: 一覧の並びを見てほしい
+ブラウザで http://127.0.0.1:5173/ を開いて見てください
+
+=====
+[worker#1] review_request {"files":["no-such-file.md"],"kind":"files","note":"読んで","task":"1"}
+--> error
+ファイルがありません: /src/web/no-such-file.md
+=====
+[worker#1] review_request {"files":["$TMP/.tmpXXXXXX/design.md"],"kind":"files","note":"方針を読んで","task":"1"}
+--> ok
+レビュー #2 を依頼しました（Task #1.1 は待ちになります）。結果は入力として届きます。待つ間はほかの Task を進めてかまいません。
+--- message epic=Some(1) kind=Review author=epic-1 ref=Some("review:2") notify=1
+レビュー #2（Task #1.1「一覧の画面」）: 方針を読んで
+ファイル $TMP/.tmpXXXXXX/design.md を見てください
+=====
+[main] board_overview {}
+--> ok
+今の対象の Project: web（/src/web）
+
+## 進行中の Epic （1 件）
+- web #1 [待機] 目標（優先度 高）（Task 0/1、完了条件 0/1、/src/web）
+
+## 終わった Epic （新しい順に最大 20 件）
+
+## 人間のレビュー待ち
+- レビュー #2 [レビュー待ち] Task #1.1（ファイル）: $TMP/.tmpXXXXXX/design.md — 方針を読んで
+
+## まだ知らせていない報告・相談
+- msg #2 [レビュー依頼] epic #1: レビュー #1（Task #1.1「一覧の画面」）: 一覧の並びを見てほしい
+- msg #3 [レビュー依頼] epic #1: レビュー #2（Task #1.1「一覧の画面」）: 方針を読んで
+
+## 変更スタック: 片付いていない Change 0 件（積み上げ中・PR 準備済み。詳細は stack_status）
+
+=====
+[main] review_resolve {"review_id":2,"verdict":"changes_requested"}
+--> error
+invalid: 直してほしい点（コメント）を書いてください
+=====
+[main] review_resolve {"comment":"章立てを変えて","review_id":2,"verdict":"changes_requested"}
+--> ok
+レビュー #2 の結果（直してほしい）を Epic Agent に届けました。
+--- message epic=Some(1) kind=Judgment author=main ref=Some("review:2") notify=0
+人間（Main session が伝えた）がレビュー #2（Task #1.1）を差し戻しました: 章立てを変えて
+--- outbox to=epic-1
+[ccc] レビュー #2（Task #1.1）の結果: 直してほしい点があります: 章立てを変えて
+直してください。もう一度見てほしいときは review_request で依頼し直してください。

@@ -1,0 +1,71 @@
+[main] epic_create {"criteria":["文書が直っている"],"goal":"g","priority":"high","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[worker#1] task_add {"goal":"直っている","title":"手引き"}
+--> ok
+Task #1.1 を足しました。
+=====
+[worker#1] review_request {"files":["docs/a.md"],"kind":"diff","note":"文言の変更を見て","task":"1"}
+--> error
+Epic のブランチの分岐元が分かりません。base で比べる基準のコミットを指定してください
+=====
+[worker#1] review_request {"base":"abc1234","files":["../outside.md"],"kind":"diff","note":"見て","task":"1"}
+--> error
+Diff のファイルは作業ディレクトリの中にしてください: /src/web/../outside.md
+=====
+[worker#1] review_request {"base":"abc1234","files":["docs/a.md","src/removed.rs"],"head":"HEAD","kind":"diff","note":"文言の変更を見て","task":"1"}
+--> ok
+レビュー #1 を依頼しました（Task #1.1 は待ちになります）。結果は入力として届きます。待つ間はほかの Task を進めてかまいません。結果には行ごとのコメント（ファイル:行）が付くことがあります。
+--- message epic=Some(1) kind=Review author=epic-1 ref=Some("review:1") notify=1
+レビュー #1（Task #1.1「手引き」）: 文言の変更を見て
+変更（Diff）/src/web/docs/a.md, /src/web/src/removed.rs（abc1234..HEAD） を見てください。画面の「Diff を見る」で、行ごとにコメントを付けて承認・修正を求めるを返せます
+=====
+[main] review_resolve {"line_comments":[{"file":"docs/a.md","line":3,"text":"「選ぶ」にそろえて"},{"file":"src/removed.rs","line":10,"old":true,"text":"これは残して"}],"review_id":1,"verdict":"changes_requested"}
+--> ok
+レビュー #1 の結果（直してほしい）を Epic Agent に届けました。
+--- message epic=Some(1) kind=Judgment author=main ref=Some("review:1") notify=0
+人間（Main session が伝えた）がレビュー #1（Task #1.1）を差し戻しました（行ごとのコメント 2 件）
+--- outbox to=epic-1
+[ccc] レビュー #1（Task #1.1）の結果: 直してほしい点があります
+行ごとのコメント:
+- docs/a.md:3: 「選ぶ」にそろえて
+- src/removed.rs:10（変更前）: これは残して
+直してください。もう一度見てほしいときは review_request で依頼し直してください。
+=====
+[main] epic_get {"epic_id":1}
+--> ok
+# Epic #1 目標
+- Project: web
+- 状態: 待機
+- 優先度: 高
+- 作業ディレクトリ: /src/web
+- 担当: （未起動）
+
+## 目的
+g
+
+## 完了条件
+- 1. [未確認] 文書が直っている
+
+## Task（1 件）
+- #1.1 [作業中] 手引き
+  - 完了条件: 直っている
+
+## レビュー依頼（新しい順）
+- レビュー #1 [直してほしい] Task #1.1（Diff）: /src/web/docs/a.md, /src/web/src/removed.rs（abc1234..HEAD） — 文言の変更を見て
+  - docs/a.md:3: 「選ぶ」にそろえて
+  - src/removed.rs:10（変更前）: これは残して
+
+## やり取り
+- msg #1 [記録] main: Epic を作成しました: 目標
+- msg #2 [レビュー依頼] epic-1: レビュー #1（Task #1.1「手引き」）: 文言の変更を見て
+変更（Diff）/src/web/docs/a.md, /src/web/src/removed.rs（abc1234..HEAD） を見てください。画面の「Diff を見る」で、行ごとにコメントを付けて承認・修正を求めるを返せます
+- msg #3 [判断] main: 人間（Main session が伝えた）がレビュー #1（Task #1.1）を差し戻しました（行ごとのコメント 2 件）
+
+=====
+[main] review_resolve {"line_comments":[{"file":"a"}],"review_id":1,"verdict":"approved"}
+--> error
+line_comments の形が違います（file・line・text と、任意の old）: missing field `line`

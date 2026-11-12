@@ -1,0 +1,35 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"会話欄"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 会話欄
+=====
+[main] change_drop {"change_id":1}
+--> error
+invalid: 取り下げる理由を書いてください
+=====
+[main] change_drop {"change_id":1,"reason":" "}
+--> error
+invalid: 取り下げる理由を書いてください
+=====
+[main] change_drop {"change_id":1,"reason":"Change #5 で同じ内容が取り込み済み"}
+--> ok
+Change #1「会話欄」を取り下げました（ブランチ ccc/b/epic-1 は残します）。ccc2 が数秒のうちに統合ツリーを作り直し、後ろの Change の衝突が解けたら知らせます。
+--- message epic=Some(1) kind=System author=main ref=Some("change:1") notify=0
+Main sessionが Change #1「会話欄」を取り下げました。理由: Change #5 で同じ内容が取り込み済み（ブランチ ccc/b/epic-1 は残します）
+=====
+[main] stack_status {}
+--> ok
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- （まだありません）
+
+## Change（Epic の成果。所属する Bundle を bundles= に示す）
+- change #1 [取り下げ] 会話欄 (epic #1, repo /src/web, branch ccc/b/epic-1) bundles=なし
+
+## 基準のブランチ（mode=merge のマージ先）
+- /src/web: ?
+
+=====
+[main] change_drop {"change_id":1,"reason":"again"}
+--> error
+invalid: Change #1 は取り下げです（取り下げられるのは積み上げ中の Change だけ）

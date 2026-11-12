@@ -1,0 +1,56 @@
+[main] epic_create {"criteria":["テストが通る","文書を直す"],"goal":"g","priority":"high","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[main] criterion_add {"epic_id":1,"text":"速くなる"}
+--> ok
+Epic #1 に完了条件 3 を足し、Epic Agent に知らせました。
+--- outbox to=epic-1
+[ccc] Main session が完了条件 3「速くなる」を足しました。my_epic で確認してください。
+=====
+[worker#1] report_done {"criteria":[{"criterion":1,"met":true,"note":"通った"},{"criterion":2,"met":false,"note":"時間切れ"}],"summary":"x"}
+--> error
+invalid: 完了条件 3 の結果がありません
+=====
+[worker#1] report_done {"criteria":[{"criterion":1,"met":true,"note":"通った"},{"criterion":2,"met":false,"note":"時間切れ"},{"criterion":3,"met":true,"note":"2 倍"}],"summary":"x"}
+--> ok
+完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。
+--- message epic=Some(1) kind=Report author=epic-1 ref=None notify=1
+x
+完了条件: 2/3 を満たした（満たしていないもの 1 件）
+=====
+[main] epic_close {"epic_id":1}
+--> error
+満たしていない完了条件があります: 2「文書を直す」（満たしていない）。epic_instruct で続けさせるか、waive に理由を書いて見送ってください。
+=====
+[main] epic_close {"epic_id":1,"waive":[{"criterion":2,"reason":" "}]}
+--> error
+完了条件 2 を見送る理由を書いてください
+=====
+[main] epic_close {"epic_id":1,"waive":[{"criterion":9,"reason":"x"}]}
+--> error
+完了条件 9 はありません
+=====
+[main] epic_close {"epic_id":1,"waive":[{"criterion":2,"reason":"別の Epic でやる"}]}
+--> ok
+Epic #1 を閉じました。成果は変更スタックに積まれ、Epic Agent は止まります。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Main session が Epic を閉じました。（完了条件 2 を見送り: 別の Epic でやる）
+=====
+[main] epic_reopen {"epic_id":1}
+--> error
+reason が必要です
+=====
+[main] epic_reopen {"epic_id":1,"reason":"文書も直す"}
+--> ok
+Epic #1 を開き直しました。ccc2 が Epic Agent を起こし直し、前の会話を続けます。追加の成果は前の Change に足されます。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Main sessionが Epic を開き直しました。文書も直す
+--- outbox to=epic-1
+[ccc] Main sessionが Epic #1 を開き直しました。理由と続けてやること: 文書も直す
+=====
+[main] epic_reopen {"epic_id":1,"reason":"x"}
+--> error
+invalid: Epic #1 は待機です（開き直せるのは完了した Epic だけ。失敗・中止の Epic はやり直せます）

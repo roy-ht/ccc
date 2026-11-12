@@ -1,0 +1,186 @@
+[main] epic_create {"criteria":["a","b"],"goal":"g","priority":"high","project":"web","title":"急ぎ"}
+--> ok
+web の Epic #2 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=human ref=None notify=0
+手動の Epic を作成しました（Epic Agent が人間と対話して、目的・完了条件を決めます）
+--- message epic=Some(2) kind=System author=main ref=None notify=0
+Epic を作成しました: 急ぎ
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","priority":"low","project":"infra","title":"遠く"}
+--> ok
+infra の Epic #3 を作成しました。リモートでの実行はまだ対応していないため、Epic Agent は起動せず待機のままになります。
+--- message epic=Some(3) kind=System author=main ref=None notify=0
+Epic を作成しました: 遠く
+=====
+[main] note {"text":"全体のメモ"}
+--> ok
+記録しました。
+--- message epic=None kind=System author=main ref=None notify=0
+全体のメモ
+=====
+[main] note {"epic_id":1,"text":"Epic のメモ"}
+--> ok
+記録しました。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic のメモ
+=====
+[main] note {}
+--> error
+text が必要です
+=====
+[worker#1] epic_define {}
+--> error
+書く項目（title / goal / criteria）がありません
+=====
+[worker#1] epic_define {"criteria":["一つ目"," ","二つ目"],"goal":"人間と決めた目的","title":"白紙から"}
+--> ok
+人間と決めた内容を書きました: タイトル「白紙から」、目的、完了条件 1「一つ目」、完了条件 2「二つ目」。
+--- message epic=Some(1) kind=System author=epic-1 ref=None notify=0
+人間と決めた内容を書きました: タイトル「白紙から」、目的、完了条件 1「一つ目」、完了条件 2「二つ目」
+=====
+[worker#1] report_done {"summary":"x"}
+--> error
+invalid: 完了条件 1, 2 の結果がありません
+=====
+[worker#1] task_add {"goal":"分かる","title":"下調べ"}
+--> ok
+Task #1.1 を足しました。
+=====
+[worker#1] report_progress {"text":"半分"}
+--> ok
+記録しました。
+--- message epic=Some(1) kind=Progress author=epic-1 ref=None notify=0
+半分
+=====
+[worker#1] report_progress {"task":"1","text":"Task の途中"}
+--> ok
+記録しました。
+--- message epic=Some(1) kind=Progress author=epic-1 ref=Some("task:1.1") notify=0
+Task の途中
+=====
+[worker#1] report_progress {"task":"7","text":"x"}
+--> ok
+記録しました。
+--- message epic=Some(1) kind=Progress author=epic-1 ref=Some("task:1.7") notify=0
+x
+=====
+[worker#1] report_progress {}
+--> error
+text が必要です
+=====
+[worker#1] my_epic {}
+--> ok
+# Epic #1 白紙から
+- Project: web
+- 状態: 待機
+- 優先度: 通常
+- 作業ディレクトリ: 
+- 担当: （未起動）
+- 種類: 手動の Epic（人間が画面で作った。Epic Agent が人間と対話して目的・完了条件を決め、epic_define で書く）
+
+## 目的
+人間と決めた目的
+
+## 完了条件
+- 1. [未確認] 一つ目
+- 2. [未確認] 二つ目
+
+## Task（1 件）
+- #1.1 [未着手] 下調べ
+  - 完了条件: 分かる
+
+## やり取り
+- msg #1 [記録] human: 手動の Epic を作成しました（Epic Agent が人間と対話して、目的・完了条件を決めます）
+- msg #5 [記録] main: Epic のメモ
+- msg #6 [記録] epic-1: 人間と決めた内容を書きました: タイトル「白紙から」、目的、完了条件 1「一つ目」、完了条件 2「二つ目」
+- msg #7 [連絡] epic-1: 半分
+- msg #8 [連絡] epic-1: Task の途中
+- msg #9 [連絡] epic-1: x
+
+=====
+[worker#2] epic_define {"title":"x"}
+--> error
+epic_define は手動の Epic だけで使えます。完了条件を変えたいときは ask で Main session に相談してください。
+=====
+[main] board_overview {}
+--> ok
+今の対象の Project: infra（dev:~/infra）
+
+## 進行中の Epic （3 件）
+- infra #3 [待機] 遠く（優先度 低）（Task 0/0、完了条件 0/1、~/infra）
+- web #2 [待機] 急ぎ（優先度 高）（Task 0/0、完了条件 0/2、/src/web）
+- web #1 [待機] [手動] 白紙から（Task 0/1、完了条件 0/2、）
+
+## 終わった Epic （新しい順に最大 20 件）
+
+## 変更スタック: 片付いていない Change 0 件（積み上げ中・PR 準備済み。詳細は stack_status）
+
+=====
+[main] epic_get {"epic_id":1}
+--> ok
+# Epic #1 白紙から
+- Project: web
+- 状態: 待機
+- 優先度: 通常
+- 作業ディレクトリ: 
+- 担当: （未起動）
+- 種類: 手動の Epic（人間が画面で作った。Epic Agent が人間と対話して目的・完了条件を決め、epic_define で書く）
+
+## 目的
+人間と決めた目的
+
+## 完了条件
+- 1. [未確認] 一つ目
+- 2. [未確認] 二つ目
+
+## Task（1 件）
+- #1.1 [未着手] 下調べ
+  - 完了条件: 分かる
+
+## やり取り
+- msg #1 [記録] human: 手動の Epic を作成しました（Epic Agent が人間と対話して、目的・完了条件を決めます）
+- msg #5 [記録] main: Epic のメモ
+- msg #6 [記録] epic-1: 人間と決めた内容を書きました: タイトル「白紙から」、目的、完了条件 1「一つ目」、完了条件 2「二つ目」
+- msg #7 [連絡] epic-1: 半分
+- msg #8 [連絡] epic-1: Task の途中
+- msg #9 [連絡] epic-1: x
+
+=====
+[main] epic_get {"epic_id":2}
+--> ok
+# Epic #2 急ぎ
+- Project: web
+- 状態: 待機
+- 優先度: 高
+- 作業ディレクトリ: /src/web
+- 担当: （未起動）
+
+## 目的
+g
+
+## 完了条件
+- 1. [未確認] a
+- 2. [未確認] b
+
+## Task（0 件）
+
+## やり取り
+- msg #2 [記録] main: Epic を作成しました: 急ぎ
+
+=====
+[main] project_list {}
+--> ok
+## Project
+- web（今の対象）: /src/web（ローカル、進行中の Epic 2 件）
+- infra: dev:~/infra（リモート・実行は未対応、進行中の Epic 1 件）
+
+=====
+[main] stack_status {}
+--> ok
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- （まだありません）
+
+## Change（Epic の成果。所属する Bundle を bundles= に示す）
+
+## 基準のブランチ（mode=merge のマージ先）
+

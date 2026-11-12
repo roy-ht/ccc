@@ -17,10 +17,12 @@ fn call(s: &Server, name: &str, args: Value) -> (bool, String) {
         .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))
         .unwrap();
     let res = &r["result"];
-    (
+    let out = (
         res["isError"].as_bool().unwrap_or(false),
         res["content"][0]["text"].as_str().unwrap_or("").to_string(),
-    )
+    );
+    golden::check(&s.board, &s.role, name, &args, &out);
+    out
 }
 
 #[test]
@@ -1445,4 +1447,57 @@ fn rules_and_memos_for_main() {
             .iter()
             .any(|t| t["name"] == "rules" || t["name"] == "memo")
     );
+}
+
+/// 返す文の固定（golden）のため、ほかのテストで通らない道具と、いろいろな状態の Epic が並ぶ一覧を通す。
+#[test]
+fn golden_manual_epic_notes_and_overview() {
+    let s = with_projects();
+    let p = s.board.list_projects().unwrap()[0].id;
+    let manual = s
+        .board
+        .create_epic(&ccc2_board::NewEpic::manual(p))
+        .unwrap()
+        .id;
+    call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"急ぎ","goal":"g","criteria":["a","b"],"priority":"high"}),
+    );
+    call(
+        &s,
+        "epic_create",
+        json!({"project":"infra","title":"遠く","goal":"g","criteria":["c"],"priority":"low"}),
+    );
+    call(&s, "note", json!({"text":"全体のメモ"}));
+    call(&s, "note", json!({"epic_id": manual, "text":"Epic のメモ"}));
+    call(&s, "note", json!({}));
+
+    let w = as_worker(s, manual);
+    call(&w, "epic_define", json!({}));
+    call(
+        &w,
+        "epic_define",
+        json!({"title":"白紙から","goal":"人間と決めた目的","criteria":["一つ目"," ","二つ目"]}),
+    );
+    call(&w, "report_done", json!({"summary":"x"}));
+    call(&w, "task_add", json!({"title":"下調べ","goal":"分かる"}));
+    call(&w, "report_progress", json!({"text":"半分"}));
+    call(
+        &w,
+        "report_progress",
+        json!({"text":"Task の途中","task":"1"}),
+    );
+    call(&w, "report_progress", json!({"text":"x","task":"7"}));
+    call(&w, "report_progress", json!({}));
+    call(&w, "my_epic", json!({}));
+    let other = as_worker(as_main(w), manual + 1);
+    call(&other, "epic_define", json!({"title":"x"}));
+
+    let m = as_main(other);
+    call(&m, "board_overview", json!({}));
+    call(&m, "epic_get", json!({"epic_id": manual}));
+    call(&m, "epic_get", json!({"epic_id": manual + 1}));
+    call(&m, "project_list", json!({}));
+    call(&m, "stack_status", json!({}));
 }

@@ -1,0 +1,39 @@
+[main] project_cleanup {"action":"list","project":"web"}
+--> ok
+Project「web」の片付けで消してよいもの: （なし。残ったファイルはすべて知らせます）
+=====
+[main] project_cleanup {"action":"add","pattern":"target/","project":"web"}
+--> ok
+「target/」を足しました。Project「web」の片付けで消してよいもの: target/
+=====
+[main] project_cleanup {"action":"add","pattern":"*.log","project":"web"}
+--> ok
+「*.log」を足しました。Project「web」の片付けで消してよいもの: target/, *.log
+=====
+[main] project_list {}
+--> ok
+## Project
+- web: /src/web（ローカル、進行中の Epic 0 件）
+  - 片付けで消してよいもの（worktree に残っても知らせずに片付ける）: target/, *.log
+- infra: dev:~/infra（リモート・実行は未対応、進行中の Epic 0 件）
+
+=====
+[main] project_cleanup {"action":"add","pattern":"*","project":"web"}
+--> error
+invalid: 片付けで消してよいもの「*」は使えません（すべてに当たるパターンは指定できません）
+=====
+[main] project_cleanup {"action":"add","project":"web"}
+--> error
+add には pattern が要ります
+=====
+[main] project_cleanup {"action":"remove","pattern":"target/","project":"web"}
+--> ok
+「target/」を消しました。Project「web」の片付けで消してよいもの: *.log
+=====
+[main] project_cleanup {"action":"remove","pattern":"target/","project":"web"}
+--> error
+「target/」は Project「web」の片付けで消してよいものにありません
+=====
+[main] project_cleanup {"action":"list","project":"nope"}
+--> error
+Project「nope」はありません。あるのは web, infra です。

@@ -1,0 +1,33 @@
+[main] epic_create {"criteria":["c"],"goal":"g","priority":"high","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[worker#1] task_add {"goal":"g","title":"調べる"}
+--> ok
+Task #1.1 を足しました。
+=====
+[worker#1] task_update {"state":"waiting","task":"1"}
+--> error
+invalid: 待ちにするときは、何を待っているか（wait_reason）を書いてください
+=====
+[worker#1] task_update {"assignee":"sub-a","handoff":{"next":"答えを見て決める"},"state":"waiting","task":"1","wait_reason":"相談の答え"}
+--> ok
+Task #1.1 を更新しました（待ち）。
+=====
+[worker#1] artifact_add {"kind":"file","location":"$TMP/.tmpXXXXXX/wt/src/out.txt"}
+--> ok
+成果物「$TMP/.tmpXXXXXX/wt/src/out.txt」を記録しました。注意: $TMP/.tmpXXXXXX/wt/src/out.txt は worktree の中にあり、worktree を片付けると消えます。残すものは Project の共有するディレクトリなど本来の場所に置いてください。
+=====
+[worker#1] artifact_add {"kind":"data","location":"$TMP/.tmpXXXXXX/wt/data/out.csv"}
+--> ok
+成果物「$TMP/.tmpXXXXXX/wt/data/out.csv」を記録しました。
+=====
+[worker#1] artifact_add {"kind":"pr","location":"https://example.com/pr/1"}
+--> ok
+成果物「https://example.com/pr/1」を記録しました。
+=====
+[worker#1] artifact_add {"kind":"thing","location":"x"}
+--> error
+kind が読めません: thing

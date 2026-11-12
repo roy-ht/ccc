@@ -1,0 +1,133 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[worker#1] task_add {"title":"調べる"}
+--> error
+Task の完了条件（goal）を、確かめられる形で書いてください
+=====
+[worker#1] task_add {"goal":"原因が分かる","title":"調べる"}
+--> ok
+Task #1.1 を足しました。
+=====
+[worker#1] task_add {"detail":"a.rs","goal":"テストが通る","title":"直す"}
+--> ok
+Task #1.2 を足しました。
+=====
+[worker#1] report_done {"summary":"x"}
+--> error
+終わっていない Task があります: #1.1, #1.2。task_update で done か dropped にしてから報告してください。
+=====
+[worker#1] task_update {"handoff":"v2 を使う","state":"done","task":"1"}
+--> error
+invalid: Task #1.1 の完了条件「原因が分かる」を確かめた結果（result）を書いてください
+=====
+[worker#1] task_update {"handoff":"v2 を使う","result":"原因は v1 の不具合","state":"done","task":"1"}
+--> ok
+Task #1.1 を更新しました（完了）。
+=====
+[worker#1] task_update {"state":"dropped","task":"1.2"}
+--> ok
+Task #1.2 を更新しました（取りやめ）。すべての Task が終わりました。仕上げの確認をしたら report_done で報告してください。
+=====
+[worker#1] task_update {"state":"done","task":"9.9"}
+--> error
+#9.x は Epic #1 の Task ではありません
+=====
+[worker#1] task_update {"state":"half","task":"1"}
+--> error
+state は todo / doing / waiting / done / dropped のどれかです: half
+=====
+[worker#1] epic_handoff {}
+--> error
+done / next / notes / open のどれかを書いてください
+=====
+[worker#1] epic_handoff {"done":"調べた","open":"残りは無し"}
+--> ok
+再開のための情報を書き残しました。
+=====
+[worker#1] epic_handoff {"next":"報告"}
+--> ok
+再開のための情報を書き残しました。
+=====
+[worker#1] change_checkpoint {"title":"前半"}
+--> ok
+区切りの Change を積むよう ccc2 に頼みました（未コミットの変更もコミットします）。
+=====
+[worker#1] report_done {"artifacts":[{"kind":"data","location":"/data/out.csv","task":"1"}],"criteria":[{"criterion":1,"met":true,"note":"ok"}],"summary":"できた"}
+--> ok
+完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。
+--- message epic=Some(1) kind=Report author=epic-1 ref=None notify=1
+できた
+完了条件: 1/1 を満たした
+=====
+[worker#1] my_epic {}
+--> ok
+# Epic #1 目標
+- Project: web
+- 状態: 確認待ち
+- 優先度: 通常
+- 作業ディレクトリ: /src/web
+- 担当: （未起動）
+
+## 目的
+g
+
+## 完了条件
+- 1. [満たした] c — ok
+
+## 結果
+できた
+
+## Task（2 件）
+- #1.1 [完了] 調べる
+  - 完了条件: 原因が分かる
+  - 結果: 原因は v1 の不具合
+  - 注意点: v2 を使う
+- #1.2 [取りやめ] 直す
+  - 完了条件: テストが通る
+  - 内容: a.rs
+
+## 成果物
+- [生成データ] /data/out.csv（Task #1.1）
+
+## 再開のための情報（handoff）
+- 済んだこと: 調べた
+- 次にやること: 報告
+- 未解決: 残りは無し
+
+## やり取り
+- msg #1 [記録] main: Epic を作成しました: 目標
+- msg #2 [報告] epic-1: できた
+完了条件: 1/1 を満たした
+
+=====
+[main] epic_instruct {"epic_id":1,"task":"#1.1","text":"もう少し"}
+--> ok
+指示を送りました。
+--- message epic=Some(1) kind=Instruction author=main ref=Some("task:1.1") notify=0
+もう少し
+--- outbox to=epic-1
+[ccc] Main session からの指示（Task #1.1「調べる」について）: もう少し
+=====
+[main] task_add {"epic_id":1,"title":"追加"}
+--> ok
+Task #1.3 を足し、Epic Agent に知らせました。
+--- outbox to=epic-1
+[ccc] Main session が Task #1.3「追加」を足しました。my_epic で確認してください。
+=====
+[main] epic_close {"epic_id":1,"note":"確認した"}
+--> error
+終わっていない Task があります: #1.3「追加」（未着手）。epic_instruct で続けさせるか、drop_open_tasks に理由を書いて取り下げてください。
+=====
+[main] epic_close {"drop_open_tasks":"今回は不要","epic_id":1,"note":"確認した"}
+--> ok
+Epic #1 を閉じました。成果は変更スタックに積まれ、Epic Agent は止まります。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Main session が Epic を閉じました。確認した（終わっていない Task 1 件を取り下げました: 今回は不要）
+=====
+[main] epic_close {"epic_id":1}
+--> error
+Epic #1 は既に完了です

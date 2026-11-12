@@ -1,0 +1,20 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"tmp","title":"調査"}
+--> ok
+tmp の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 調査
+=====
+[worker#1] epic_create {"cwd":"/tmp","goal":"g","title":"x"}
+--> error
+この役割では使えない道具です: epic_create
+=====
+[worker#1] report_done {"summary":"できた"}
+--> error
+invalid: 完了条件 1 の結果がありません
+=====
+[worker#1] report_done {"criteria":[{"criterion":1,"met":true,"note":"確かめた"}],"summary":"できた"}
+--> ok
+完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。
+--- message epic=Some(1) kind=Report author=epic-1 ref=None notify=1
+できた
+完了条件: 1/1 を満たした

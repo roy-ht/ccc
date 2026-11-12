@@ -1,0 +1,14 @@
+[main] project_focus {"project":"infra"}
+--> ok
+Project「infra」（dev:~/infra）を対象にしました。
+=====
+[main] project_list {}
+--> ok
+## Project
+- web: /src/web（ローカル、進行中の Epic 0 件）
+- infra（今の対象）: dev:~/infra（リモート・実行は未対応、進行中の Epic 0 件）
+
+=====
+[main] project_focus {"project":"zzz"}
+--> error
+Project「zzz」はありません。あるのは web, infra です。
