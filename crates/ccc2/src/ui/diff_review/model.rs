@@ -2,7 +2,6 @@
 
 use crate::ui::highlight::{Highlighter, Lang, Spans};
 use std::path::Path;
-use std::process::Command;
 
 /// 1 ファイルで見せる行の上限（大きな生成物で固まらないように）。
 const MAX_LINES: usize = 6000;
@@ -132,10 +131,9 @@ pub fn parse_unified(out: &str) -> Vec<DiffLine> {
     v
 }
 
+/// ccc2 が走らせるほかの git と同じく `ccc2_stack::local_git` を通す（設定の PATH を使い、資格情報を尋ねない）。
 fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    ccc2_stack::local_git(dir)
         .args(args)
         .output()
         .map_err(|e| format!("git を起動できません: {e}"))
