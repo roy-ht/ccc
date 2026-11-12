@@ -39,6 +39,7 @@ use super::{ago, kind_color, short_path, state_color, task_color, theme};
 use crate::auth::AuthState;
 use crate::config::{Account, Paths};
 use crate::launch;
+use crate::msg::{CccMsg, human_msg};
 use crate::orchestrator::{AgentView, Cmd, RtState, SharedRef};
 use crate::stack::{self, RepoStack};
 use ccc2_board::*;
@@ -751,14 +752,10 @@ impl BoardApp {
             .map(|t| format!("（Task {}「{}」について）", t.label(), t.title))
             .unwrap_or_default();
         let _ = self.board.add_message(&NewMessage {
-            epic_id: Some(id),
-            kind: MessageKind::Instruction,
-            author: "human".into(),
-            body: format!("{about}{text}"),
             reference: task
                 .as_ref()
                 .map(|t| format!("task:{}.{}", t.epic_id, t.seq)),
-            notify_main: false,
+            ..human_msg(Some(id), MessageKind::Instruction, format!("{about}{text}"))
         });
         match self
             .board
@@ -792,12 +789,8 @@ impl BoardApp {
             _ => None,
         };
         let res = self.board.add_message(&NewMessage {
-            epic_id,
-            kind: MessageKind::Question,
-            author: "human".into(),
-            body: text,
             reference: target.reference(),
-            notify_main: true,
+            ..human_msg(epic_id, MessageKind::Question, text).notify(true)
         });
         match res {
             Ok(_) => self.flash(format!(
@@ -817,14 +810,9 @@ impl BoardApp {
         if t.state.is_finished() {
             return;
         }
-        let _ = self.board.add_message(&NewMessage {
-            epic_id: Some(id),
-            kind: MessageKind::Instruction,
-            author: "human".into(),
-            body: text.clone(),
-            reference: None,
-            notify_main: false,
-        });
+        let _ =
+            self.board
+                .add_message(&human_msg(Some(id), MessageKind::Instruction, text.clone()));
         let _ = self
             .board
             .enqueue(&t.agent_name(), &format!("[ccc] 人間からの指示: {text}"));
@@ -857,14 +845,11 @@ impl BoardApp {
     fn set_priority(&mut self, id: i64, p: Priority, cx: &mut Context<Self>) {
         self.menu = None;
         if self.board.set_epic_priority(id, p).is_ok() {
-            let _ = self.board.add_message(&NewMessage {
-                epic_id: Some(id),
-                kind: MessageKind::Judgment,
-                author: "human".into(),
-                body: format!("人間が優先度を{}にしました。", p.label()),
-                reference: None,
-                notify_main: false,
-            });
+            let _ = self.board.add_message(&human_msg(
+                Some(id),
+                MessageKind::Judgment,
+                format!("人間が優先度を{}にしました。", p.label()),
+            ));
             self.flash(format!("Epic #{id} の優先度を{}にしました", p.label()));
         }
         self.reload();
@@ -901,14 +886,9 @@ impl BoardApp {
 
     fn cancel_epic(&mut self, id: i64, cx: &mut Context<Self>) {
         let _ = self.board.set_epic_state(id, EpicState::Cancelled);
-        let _ = self.board.add_message(&NewMessage {
-            epic_id: Some(id),
-            kind: MessageKind::Judgment,
-            author: "human".into(),
-            body: "人間が中止しました。".into(),
-            reference: None,
-            notify_main: true,
-        });
+        let _ = self.board.add_message(
+            &human_msg(Some(id), MessageKind::Judgment, "人間が中止しました。").notify(true),
+        );
         self.reload();
         cx.notify();
     }
@@ -1133,21 +1113,22 @@ impl BoardApp {
             BundleState::Rejected
         };
         let _ = self.board.set_bundle_state(id, state, None, None);
-        let _ = self.board.add_message(&NewMessage {
-            epic_id: None,
-            kind: MessageKind::Judgment,
-            author: "human".into(),
-            body: format!(
-                "Bundle #{id} を{}しました。",
-                match (approve, self.board.get_bundle(id).map(|b| b.mode)) {
-                    (false, _) => "却下",
-                    (true, Ok(BundleMode::Merge)) => "承認（分岐元へマージ）",
-                    (true, _) => "承認（PR 用ブランチ）",
-                }
-            ),
-            reference: Some(format!("bundle:{id}")),
-            notify_main: !approve,
-        });
+        let _ = self.board.add_message(
+            &human_msg(
+                None,
+                MessageKind::Judgment,
+                format!(
+                    "Bundle #{id} を{}しました。",
+                    match (approve, self.board.get_bundle(id).map(|b| b.mode)) {
+                        (false, _) => "却下",
+                        (true, Ok(BundleMode::Merge)) => "承認（分岐元へマージ）",
+                        (true, _) => "承認（PR 用ブランチ）",
+                    }
+                ),
+            )
+            .reference(format!("bundle:{id}"))
+            .notify(!approve),
+        );
         self.reload();
         cx.notify();
     }

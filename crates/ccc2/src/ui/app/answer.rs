@@ -231,14 +231,9 @@ impl BoardApp {
         if epic_id.is_none() {
             return;
         }
-        let _ = self.board.add_message(&NewMessage {
-            epic_id,
-            kind: MessageKind::Judgment,
-            author: "human".into(),
-            body,
-            reference: None,
-            notify_main: false,
-        });
+        let _ = self
+            .board
+            .add_message(&human_msg(epic_id, MessageKind::Judgment, body));
         self.reload();
     }
 
