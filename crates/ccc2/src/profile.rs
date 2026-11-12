@@ -227,14 +227,23 @@ fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> 
     let mut synced = Synced::default();
     let stamp = ccc2_board::now_ms();
     let save_dir = paths.logs().join(format!("tampered-{stamp}"));
-    let keep = |rel: &str, body: &[u8], synced: &mut Synced| {
+    // 書き換えられた内容を残す。残せなければ、上書きして消してしまわないよう、ここで止める
+    let keep = |rel: &str, body: &[u8], synced: &mut Synced| -> Result<(), String> {
         let dst = save_dir.join(rel);
-        if let Some(d) = dst.parent() {
-            let _ = std::fs::create_dir_all(d);
+        let saved = match dst.parent() {
+            Some(d) => std::fs::create_dir_all(d),
+            None => Ok(()),
         }
-        let _ = std::fs::write(&dst, body);
+        .and_then(|_| std::fs::write(&dst, body));
+        if let Err(e) = saved {
+            return Err(format!(
+                "書き換えられた {rel} を {} に残せませんでした（戻さずに止めました）: {e}",
+                dst.display()
+            ));
+        }
         synced.restored.push(rel.to_string());
         synced.saved_to = Some(save_dir.clone());
+        Ok(())
     };
     // あるべきファイル
     for (rel, body) in &want {
@@ -247,7 +256,7 @@ fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> 
         if let (Some(now), Some(h)) = (&now, last.get(rel))
             && hash(now) != *h
         {
-            keep(rel, now, &mut synced);
+            keep(rel, now, &mut synced)?;
         }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -262,7 +271,7 @@ fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> 
         for (rel, body) in found {
             if !want.contains_key(&rel) {
                 if !last.contains_key(&rel) || last.get(&rel) != Some(&hash(&body)) {
-                    keep(&rel, &body, &mut synced);
+                    keep(&rel, &body, &mut synced)?;
                 }
                 extra.push(rel);
             }
@@ -465,6 +474,27 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(p.claude_dir().join("CLAUDE.md")).unwrap(),
             "# v2\n"
+        );
+    }
+
+    #[test]
+    fn stops_without_overwriting_when_the_tampered_file_cannot_be_kept() {
+        let (_t, p) = tmp_paths();
+        std::fs::write(p.profile().join("settings.json"), r#"{"model":"opus"}"#).unwrap();
+        sync_with(&p, "/bin/ccc2", &no_peers()).unwrap();
+        std::fs::write(p.claude_dir().join("settings.json"), "{}").unwrap();
+        // 残す場所（logs/）を作れないようにする
+        let _ = std::fs::remove_dir_all(p.logs());
+        std::fs::write(p.logs(), "not a dir").unwrap();
+        let e = sync_with(&p, "/bin/ccc2", &no_peers()).unwrap_err();
+        assert!(
+            e.contains("settings.json") && e.contains("残せませんでした"),
+            "{e}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(p.claude_dir().join("settings.json")).unwrap(),
+            "{}",
+            "残せなかったものは上書きしない"
         );
     }
 
