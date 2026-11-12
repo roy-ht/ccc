@@ -197,3 +197,23 @@ pub enum Typed {
     /// 貼り付け（claude が求めていればブラケットペーストになる）
     Paste(String),
 }
+
+/// 端末のカーソル（`terminal.read` に `cursor: true` を付けたときに返る）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenCursor {
+    /// 読んだ文字の中の行（0 から）。文字の下の空いた行にいるときは、文字の行数以上になる
+    pub line: usize,
+    /// その行の中の桁（端末の升目。全角は 2 升。折り返しはつないだ行で数えるので、画面の幅を超えることがある）
+    pub col: usize,
+    /// claude が隠していれば false（DEC mode 25）
+    pub visible: bool,
+}
+
+/// 画面を描くために読んだもの（`Client::read_screen`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScreenRead {
+    pub text: String,
+    pub cursor: Option<ScreenCursor>,
+    /// `text` と同じ行に、SGR（反転・太字・色など）のエスケープを付けたもの
+    pub styled: Option<String>,
+}

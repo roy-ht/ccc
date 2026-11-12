@@ -363,8 +363,8 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
     let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
     if full_screen && p.lines > 0 {
         let lines = p.lines.min(FINISHED_LINES);
-        let result = match core.stitch(id, lines).await {
-            Some((text, complete)) => ReadResult { text, complete, how: "stitched".into(), why: None },
+        let mut result = match core.stitch(id, lines).await {
+            Some((text, complete)) => ReadResult { text, complete, how: "stitched".into(), why: None, cursor: None, styled: None },
             None => {
                 let st = core.lock();
                 let text = st.screens.get(&id).map(|s| crate::stitch::text(&s.screen_rows())).unwrap_or_default();
@@ -375,9 +375,12 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
                     .and_then(|t| t.status.as_ref())
                     .filter(|s| matches!(s.state.as_str(), "working" | "blocked" | "error"))
                     .map(|s| s.state.clone());
-                ReadResult { text, complete: false, how: "screen".into(), why }
+                ReadResult { text, complete: false, how: "screen".into(), why, cursor: None, styled: None }
             }
         };
+        if p.cursor {
+            result.cursor = core.lock().screens.get(&id).and_then(|s| full_screen_cursor(s, &result.text));
+        }
         core.flush_saved().await?;
         return Ok(result);
     }
@@ -388,6 +391,8 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
         let rows = t.rows as usize;
         let exact = t.screen == "exact";
         let text = core.screen_text(&st, id);
+        let at = if p.cursor { st.screens.get(&id).map(|s| (s.cursor(), s.cursor_in_text())) } else { None };
+        let styled_all = if p.styled { st.screens.get(&id).map(|s| s.styled_text()) } else { None };
         let mut complete = exact && text.is_some();
         let text = text.unwrap_or_default();
         let all: Vec<&str> = text.trim_end_matches('\n').lines().collect();
@@ -400,15 +405,41 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
         if p.lines > 0 && !t.is_live() && t.full_screen {
             complete = false;
         }
+        let cursor = match at {
+            Some((c, Some((line, col)))) if line >= start => {
+                Some(ReadCursor { line: line - start, col, visible: c.visible })
+            }
+            _ => None,
+        };
+        // The same lines as `text` (styled keeps trailing spaces, so it may have more blank lines at the end)
+        let styled = styled_all.and_then(|s| {
+            let lines: Vec<&str> = s.lines().collect();
+            (lines.len() >= all.len()).then(|| lines[start..all.len()].join("\n"))
+        });
         ReadResult {
             text: all[start..].join("\n"),
             complete,
             how: if p.lines == 0 { "screen" } else { "history" }.into(),
             why: None,
+            cursor,
+            styled,
         }
     };
     core.flush_saved().await?;
     Ok(result)
+}
+
+/// The cursor of a full-screen app, in text that ends with its screen
+/// (`stitch::text` of the rows: no joined wraps, trailing blank rows dropped).
+fn full_screen_cursor(screen: &ghostty_vt::Terminal, text: &str) -> Option<ReadCursor> {
+    let shown = crate::stitch::text(&screen.screen_rows());
+    if !text.ends_with(&shown) {
+        return None;
+    }
+    let c = screen.cursor();
+    let lines = if text.is_empty() { 0 } else { text.lines().count() };
+    let screen_lines = if shown.is_empty() { 0 } else { shown.lines().count() };
+    Some(ReadCursor { line: lines.saturating_sub(screen_lines) + c.y as usize, col: c.x as usize, visible: c.visible })
 }
 
 async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult, RpcError> {

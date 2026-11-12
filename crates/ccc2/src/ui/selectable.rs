@@ -353,6 +353,9 @@ fn to_runs(
             }
             let color = if st.link {
                 theme::accent().into()
+            } else if st.inverse {
+                // 反転: 地の色の文字を、文字の色の地に描く
+                theme::input_bg().into()
             } else if let Some(t) = st.syn {
                 theme::syntax(t).into()
             } else {
@@ -364,6 +367,8 @@ fn to_runs(
                 color,
                 background_color: if selected {
                     Some(theme::selection().into())
+                } else if st.inverse {
+                    Some(base.color)
                 } else if st.code {
                     Some(theme::card().into())
                 } else {

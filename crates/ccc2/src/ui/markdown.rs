@@ -19,6 +19,8 @@ pub struct Style {
     pub link: bool,
     /// コードの色分け（highlight.rs。Explorer・Diff のレビューで使う）
     pub syn: Option<super::highlight::Tok>,
+    /// 反転（端末の SGR 7。TUI の画面で、claude が自前で描くカーソルなど）
+    pub inverse: bool,
 }
 
 /// 飾りの付いた 1 まとまりの文字（記号は取り除いたもの）。

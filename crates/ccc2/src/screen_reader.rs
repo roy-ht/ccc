@@ -93,11 +93,13 @@ fn run(queue: &(Mutex<Queue>, Condvar), socket: &Path, shared: &SharedRef) {
             client = Client::connect(socket).ok();
         }
         let Some(c) = &client else { continue };
-        match c.read(&agent, HISTORY_LINES) {
-            Ok(text) => {
+        match c.read_screen(&agent, HISTORY_LINES) {
+            Ok(r) => {
                 let mut s = shared.lock().unwrap();
                 let a = s.agents.entry(agent).or_default();
-                a.screen = Some(text);
+                a.screen = Some(r.text);
+                a.cursor = r.cursor;
+                a.styled = r.styled;
                 a.screen_at = Some(Instant::now());
             }
             Err(e) if e.kind == "io" => client = None, // 次の依頼でつなぎ直す

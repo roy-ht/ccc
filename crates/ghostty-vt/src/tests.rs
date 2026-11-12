@@ -222,3 +222,83 @@ fn grapheme_clustering_is_on_like_ghostty() {
     t.write(b"\x1bc");
     assert!(t.dec_mode(2027), "a reset keeps it on");
 }
+
+/// The cursor's line in `plain_text`, and the text left of it on that line.
+fn at_cursor(t: &Terminal) -> (usize, String) {
+    let (line, col) = t.cursor_in_text().unwrap();
+    let text = t.plain_text();
+    let l = text.trim_end_matches('\n').lines().nth(line).unwrap_or("").to_string();
+    (line, l.chars().take(col).collect())
+}
+
+#[test]
+fn cursor_is_found_in_the_joined_text() {
+    let mut t = Terminal::new(10, 5, 1 << 20);
+    t.write(b"one\r\n\r\ntwo");
+    assert_eq!(t.cursor(), Cursor { x: 3, y: 2, visible: true });
+    assert_eq!(at_cursor(&t), (2, "two".into()), "blank rows in between count");
+
+    // A soft-wrapped row: the cursor on the second row is further right on the joined line
+    t.write(b"\r\n0123456789abc");
+    assert_eq!(at_cursor(&t), (3, "0123456789abc".into()));
+
+    // Hidden (DECTCEM off), and on a blank row below the text
+    t.write(b"\x1b[?25l\r\n");
+    assert!(!t.cursor().visible);
+    assert_eq!(t.cursor_in_text(), Some((4, 0)));
+
+    // Scrolled into history: lines still count from the top of the text
+    let mut t = Terminal::new(10, 3, 1 << 20);
+    for i in 0..20 {
+        t.write(format!("line{i}\r\n").as_bytes());
+    }
+    t.write(b"> hi");
+    assert_eq!(at_cursor(&t), (20, "> hi".into()));
+
+    // Wide characters take two cells
+    let mut t = Terminal::new(20, 3, 1 << 20);
+    t.write("> 日本".as_bytes());
+    assert_eq!(t.cursor_in_text(), Some((0, 6)));
+}
+
+#[test]
+fn cursor_in_a_long_history_is_quick() {
+    let mut t = Terminal::new(80, 40, 64 << 20);
+    for i in 0..20_000 {
+        t.write(format!("history line {i} with some words to make it longer\r\n").as_bytes());
+    }
+    let start = std::time::Instant::now();
+    let (line, _) = t.cursor_in_text().unwrap();
+    let took = start.elapsed();
+    assert_eq!(line, 20_000);
+    assert!(took < std::time::Duration::from_millis(200), "{took:?}");
+}
+
+#[test]
+fn styled_text_keeps_the_lines_of_plain_text() {
+    let mut t = Terminal::new(10, 5, 1 << 20);
+    t.write(b"one\r\n\r\n> ab\x1b[7mc\x1b[27md  \r\n0123456789abc\x1b[1mB\x1b[0m\r\n");
+    let styled = t.styled_text();
+    assert!(styled.contains("\x1b[7mc"), "{styled:?}");
+    // 飾りを除くと、行は plain_text と同じ（行末の空白を除く）
+    let strip = |l: &str| {
+        let mut out = String::new();
+        let mut it = l.chars().peekable();
+        while let Some(c) = it.next() {
+            if c == '\x1b' {
+                for d in it.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out.trim_end().to_string()
+    };
+    let a: Vec<String> = styled.lines().map(strip).collect();
+    let plain = t.plain_text();
+    let b: Vec<&str> = plain.lines().collect();
+    assert_eq!(&a[..b.len()], &b[..]);
+}

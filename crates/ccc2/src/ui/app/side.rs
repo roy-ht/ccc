@@ -306,11 +306,11 @@ impl BoardApp {
                         .border_1()
                         .border_color(theme::warn())
                         .text_xs()
-                        .child(
-                            div()
-                                .text_color(theme::warn())
-                                .child("確認待ち（会話の欄の下で答えられます）"),
-                        )
+                        .child(div().text_color(theme::warn()).child(if self.show_tui {
+                            "確認待ち（TUI の画面を押して、↑↓・Enter で答えられます）"
+                        } else {
+                            "確認待ち（会話の欄の下で答えられます）"
+                        }))
                         .child(self.notice("main-blocked", &msg, cx)),
                 )
             })

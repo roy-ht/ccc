@@ -19,3 +19,8 @@
 - `paths.rs`: core の状態と設定の場所を `HC_STATE_HOME` / `HC_CONFIG_HOME` で指定できるようにし、`XDG_*` より先に見る。
   `platform::program_env` はこの 2 つを端末の中のプログラムに渡さない。ccc2 は `XDG_*` を書き換えない
   （書き換えると、core の環境を引き継ぐエージェントの git などが `~/.config/git/config` を読まなくなるため）
+- `terminal.read` の `cursor`（API のみ）: 画面を自分で描くクライアント（ccc2 の GUI）のために、端末のカーソルの位置
+  （返す文字の中の行・升目。折り返しはつないだ行で数える）と見える/見えない（DEC mode 25）を `cursor` で返す。
+  全画面のアプリは画面の行から数える。ghostty-vt に `Terminal::cursor` / `cursor_in_text` を足した
+- `terminal.read` の `styled`（API のみ）: 同じ行に SGR のエスケープを付けたもの（ghostty の VT の書き出し。`Terminal::styled_text`）を `styled` で返す。
+  ccc2 の GUI が反転（claude が自前で描くカーソル）を描くため

@@ -357,6 +357,27 @@ pub struct ReadParams {
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
     pub lines: usize,
+    /// Also say where the cursor is in the text (ccc2: a viewer drawing the cursor).
+    #[arg(skip)]
+    #[serde(default)]
+    pub cursor: bool,
+    /// Also return the same lines with their SGR styles (ccc2: a viewer drawing inverse video).
+    #[arg(skip)]
+    #[serde(default)]
+    pub styled: bool,
+}
+
+/// Where the terminal's cursor is in the text read.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadCursor {
+    /// Line of the text (0 = the first line returned). May be past the last
+    /// line when the cursor sits on blank rows below the text.
+    pub line: usize,
+    /// Cell column on that line (wide characters take two cells; soft-wrapped
+    /// rows are joined, so this can exceed the screen width).
+    pub col: usize,
+    /// False while the program hides the cursor (DEC mode 25).
+    pub visible: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -370,6 +391,13 @@ pub struct ReadResult {
     /// is not scrolled in these states).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// With `cursor`: where the cursor is (a live terminal only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<ReadCursor>,
+    /// With `styled`: `text` with SGR escape sequences, line for line (a live,
+    /// main-screen terminal only; trailing spaces are kept).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub styled: Option<String>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
