@@ -17,7 +17,9 @@ pub mod memory;
 mod message;
 mod meta;
 mod migrate;
+#[macro_use]
 mod model;
+mod notification;
 mod project;
 mod review;
 mod schema;
@@ -32,6 +34,7 @@ pub use exchange::{Exchange, Link, LinkOrigin};
 pub use level::Level;
 pub use memory::{CommonRules, MemoryItem, RuleScope};
 pub use model::*;
+pub use notification::{DISMISSED, Dest, NewNotification, Notification, NotifyEvent, SKIPPED};
 pub use review::{line_comments_text, valid_review_url};
 
 use db::{query_list, query_one};

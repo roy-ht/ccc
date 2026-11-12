@@ -13,10 +13,20 @@ pub struct RpcError {
 
 impl RpcError {
     pub fn new(kind: &str, message: impl Into<String>, hint: impl Into<String>) -> Self {
-        RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into() }
+        RpcError {
+            code: -32000,
+            kind: kind.into(),
+            message: message.into(),
+            hint: hint.into(),
+        }
     }
     fn protocol(code: i64, kind: &str, message: impl Into<String>) -> Self {
-        RpcError { code, kind: kind.into(), message: message.into(), hint: "see `hc schema`".into() }
+        RpcError {
+            code,
+            kind: kind.into(),
+            message: message.into(),
+            hint: "see `hc schema`".into(),
+        }
     }
     pub fn parse_error(message: impl Into<String>) -> Self {
         Self::protocol(-32700, "parse_error", message)
@@ -25,7 +35,11 @@ impl RpcError {
         Self::protocol(-32600, "invalid_request", message)
     }
     pub fn unknown_method(method: &str) -> Self {
-        Self::protocol(-32601, "unknown_method", format!("unknown method {method:?}"))
+        Self::protocol(
+            -32601,
+            "unknown_method",
+            format!("unknown method {method:?}"),
+        )
     }
     pub fn invalid_params(message: impl Into<String>) -> Self {
         Self::protocol(-32602, "invalid_params", message)
@@ -35,7 +49,12 @@ impl RpcError {
         self
     }
     pub fn internal(message: impl Into<String>) -> Self {
-        RpcError { code: -32603, kind: "internal".into(), message: message.into(), hint: String::new() }
+        RpcError {
+            code: -32603,
+            kind: "internal".into(),
+            message: message.into(),
+            hint: String::new(),
+        }
     }
 
     pub fn to_json(&self) -> Value {
@@ -90,7 +109,12 @@ fn ref_name(schema: &Value) -> Option<&str> {
 /// results and nested types stay shared definitions.
 /// The API as an OpenRPC document (what OpenAPI is to HTTP): methods with named
 /// params, result and errors, shared types under `components/schemas`.
-pub fn openrpc(methods: Vec<Value>, defs: Map<String, Value>, version: &str, generation: u32) -> Value {
+pub fn openrpc(
+    methods: Vec<Value>,
+    defs: Map<String, Value>,
+    version: &str,
+    generation: u32,
+) -> Value {
     let methods: Vec<Value> = methods
         .into_iter()
         .map(|m| {
@@ -140,16 +164,31 @@ pub fn openrpc(methods: Vec<Value>, defs: Map<String, Value>, version: &str, gen
         "methods": methods,
         "components": {"schemas": defs},
     });
-    serde_json::from_str(&doc.to_string().replace("\"#/$defs/", "\"#/components/schemas/")).unwrap_or(doc)
+    serde_json::from_str(
+        &doc.to_string()
+            .replace("\"#/$defs/", "\"#/components/schemas/"),
+    )
+    .unwrap_or(doc)
 }
 
-pub fn share_definitions(mut methods: Vec<Value>, mut defs: Map<String, Value>) -> (Vec<Value>, Map<String, Value>) {
+pub fn share_definitions(
+    mut methods: Vec<Value>,
+    mut defs: Map<String, Value>,
+) -> (Vec<Value>, Map<String, Value>) {
     let used_elsewhere = |name: &str, defs: &Map<String, Value>, methods: &[Value]| {
         let needle = format!("\"#/$defs/{name}\"");
-        let in_results = methods.iter().any(|m| m["result"].to_string().contains(&needle));
-        in_results || defs.iter().any(|(k, v)| k != name && v.to_string().contains(&needle))
+        let in_results = methods
+            .iter()
+            .any(|m| m["result"].to_string().contains(&needle));
+        in_results
+            || defs
+                .iter()
+                .any(|(k, v)| k != name && v.to_string().contains(&needle))
     };
-    let params: Vec<Option<String>> = methods.iter().map(|m| ref_name(&m["params"]).map(String::from)).collect();
+    let params: Vec<Option<String>> = methods
+        .iter()
+        .map(|m| ref_name(&m["params"]).map(String::from))
+        .collect();
     for (m, name) in methods.iter_mut().zip(&params) {
         if let Some(name) = name {
             m["params"] = defs.get(name).cloned().unwrap_or_default();

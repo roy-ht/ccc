@@ -6,6 +6,7 @@
 //!   メニューの「新しいウィンドウを開く」（⌘N）か Dock のアイコンの右クリックから開く
 //! - 画面を開かないコマンド（`ccc2 exec` / `ccc2 secret` / `ccc2 statusline` / `ccc2 --help-migration`）は cli.rs
 
+mod alerts;
 mod answer;
 mod auth;
 mod cli;
@@ -54,7 +55,14 @@ fn main() {
             workspace::open_chooser(cx);
         }
     });
+    // Keychain の秘密を、以前の形（secret ごとの項目）から 1 つの項目へ移す（ccc2-secrets の migrate）。
+    // 画面を止めないよう別のスレッドで行う。移す前でも、エージェントの起動は古い項目を読めるので困らない
+    std::thread::spawn(migrate_secrets);
     app.run(move |cx: &mut App| {
+        // 通知を押したとき（ccc2 を終えた後に押して起動し直したときも、ここで受ける。ウィンドウを開くより前に登録する）
+        cx.on_system_notification_response(|r, cx| {
+            workspace::open_from_notification(&r.tag, cx);
+        });
         // アカウントのレベルを起動時の値で固定し、起動中の書き換えは戻す
         levels::init();
         cx.spawn(async move |cx| {
@@ -107,6 +115,8 @@ fn main() {
                             tray::TrayEvent::Quit => cx.quit(),
                         }
                     }
+                    // オーケストレーターが積んだ macOS の通知を出す・消す
+                    workspace::deliver_mac_alerts(cx);
                     // アカウントや動いているものが変わったらメニューを作り直す
                     let now = workspace::tray_accounts(cx);
                     let key: Vec<(String, bool)> =
@@ -183,4 +193,34 @@ fn record_panics() {
         }
         prev(info);
     }));
+}
+
+/// Keychain の秘密を 1 つの項目へ移す（名前と件数だけを記録に出す。値は出さない）。
+fn migrate_secrets() {
+    match ccc2_secrets::Store::default().migrate() {
+        Ok(r) => {
+            if !r.moved.is_empty() {
+                eprintln!(
+                    "ccc2: Keychain の secret {} 件を 1 つの項目へ移しました: {}",
+                    r.moved.len(),
+                    r.moved.join(", ")
+                );
+            }
+            if !r.conflicts.is_empty() {
+                eprintln!(
+                    "ccc2: 以前の形の secret のうち、新しい項目と値が違うものは消さずに残しました（新しい項目の値を使います）: {}",
+                    r.conflicts.join(", ")
+                );
+            }
+            if !r.not_deleted.is_empty() {
+                eprintln!(
+                    "ccc2: 移した secret の以前の項目を消せませんでした（次の起動でもう一度消します）: {}",
+                    r.not_deleted.join(", ")
+                );
+            }
+        }
+        Err(e) => eprintln!(
+            "ccc2: Keychain の secret を 1 つの項目へ移せません（以前の項目のまま使います）: {e}"
+        ),
+    }
 }

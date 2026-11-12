@@ -4,7 +4,11 @@ use super::*;
 
 /// What a binary says it is (`hc 0.2.0`), if it is a working hc.
 pub(super) fn version_of(path: &std::path::Path) -> Option<String> {
-    let out = std::process::Command::new(path).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
+    let out = std::process::Command::new(path)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && v.starts_with("hc ")).then_some(v)
 }
@@ -23,7 +27,11 @@ pub(super) fn release_version(s: &str) -> Result<String, String> {
 /// `hc 0.1.9` is older than `hc 0.2.0`; anything unparsed is not older.
 pub(super) fn older(a: &str, b: &str) -> bool {
     let parts = |v: &str| -> Option<Vec<u64>> {
-        v.strip_prefix("hc ")?.split(['.', '-']).take(3).map(|p| p.parse().ok()).collect()
+        v.strip_prefix("hc ")?
+            .split(['.', '-'])
+            .take(3)
+            .map(|p| p.parse().ok())
+            .collect()
     };
     matches!((parts(a), parts(b)), (Some(a), Some(b)) if a < b)
 }
@@ -32,16 +40,25 @@ pub(super) fn older(a: &str, b: &str) -> bool {
 /// replaced is still running. Do not start a core just to check its version.
 pub(super) fn up_to_date(paths: &Paths, release: &str, human: String) -> Result<Out, RpcError> {
     let this = format!("hc {}", env!("CARGO_PKG_VERSION"));
-    let mut out = Out { json: json!({"release": release, "now": this, "updated": false}), human };
+    let mut out = Out {
+        json: json!({"release": release, "now": this, "updated": false}),
+        human,
+    };
     if let Some(stream) = client::connect_existing(paths) {
         let status = client::call(&stream, "server.status", json!({}))?;
-        if older(&format!("hc {}", status["version"].as_str().unwrap_or_default()), &this) {
+        if older(
+            &format!("hc {}", status["version"].as_str().unwrap_or_default()),
+            &this,
+        ) {
             client::call(&stream, "server.restart", json!({}))?;
             wait_closed(&stream);
             let status = call(paths, "server.status", json!({}))?;
             out.json["restarted"] = true.into();
             out.json["pid"] = status["pid"].clone();
-            out.human.push_str(&format!("; older core restarted (pid {}), terminals kept", status["pid"]));
+            out.human.push_str(&format!(
+                "; older core restarted (pid {}), terminals kept",
+                status["pid"]
+            ));
         }
     }
     Ok(out)
@@ -54,7 +71,9 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
     let source = crate::platform::update_source(from);
     let from = source.as_path();
     let refused = |why: String, hint: &str| RpcError::new("refused", why, hint);
-    let dest = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| RpcError::internal(e.to_string()))?;
+    let dest = std::env::current_exe()
+        .and_then(|e| e.canonicalize())
+        .map_err(|e| RpcError::internal(e.to_string()))?;
     let shown = dest.display().to_string();
     if let Some(manager) = client::installed_by() {
         let how = match manager {
@@ -71,14 +90,23 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         return Err(refused(format!("{shown} belongs to {manager}"), how));
     }
     let was = format!("hc {}", env!("CARGO_PKG_VERSION"));
-    let now = version_of(from).ok_or_else(|| refused(format!("{} is not a working hc", from.display()), ""))?;
+    let now = version_of(from)
+        .ok_or_else(|| refused(format!("{} is not a working hc", from.display()), ""))?;
     if older(&now, &was) && !force {
-        return Err(refused(format!("{now} is older than this {was}"), "--force to go back anyway"));
+        return Err(refused(
+            format!("{now} is older than this {was}"),
+            "--force to go back anyway",
+        ));
     }
     // Staged beside it, checked, then swapped in: never a half-written hc.
-    crate::platform::swap_in(from, &dest, |staged| version_of(staged).as_deref() == Some(now.as_str())).map_err(
+    crate::platform::swap_in(from, &dest, |staged| {
+        version_of(staged).as_deref() == Some(now.as_str())
+    })
+    .map_err(
         |e| match (e.kind(), crate::platform::bundle_update_hint()) {
-            (std::io::ErrorKind::InvalidData, _) => refused(format!("the copy of {} does not run", from.display()), ""),
+            (std::io::ErrorKind::InvalidData, _) => {
+                refused(format!("the copy of {} does not run", from.display()), "")
+            }
             (std::io::ErrorKind::InvalidInput, Some(hint)) => refused(e.to_string(), hint),
             _ => RpcError::internal(format!("cannot replace {shown}: {e}")),
         },

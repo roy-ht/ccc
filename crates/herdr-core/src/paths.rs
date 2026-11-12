@@ -27,8 +27,12 @@ impl Paths {
                 .map_or(fallback, PathBuf::from)
         };
         let (state_home, config_home) = crate::platform::data_dirs();
-        let state = xdg(&[HOME_VARS[0], "XDG_STATE_HOME"], state_home).join("herdr-core").join(&session);
-        let config = xdg(&[HOME_VARS[1], "XDG_CONFIG_HOME"], config_home).join("herdr-core").join("config.toml");
+        let state = xdg(&[HOME_VARS[0], "XDG_STATE_HOME"], state_home)
+            .join("herdr-core")
+            .join(&session);
+        let config = xdg(&[HOME_VARS[1], "XDG_CONFIG_HOME"], config_home)
+            .join("herdr-core")
+            .join("config.toml");
         // Where sockets go (Windows: the named pipe namespace), and their name prefix.
         let (run, prefix) = crate::platform::endpoints(&state);
         // HC_SOCKET, else `socket` in config, else the runtime dir. The holder sits beside it.
@@ -38,7 +42,10 @@ impl Paths {
             .or_else(|| crate::config::load(&config).ok()?.socket.map(PathBuf::from));
         let (socket, holder_socket) = match chosen {
             Some(socket) => (socket.clone(), socket.with_extension("holder.sock")),
-            None => (run.join(format!("{prefix}{session}.sock")), run.join(format!("{prefix}{session}.holder.sock"))),
+            None => (
+                run.join(format!("{prefix}{session}.sock")),
+                run.join(format!("{prefix}{session}.holder.sock")),
+            ),
         };
         // Holders listen on `<holder_socket minus .sock>.<id>.sock`: the longest path.
         let longest = holder_socket.as_os_str().len() + 1 + HOLDER_ID;
@@ -52,7 +59,12 @@ impl Paths {
                 "use a shorter HC_SESSION (or socket in the config)",
             ));
         }
-        Ok(Paths { socket, holder_socket, config, state })
+        Ok(Paths {
+            socket,
+            holder_socket,
+            config,
+            state,
+        })
     }
 
     pub fn create_dirs(&self) -> std::io::Result<()> {
@@ -77,7 +89,10 @@ pub fn read_state<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes)?;
-    std::fs::OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&tmp)?
+        .sync_all()?;
     std::fs::rename(tmp, path)
 }
 
@@ -88,8 +103,17 @@ pub const HOLDER_ID: usize = 8;
 /// dropped (cmd's `set X=a & ...` keeps the one before `&`); characters a
 /// path can't hold are refused.
 fn session(raw: Option<String>) -> Result<String, RpcError> {
-    let name = raw.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("default");
-    if name == "." || name == ".." || name.chars().any(|c| c.is_control() || r#"/\:*?"<>|"#.contains(c)) {
+    let name = raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    if name == "."
+        || name == ".."
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"/\:*?"<>|"#.contains(c))
+    {
         return Err(RpcError::new(
             "usage",
             format!("HC_SESSION {name:?} can't be a folder name"),
@@ -105,23 +129,37 @@ mod tests {
     fn only_a_missing_state_file_starts_fresh() {
         let dir = std::env::temp_dir().join(format!("hc-state-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("unreadable.json")).unwrap();
-        assert_eq!(super::read_state::<Vec<u32>>(&dir.join("missing.json")).unwrap(), Vec::<u32>::new());
+        assert_eq!(
+            super::read_state::<Vec<u32>>(&dir.join("missing.json")).unwrap(),
+            Vec::<u32>::new()
+        );
         let err = super::read_state::<Vec<u32>>(&dir.join("unreadable.json")).unwrap_err();
         assert!(err.to_string().contains("unreadable.json"), "{err}");
         super::write_atomic(&dir.join("broken.json"), b"[1,").unwrap();
         assert!(super::read_state::<Vec<u32>>(&dir.join("broken.json")).is_err());
         super::write_atomic(&dir.join("ok.json"), b"[1,2]").unwrap();
-        assert_eq!(super::read_state::<Vec<u32>>(&dir.join("ok.json")).unwrap(), [1, 2]);
+        assert_eq!(
+            super::read_state::<Vec<u32>>(&dir.join("ok.json")).unwrap(),
+            [1, 2]
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_session_name_is_trimmed_and_must_fit_in_a_path() {
         let s = |raw: Option<&str>| super::session(raw.map(Into::into)).ok();
-        assert_eq!(s(Some("smoke ")).as_deref(), Some("smoke"), "cmd's set keeps the space");
+        assert_eq!(
+            s(Some("smoke ")).as_deref(),
+            Some("smoke"),
+            "cmd's set keeps the space"
+        );
         assert_eq!(s(None).as_deref(), Some("default"));
         assert_eq!(s(Some("  ")).as_deref(), Some("default"));
-        assert_eq!(s(Some("MyTest")).as_deref(), Some("MyTest"), "names that worked keep working");
+        assert_eq!(
+            s(Some("MyTest")).as_deref(),
+            Some("MyTest"),
+            "names that worked keep working"
+        );
         for bad in ["a/b", r"a\b", "a:b", "..", "a\tb"] {
             assert_eq!(s(Some(bad)), None, "{bad:?}");
         }

@@ -38,7 +38,11 @@ fn key_code(name: &str) -> Option<(i32, char)> {
         "up" => (78, '\0'),
         "esc" | "escape" => (120, '\0'),
         _ => {
-            let n: i32 = name.strip_prefix('f')?.parse().ok().filter(|n| (1..=12).contains(n))?;
+            let n: i32 = name
+                .strip_prefix('f')?
+                .parse()
+                .ok()
+                .filter(|n| (1..=12).contains(n))?;
             (120 + n, '\0')
         }
     })
@@ -46,7 +50,11 @@ fn key_code(name: &str) -> Option<(i32, char)> {
 
 /// Encodes one key name like `ctrl+shift+tab` for this screen.
 pub fn encode(screen: &Screen, spec: &str) -> Result<Vec<u8>, RpcError> {
-    let bad = || RpcError::invalid_params(format!("unknown key {spec:?} (try enter, esc, up, ctrl+c, alt+x, f5, a)"));
+    let bad = || {
+        RpcError::invalid_params(format!(
+            "unknown key {spec:?} (try enter, esc, up, ctrl+c, alt+x, f5, a)"
+        ))
+    };
     let lower = spec.to_ascii_lowercase();
     let mut parts: Vec<&str> = lower.split('+').collect();
     // `ctrl++` style ends in an empty part for the plus key itself; we don't support it.
@@ -67,8 +75,17 @@ pub fn encode(screen: &Screen, spec: &str) -> Result<Vec<u8>, RpcError> {
         c if mods & 1 != 0 => c.to_ascii_uppercase().to_string(),
         c => c.to_string(),
     };
-    let bytes = screen.encode_key(code, mods, if mods & 6 != 0 { "" } else { &text }, ch as u32);
-    if bytes.is_empty() { Err(bad()) } else { Ok(bytes) }
+    let bytes = screen.encode_key(
+        code,
+        mods,
+        if mods & 6 != 0 { "" } else { &text },
+        ch as u32,
+    );
+    if bytes.is_empty() {
+        Err(bad())
+    } else {
+        Ok(bytes)
+    }
 }
 
 #[cfg(test)]
@@ -76,7 +93,10 @@ mod tests {
     use super::*;
 
     fn keys(screen: &Screen, names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| String::from_utf8_lossy(&encode(screen, n).unwrap()).into_owned()).collect()
+        names
+            .iter()
+            .map(|n| String::from_utf8_lossy(&encode(screen, n).unwrap()).into_owned())
+            .collect()
     }
 
     #[test]
@@ -85,16 +105,34 @@ mod tests {
         assert_eq!(
             keys(
                 &screen,
-                &["enter", "esc", "tab", "backspace", "a", "shift+a", "7", "ctrl+c", "alt+x", "up", "f1", "space"]
+                &[
+                    "enter",
+                    "esc",
+                    "tab",
+                    "backspace",
+                    "a",
+                    "shift+a",
+                    "7",
+                    "ctrl+c",
+                    "alt+x",
+                    "up",
+                    "f1",
+                    "space"
+                ]
             ),
-            ["\r", "\x1b", "\t", "\x7f", "a", "A", "7", "\x03", "\x1bx", "\x1b[A", "\x1bOP", " "]
+            [
+                "\r", "\x1b", "\t", "\x7f", "a", "A", "7", "\x03", "\x1bx", "\x1b[A", "\x1bOP", " "
+            ]
         );
         // Application cursor keys (vim, less) change what arrows send.
         screen.write(b"\x1b[?1h");
         assert_eq!(keys(&screen, &["up", "left"]), ["\x1bOA", "\x1bOD"]);
         // A program that asked for the kitty keyboard gets kitty encodings.
         screen.write(b"\x1b[>1u");
-        assert_eq!(keys(&screen, &["esc", "ctrl+backslash"]), ["\x1b[27u", "\x1b[92;5u"]);
+        assert_eq!(
+            keys(&screen, &["esc", "ctrl+backslash"]),
+            ["\x1b[27u", "\x1b[92;5u"]
+        );
         for bad in ["hello", "hyper+x", "f13", "ctrl+", ""] {
             assert!(encode(&screen, bad).is_err(), "{bad}");
         }

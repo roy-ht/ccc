@@ -82,7 +82,10 @@ pub fn verify_release_bundle(path: &std::path::Path) -> std::io::Result<()> {
     if macos_bundle::source_is_bundle(path) {
         let local = std::env::var("HERDR_RELEASES_URL")
             .is_ok_and(|url| url.trim_end_matches('/') != "https://releases.herdr.dev");
-        macos_bundle::verify(path.parent().unwrap().parent().unwrap().parent().unwrap(), local)?;
+        macos_bundle::verify(
+            path.parent().unwrap().parent().unwrap().parent().unwrap(),
+            local,
+        )?;
     }
     Ok(())
 }
@@ -101,8 +104,9 @@ pub fn update_source(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 pub fn bundle_update_hint() -> Option<&'static str> {
-    cfg!(target_os = "macos")
-        .then_some("use hc update, or --from 'Herdr Core.app' (its Contents/MacOS/herdr-core also works)")
+    cfg!(target_os = "macos").then_some(
+        "use hc update, or --from 'Herdr Core.app' (its Contents/MacOS/herdr-core also works)",
+    )
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -214,7 +218,10 @@ mod ccc2_tests {
     fn serve_is_never_moved_to_a_launchd_job() {
         let mut cmd = std::process::Command::new("/nonexistent/ccc2-runtime");
         cmd.arg("serve");
-        assert!(!super::spawn_core_job(&mut cmd, std::path::Path::new("/nonexistent/core.log")));
+        assert!(!super::spawn_core_job(
+            &mut cmd,
+            std::path::Path::new("/nonexistent/core.log")
+        ));
         assert!(!super::daemon_startup());
     }
 }

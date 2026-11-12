@@ -26,7 +26,11 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 fn check(ok: BOOL) -> io::Result<()> {
-    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 // --- Connections: named pipes in overlapped mode ---------------------------
@@ -66,7 +70,10 @@ impl Pipe {
             let mut n = 0u32;
             if GetOverlappedResult(self.raw(), &ov, &mut n, 1) == 0 {
                 return match GetLastError() {
-                    ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED | ERROR_OPERATION_ABORTED => Ok(0),
+                    ERROR_BROKEN_PIPE
+                    | ERROR_NO_DATA
+                    | ERROR_PIPE_NOT_CONNECTED
+                    | ERROR_OPERATION_ABORTED => Ok(0),
                     err => Err(io::Error::from_raw_os_error(err as i32)),
                 };
             }
@@ -76,13 +83,25 @@ impl Pipe {
 
     fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         self.io(|h, ov| unsafe {
-            ReadFile(h, buf.as_mut_ptr(), buf.len().min(u32::MAX as usize) as u32, null_mut(), ov)
+            ReadFile(
+                h,
+                buf.as_mut_ptr(),
+                buf.len().min(u32::MAX as usize) as u32,
+                null_mut(),
+                ov,
+            )
         })
     }
 
     fn write(&self, buf: &[u8]) -> io::Result<usize> {
         let n = self.io(|h, ov| unsafe {
-            WriteFile(h, buf.as_ptr(), buf.len().min(u32::MAX as usize) as u32, null_mut(), ov)
+            WriteFile(
+                h,
+                buf.as_ptr(),
+                buf.len().min(u32::MAX as usize) as u32,
+                null_mut(),
+                ov,
+            )
         })?;
         if n == 0 && !buf.is_empty() {
             return Err(io::Error::from(io::ErrorKind::BrokenPipe));
@@ -153,10 +172,20 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
             // Identification only: whoever serves this name can't act as us
             // (a fake core can't borrow an elevated hc's rights).
             let flags = FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
-            CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, null(), OPEN_EXISTING, flags, null_mut())
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                null(),
+                OPEN_EXISTING,
+                flags,
+                null_mut(),
+            )
         };
         if h != INVALID_HANDLE_VALUE {
-            return Ok(Stream(Arc::new(Pipe { handle: unsafe { OwnedHandle::from_raw_handle(h as RawHandle) } })));
+            return Ok(Stream(Arc::new(Pipe {
+                handle: unsafe { OwnedHandle::from_raw_handle(h as RawHandle) },
+            })));
         }
         // Every instance busy: one frees up as soon as the server accepts.
         if unsafe { GetLastError() } != ERROR_PIPE_BUSY {
@@ -180,16 +209,37 @@ fn pipe_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
     }
     unsafe {
         let mut token = null_mut();
-        check(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token))?;
+        check(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
         let token = OwnedHandle::from_raw_handle(token as RawHandle);
         let mut n = 0u32;
-        GetTokenInformation(token.as_raw_handle() as HANDLE, TokenUser, null_mut(), 0, &mut n);
+        GetTokenInformation(
+            token.as_raw_handle() as HANDLE,
+            TokenUser,
+            null_mut(),
+            0,
+            &mut n,
+        );
         let mut user = vec![0usize; (n as usize).div_ceil(size_of::<usize>())];
-        check(GetTokenInformation(token.as_raw_handle() as HANDLE, TokenUser, user.as_mut_ptr().cast(), n, &mut n))?;
+        check(GetTokenInformation(
+            token.as_raw_handle() as HANDLE,
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            n,
+            &mut n,
+        ))?;
         let mut sid = null_mut();
-        check(ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut sid))?;
-        let sid_text =
-            String::from_utf16_lossy(std::slice::from_raw_parts(sid, (0..).take_while(|&i| *sid.add(i) != 0).count()));
+        check(ConvertSidToStringSidW(
+            (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+            &mut sid,
+        ))?;
+        let sid_text = String::from_utf16_lossy(std::slice::from_raw_parts(
+            sid,
+            (0..).take_while(|&i| *sid.add(i) != 0).count(),
+        ));
         LocalFree(sid.cast());
         let mut elevation: TOKEN_ELEVATION = zeroed();
         check(GetTokenInformation(
@@ -199,8 +249,13 @@ fn pipe_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
             size_of::<TOKEN_ELEVATION>() as u32,
             &mut n,
         ))?;
-        let level = if elevation.TokenIsElevated != 0 { "HI" } else { "ME" };
-        let sddl = wide(format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid_text})S:(ML;;NRNW;;;{level})").as_ref());
+        let level = if elevation.TokenIsElevated != 0 {
+            "HI"
+        } else {
+            "ME"
+        };
+        let sddl =
+            wide(format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid_text})S:(ML;;NRNW;;;{level})").as_ref());
         let mut sd = null_mut();
         check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
@@ -219,15 +274,32 @@ fn pipe_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
 }
 
 fn new_instance(name: &[u16], first: bool) -> io::Result<Pipe> {
-    let flags = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    let flags = PIPE_ACCESS_DUPLEX
+        | FILE_FLAG_OVERLAPPED
+        | if first {
+            FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            0
+        };
     let mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
     let h = unsafe {
-        CreateNamedPipeW(name.as_ptr(), flags, mode, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, pipe_security()?)
+        CreateNamedPipeW(
+            name.as_ptr(),
+            flags,
+            mode,
+            PIPE_UNLIMITED_INSTANCES,
+            65536,
+            65536,
+            0,
+            pipe_security()?,
+        )
     };
     if h == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    Ok(Pipe { handle: unsafe { OwnedHandle::from_raw_handle(h as RawHandle) } })
+    Ok(Pipe {
+        handle: unsafe { OwnedHandle::from_raw_handle(h as RawHandle) },
+    })
 }
 
 /// A pipe name others connect to (blocking accepts: the holder).
@@ -237,7 +309,11 @@ pub struct Listener {
 }
 
 pub fn may_autostart(explicit: bool) -> Result<(), crate::rpc::RpcError> {
-    if explicit { Ok(()) } else { super::windows_session::check_autostart() }
+    if explicit {
+        Ok(())
+    } else {
+        super::windows_session::check_autostart()
+    }
 }
 
 pub fn status_may_start_core() -> bool {
@@ -270,7 +346,10 @@ pub fn merge_env(env: &mut BTreeMap<String, String>, extra: BTreeMap<String, Str
 pub fn listen(path: &Path) -> io::Result<Listener> {
     let name = wide(path.as_os_str());
     let first = new_instance(&name, true)?;
-    Ok(Listener { name, next: std::sync::Mutex::new(Some(first)) })
+    Ok(Listener {
+        name,
+        next: std::sync::Mutex::new(Some(first)),
+    })
 }
 
 impl Listener {
@@ -290,7 +369,8 @@ impl Listener {
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
             Err(e) => return Err(e),
         }
-        *self.next.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_instance(&self.name, false)?);
+        *self.next.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(new_instance(&self.name, false)?);
         Ok(Stream(Arc::new(pipe)))
     }
 }
@@ -315,10 +395,17 @@ impl AsyncListener {
         Ok(AsyncListener { name, next })
     }
 
-    fn create(name: &Path, first: bool) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    fn create(
+        name: &Path,
+        first: bool,
+    ) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
         let mut options = tokio::net::windows::named_pipe::ServerOptions::new();
-        options.first_pipe_instance(first).reject_remote_clients(true);
-        unsafe { options.create_with_security_attributes_raw(name, pipe_security()? as *mut c_void) }
+        options
+            .first_pipe_instance(first)
+            .reject_remote_clients(true);
+        unsafe {
+            options.create_with_security_attributes_raw(name, pipe_security()? as *mut c_void)
+        }
     }
 
     pub async fn accept(&mut self) -> io::Result<(AsyncRead, AsyncWrite)> {
@@ -335,9 +422,13 @@ pub fn remove_endpoint(_: &Path) {}
 
 /// Default homes for state and config (XDG_STATE_HOME / XDG_CONFIG_HOME win).
 pub fn data_dirs() -> (PathBuf, PathBuf) {
-    let profile = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| r"C:\".into());
-    let local = std::env::var_os("LOCALAPPDATA").map_or_else(|| profile.join(r"AppData\Local"), PathBuf::from);
-    let roaming = std::env::var_os("APPDATA").map_or_else(|| profile.join(r"AppData\Roaming"), PathBuf::from);
+    let profile = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| r"C:\".into());
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map_or_else(|| profile.join(r"AppData\Local"), PathBuf::from);
+    let roaming =
+        std::env::var_os("APPDATA").map_or_else(|| profile.join(r"AppData\Roaming"), PathBuf::from);
     (local, roaming)
 }
 
@@ -347,8 +438,11 @@ pub fn data_dirs() -> (PathBuf, PathBuf) {
 pub const MAX_SOCKET_PATH: usize = 256;
 
 pub fn endpoints(_state: &Path) -> (PathBuf, String) {
-    let user: String =
-        std::env::var("USERNAME").unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let user: String = std::env::var("USERNAME")
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     (PathBuf::from(r"\\.\pipe\"), format!("herdr-core-{user}-"))
 }
 
@@ -382,7 +476,11 @@ pub fn make_executable(_: &Path) -> io::Result<()> {
 }
 
 /// The files of a release, as they sit beside herdr-core.exe.
-const RELEASE: [&str; 3] = ["herdr-core.exe", r"conpty\conpty.dll", r"conpty\x64\OpenConsole.exe"];
+const RELEASE: [&str; 3] = [
+    "herdr-core.exe",
+    r"conpty\conpty.dll",
+    r"conpty\x64\OpenConsole.exe",
+];
 
 /// Puts the release whose herdr-core.exe is `from` where `dest`'s folder
 /// is. Windows won't overwrite a running file but will rename one: every
@@ -395,16 +493,23 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
     let src = from.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let _lock = retry(|| {
         std::os::windows::fs::OpenOptionsExt::share_mode(
-            std::fs::OpenOptions::new().create(true).truncate(false).write(true),
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true),
             0,
         )
         .open(dir.join(".update.lock"))
     })?;
-    for leftover in [dir.to_path_buf(), dir.join("conpty"), dir.join(r"conpty\x64")]
-        .iter()
-        .filter_map(|d| std::fs::read_dir(d).ok())
-        .flatten()
-        .flatten()
+    for leftover in [
+        dir.to_path_buf(),
+        dir.join("conpty"),
+        dir.join(r"conpty\x64"),
+    ]
+    .iter()
+    .filter_map(|d| std::fs::read_dir(d).ok())
+    .flatten()
+    .flatten()
     {
         // Only what an update named: <release file>.<old|new|failed>-<pid>-<32 hex>.
         let name = leftover.file_name().to_string_lossy().to_ascii_lowercase();
@@ -457,7 +562,11 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
         }
         Ok(())
     })();
-    let cleanup = |staged: &[(PathBuf, PathBuf)]| staged.iter().for_each(|(s, _)| drop(std::fs::remove_file(s)));
+    let cleanup = |staged: &[(PathBuf, PathBuf)]| {
+        staged
+            .iter()
+            .for_each(|(s, _)| drop(std::fs::remove_file(s)))
+    };
     if let Err(e) = result {
         cleanup(&staged);
         return Err(e);
@@ -467,13 +576,16 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
     let mut swapped: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     for (new, to) in &staged {
         let old = to.exists().then(|| aside(to, "old"));
-        let step = old.as_ref().map_or(Ok(()), |old| retry(|| std::fs::rename(to, old))).and_then(|_| {
-            retry(|| std::fs::rename(new, to)).inspect_err(|_| {
-                if let Some(old) = &old {
-                    let _ = retry(|| std::fs::rename(old, to));
-                }
-            })
-        });
+        let step = old
+            .as_ref()
+            .map_or(Ok(()), |old| retry(|| std::fs::rename(to, old)))
+            .and_then(|_| {
+                retry(|| std::fs::rename(new, to)).inspect_err(|_| {
+                    if let Some(old) = &old {
+                        let _ = retry(|| std::fs::rename(old, to));
+                    }
+                })
+            });
         if let Err(e) = step {
             // Back as it was, with the same patience as going forward (a
             // scanner may be reading the file we just moved in). What can't
@@ -486,12 +598,19 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
                 {
                     let keep = aside(to, "keep");
                     let _ = std::fs::rename(old, &keep);
-                    stuck.push(format!("{} (the previous one is {})", to.display(), keep.display()));
+                    stuck.push(format!(
+                        "{} (the previous one is {})",
+                        to.display(),
+                        keep.display()
+                    ));
                 }
             }
             cleanup(&staged);
             if !stuck.is_empty() {
-                return Err(io::Error::other(format!("{e}; and could not put back {}", stuck.join(", "))));
+                return Err(io::Error::other(format!(
+                    "{e}; and could not put back {}",
+                    stuck.join(", ")
+                )));
             }
             return Err(e);
         }
@@ -507,7 +626,8 @@ fn retry<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         match op() {
             // Access denied, sharing violation.
             Err(e)
-                if matches!(e.raw_os_error(), Some(5 | 32)) && start.elapsed() < std::time::Duration::from_secs(5) =>
+                if matches!(e.raw_os_error(), Some(5 | 32))
+                    && start.elapsed() < std::time::Duration::from_secs(5) =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
@@ -518,7 +638,12 @@ fn retry<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 
 pub fn file_identity(m: &std::fs::Metadata) -> String {
     use std::os::windows::fs::MetadataExt;
-    format!("{}:{}:{}", m.creation_time(), m.last_write_time(), m.file_size())
+    format!(
+        "{}:{}:{}",
+        m.creation_time(),
+        m.last_write_time(),
+        m.file_size()
+    )
 }
 
 // --- Processes -------------------------------------------------------------
@@ -538,15 +663,24 @@ pub fn spawn_detached(cmd: Command, log: File) -> io::Result<()> {
             None => env.remove(&k),
         };
     }
-    let parts: Vec<String> =
-        std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|a| quote(&a.to_string_lossy())).collect();
+    let parts: Vec<String> = std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|a| quote(&a.to_string_lossy()))
+        .collect();
     let mut line = wide(parts.join(" ").as_ref());
     let mut block = env_block(&env);
-    let nul = std::fs::OpenOptions::new().read(true).write(true).open("NUL")?;
+    let nul = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("NUL")?;
     unsafe {
         let handles = [nul.as_raw_handle() as HANDLE, log.as_raw_handle() as HANDLE];
         for h in handles {
-            check(SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))?;
+            check(SetHandleInformation(
+                h,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            ))?;
         }
         let mut n = 0usize;
         InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut n);
@@ -651,9 +785,17 @@ pub fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
 }
 
 pub fn random_bytes(bytes: &mut [u8]) {
-    use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
-    let status =
-        unsafe { BCryptGenRandom(null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    use windows_sys::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+    let status = unsafe {
+        BCryptGenRandom(
+            null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
     assert_eq!(status, 0, "BCryptGenRandom failed");
 }
 
@@ -662,7 +804,15 @@ pub fn sha256(bytes: &[u8]) -> Option<String> {
     use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
     let mut out = [0u8; 32];
     let status = unsafe {
-        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, null(), 0, bytes.as_ptr(), bytes.len() as u32, out.as_mut_ptr(), 32)
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            null(),
+            0,
+            bytes.as_ptr(),
+            bytes.len() as u32,
+            out.as_mut_ptr(),
+            32,
+        )
     };
     (status == 0).then(|| out.iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -673,14 +823,21 @@ pub async fn termination() {
 }
 
 pub fn hostname() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "windows".into()).to_lowercase()
+    std::env::var("COMPUTERNAME")
+        .unwrap_or_else(|_| "windows".into())
+        .to_lowercase()
 }
 
 /// This system's own id (MachineGuid, new on a sysprepped clone). None when unreadable.
 pub fn machine_id() -> Option<String> {
     use std::os::windows::process::CommandExt;
     let out = std::process::Command::new("reg")
-        .args(["query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"])
+        .args([
+            "query",
+            r"HKLM\SOFTWARE\Microsoft\Cryptography",
+            "/v",
+            "MachineGuid",
+        ])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .output()
         .ok()?;
@@ -712,7 +869,9 @@ fn conpty() -> io::Result<&'static ConPty> {
             .ok()
             .and_then(|e| Some(e.parent()?.join(r"conpty\conpty.dll")))
             .filter(|p| p.is_file());
-        let from = bundled.as_ref().map_or_else(|| "kernel32.dll".into(), |p| p.display().to_string());
+        let from = bundled
+            .as_ref()
+            .map_or_else(|| "kernel32.dll".into(), |p| p.display().to_string());
         // SAFETY: the names are NUL-terminated wide strings that outlive the
         // calls; a loaded module stays loaded for the life of the process.
         let module = unsafe {
@@ -722,12 +881,16 @@ fn conpty() -> io::Result<&'static ConPty> {
             }
         };
         if module.is_null() {
-            return Err(format!("cannot load ConPTY from {from}: {}", io::Error::last_os_error()));
+            return Err(format!(
+                "cannot load ConPTY from {from}: {}",
+                io::Error::last_os_error()
+            ));
         }
         type Proc = unsafe extern "system" fn() -> isize;
         // SAFETY: `module` is loaded; each name is a C string literal.
         let get = |name: &std::ffi::CStr| {
-            unsafe { GetProcAddress(module, name.as_ptr().cast()) }.ok_or_else(|| format!("{from} has no {name:?}"))
+            unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+                .ok_or_else(|| format!("{from} has no {name:?}"))
         };
         // SAFETY: these exports have exactly these signatures (consoleapi.h).
         unsafe {
@@ -787,22 +950,42 @@ impl Process {
 /// through cmd (npm installs agents as `.cmd` shims).
 fn command_line(argv: &[String], env: &BTreeMap<String, String>) -> io::Result<Vec<u16>> {
     let program = argv.first().ok_or_else(|| io::Error::other("empty argv"))?;
-    let path = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone()).unwrap_or_default();
+    let path = env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
     let exts = env
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT"))
         .map_or(".COM;.EXE;.BAT;.CMD".into(), |(_, v)| v.clone());
-    let found = resolve(program, &path, &exts)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{program}: not found on PATH")))?;
-    let ext = found.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let found = resolve(program, &path, &exts).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{program}: not found on PATH"),
+        )
+    })?;
+    let ext = found
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     if ext == "cmd" || ext == "bat" {
         return batch_line(&found, &argv[1..]).map(|l| wide(l.as_ref()));
     }
     if super::is_shell_line(argv) {
-        return Ok(wide(format!("{} /d /s /c \"{}\"", quote(&found.display().to_string()), argv[4]).as_ref()));
+        return Ok(wide(
+            format!(
+                "{} /d /s /c \"{}\"",
+                quote(&found.display().to_string()),
+                argv[4]
+            )
+            .as_ref(),
+        ));
     }
-    let line: Vec<String> =
-        std::iter::once(found.display().to_string()).chain(argv[1..].iter().cloned()).map(|a| quote(&a)).collect();
+    let line: Vec<String> = std::iter::once(found.display().to_string())
+        .chain(argv[1..].iter().cloned())
+        .map(|a| quote(&a))
+        .collect();
     Ok(wide(line.join(" ").as_ref()))
 }
 
@@ -816,11 +999,17 @@ fn batch_line(script: &Path, args: &[String]) -> io::Result<String> {
         if arg.contains(['\r', '\n', '\0']) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{} is a batch file: it can't take an argument with a line break", script.display()),
+                format!(
+                    "{} is a batch file: it can't take an argument with a line break",
+                    script.display()
+                ),
             ));
         }
-        let plain =
-            |c: char| c.is_ascii_alphanumeric() || r"#$*+-./:?@\_".contains(c) || !c.is_ascii() && !c.is_control();
+        let plain = |c: char| {
+            c.is_ascii_alphanumeric()
+                || r"#$*+-./:?@\_".contains(c)
+                || !c.is_ascii() && !c.is_control()
+        };
         let quoted = arg.is_empty() || arg.ends_with('\\') || !arg.chars().all(plain);
         line.push(' ');
         if quoted {
@@ -921,7 +1110,8 @@ pub fn spawn_pty(
         // Ctrl+C ignored is inherited (an ssh session sets it): the program
         // inherits ours, so take Ctrl+C again.
         SetConsoleCtrlHandler(None, 0);
-        let (mut in_r, mut in_w, mut out_r, mut out_w) = (null_mut(), null_mut(), null_mut(), null_mut());
+        let (mut in_r, mut in_w, mut out_r, mut out_w) =
+            (null_mut(), null_mut(), null_mut(), null_mut());
         check(CreatePipe(&mut in_r, &mut in_w, null(), 0))?;
         check(CreatePipe(&mut out_r, &mut out_w, null(), 0))?;
         let (in_r, input, output, out_w) = (
@@ -932,14 +1122,19 @@ pub fn spawn_pty(
         );
         let mut hpc: HPCON = 0;
         let hr = (conpty()?.create)(
-            COORD { X: cols as i16, Y: rows as i16 },
+            COORD {
+                X: cols as i16,
+                Y: rows as i16,
+            },
             in_r.as_raw_handle() as HANDLE,
             out_w.as_raw_handle() as HANDLE,
             0,
             &mut hpc,
         );
         if hr != 0 {
-            return Err(io::Error::other(format!("CreatePseudoConsole failed: {hr:#x}")));
+            return Err(io::Error::other(format!(
+                "CreatePseudoConsole failed: {hr:#x}"
+            )));
         }
         let console = Arc::new(PseudoConsole(std::sync::Mutex::new(Some(hpc as usize))));
 
@@ -952,7 +1147,8 @@ pub fn spawn_pty(
         }
         let job = OwnedHandle::from_raw_handle(job as RawHandle);
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         check(SetInformationJobObject(
             job.as_raw_handle() as HANDLE,
             JobObjectExtendedLimitInformation,
@@ -1001,12 +1197,28 @@ pub fn spawn_pty(
         check(started)?;
         let handle = OwnedHandle::from_raw_handle(pi.hProcess as RawHandle);
         let thread = OwnedHandle::from_raw_handle(pi.hThread as RawHandle);
-        AssignProcessToJobObject(job.as_raw_handle() as HANDLE, handle.as_raw_handle() as HANDLE);
+        AssignProcessToJobObject(
+            job.as_raw_handle() as HANDLE,
+            handle.as_raw_handle() as HANDLE,
+        );
         ResumeThread(thread.as_raw_handle() as HANDLE);
         // The console holds its own ends now.
         drop((in_r, out_w));
-        let process = Process { pid: pi.dwProcessId, handle, console: console.clone() };
-        Ok((Pty { console, input, output, job, pid: pi.dwProcessId }, process))
+        let process = Process {
+            pid: pi.dwProcessId,
+            handle,
+            console: console.clone(),
+        };
+        Ok((
+            Pty {
+                console,
+                input,
+                output,
+                job,
+                pid: pi.dwProcessId,
+            },
+            process,
+        ))
     }
 }
 
@@ -1023,7 +1235,15 @@ impl Pty {
         if let Some(hpc) = *self.console.0.lock().unwrap_or_else(|p| p.into_inner())
             && let Ok(api) = conpty()
         {
-            unsafe { (api.resize)(hpc as HPCON, COORD { X: cols as i16, Y: rows as i16 }) };
+            unsafe {
+                (api.resize)(
+                    hpc as HPCON,
+                    COORD {
+                        X: cols as i16,
+                        Y: rows as i16,
+                    },
+                )
+            };
         }
     }
 
@@ -1053,7 +1273,10 @@ pub fn wait(child: &mut Process) -> io::Result<(Option<i32>, Option<i32>)> {
     unsafe {
         WaitForSingleObject(child.handle.as_raw_handle() as HANDLE, INFINITE);
         let mut code = 0u32;
-        check(GetExitCodeProcess(child.handle.as_raw_handle() as HANDLE, &mut code))?;
+        check(GetExitCodeProcess(
+            child.handle.as_raw_handle() as HANDLE,
+            &mut code,
+        ))?;
         child.console.close();
         Ok((Some(code as i32), None))
     }
@@ -1098,7 +1321,8 @@ pub mod console {
                     return RawMode(None);
                 }
                 let (cp_out, cp_in) = (GetConsoleOutputCP(), GetConsoleCP());
-                let raw_in = (input & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))
+                let raw_in = (input
+                    & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))
                     | ENABLE_VIRTUAL_TERMINAL_INPUT;
                 SetConsoleMode(std(STD_INPUT_HANDLE), raw_in);
                 SetConsoleMode(
@@ -1128,11 +1352,15 @@ pub mod console {
     }
 
     pub fn stdin() -> std::mem::ManuallyDrop<File> {
-        std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(std(STD_INPUT_HANDLE) as RawHandle) })
+        std::mem::ManuallyDrop::new(unsafe {
+            File::from_raw_handle(std(STD_INPUT_HANDLE) as RawHandle)
+        })
     }
 
     pub fn stdout() -> std::mem::ManuallyDrop<File> {
-        std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(std(STD_OUTPUT_HANDLE) as RawHandle) })
+        std::mem::ManuallyDrop::new(unsafe {
+            File::from_raw_handle(std(STD_OUTPUT_HANDLE) as RawHandle)
+        })
     }
 
     pub fn out(bytes: &[u8]) {
@@ -1182,7 +1410,9 @@ pub mod console {
             }
             let mut buf = [0u8; 8192];
             let mut got = 0u32;
-            if ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut got, null_mut()) == 0 || got == 0 {
+            if ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut got, null_mut()) == 0
+                || got == 0
+            {
                 return None;
             }
             Some(buf[..got as usize].to_vec())

@@ -69,6 +69,12 @@ impl Orchestrator {
                     ),
                 )),
                 Ok(stack::Finished::Kept { files, cleanable }) => {
+                    self.raise(
+                        format!("worktree:{}", t.id),
+                        ccc2_board::NotifyEvent::WorktreeKept,
+                        &self.epic_subject(t.id),
+                        false,
+                    );
                     Some((true, kept_notice(t, project.as_ref(), &files, &cleanable)))
                 }
                 Err(e) => Some((false, format!("worktree を片付けられません: {e}"))),

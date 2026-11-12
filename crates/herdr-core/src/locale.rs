@@ -63,7 +63,8 @@ mod mac {
             let get = |key: CFTypeRef| {
                 let s = CFLocaleGetValue(locale, key);
                 let mut buf = [0 as c_char; 64];
-                (!s.is_null() && CFStringGetCString(s, buf.as_mut_ptr(), buf.len() as isize, UTF8) != 0)
+                (!s.is_null()
+                    && CFStringGetCString(s, buf.as_mut_ptr(), buf.len() as isize, UTF8) != 0)
                     .then(|| CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned())
             };
             let found = match (get(kCFLocaleLanguageCode), get(kCFLocaleCountryCode)) {
@@ -77,8 +78,11 @@ mod mac {
 
     /// Whether this machine has `name` (newlocale: safe beside other threads).
     pub fn exists(name: &str) -> bool {
-        let Ok(name) = CString::new(name) else { return false };
-        let loc = unsafe { libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut()) };
+        let Ok(name) = CString::new(name) else {
+            return false;
+        };
+        let loc =
+            unsafe { libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut()) };
         if !loc.is_null() {
             unsafe { libc::freelocale(loc) };
         }
@@ -91,24 +95,39 @@ mod tests {
     use super::*;
 
     fn env(vars: &[(&str, &str)]) -> BTreeMap<String, String> {
-        vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        vars.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
     fn a_missing_locale_comes_from_the_system_else_english() {
         let all = |_: &str| true;
         let none = |_: &str| false;
-        assert_eq!(missing_lang(&env(&[]), Some("tr_TR".into()), all).as_deref(), Some("tr_TR.UTF-8"));
+        assert_eq!(
+            missing_lang(&env(&[]), Some("tr_TR".into()), all).as_deref(),
+            Some("tr_TR.UTF-8")
+        );
         // English with a Turkish region: no such locale on macOS.
-        assert_eq!(missing_lang(&env(&[]), Some("en_TR".into()), none).as_deref(), Some("en_US.UTF-8"));
-        assert_eq!(missing_lang(&env(&[]), None, all).as_deref(), Some("en_US.UTF-8"));
+        assert_eq!(
+            missing_lang(&env(&[]), Some("en_TR".into()), none).as_deref(),
+            Some("en_US.UTF-8")
+        );
+        assert_eq!(
+            missing_lang(&env(&[]), None, all).as_deref(),
+            Some("en_US.UTF-8")
+        );
         assert_eq!(
             missing_lang(&env(&[("LANG", "")]), Some("de_DE".into()), all).as_deref(),
             Some("de_DE.UTF-8"),
             "empty is missing"
         );
         for set in ["LANG", "LC_ALL", "LC_CTYPE"] {
-            assert_eq!(missing_lang(&env(&[(set, "C")]), Some("tr_TR".into()), all), None, "{set} chosen by the user");
+            assert_eq!(
+                missing_lang(&env(&[(set, "C")]), Some("tr_TR".into()), all),
+                None,
+                "{set} chosen by the user"
+            );
         }
     }
 }

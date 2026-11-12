@@ -42,7 +42,11 @@ enum Row {
 /// `fold`, parents not in it fold their children.
 fn layout(items: &[Item], shown: &[usize], fold: Option<&HashSet<usize>>) -> Vec<(Row, String)> {
     let kids = |i: usize| -> Vec<usize> {
-        shown.iter().copied().filter(|&k| items[k].parent.as_deref() == Some(items[i].value.as_str())).collect()
+        shown
+            .iter()
+            .copied()
+            .filter(|&k| items[k].parent.as_deref() == Some(items[i].value.as_str()))
+            .collect()
     };
     fn count(k: usize, kids: &dyn Fn(usize) -> Vec<usize>) -> usize {
         1 + kids(k).into_iter().map(|c| count(c, kids)).sum::<usize>()
@@ -63,17 +67,34 @@ fn layout(items: &[Item], shown: &[usize], fold: Option<&HashSet<usize>>) -> Vec
         };
         for (n, &k) in kids_here[..keep].iter().enumerate() {
             let last = n + 1 == kids_here.len();
-            let (own, next) = if last { ("\u{2514}\u{2500} ", "   ") } else { ("\u{251c}\u{2500} ", "\u{2502}  ") };
-            walk(k, format!("{below}{own}"), format!("{below}{next}"), kids, fold, out);
+            let (own, next) = if last {
+                ("\u{2514}\u{2500} ", "   ")
+            } else {
+                ("\u{251c}\u{2500} ", "\u{2502}  ")
+            };
+            walk(
+                k,
+                format!("{below}{own}"),
+                format!("{below}{next}"),
+                kids,
+                fold,
+                out,
+            );
         }
         if keep < kids_here.len() {
             let hidden = kids_here[keep..].iter().map(|&k| count(k, kids)).sum();
-            out.push((Row::More { parent: i, hidden }, format!("{below}\u{2514}\u{2500} ")));
+            out.push((
+                Row::More { parent: i, hidden },
+                format!("{below}\u{2514}\u{2500} "),
+            ));
         }
     }
     let mut out = Vec::new();
     for &i in shown {
-        let root = items[i].parent.as_deref().is_none_or(|p| !shown.iter().any(|&s| items[s].value == p));
+        let root = items[i]
+            .parent
+            .as_deref()
+            .is_none_or(|p| !shown.iter().any(|&s| items[s].value == p));
         if root {
             walk(i, String::new(), String::new(), &kids, fold, &mut out);
         }
@@ -99,7 +120,14 @@ fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
                 Row::Item(i) => {
                     let head = head(*i, prefix);
                     let pad = width - head.chars().count();
-                    format!("{} {head}{}  {}", items[*i].mark, " ".repeat(pad), rest(&items[*i])).trim_end().to_string()
+                    format!(
+                        "{} {head}{}  {}",
+                        items[*i].mark,
+                        " ".repeat(pad),
+                        rest(&items[*i])
+                    )
+                    .trim_end()
+                    .to_string()
                 }
                 Row::More { hidden, .. } => format!("  {prefix}\x1b[2m{hidden} more\x1b[22m"),
             })
@@ -114,7 +142,12 @@ fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
         let room = cols.saturating_sub(width + 4 + tail + 2 * usize::from(tail > 0));
         let short = match item.short.chars().count() {
             n if n <= room => item.short.clone(),
-            _ => clip(&item.short, room.saturating_sub(1)).trim_end().to_string() + "\u{2026}",
+            _ => {
+                clip(&item.short, room.saturating_sub(1))
+                    .trim_end()
+                    .to_string()
+                    + "\u{2026}"
+            }
         };
         let gap = room.saturating_sub(plain(&short).chars().count());
         let sep = if tail > 0 { "  " } else { "" };
@@ -130,8 +163,10 @@ pub fn table(items: &[Item], cols: usize) -> Vec<String> {
 
 /// Items matching `query`, plus the parents of each match.
 fn visible(items: &[Item], query: &str) -> Vec<usize> {
-    let mut keep: Vec<bool> =
-        items.iter().map(|i| matches(&format!("{} {} {}", i.head, i.rest, i.short), query)).collect();
+    let mut keep: Vec<bool> = items
+        .iter()
+        .map(|i| matches(&format!("{} {} {}", i.head, i.rest, i.short), query))
+        .collect();
     for i in 0..items.len() {
         if !keep[i] {
             continue;
@@ -157,7 +192,10 @@ fn shown_chars(label: &str) -> impl Iterator<Item = (bool, char)> + '_ {
 
 /// The label without its color codes.
 pub fn plain(label: &str) -> String {
-    shown_chars(label).filter(|(shown, _)| *shown).map(|(_, c)| c).collect()
+    shown_chars(label)
+        .filter(|(shown, _)| *shown)
+        .map(|(_, c)| c)
+        .collect()
 }
 
 /// The first `n` visible characters, color codes kept.
@@ -176,7 +214,10 @@ fn clip(label: &str, n: usize) -> String {
 fn matches(text: &str, query: &str) -> bool {
     let text = plain(text);
     let mut chars = text.chars().flat_map(char::to_lowercase);
-    query.chars().flat_map(char::to_lowercase).all(|q| chars.any(|c| c == q))
+    query
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|q| chars.any(|c| c == q))
 }
 
 #[derive(PartialEq, Debug)]
@@ -205,7 +246,10 @@ fn keys(input: &[u8]) -> Vec<Key> {
             [0x7f | 0x08, ..] => (Key::Back, 1),
             [b'\t', ..] => (Key::Tab, 1),
             [0x1b, b'[' | b'O', more @ ..] => {
-                let end = more.iter().position(|b| (0x40..=0x7e).contains(b)).unwrap_or(more.len().saturating_sub(1));
+                let end = more
+                    .iter()
+                    .position(|b| (0x40..=0x7e).contains(b))
+                    .unwrap_or(more.len().saturating_sub(1));
                 let key = match more.get(end) {
                     Some(b'A') => Key::Up,
                     Some(b'B') => Key::Down,
@@ -215,8 +259,13 @@ fn keys(input: &[u8]) -> Vec<Key> {
             }
             [0x1b, ..] => (Key::Other, 2),
             _ => {
-                let len = (1..=4.min(rest.len())).find(|n| std::str::from_utf8(&rest[..*n]).is_ok()).unwrap_or(1);
-                match std::str::from_utf8(&rest[..len]).ok().and_then(|s| s.chars().next()) {
+                let len = (1..=4.min(rest.len()))
+                    .find(|n| std::str::from_utf8(&rest[..*n]).is_ok())
+                    .unwrap_or(1);
+                match std::str::from_utf8(&rest[..len])
+                    .ok()
+                    .and_then(|s| s.chars().next())
+                {
                     Some(c) if !c.is_control() => (Key::Text(c), len),
                     _ => (Key::Other, len),
                 }
@@ -260,18 +309,31 @@ fn screen(
     let tally = format!("{sort}  {}/{}", count.0, count.1);
     let gap = cols.saturating_sub(query.chars().count() + tally.len() + 6);
     let mut s = format!("\x1b[H\x1b[2J \x1b[1m{title}\x1b[22m\r\n");
-    s.push_str(&format!(" \x1b[36m\u{203a}\x1b[39m {query}\u{258f}{}\x1b[2m{tally}\x1b[22m\r\n", " ".repeat(gap)));
+    s.push_str(&format!(
+        " \x1b[36m\u{203a}\x1b[39m {query}\u{258f}{}\x1b[2m{tally}\x1b[22m\r\n",
+        " ".repeat(gap)
+    ));
     s.push_str(&format!("\x1b[2m{}\x1b[22m\r\n", "\u{2500}".repeat(cols)));
-    for (i, line) in lines.iter().enumerate().skip(top).take(rows.saturating_sub(4)) {
+    for (i, line) in lines
+        .iter()
+        .enumerate()
+        .skip(top)
+        .take(rows.saturating_sub(4))
+    {
         let line = clip(line, cols.saturating_sub(2));
         if i == selected {
             let pad = cols.saturating_sub(plain(&line).chars().count() + 2);
-            s.push_str(&format!("\x1b[48;5;237m\x1b[36m\u{203a}\x1b[39m {line}{}\x1b[0m\r\n", " ".repeat(pad)));
+            s.push_str(&format!(
+                "\x1b[48;5;237m\x1b[36m\u{203a}\x1b[39m {line}{}\x1b[0m\r\n",
+                " ".repeat(pad)
+            ));
         } else {
             s.push_str(&format!("  {line}\r\n"));
         }
     }
-    s.push_str(&format!("\x1b[{rows};1H \x1b[2m\u{2191}\u{2193} move   enter choose   tab sort   esc quit\x1b[22m"));
+    s.push_str(&format!(
+        "\x1b[{rows};1H \x1b[2m\u{2191}\u{2193} move   enter choose   tab sort   esc quit\x1b[22m"
+    ));
     s
 }
 
@@ -292,13 +354,23 @@ pub fn pick(title: &str, orders: &[(&str, Vec<Item>)]) -> Option<String> {
         let height = (window_size().1 as usize).saturating_sub(4).max(1);
         top = top.min(selected).max((selected + 1).saturating_sub(height));
         let cols = (window_size().0 as usize).saturating_sub(2);
-        let now = screen(title, &query, name, (shown.len(), items.len()), &draw(items, &rows, cols), selected, top);
+        let now = screen(
+            title,
+            &query,
+            name,
+            (shown.len(), items.len()),
+            &draw(items, &rows, cols),
+            selected,
+            top,
+        );
         if now != drawn {
             out(now.as_bytes());
             drawn = now;
         }
 
-        let Some(input) = next_input(&mut carry) else { break None };
+        let Some(input) = next_input(&mut carry) else {
+            break None;
+        };
         let mut leave = None;
         for key in keys(&input) {
             match key {
@@ -306,7 +378,11 @@ pub fn pick(title: &str, orders: &[(&str, Vec<Item>)]) -> Option<String> {
                 // Whatever was typed in the same read filters first.
                 Key::Enter => {
                     let items = &orders[sort].1;
-                    let rows = layout(items, &visible(items, &query), query.is_empty().then_some(&open));
+                    let rows = layout(
+                        items,
+                        &visible(items, &query),
+                        query.is_empty().then_some(&open),
+                    );
                     match rows.get(selected.min(rows.len().saturating_sub(1))) {
                         Some((Row::Item(i), _)) => leave = Some(Some(items[*i].value.clone())),
                         Some((Row::More { parent, .. }, _)) => {
@@ -362,14 +438,22 @@ mod tests {
         let mut it = item("t1", "a-long-name  pi  some-folder  done", None);
         (it.short, it.tail) = ("herdr-core / review".into(), "done".into());
         let rows = layout(std::slice::from_ref(&it), &[0], None);
-        assert_eq!(draw(std::slice::from_ref(&it), &rows, 80), ["o t1  a-long-name  pi  some-folder  done"]);
+        assert_eq!(
+            draw(std::slice::from_ref(&it), &rows, 80),
+            ["o t1  a-long-name  pi  some-folder  done"]
+        );
         let narrow = draw(std::slice::from_ref(&it), &rows, 24).remove(0);
         assert_eq!(narrow.chars().count(), 24, "{narrow}");
         assert!(
-            narrow.starts_with("o t1  herdr-core") && narrow.contains('\u{2026}') && narrow.ends_with("  done"),
+            narrow.starts_with("o t1  herdr-core")
+                && narrow.contains('\u{2026}')
+                && narrow.ends_with("  done"),
             "{narrow}"
         );
-        assert!(visible(std::slice::from_ref(&it), "review") == [0], "the short form is searched too");
+        assert!(
+            visible(std::slice::from_ref(&it), "review") == [0],
+            "the short form is searched too"
+        );
     }
 
     #[test]
@@ -377,7 +461,10 @@ mod tests {
         use Key::*;
         assert_eq!(keys(b"be\t\r"), [Text('b'), Text('e'), Tab, Enter]);
         assert_eq!(keys(b"\x1b[A\x1bOB\x1b"), [Up, Down, Cancel]);
-        assert_eq!(keys("\u{e9}\x7f\x1bx\x1b[1;5C".as_bytes()), [Text('\u{e9}'), Back, Other, Other]);
+        assert_eq!(
+            keys("\u{e9}\x7f\x1bx\x1b[1;5C".as_bytes()),
+            [Text('\u{e9}'), Back, Other, Other]
+        );
     }
 
     #[test]
@@ -398,7 +485,11 @@ mod tests {
             "o t2",
             "o t7",
         ];
-        assert_eq!(table(&items, usize::MAX), want, "a child of a finished parent is a root");
+        assert_eq!(
+            table(&items, usize::MAX),
+            want,
+            "a child of a finished parent is a root"
+        );
     }
 
     #[test]
@@ -407,9 +498,26 @@ mod tests {
         items.extend((2..=6).map(|n| item(&format!("t{n}"), "", Some("t1"))));
         items.push(item("t7", "", Some("t6")));
         let all: Vec<usize> = (0..items.len()).collect();
-        let rows: Vec<Row> = layout(&items, &all, Some(&HashSet::new())).into_iter().map(|(r, _)| r).collect();
-        assert_eq!(rows, [Row::Item(0), Row::Item(1), Row::Item(2), Row::More { parent: 0, hidden: 4 }]);
-        assert_eq!(layout(&items, &all, Some(&HashSet::from([0]))).len(), items.len());
+        let rows: Vec<Row> = layout(&items, &all, Some(&HashSet::new()))
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                Row::Item(0),
+                Row::Item(1),
+                Row::Item(2),
+                Row::More {
+                    parent: 0,
+                    hidden: 4
+                }
+            ]
+        );
+        assert_eq!(
+            layout(&items, &all, Some(&HashSet::from([0]))).len(),
+            items.len()
+        );
     }
 
     #[test]

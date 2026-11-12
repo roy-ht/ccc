@@ -22,12 +22,26 @@ pub struct Foreground {
 /// The facts about `pid`, if it is still there to read.
 #[cfg(target_os = "linux")]
 pub fn about(pid: i32) -> Option<Foreground> {
-    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string();
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()?
+        .trim_end()
+        .to_string();
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let argv =
-        cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?.display().to_string();
-    Some(Foreground { pid, name, argv, cwd })
+    let argv = cmdline
+        .split(|b| *b == 0)
+        .filter(|a| !a.is_empty())
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd"))
+        .ok()?
+        .display()
+        .to_string();
+    Some(Foreground {
+        pid,
+        name,
+        argv,
+        cwd,
+    })
 }
 
 /// A pseudo console has no foreground group: this is the terminal's first
@@ -44,7 +58,13 @@ pub fn about(pid: i32) -> Option<Foreground> {
     use windows_sys::Win32::System::Threading::*;
     use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
-    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid as u32) };
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+            0,
+            pid as u32,
+        )
+    };
     if raw.is_null() {
         return None;
     }
@@ -58,7 +78,10 @@ pub fn about(pid: i32) -> Option<Foreground> {
         let mut n = 0;
         unsafe { ReadProcessMemory(h, at, into, len, &mut n) != 0 && n == len }
     };
-    fn value<T>(read: impl Fn(*const c_void, *mut c_void, usize) -> bool, at: *const c_void) -> Option<T> {
+    fn value<T>(
+        read: impl Fn(*const c_void, *mut c_void, usize) -> bool,
+        at: *const c_void,
+    ) -> Option<T> {
         let mut v = MaybeUninit::<T>::uninit();
         read(at, v.as_mut_ptr().cast(), size_of::<T>()).then(|| unsafe { v.assume_init() })
     }
@@ -69,15 +92,25 @@ pub fn about(pid: i32) -> Option<Foreground> {
 
     let mut basic: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     let size = size_of::<PROCESS_BASIC_INFORMATION>() as u32;
-    let status =
-        unsafe { NtQueryInformationProcess(h, ProcessBasicInformation, (&raw mut basic).cast(), size, &mut 0) };
+    let status = unsafe {
+        NtQueryInformationProcess(
+            h,
+            ProcessBasicInformation,
+            (&raw mut basic).cast(),
+            size,
+            &mut 0,
+        )
+    };
     if status != 0 || basic.PebBaseAddress.is_null() {
         return None;
     }
     let peb: PEB = value(read, basic.PebBaseAddress.cast())?;
     let params: RTL_USER_PROCESS_PARAMETERS = value(read, peb.ProcessParameters.cast())?;
     // CurrentDirectory.DosPath: right after the standard handles, in what the SDK calls Reserved2.
-    let dir: UNICODE_STRING = value(read, peb.ProcessParameters.cast::<u8>().wrapping_add(0x38).cast())?;
+    let dir: UNICODE_STRING = value(
+        read,
+        peb.ProcessParameters.cast::<u8>().wrapping_add(0x38).cast(),
+    )?;
     let mut cwd = String::from_utf16(&text(dir)?).ok()?;
     if cwd.len() > 3 && cwd.ends_with('\\') {
         cwd.pop(); // Windows keeps C:\dir\; only a drive's root has one
@@ -95,11 +128,19 @@ pub fn about(pid: i32) -> Option<Foreground> {
     let argv = (0..argc as usize)
         .map(|i| unsafe {
             let arg = *list.add(i);
-            String::from_utf16_lossy(std::slice::from_raw_parts(arg, (0..).take_while(|&n| *arg.add(n) != 0).count()))
+            String::from_utf16_lossy(std::slice::from_raw_parts(
+                arg,
+                (0..).take_while(|&n| *arg.add(n) != 0).count(),
+            ))
         })
         .collect();
     unsafe { LocalFree(list.cast()) };
-    Some(Foreground { pid, name, argv, cwd })
+    Some(Foreground {
+        pid,
+        name,
+        argv,
+        cwd,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -109,12 +150,26 @@ pub fn about(pid: i32) -> Option<Foreground> {
     let name = String::from_utf8_lossy(&name[..n.max(0) as usize]).into_owned();
     let mut vnode: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
-    if unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut vnode).cast(), size) } != size {
+    if unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut vnode).cast(),
+            size,
+        )
+    } != size
+    {
         return None;
     }
     let path = unsafe { std::ffi::CStr::from_ptr(vnode.pvi_cdir.vip_path.as_ptr().cast()) };
     let (argv, _) = procargs(pid)?;
-    Some(Foreground { pid, name, argv, cwd: path.to_string_lossy().into_owned() })
+    Some(Foreground {
+        pid,
+        name,
+        argv,
+        cwd: path.to_string_lossy().into_owned(),
+    })
 }
 
 /// KERN_PROCARGS2: argc, the executable path, the arguments, then the
@@ -153,15 +208,30 @@ pub fn procargs(pid: i32) -> Option<(Vec<String>, Vec<u8>)> {
 impl Core {
     /// Keeps every live terminal's `foreground` current, with an event on each change.
     pub async fn watch_foreground(self: Arc<Self>) {
-        let ms = std::env::var("HC_FOREGROUND_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(500);
+        let ms = std::env::var("HC_FOREGROUND_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(500);
         loop {
             tokio::time::sleep(Duration::from_millis(ms)).await;
-            let live: Vec<u32> = self.lock().reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect();
+            let live: Vec<u32> = self
+                .lock()
+                .reg
+                .terminals
+                .values()
+                .filter(|t| t.is_live())
+                .map(|t| t.id())
+                .collect();
             for id in live {
                 let pgid = self.foreground(id).await;
                 let now = (pgid > 0).then(|| about(pgid)).flatten();
                 let mut st = self.lock();
-                let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live() && t.foreground != now) else {
+                let Some(t) = st
+                    .reg
+                    .terminals
+                    .get_mut(&id)
+                    .filter(|t| t.is_live() && t.foreground != now)
+                else {
                     continue;
                 };
                 if let Some(f) = &now {
@@ -169,7 +239,12 @@ impl Core {
                 }
                 t.foreground = now.clone();
                 self.save_soon();
-                self.emit(&mut st, "foreground", id, serde_json::to_value(&now).unwrap_or_default());
+                self.emit(
+                    &mut st,
+                    "foreground",
+                    id,
+                    serde_json::to_value(&now).unwrap_or_default(),
+                );
             }
         }
     }

@@ -174,6 +174,9 @@ impl Orchestrator {
         } else if name != launch::LOGIN && status.is_some() && !self.awaiting_work.contains(name) {
             self.auth_scan.insert(name.to_string());
         }
+        if name == launch::MAIN {
+            self.alert_main_status(status);
+        }
         let Some(epic_id) = launch::epic_id_of_agent(name) else {
             return;
         };
@@ -189,7 +192,18 @@ impl Orchestrator {
                         .unwrap_or_else(|| "確認".into())
                 });
                 self.check(self.board.set_epic_state(epic_id, EpicState::NeedsDecision));
-                let body = if status.and_then(|s| s.kind.as_deref()) == Some("question") {
+                let question = status.and_then(|s| s.kind.as_deref()) == Some("question");
+                self.raise(
+                    format!("blocked:{epic_id}:{}", now_ms()),
+                    if question {
+                        ccc2_board::NotifyEvent::Question
+                    } else {
+                        ccc2_board::NotifyEvent::Permission
+                    },
+                    &self.epic_subject(epic_id),
+                    false,
+                );
+                let body = if question {
                     format!("質問への答えを待っています: {what}")
                 } else {
                     format!("権限の確認で止まっています: {what}")

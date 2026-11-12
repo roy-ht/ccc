@@ -24,29 +24,37 @@ impl RegistryWriter {
         Self::start(move |bytes| write_atomic(&path, bytes))
     }
 
-    pub(super) fn start(mut write: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static) -> io::Result<Self> {
+    pub(super) fn start(
+        mut write: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
         let queue = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let (done, completed) = watch::channel(0);
         let work = queue.clone();
-        let worker = std::thread::Builder::new().name("registry-writer".into()).spawn(move || {
-            let (mutex, changed) = &*work;
-            let mut pending = mutex.lock().unwrap();
-            loop {
-                if let Some((version, bytes)) = pending.latest.take() {
-                    drop(pending);
-                    if let Err(e) = write(&bytes) {
-                        eprintln!("core: cannot save terminals: {e}");
+        let worker = std::thread::Builder::new()
+            .name("registry-writer".into())
+            .spawn(move || {
+                let (mutex, changed) = &*work;
+                let mut pending = mutex.lock().unwrap();
+                loop {
+                    if let Some((version, bytes)) = pending.latest.take() {
+                        drop(pending);
+                        if let Err(e) = write(&bytes) {
+                            eprintln!("core: cannot save terminals: {e}");
+                        }
+                        done.send_replace(version);
+                        pending = mutex.lock().unwrap();
+                    } else if pending.closed {
+                        break;
+                    } else {
+                        pending = changed.wait(pending).unwrap();
                     }
-                    done.send_replace(version);
-                    pending = mutex.lock().unwrap();
-                } else if pending.closed {
-                    break;
-                } else {
-                    pending = changed.wait(pending).unwrap();
                 }
-            }
-        })?;
-        Ok(Self { queue, completed, worker: Some(worker) })
+            })?;
+        Ok(Self {
+            queue,
+            completed,
+            worker: Some(worker),
+        })
     }
 
     /// Called under the core lock: snapshots enter the queue in state order.
@@ -118,7 +126,8 @@ mod tests {
 
     #[tokio::test]
     async fn flush_waits_for_the_atomic_replacement() {
-        let root = std::env::temp_dir().join(format!("hc-writer-{}", crate::platform::random_hex()));
+        let root =
+            std::env::temp_dir().join(format!("hc-writer-{}", crate::platform::random_hex()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("terminals.json");
         let writer = RegistryWriter::new(path.clone()).unwrap();
@@ -146,11 +155,18 @@ mod tests {
         {
             let waiting = writer.flush();
             tokio::pin!(waiting);
-            assert!(tokio::time::timeout(Duration::from_millis(10), &mut waiting).await.is_err());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), &mut waiting)
+                    .await
+                    .is_err()
+            );
             writer.save(vec![2]);
             release.send(()).unwrap();
             assert_eq!(writes.recv_timeout(Duration::from_secs(5)).unwrap(), [2]);
-            tokio::time::timeout(Duration::from_secs(1), &mut waiting).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(1), &mut waiting)
+                .await
+                .unwrap()
+                .unwrap();
         }
         release.send(()).unwrap();
         drop(writer);
@@ -168,7 +184,11 @@ mod tests {
         .unwrap();
         writer.save(vec![1]);
         writes.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(tokio::time::timeout(Duration::from_millis(10), writer.flush()).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), writer.flush())
+                .await
+                .is_err()
+        );
         release.send(()).unwrap();
         writer.flush().await.unwrap();
         writer.flush().await.unwrap();

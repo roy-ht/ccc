@@ -8,7 +8,10 @@ thread_local! {
 
 #[test]
 fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled() {
-    let root = std::path::PathBuf::from(format!("/var/tmp/hc-resize-{}", crate::platform::random_hex()));
+    let root = std::path::PathBuf::from(format!(
+        "/var/tmp/hc-resize-{}",
+        crate::platform::random_hex()
+    ));
     let paths = crate::paths::Paths {
         socket: root.join("core.sock"),
         holder_socket: root.join("holder.sock"),
@@ -16,17 +19,30 @@ fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled
         config: root.join("config.toml"),
     };
     paths.create_dirs().unwrap();
-    let core = Core::start(paths, crate::api::CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let core = Core::start(
+        paths,
+        crate::api::CoreInfo {
+            id: "test".into(),
+            name: "test".into(),
+        },
+    )
+    .unwrap();
     let id = {
         let mut st = core.lock();
         let id = st
             .reg
             .create(
-                crate::terminals::NewTerminal { argv: vec!["sh".into()], cols: 80, rows: 24, ..Default::default() },
+                crate::terminals::NewTerminal {
+                    argv: vec!["sh".into()],
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
                 0,
             )
             .unwrap();
-        st.screens.insert(id, ghostty_vt::Terminal::new(80, 24, 1 << 20));
+        st.screens
+            .insert(id, ghostty_vt::Terminal::new(80, 24, 1 << 20));
         id
     };
     let leader = Arc::new(Conn::default());
@@ -43,7 +59,11 @@ fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled
     for cols in 81..100 {
         core.viewer_resize(&leader, channel, cols, 24);
     }
-    assert_eq!(PAINTS.get(), 0, "desktop-only drags must not serialize paints");
+    assert_eq!(
+        PAINTS.get(),
+        0,
+        "desktop-only drags must not serialize paints"
+    );
     let observer = Arc::new(Conn::default());
     let observed = core.attach(&observer, id, request(true, true)).unwrap();
     observer.with(|out| {
@@ -70,13 +90,25 @@ fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled
         assert_eq!(&frame[wire::HEADER..], &[199, 0, 24, 0]);
         let frame = out.next_frame().unwrap();
         assert_eq!(frame[4], wire::DATA);
-        assert_eq!(frame[wire::HEADER], 0x18, "cancel a partial old-grid sequence");
+        assert_eq!(
+            frame[wire::HEADER],
+            0x18,
+            "cancel a partial old-grid sequence"
+        );
     });
     core.prepare_repaints(&observer);
     assert_eq!(PAINTS.get(), 1, "unchanged grid is not repainted twice");
     // Exit before the writer next wakes must still deliver the final screen.
     core.viewer_resize(&leader, channel, 200, 24);
-    core.record_finish(&mut core.lock(), id, proto::Exit { code: Some(0), signal: None }, "exited");
+    core.record_finish(
+        &mut core.lock(),
+        id,
+        proto::Exit {
+            code: Some(0),
+            signal: None,
+        },
+        "exited",
+    );
     observer.with(|out| {
         let size = out.next_frame().expect("final resize");
         assert_eq!(size[4], wire::RESIZE);

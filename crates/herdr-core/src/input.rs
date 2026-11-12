@@ -146,8 +146,11 @@ impl Draft {
                     _ => unreachable!(),
                 };
                 if reply {
-                    self.control_string =
-                        Some(ControlString { osc: *kind == b']', selector: *kind == b']', escaped: false });
+                    self.control_string = Some(ControlString {
+                        osc: *kind == b']',
+                        selector: *kind == b']',
+                        escaped: false,
+                    });
                     self.escape.clear();
                     continue;
                 }
@@ -197,9 +200,15 @@ impl Draft {
     }
 
     fn encoded_key(&mut self) {
-        let Some(body) = self.escape.strip_prefix(b"\x1b[") else { return };
-        let Some((&kind, params)) = body.split_last() else { return };
-        let Ok(params) = std::str::from_utf8(params) else { return };
+        let Some(body) = self.escape.strip_prefix(b"\x1b[") else {
+            return;
+        };
+        let Some((&kind, params)) = body.split_last() else {
+            return;
+        };
+        let Ok(params) = std::str::from_utf8(params) else {
+            return;
+        };
         let fields: Vec<&str> = params.split(';').collect();
         let number = |i: usize| fields.get(i)?.split(':').next()?.parse::<u32>().ok();
         let (code, ctrl, shift, alt) = match kind {
@@ -212,26 +221,45 @@ impl Draft {
                     _ => return,
                 };
                 let modifiers = number(1).unwrap_or(1).saturating_sub(1);
-                (code, modifiers & 4 != 0, modifiers & 1 != 0, modifiers & 2 != 0)
+                (
+                    code,
+                    modifiers & 4 != 0,
+                    modifiers & 1 != 0,
+                    modifiers & 2 != 0,
+                )
             }
             // xterm modifyOtherKeys.
             b'~' if number(0) == Some(27) => {
                 let Some(code) = number(2) else { return };
                 let modifiers = number(1).unwrap_or(1).saturating_sub(1);
-                (code, modifiers & 4 != 0, modifiers & 1 != 0, modifiers & 2 != 0)
+                (
+                    code,
+                    modifiers & 4 != 0,
+                    modifiers & 1 != 0,
+                    modifiers & 2 != 0,
+                )
             }
             // Win32-input-mode: Unicode character, key-down, control-state.
             b'_' if number(3) == Some(1) => {
                 let Some(code) = number(2) else { return };
                 let modifiers = number(4).unwrap_or(0);
-                (code, modifiers & 12 != 0, modifiers & 16 != 0, modifiers & 3 != 0)
+                (
+                    code,
+                    modifiers & 12 != 0,
+                    modifiers & 16 != 0,
+                    modifiers & 3 != 0,
+                )
             }
             _ => return,
         };
         if (code == 13 && shift) || (alt && matches!(code, 66 | 70 | 98 | 102)) {
             return;
         }
-        self.key(if ctrl && (64..=127).contains(&code) { code & 31 } else { code });
+        self.key(if ctrl && (64..=127).contains(&code) {
+            code & 31
+        } else {
+            code
+        });
     }
 }
 
@@ -256,7 +284,12 @@ pub enum Step {
 }
 
 fn env_ms(var: &str, default: u64) -> Duration {
-    Duration::from_millis(std::env::var(var).ok().and_then(|v| v.parse().ok()).unwrap_or(default))
+    Duration::from_millis(
+        std::env::var(var)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default),
+    )
 }
 
 /// How long a person must have stopped typing before an agent's send goes in.
@@ -280,7 +313,11 @@ fn state_word(t: &Terminal) -> Option<String> {
 /// A paste the way a terminal sends one: bracketed when the program asked.
 pub fn paste(bracketed: bool, text: &str) -> Vec<u8> {
     let text = text.replace("\x1b[201~", "");
-    if bracketed { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.into_bytes() }
+    if bracketed {
+        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+    } else {
+        text.into_bytes()
+    }
 }
 
 /// ccc2: why an agent's input that must not wait was not typed.
@@ -311,9 +348,12 @@ pub fn typed_bytes(screen: &ghostty_vt::Terminal, items: &[Typed]) -> Result<Vec
     for item in items {
         match item {
             Typed::Key(name) => out.extend(crate::keys::encode(screen, name)?),
-            Typed::Text(text) => {
-                out.extend(text.chars().filter(|c| !c.is_control()).collect::<String>().into_bytes())
-            }
+            Typed::Text(text) => out.extend(
+                text.chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+                    .into_bytes(),
+            ),
             Typed::Paste(text) => {
                 // A terminal sends line ends as CR, the way Enter would.
                 let text = text.replace("\r\n", "\r").replace('\n', "\r");
@@ -358,20 +398,29 @@ impl Core {
             let draft = protect_draft && st.gates.get(&id).is_some_and(|g| g.draft.pending);
             (st.queues.entry(id).or_default().clone(), draft)
         };
-        let _message = if protect_draft { Some(queue.messages.lock().await) } else { None };
+        let _message = if protect_draft {
+            Some(queue.messages.lock().await)
+        } else {
+            None
+        };
         let _waiting = protect_draft.then(|| PersonWait { core: self, id });
         let mut prepare = Some(prepare);
         let (out, steps, _delivery) = loop {
             let delivery = queue.delivery.lock().await;
             let prepared = {
                 let mut st = self.lock();
-                let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or_else(|| {
-                    RpcError::new(
-                        "finished",
-                        format!("{} has finished", crate::terminals::address(id)),
-                        format!("hc read {}", crate::terminals::address(id)),
-                    )
-                })?;
+                let t = st
+                    .reg
+                    .terminals
+                    .get(&id)
+                    .filter(|t| t.is_live())
+                    .ok_or_else(|| {
+                        RpcError::new(
+                            "finished",
+                            format!("{} has finished", crate::terminals::address(id)),
+                            format!("hc read {}", crate::terminals::address(id)),
+                        )
+                    })?;
                 t.check_program()?;
                 let gate = st.gates.entry(id).or_default();
                 let draft = protect_draft && gate.draft.pending && Instant::now() < deadline;
@@ -379,7 +428,9 @@ impl Core {
                     gate.waiting_for_person = draft;
                 }
                 waited_for_person |= draft;
-                let left = gate.last_human.map_or(Duration::ZERO, |t| quiet.saturating_sub(t.elapsed()));
+                let left = gate
+                    .last_human
+                    .map_or(Duration::ZERO, |t| quiet.saturating_sub(t.elapsed()));
                 // ccc2: a caller that must not wait (a GUI's delivery loop) is told at once instead.
                 if refuse_person && (draft || !left.is_zero()) {
                     return Err(person_typing(id));
@@ -435,8 +486,15 @@ impl Core {
 
     /// Paste + Enter, after a person has paused typing. Refuses a blocked
     /// program (typing would answer its dialog) unless `force`.
-    pub async fn send(&self, id: u32, text: &str, force: bool, only_if: Option<&str>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, force, only_if, false, false).await
+    pub async fn send(
+        &self,
+        id: u32,
+        text: &str,
+        force: bool,
+        only_if: Option<&str>,
+    ) -> Result<Sent, RpcError> {
+        self.send_message(id, text, force, only_if, false, false)
+            .await
     }
 
     /// ccc2: like `send`, but refuses (`person_typing`) instead of waiting while a
@@ -448,7 +506,8 @@ impl Core {
         force: bool,
         only_if: Option<&str>,
     ) -> Result<Sent, RpcError> {
-        self.send_message(id, text, force, only_if, false, true).await
+        self.send_message(id, text, force, only_if, false, true)
+            .await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
@@ -512,15 +571,29 @@ impl Core {
             })
             .await?;
         let started = if reported {
-            let went =
-                |st: &State| st.reg.terminals.get(&id).is_none_or(|t| t.turn > turn || working(t) || !t.is_live());
+            let went = |st: &State| {
+                st.reg
+                    .terminals
+                    .get(&id)
+                    .is_none_or(|t| t.turn > turn || working(t) || !t.is_live())
+            };
             self.wait_for(started_window(), went).await;
             let st = self.lock();
-            Some(st.reg.terminals.get(&id).is_some_and(|t| t.turn > turn || working(t)))
+            Some(
+                st.reg
+                    .terminals
+                    .get(&id)
+                    .is_some_and(|t| t.turn > turn || working(t)),
+            )
         } else {
             None
         };
-        Ok(Sent { status, turn, started, waited_for_person })
+        Ok(Sent {
+            status,
+            turn,
+            started,
+            waited_for_person,
+        })
     }
 
     /// A starting agent can report before it is ready for a paste (Pi swaps its
@@ -531,14 +604,13 @@ impl Core {
         loop {
             let ready = {
                 let st = self.lock();
-                let age = st
-                    .reg
-                    .terminals
-                    .get(&id)
-                    .map(|t| Duration::from_millis(crate::runtime::now_ms().saturating_sub(t.created_ms)));
+                let age = st.reg.terminals.get(&id).map(|t| {
+                    Duration::from_millis(crate::runtime::now_ms().saturating_sub(t.created_ms))
+                });
                 age.is_none_or(|age| {
                     age >= Duration::from_millis(STARTUP_MS)
-                        || st.last_output.get(&id).map_or(age, Instant::elapsed) >= env_ms("HC_SETTLE_MS", 800)
+                        || st.last_output.get(&id).map_or(age, Instant::elapsed)
+                            >= env_ms("HC_SETTLE_MS", 800)
                 })
             };
             if ready {
@@ -547,8 +619,14 @@ impl Core {
             if Instant::now() >= deadline {
                 return Err(RpcError::new(
                     "unavailable",
-                    format!("{} is still starting: its output has not settled", crate::terminals::address(id)),
-                    format!("nothing was typed; check hc read {}, then retry", crate::terminals::address(id)),
+                    format!(
+                        "{} is still starting: its output has not settled",
+                        crate::terminals::address(id)
+                    ),
+                    format!(
+                        "nothing was typed; check hc read {}, then retry",
+                        crate::terminals::address(id)
+                    ),
                 ));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -561,15 +639,23 @@ impl Core {
     /// Returns whether it was held.
     pub fn type_as_person(&self, id: u32, items: &[Typed]) -> Result<bool, RpcError> {
         let mut st = self.lock();
-        let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or_else(|| {
-            RpcError::new(
-                "finished",
-                format!("{} has finished", crate::terminals::address(id)),
-                format!("hc read {}", crate::terminals::address(id)),
-            )
-        })?;
+        let t = st
+            .reg
+            .terminals
+            .get(&id)
+            .filter(|t| t.is_live())
+            .ok_or_else(|| {
+                RpcError::new(
+                    "finished",
+                    format!("{} has finished", crate::terminals::address(id)),
+                    format!("hc read {}", crate::terminals::address(id)),
+                )
+            })?;
         t.check_program()?;
-        let screen = st.screens.get(&id).ok_or_else(|| RpcError::new("unavailable", "no screen yet", ""))?;
+        let screen = st
+            .screens
+            .get(&id)
+            .ok_or_else(|| RpcError::new("unavailable", "no screen yet", ""))?;
         let bytes = typed_bytes(screen, items)?;
         if bytes.is_empty() {
             return Ok(false);
@@ -598,14 +684,26 @@ impl Core {
     }
 
     /// Esc for programs that report status, else ctrl+c; then watch what happens.
-    pub async fn interrupt(&self, id: u32, timeout: Duration) -> Result<(Interrupted, String), RpcError> {
+    pub async fn interrupt(
+        &self,
+        id: u32,
+        timeout: Duration,
+    ) -> Result<(Interrupted, String), RpcError> {
         let (reported, pid) = {
             let st = self.lock();
-            let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
+            let t = st
+                .reg
+                .terminals
+                .get(&id)
+                .ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
             t.check_program()?;
             (t.reported, t.pid.unwrap_or(0) as i32)
         };
-        let before = if reported { -1 } else { self.foreground(id).await };
+        let before = if reported {
+            -1
+        } else {
+            self.foreground(id).await
+        };
         let key = self
             .type_in(id, Duration::ZERO, false, false, |st, t| {
                 let default = if reported { "esc" } else { "ctrl+c" };
@@ -618,7 +716,12 @@ impl Core {
             .0;
         let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
         if reported {
-            let settled = |st: &State| st.reg.terminals.get(&id).is_none_or(|t| !t.is_live() || !working(t));
+            let settled = |st: &State| {
+                st.reg
+                    .terminals
+                    .get(&id)
+                    .is_none_or(|t| !t.is_live() || !working(t))
+            };
             self.wait_for(timeout, settled).await;
             let st = self.lock();
             let outcome = match st.reg.terminals.get(&id) {
@@ -653,7 +756,11 @@ impl Core {
             let Some(link) = st.link(id) else { return -1 };
             link.send(&proto::frame(proto::FOREGROUND, id, &[]));
         }
-        tokio::time::timeout(Duration::from_secs(1), rx).await.ok().and_then(Result::ok).unwrap_or(-1)
+        tokio::time::timeout(Duration::from_secs(1), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(-1)
     }
 }
 
@@ -665,28 +772,65 @@ mod tests {
     #[test]
     fn typed_input_is_encoded_for_the_screen() {
         let mut screen = ghostty_vt::Terminal::new(80, 24, 1 << 20);
-        let typed = |screen: &ghostty_vt::Terminal, items: &[Typed]| typed_bytes(screen, items).unwrap();
-        let keys = |names: &[&str]| names.iter().map(|n| Typed::Key(n.to_string())).collect::<Vec<_>>();
+        let typed =
+            |screen: &ghostty_vt::Terminal, items: &[Typed]| typed_bytes(screen, items).unwrap();
+        let keys = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| Typed::Key(n.to_string()))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
             typed(
                 &screen,
                 &keys(&[
-                    "enter", "backspace", "tab", "shift+tab", "esc", "up", "down", "left", "right", "home", "end",
-                    "pageup", "pagedown", "ctrl+c", "ctrl+u", "delete"
+                    "enter",
+                    "backspace",
+                    "tab",
+                    "shift+tab",
+                    "esc",
+                    "up",
+                    "down",
+                    "left",
+                    "right",
+                    "home",
+                    "end",
+                    "pageup",
+                    "pagedown",
+                    "ctrl+c",
+                    "ctrl+u",
+                    "delete"
                 ])
             ),
             b"\r\x7f\t\x1b[Z\x1b\x1b[A\x1b[B\x1b[D\x1b[C\x1b[H\x1b[F\x1b[5~\x1b[6~\x03\x15\x1b[3~"
         );
         // Text as typed, committed input-method text included; control characters dropped.
-        assert_eq!(typed(&screen, &[Typed::Text("Ab!日本語\x1b\r".into())]), "Ab!日本語".as_bytes());
+        assert_eq!(
+            typed(&screen, &[Typed::Text("Ab!日本語\x1b\r".into())]),
+            "Ab!日本語".as_bytes()
+        );
         // A paste: line ends as CR, bracketed only when the program asked.
-        assert_eq!(typed(&screen, &[Typed::Paste("a\r\nb\nc".into())]), b"a\rb\rc");
+        assert_eq!(
+            typed(&screen, &[Typed::Paste("a\r\nb\nc".into())]),
+            b"a\rb\rc"
+        );
         screen.write(b"\x1b[?2004h");
-        assert_eq!(typed(&screen, &[Typed::Paste("x\n".into())]), b"\x1b[200~x\r\x1b[201~");
+        assert_eq!(
+            typed(&screen, &[Typed::Paste("x\n".into())]),
+            b"\x1b[200~x\r\x1b[201~"
+        );
         assert!(typed_bytes(&screen, &[Typed::Key("hyper+x".into())]).is_err());
         // The JSON form clients send.
-        let items: Vec<Typed> = serde_json::from_str(r#"[{"key":"enter"},{"text":"a"},{"paste":"b"}]"#).unwrap();
-        assert_eq!(items, [Typed::Key("enter".into()), Typed::Text("a".into()), Typed::Paste("b".into())]);
+        let items: Vec<Typed> =
+            serde_json::from_str(r#"[{"key":"enter"},{"text":"a"},{"paste":"b"}]"#).unwrap();
+        assert_eq!(
+            items,
+            [
+                Typed::Key("enter".into()),
+                Typed::Text("a".into()),
+                Typed::Paste("b".into())
+            ]
+        );
     }
 
     #[test]
@@ -700,10 +844,16 @@ mod tests {
         let human = gate.last_human;
         gate.set_busy(true);
         assert!(gate.viewer(b"automatic", false).is_empty());
-        assert!(!gate.has_held(), "automatic replies are not a person interrupting a scroll");
+        assert!(
+            !gate.has_held(),
+            "automatic replies are not a person interrupting a scroll"
+        );
         assert_eq!(gate.last_human, human);
         gate.viewer(b"\r\x15", false);
-        assert!(gate.draft.pending, "automatic input cannot submit or clear a person's draft");
+        assert!(
+            gate.draft.pending,
+            "automatic input cannot submit or clear a person's draft"
+        );
         gate.viewer(b"typed", true);
         assert!(gate.has_held());
         assert_eq!(gate.set_busy(false), b"automatic\r\x15typed");
@@ -719,7 +869,11 @@ mod tests {
             gate.viewer(held, true);
             gate.viewer(b"automatic reply", false);
             gate.submitted();
-            assert_eq!(gate.draft.pending, !held.is_empty() && !held.ends_with(b"\r"), "{held:?}");
+            assert_eq!(
+                gate.draft.pending,
+                !held.is_empty() && !held.ends_with(b"\r"),
+                "{held:?}"
+            );
             let mut expected = held.to_vec();
             expected.extend_from_slice(b"automatic reply");
             assert_eq!(gate.set_busy(false), expected);
@@ -745,7 +899,13 @@ mod tests {
             }
             assert!(!draft.pending, "{clear:?}");
         }
-        for keep in [b"\x7f".as_slice(), b"\x08", b"\x1b", b"\x1b[A", b"\x1b[13;1:3u"] {
+        for keep in [
+            b"\x7f".as_slice(),
+            b"\x08",
+            b"\x1b",
+            b"\x1b[A",
+            b"\x1b[13;1:3u",
+        ] {
             let mut draft = Draft::default();
             draft.feed(b"unfinished");
             draft.feed(keep);
@@ -766,7 +926,12 @@ mod tests {
         assert!(draft.pending);
         draft.feed(b"\x1b\r");
         assert!(!draft.pending);
-        for key in [b"\x1b[97u".as_slice(), b"\x1b[57400u", b"\x1b[65;30;97;1;0;1_", b"\x1b[27;1;97~"] {
+        for key in [
+            b"\x1b[97u".as_slice(),
+            b"\x1b[57400u",
+            b"\x1b[65;30;97;1;0;1_",
+            b"\x1b[27;1;97~",
+        ] {
             draft.feed(key);
             assert!(draft.pending, "{key:?}");
             draft.feed(b"\x15");
@@ -775,7 +940,12 @@ mod tests {
 
     #[test]
     fn multiline_keys_do_not_release_drafts() {
-        for key in [b"\n".as_slice(), b"\x1b[13;2u", b"\x1b[57414;2u", b"\x1b[27;2;13~"] {
+        for key in [
+            b"\n".as_slice(),
+            b"\x1b[13;2u",
+            b"\x1b[57414;2u",
+            b"\x1b[27;2;13~",
+        ] {
             let mut draft = Draft::default();
             draft.feed(b"unfinished");
             draft.feed(key);
@@ -822,7 +992,10 @@ mod tests {
             assert!(!draft.pending, "{key:?}");
             draft.feed(b"unfinished");
             draft.feed(key);
-            assert!(draft.pending, "navigation must preserve an existing draft: {key:?}");
+            assert!(
+                draft.pending,
+                "navigation must preserve an existing draft: {key:?}"
+            );
         }
     }
 
@@ -862,16 +1035,23 @@ mod tests {
 
     #[test]
     fn long_control_string_replies_preserve_the_previous_draft() {
-        for reply in
-            [format!("\x1b]52;c;{}\x07", "YWFh".repeat(256)), format!("\x1bP1+r544e={}\x1b\\", "78".repeat(512))]
-        {
+        for reply in [
+            format!("\x1b]52;c;{}\x07", "YWFh".repeat(256)),
+            format!("\x1bP1+r544e={}\x1b\\", "78".repeat(512)),
+        ] {
             for pending in [false, true] {
                 for chunk_size in [1, 31, reply.len()] {
-                    let mut draft = Draft { pending, ..Default::default() };
+                    let mut draft = Draft {
+                        pending,
+                        ..Default::default()
+                    };
                     for chunk in reply.as_bytes().chunks(chunk_size) {
                         draft.feed(chunk);
                     }
-                    assert_eq!(draft.pending, pending, "long reply with chunks of {chunk_size}");
+                    assert_eq!(
+                        draft.pending, pending,
+                        "long reply with chunks of {chunk_size}"
+                    );
                     draft.feed(b"\r");
                     assert!(!draft.pending);
                     draft.feed(b"y");
@@ -883,7 +1063,12 @@ mod tests {
 
     #[test]
     fn alt_control_string_introducers_with_ordinary_text_are_drafts() {
-        for key in [b"\x1b]hello".as_slice(), b"\x1b_world", b"\x1bPlease", b"\x1b]\r"] {
+        for key in [
+            b"\x1b]hello".as_slice(),
+            b"\x1b_world",
+            b"\x1bPlease",
+            b"\x1b]\r",
+        ] {
             let mut draft = Draft::default();
             for byte in key {
                 draft.feed(&[*byte]);
@@ -911,7 +1096,11 @@ mod tests {
                     draft.feed(&[*byte]);
                 }
                 draft.feed(&[invalid]);
-                assert_eq!(draft.pending, matches!(invalid, b'\n' | 127), "{prefix:?}, {invalid}");
+                assert_eq!(
+                    draft.pending,
+                    matches!(invalid, b'\n' | 127),
+                    "{prefix:?}, {invalid}"
+                );
                 draft.feed(b"new draft");
                 assert!(draft.pending);
             }
@@ -919,20 +1108,34 @@ mod tests {
             draft.feed(prefix);
             draft.feed(b"\x1b");
             draft.feed(b"[97u");
-            assert!(draft.pending, "a new escape sequence aborts the candidate: {prefix:?}");
+            assert!(
+                draft.pending,
+                "a new escape sequence aborts the candidate: {prefix:?}"
+            );
             draft.feed(b"\r");
             assert!(!draft.pending);
         }
         let mut draft = Draft::default();
         draft.feed(b"\x1b]1h");
-        assert!(draft.pending, "OSC selectors require a semicolon, not ordinary text");
+        assert!(
+            draft.pending,
+            "OSC selectors require a semicolon, not ordinary text"
+        );
         draft.feed(b"\x07");
-        assert!(draft.pending, "an invalid OSC cannot later be completed as a reply");
+        assert!(
+            draft.pending,
+            "an invalid OSC cannot later be completed as a reply"
+        );
     }
 
     #[test]
     fn other_alt_keys_still_create_drafts() {
-        for key in [b"\x1bx".as_slice(), b"\x1b[120;3u", b"\x1b[27;3;120~", b"\x1b[88;45;120;1;2;1_"] {
+        for key in [
+            b"\x1bx".as_slice(),
+            b"\x1b[120;3u",
+            b"\x1b[27;3;120~",
+            b"\x1b[88;45;120;1;2;1_",
+        ] {
             let mut draft = Draft::default();
             draft.feed(key);
             assert!(draft.pending, "{key:?}");

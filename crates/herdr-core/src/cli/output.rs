@@ -13,7 +13,9 @@ pub(super) fn status(t: &Value) -> (String, &'static str) {
         };
         return (word, HOLLOW);
     }
-    let Some(word) = t["status"]["state"].as_str() else { return ("running".into(), HOLLOW) };
+    let Some(word) = t["status"]["state"].as_str() else {
+        return ("running".into(), HOLLOW);
+    };
     let dot = match word {
         "working" => "\x1b[33m\u{25cf}\x1b[39m",
         "blocked" | "error" => "\x1b[31m\u{25cf}\x1b[39m",
@@ -26,12 +28,17 @@ pub(super) fn status(t: &Value) -> (String, &'static str) {
 /// Who runs in a terminal: the app it reports, else its program's name.
 pub(super) fn agent(t: &Value) -> String {
     let program = t["argv"][0].as_str().unwrap_or_default();
-    t["status"]["app"].as_str().unwrap_or_else(|| program.rsplit('/').next().unwrap_or_default()).into()
+    t["status"]["app"]
+        .as_str()
+        .unwrap_or_else(|| program.rsplit('/').next().unwrap_or_default())
+        .into()
 }
 
 /// The current folder, falling back to where the terminal started.
 fn cwd(t: &Value) -> Option<&str> {
-    t["foreground"]["cwd"].as_str().or_else(|| t["cwd"].as_str())
+    t["foreground"]["cwd"]
+        .as_str()
+        .or_else(|| t["cwd"].as_str())
 }
 
 /// The last folder of a terminal's current cwd, `~` for home.
@@ -41,14 +48,24 @@ pub(super) fn folder(t: &Value) -> String {
     if !home.is_empty() && cwd.trim_end_matches('/') == home.trim_end_matches('/') {
         return "~".into();
     }
-    cwd.trim_end_matches('/').rsplit('/').next().filter(|f| !f.is_empty()).unwrap_or(cwd).into()
+    cwd.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|f| !f.is_empty())
+        .unwrap_or(cwd)
+        .into()
 }
 
 /// The picker's orders, Tab cycles them: last status change first (a program
 /// that never reported counts from its start), what needs you first, by name.
 pub(super) fn orders(terminals: &[Value]) -> Vec<(&'static str, Vec<Value>)> {
     fn recent(t: &Value) -> std::cmp::Reverse<u64> {
-        std::cmp::Reverse(t["status_ms"].as_u64().or(t["created_ms"].as_u64()).unwrap_or(0))
+        std::cmp::Reverse(
+            t["status_ms"]
+                .as_u64()
+                .or(t["created_ms"].as_u64())
+                .unwrap_or(0),
+        )
     }
     fn need(t: &Value) -> u8 {
         match status(t).0.as_str() {
@@ -60,8 +77,13 @@ pub(super) fn orders(terminals: &[Value]) -> Vec<(&'static str, Vec<Value>)> {
         }
     }
     fn label(t: &Value) -> String {
-        let name = t["name"].as_str().filter(|n| !n.is_empty()).map(String::from);
-        name.or_else(|| place(t)).unwrap_or_else(|| folder(t)).to_lowercase()
+        let name = t["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(String::from);
+        name.or_else(|| place(t))
+            .unwrap_or_else(|| folder(t))
+            .to_lowercase()
     }
     let by = |order: fn(&Value, &Value) -> std::cmp::Ordering| {
         let mut sorted = terminals.to_vec();
@@ -70,14 +92,20 @@ pub(super) fn orders(terminals: &[Value]) -> Vec<(&'static str, Vec<Value>)> {
     };
     vec![
         ("recent", by(|a, b| recent(a).cmp(&recent(b)))),
-        ("status", by(|a, b| need(a).cmp(&need(b)).then(recent(a).cmp(&recent(b))))),
+        (
+            "status",
+            by(|a, b| need(a).cmp(&need(b)).then(recent(a).cmp(&recent(b)))),
+        ),
         ("name", by(|a, b| label(a).cmp(&label(b)))),
     ]
 }
 
 /// The `where` label: where a viewer put it, in words ("herdr-core / review").
 pub(super) fn place(t: &Value) -> Option<String> {
-    t["labels"]["where"].as_str().filter(|w| !w.is_empty()).map(Into::into)
+    t["labels"]["where"]
+        .as_str()
+        .filter(|w| !w.is_empty())
+        .map(Into::into)
 }
 
 /// One row per terminal, children under their parent: a status dot, the
@@ -99,10 +127,17 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
         })
         .collect();
     let widths: Vec<usize> = (0..4)
-        .map(|c| match cells.iter().map(|row| row[c].chars().count()).max().unwrap_or(0) {
-            0 => 0,
-            w if header => w.max(TITLES[c].len()),
-            w => w,
+        .map(|c| {
+            match cells
+                .iter()
+                .map(|row| row[c].chars().count())
+                .max()
+                .unwrap_or(0)
+            {
+                0 => 0,
+                w if header => w.max(TITLES[c].len()),
+                w => w,
+            }
         })
         .collect();
     // Template and folder are context: dimmed.
@@ -110,7 +145,11 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
         let mut rest = String::new();
         for (c, cell) in row.iter().enumerate().filter(|(c, _)| widths[*c] > 0) {
             let pad = " ".repeat(widths[c] - cell.chars().count());
-            let (on, off) = if dim[c] { ("\x1b[2m", "\x1b[22m") } else { ("", "") };
+            let (on, off) = if dim[c] {
+                ("\x1b[2m", "\x1b[22m")
+            } else {
+                ("", "")
+            };
             rest.push_str(&format!("{on}{cell}{off}{pad}  "));
         }
         rest + &format!("\x1b[2m{last}\x1b[22m")
@@ -128,8 +167,11 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
     let rows = terminals.iter().zip(cells).map(|(t, row)| {
         let (word, dot) = status(t);
         let place = place(t).unwrap_or_else(|| format!("{} \u{b7} {}", row[1], row[3]));
-        let short =
-            [row[0].as_str(), &place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let short = [row[0].as_str(), &place]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
         picker::Item {
             value: t["address"].as_str().unwrap_or_default().into(),
             mark: dot.into(),
@@ -145,9 +187,26 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
 
 /// The facts an agent acts on; `hc get` has the full record.
 pub(super) fn short(t: &Value) -> Value {
-    let keep = ["address", "name", "template", "parent", "state", "turn", "exit_code", "signal", "reason", "cwd"];
-    let mut out: serde_json::Map<String, Value> =
-        keep.iter().filter_map(|k| t.get(*k).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect();
+    let keep = [
+        "address",
+        "name",
+        "template",
+        "parent",
+        "state",
+        "turn",
+        "exit_code",
+        "signal",
+        "reason",
+        "cwd",
+    ];
+    let mut out: serde_json::Map<String, Value> = keep
+        .iter()
+        .filter_map(|k| {
+            t.get(*k)
+                .filter(|v| !v.is_null())
+                .map(|v| (k.to_string(), v.clone()))
+        })
+        .collect();
     if let Some(word) = t["status"]["state"].as_str() {
         out.insert("status".into(), word.into());
     }
@@ -161,13 +220,27 @@ pub(super) fn short(t: &Value) -> Value {
 
 pub(super) fn describe_wait(r: &Value) -> String {
     let t = r["terminal"].as_str().unwrap_or("?");
-    let mut lines: Vec<String> = r["children"].as_array().into_iter().flatten().map(describe_wait).collect();
+    let mut lines: Vec<String> = r["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(describe_wait)
+        .collect();
     if r["reason"] == "message" || !r["from"].is_null() {
-        lines.insert(0, format!("a message from {} (already in your input)", r["from"].as_str().unwrap_or("a person")));
+        lines.insert(
+            0,
+            format!(
+                "a message from {} (already in your input)",
+                r["from"].as_str().unwrap_or("a person")
+            ),
+        );
         // A wait on one terminal, cut short: say where that one stands.
         if r["ended"] == false && lines.len() == 1 {
             let word = r["status"].as_str().unwrap_or("no status");
-            lines.push(format!("{t} still running: {word}, turn {} (wait again to keep waiting)", r["turn"]));
+            lines.push(format!(
+                "{t} still running: {word}, turn {} (wait again to keep waiting)",
+                r["turn"]
+            ));
         }
     }
     if r["reason"] == "children" && lines.is_empty() {
@@ -179,9 +252,14 @@ pub(super) fn describe_wait(r: &Value) -> String {
     let word = r["status"].as_str().unwrap_or("no status");
     match r["reason"].as_str() {
         Some("exit") => format!("{t} exited (exit {}, turn {})", r["exit_code"], r["turn"]),
-        Some("timeout") => format!("{t} still running: {word}, turn {} (wait again to keep waiting)", r["turn"]),
+        Some("timeout") => format!(
+            "{t} still running: {word}, turn {} (wait again to keep waiting)",
+            r["turn"]
+        ),
         Some("output") => format!("{t} printed it ({word}, turn {})", r["turn"]),
-        Some("not_started") => format!("{t} hasn't started on it ({word}): hc read {t}, then hc wait {t}"),
+        Some("not_started") => {
+            format!("{t} hasn't started on it ({word}): hc read {t}, then hc wait {t}")
+        }
         Some("running") => format!("{t} still running: {word}, turn {}", r["turn"]),
         _ => format!("{t} {word}, turn {}. Read: hc read {t}", r["turn"]),
     }
@@ -205,22 +283,49 @@ pub(super) fn summary(t: &Value) -> String {
 }
 
 pub(super) fn command(t: &Value) -> String {
-    let argv: Vec<&str> = t["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let argv: Vec<&str> = t["argv"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     argv.join(" ")
 }
 
 pub(super) fn table(r: &Value) -> String {
     let mut out = String::new();
-    let cols = if std::io::stdout().is_terminal() { crate::attach::window_size().0 as usize } else { usize::MAX };
-    for line in picker::table(&items(r["terminals"].as_array().map(Vec::as_slice).unwrap_or_default(), true), cols) {
+    let cols = if std::io::stdout().is_terminal() {
+        crate::attach::window_size().0 as usize
+    } else {
+        usize::MAX
+    };
+    for line in picker::table(
+        &items(
+            r["terminals"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            true,
+        ),
+        cols,
+    ) {
         out.push_str(&line);
         out.push('\n');
     }
     if out.is_empty() {
         out.push_str("no live terminals\n");
     }
-    for m in r["machines"].as_array().into_iter().flatten().filter(|m| m["state"] != "connected") {
-        out.push_str(&format!("{}: {}\n", m["name"].as_str().unwrap_or("?"), line_state(m)));
+    for m in r["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["state"] != "connected")
+    {
+        out.push_str(&format!(
+            "{}: {}\n",
+            m["name"].as_str().unwrap_or("?"),
+            line_state(m)
+        ));
     }
     match r["hidden_finished"].as_u64() {
         Some(n) if n > 0 => out.push_str(&format!("{n} finished hidden (--all)")),
@@ -241,17 +346,27 @@ pub(super) fn line_state(m: &Value) -> String {
             _ => format!(" for {}h", ago / 3600),
         }
     });
-    let why = m["why"].as_str().map(|w| format!(" ({w})")).unwrap_or_default();
+    let why = m["why"]
+        .as_str()
+        .map(|w| format!(" ({w})"))
+        .unwrap_or_default();
     match m["state"].as_str() {
         Some("needs_login") => {
-            let keys = if cfg!(windows) { "set up its SSH keys, then " } else { "" };
+            let keys = if cfg!(windows) {
+                "set up its SSH keys, then "
+            } else {
+                ""
+            };
             format!(
                 "needs login{}: {keys}hc machine login {}",
                 since.unwrap_or_default(),
                 m["name"].as_str().unwrap_or("?")
             )
         }
-        Some("needs_update") => format!("needs an hc update: hc machine update {}", m["name"].as_str().unwrap_or("?")),
+        Some("needs_update") => format!(
+            "needs an hc update: hc machine update {}",
+            m["name"].as_str().unwrap_or("?")
+        ),
         Some(state) => format!("{state}{}{why}", since.unwrap_or_default()),
         None => "?".into(),
     }
@@ -278,10 +393,17 @@ pub(super) fn describe(t: &Value) -> String {
         command(t),
         cwd(t).unwrap_or("-"),
         t["pid"],
-        if labels.is_empty() { "-".into() } else { labels.join(" ") },
+        if labels.is_empty() {
+            "-".into()
+        } else {
+            labels.join(" ")
+        },
     );
     if let Some(first) = t.get("first_message").filter(|f| f["sent"] == false) {
-        description.push_str(&format!("\n  first message NOT sent: {}", first["reason"].as_str().unwrap_or("?")));
+        description.push_str(&format!(
+            "\n  first message NOT sent: {}",
+            first["reason"].as_str().unwrap_or("?")
+        ));
     }
     description
 }
@@ -289,14 +411,22 @@ pub(super) fn describe(t: &Value) -> String {
 /// An exec's output as the program wrote it, then its exit code as ours.
 pub(super) fn exec_out(r: &Value) -> ! {
     use std::io::Write;
-    let bytes = |key: &str| crate::put::decode(r[key].as_str().unwrap_or_default()).unwrap_or_default();
+    let bytes =
+        |key: &str| crate::put::decode(r[key].as_str().unwrap_or_default()).unwrap_or_default();
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     let _ = out.write_all(&bytes("stdout")).and_then(|_| out.flush());
     let _ = err.write_all(&bytes("stderr"));
     if r["truncated"] == true {
-        let _ = writeln!(err, "[hc] output cut: kept the first 8 MB of stdout, 1 MB of stderr");
+        let _ = writeln!(
+            err,
+            "[hc] output cut: kept the first 8 MB of stdout, 1 MB of stderr"
+        );
     }
-    let code = match (r["timed_out"].as_bool(), r["code"].as_i64(), r["signal"].as_i64()) {
+    let code = match (
+        r["timed_out"].as_bool(),
+        r["code"].as_i64(),
+        r["signal"].as_i64(),
+    ) {
         (Some(true), _, _) => {
             let _ = writeln!(err, "[hc] timed out after {} ms: ended", r["ms"]);
             124

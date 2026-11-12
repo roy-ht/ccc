@@ -27,7 +27,10 @@ fn at_terminal() -> bool {
 
 /// How a listed machine is reached.
 fn reach_of(m: &Value) -> crate::machines::Reach<'_> {
-    crate::machines::Reach { target: m["target"].as_str().unwrap_or_default(), via: m["via"] == true }
+    crate::machines::Reach {
+        target: m["target"].as_str().unwrap_or_default(),
+        via: m["via"] == true,
+    }
 }
 
 pub(super) fn machine(
@@ -38,18 +41,38 @@ pub(super) fn machine(
     let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
     Ok(match action {
         MachineCmd::Add(p) => {
-            let target = p.via.as_ref().or(p.target.as_ref()).cloned().unwrap_or_default();
-            let reach = crate::machines::Reach { target: &target, via: p.via.is_some() };
+            let target = p
+                .via
+                .as_ref()
+                .or(p.target.as_ref())
+                .cloned()
+                .unwrap_or_default();
+            let reach = crate::machines::Reach {
+                target: &target,
+                via: p.via.is_some(),
+            };
             if at_terminal() {
                 crate::machines::login(paths, reach)?;
             }
             let m = match call("machine.add", to(&p)) {
-                Err(e) if (p.install || at_terminal()) && matches!(e.kind.as_str(), "hc_missing" | "incompatible") => {
-                    let what = if e.kind == "hc_missing" { "has no hc" } else { "has an hc too old to talk to" };
+                Err(e)
+                    if (p.install || at_terminal())
+                        && matches!(e.kind.as_str(), "hc_missing" | "incompatible") =>
+                {
+                    let what = if e.kind == "hc_missing" {
+                        "has no hc"
+                    } else {
+                        "has an hc too old to talk to"
+                    };
                     if !p.install {
-                        eprint!("{target} {what}. Copy this hc ({}) there? [Y/n] ", env!("CARGO_PKG_VERSION"));
+                        eprint!(
+                            "{target} {what}. Copy this hc ({}) there? [Y/n] ",
+                            env!("CARGO_PKG_VERSION")
+                        );
                         let mut answer = String::new();
-                        std::io::stdin().read_line(&mut answer).map_err(|err| RpcError::internal(err.to_string()))?;
+                        std::io::stdin()
+                            .read_line(&mut answer)
+                            .map_err(|err| RpcError::internal(err.to_string()))?;
                         if answer.trim().to_lowercase().starts_with('n') {
                             return Err(e);
                         }
@@ -60,7 +83,12 @@ pub(super) fn machine(
                 }
                 other => other?,
             };
-            let human = format!("added {}: {} answers, hc {}", s(&m["name"]), s(&m["target"]), s(&m["version"]));
+            let human = format!(
+                "added {}: {} answers, hc {}",
+                s(&m["name"]),
+                s(&m["target"]),
+                s(&m["version"])
+            );
             Out { json: m, human }
         }
         MachineCmd::Ls => {
@@ -70,7 +98,10 @@ pub(super) fn machine(
                 .into_iter()
                 .flatten()
                 .map(|m| {
-                    let session = m["session"].as_str().map(|x| format!(" session {x}")).unwrap_or_default();
+                    let session = m["session"]
+                        .as_str()
+                        .map(|x| format!(" session {x}"))
+                        .unwrap_or_default();
                     let state = line_state(m);
                     format!(
                         "{:<16} {state}  \x1b[2m{}{session} \u{b7} hc {}\x1b[22m",
@@ -80,8 +111,11 @@ pub(super) fn machine(
                     )
                 })
                 .collect();
-            let human =
-                if rows.is_empty() { "no machines yet: hc machine add <ssh-target>".into() } else { rows.join("\n") };
+            let human = if rows.is_empty() {
+                "no machines yet: hc machine add <ssh-target>".into()
+            } else {
+                rows.join("\n")
+            };
             Out { json: r, human }
         }
         MachineCmd::Login(p) => {
@@ -93,7 +127,11 @@ pub(super) fn machine(
                 ));
             }
             let r = call("machine.list", json!({}))?;
-            let found = r["machines"].as_array().into_iter().flatten().find(|m| m["name"] == p.machine.as_str());
+            let found = r["machines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| m["name"] == p.machine.as_str());
             let Some(m) = found else {
                 return Err(RpcError::new(
                     "machine_unknown",
@@ -108,8 +146,12 @@ pub(super) fn machine(
         }
         MachineCmd::Update(p) => {
             let r = call("machine.list", json!({}))?;
-            let found =
-                r["machines"].as_array().into_iter().flatten().find(|m| m["name"] == p.machine.as_str()).cloned();
+            let found = r["machines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| m["name"] == p.machine.as_str())
+                .cloned();
             let Some(m) = found else {
                 return Err(RpcError::new(
                     "machine_unknown",
@@ -118,8 +160,14 @@ pub(super) fn machine(
                 ));
             };
             let version = crate::machines::install(paths, reach_of(&m), m["session"].as_str())?;
-            let human = format!("{} now runs {version}; its terminals kept running", p.machine);
-            Out { json: json!({"machine": p.machine, "version": version}), human }
+            let human = format!(
+                "{} now runs {version}; its terminals kept running",
+                p.machine
+            );
+            Out {
+                json: json!({"machine": p.machine, "version": version}),
+                human,
+            }
         }
         MachineCmd::Rename(p) => {
             let m = call("machine.rename", to(&p))?;
@@ -128,7 +176,10 @@ pub(super) fn machine(
         }
         MachineCmd::Rm(p) => {
             let r = call("machine.rm", to(&p))?;
-            let human = format!("forgot {}; its terminals keep running there", s(&r["removed"]));
+            let human = format!(
+                "forgot {}; its terminals keep running there",
+                s(&r["removed"])
+            );
             Out { json: r, human }
         }
     })

@@ -1639,3 +1639,42 @@ fn transaction_commits_and_nests() {
     assert_eq!(e.title, "a");
     assert_eq!(e.priority, Priority::High);
 }
+
+#[test]
+fn notification_ledger_does_not_repeat_open_keys() {
+    let b = Board::open_in_memory().unwrap();
+    let n = NewNotification {
+        key: "epic:3:reported".into(),
+        event: NotifyEvent::EpicReported,
+        epic_id: Some(3),
+        bundle_id: None,
+        text: "[A] p の #3 が確認待ちで停止中".into(),
+    };
+    let id = b.notification_open(&n, false).unwrap().unwrap();
+    // 片付いていない間、同じ key は書かない
+    assert_eq!(b.notification_open(&n, false).unwrap(), None);
+    assert_eq!(b.notifications_pending(Dest::Mac).unwrap().len(), 1);
+    b.notification_mark(id, Dest::Mac, 100).unwrap();
+    assert!(b.notifications_pending(Dest::Mac).unwrap().is_empty());
+    assert_eq!(b.notifications_pending(Dest::Slack).unwrap().len(), 1);
+    // 片付いたら消す対象になり、同じ key でもう一度起きれば新しい行になる
+    b.notification_resolve(id).unwrap();
+    assert_eq!(b.notifications_to_dismiss().unwrap()[0].id, id);
+    b.notification_mark(id, Dest::Mac, DISMISSED).unwrap();
+    assert!(b.notifications_to_dismiss().unwrap().is_empty());
+    let again = b.notification_open(&n, false).unwrap().unwrap();
+    assert_ne!(again, id);
+    // 黙って書いたものは、どの先にも出さない
+    let s = NewNotification {
+        key: "bundle-proposed:1".into(),
+        event: NotifyEvent::BundleProposed,
+        ..n
+    };
+    let sid = b.notification_open(&s, true).unwrap().unwrap();
+    let got = b.notification_get(sid).unwrap();
+    assert_eq!((got.mac_at, got.slack_at), (Some(SKIPPED), Some(SKIPPED)));
+    // 古い片付いた行を消す（消していない macOS の通知がある行は残す）
+    b.notification_resolve(sid).unwrap();
+    assert_eq!(b.notifications_prune(now_ms() + 1).unwrap(), 2);
+    assert_eq!(b.notifications_open().unwrap().len(), 1);
+}

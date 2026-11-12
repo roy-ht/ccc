@@ -5,6 +5,7 @@
 //! │ エージェントに渡す secret: 全アカウントの割り当て / 割り当て先を選んで追加（複数可）          │
 //! │ API の中継が信頼する追加の CA: PEM のファイルのパスの一覧 / 追加・外す                        │
 //! │ PATH に足すディレクトリ: 一覧 / 追加・直す・外す・並べ替え（ui/path_editor.rs）               │
+//! │ 状態の通知: 通知の先・出来事ごとの on/off / Slack の Webhook の URL（ui/notify_editor.rs）     │
 //! │ アカウント: [会社 Claude] [LLM 基盤] [Claude Max]  ← タブで選ぶ                            │
 //! │   認証（状態・扱い・ログイン）/ 環境変数 / claude の設定（profile）を開く                   │
 //! └───────────────────────────────────────────────────────────────────────────────┘
@@ -59,6 +60,8 @@ pub struct Settings {
     memory: Entity<super::memory::MemoryEditor>,
     /// PATH に足すディレクトリ（設定ファイルの `extra_path`）
     path: Entity<super::path_editor::PathEditor>,
+    /// 状態の通知（設定ファイルの `notify` と、Keychain の Slack の Webhook の URL）
+    notify: Entity<super::notify_editor::NotifyEditor>,
     scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
@@ -105,6 +108,7 @@ impl Settings {
         .detach();
         let memory = cx.new(super::memory::MemoryEditor::new);
         let path = cx.new(super::path_editor::PathEditor::new);
+        let notify = cx.new(super::notify_editor::NotifyEditor::new);
         let mut s = Settings {
             txs: HashMap::new(),
             store: Store::default(),
@@ -127,6 +131,7 @@ impl Settings {
             ca_path,
             memory,
             path,
+            notify,
             scroll: gpui::ScrollHandle::new(),
             _subs: subs,
         };
@@ -474,6 +479,7 @@ impl Settings {
             )),
             "memory" => self.memory.update(cx, |m, cx| m.dev_command(arg, cx)),
             "path" => self.path.update(cx, |p, cx| p.dev_command(arg, cx)),
+            "notify" => self.notify.update(cx, |p, cx| p.dev_command(arg, cx)),
             _ => eprintln!("ccc2: unknown settings command: {cmd}"),
         }
         self.reload_names();
@@ -541,6 +547,7 @@ impl Render for Settings {
             .child(self.assign_section(cx))
             .child(self.ca_section(cx))
             .child(self.path.clone())
+            .child(self.notify.clone())
             .child(self.account_section(cx))
             .child(self.memory.clone())
     }

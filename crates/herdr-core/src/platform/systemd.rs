@@ -51,7 +51,9 @@ pub const SERVICE: &[&str] = &[
 /// a custom runtime dir (isolated sessions, tests), which stays on its own.
 fn manager() -> Result<PathBuf, bool> {
     let run = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
-    let ours = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map_or_else(|| run.clone(), PathBuf::from);
+    let ours = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| run.clone(), PathBuf::from);
     match (ours == run, run.join("systemd/private").exists()) {
         (true, true) => Ok(run),
         (default, _) => Err(default),
@@ -94,15 +96,28 @@ pub fn spawn(cmd: &Command, log: &Path) -> Option<io::Result<()>> {
     let mut env = service_env(caller);
     env.insert("XDG_RUNTIME_DIR".into(), run.display().to_string());
     let args: Vec<&OsStr> = cmd.get_args().collect();
-    let name = format!("hc-{}-{}", args.first().and_then(|a| a.to_str()).unwrap_or("run"), &super::random_hex()[..8]);
-    let here = std::env::current_dir().ok().filter(|d| d.is_dir()).unwrap_or_else(|| PathBuf::from("/"));
+    let name = format!(
+        "hc-{}-{}",
+        args.first().and_then(|a| a.to_str()).unwrap_or("run"),
+        &super::random_hex()[..8]
+    );
+    let here = std::env::current_dir()
+        .ok()
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/"));
     static VERSION: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let version = *VERSION.get_or_init(|| {
         Command::new("systemd-run")
             .arg("--version")
             .output()
             .ok()
-            .and_then(|out| String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1)?.parse::<u32>().ok())
+            .and_then(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .split_whitespace()
+                    .nth(1)?
+                    .parse::<u32>()
+                    .ok()
+            })
             .unwrap_or(u32::MAX)
     });
     let dir = match write_environment(&run, &name, &env) {
@@ -112,15 +127,30 @@ pub fn spawn(cmd: &Command, log: &Path) -> Option<io::Result<()>> {
     let out = Command::new("systemd-run")
         .env_clear()
         .envs(&env)
-        .args(unit_args(&name, &dir.join("environment"), &unset, log, &here, version))
-        .args(guarded.then(|| shutdown_order(cmd, log)).into_iter().flat_map(|order| [OsString::from("-p"), order]))
+        .args(unit_args(
+            &name,
+            &dir.join("environment"),
+            &unset,
+            log,
+            &here,
+            version,
+        ))
+        .args(
+            guarded
+                .then(|| shutdown_order(cmd, log))
+                .into_iter()
+                .flat_map(|order| [OsString::from("-p"), order]),
+        )
         .arg(literal(cmd.get_program()))
         .args(cmd.get_args().map(literal))
         .stdin(Stdio::null())
         .output();
     let started = match out {
         Ok(out) if out.status.success() => Ok(()),
-        Ok(out) => Err(io::Error::other(format!("systemd-run: {}", String::from_utf8_lossy(&out.stderr).trim()))),
+        Ok(out) => Err(io::Error::other(format!(
+            "systemd-run: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let _ = std::fs::remove_dir_all(&dir);
             eprintln!("{NO_MANAGER} (no systemd-run on PATH)");
@@ -145,7 +175,9 @@ fn shutdown_guard(log: &Path) -> String {
         .as_os_str()
         .as_encoded_bytes()
         .iter()
-        .fold(0xcbf29ce484222325u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3));
+        .fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
     format!("hc-shutdown-{hash:016x}.service")
 }
 
@@ -166,14 +198,24 @@ fn ensure_shutdown_guard(run: &Path, log: &Path) -> io::Result<()> {
     }
     let out = Command::new("systemd-run")
         .env("XDG_RUNTIME_DIR", run)
-        .args(["--user", "--quiet", "--collect", "--service-type=oneshot", "--unit", &name])
+        .args([
+            "--user",
+            "--quiet",
+            "--collect",
+            "--service-type=oneshot",
+            "--unit",
+            &name,
+        ])
         .args(["-p", "RemainAfterExit=yes", "/bin/sh", "-c", ":"])
         .stdin(Stdio::null())
         .output()?;
     if out.status.success() || start() {
         Ok(())
     } else {
-        Err(io::Error::other(format!("systemd shutdown guard: {}", String::from_utf8_lossy(&out.stderr).trim())))
+        Err(io::Error::other(format!(
+            "systemd shutdown guard: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
     }
 }
 
@@ -197,12 +239,19 @@ fn environment_file(env: &BTreeMap<String, String>) -> String {
 
 /// Pre-create the private runtime directory so the file exists before systemd
 /// reads it. The unit owns its lifetime: restarts keep it, final stops remove it.
-fn write_environment(run: &Path, name: &str, env: &BTreeMap<String, String>) -> io::Result<PathBuf> {
+fn write_environment(
+    run: &Path,
+    name: &str,
+    env: &BTreeMap<String, String>,
+) -> io::Result<PathBuf> {
     let dir = run.join(name);
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let result = (|| {
-        let mut file =
-            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("environment"))?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join("environment"))?;
         file.write_all(environment_file(env).as_bytes())
     })();
     if let Err(e) = result {
@@ -217,7 +266,9 @@ fn write_environment(run: &Path, name: &str, env: &BTreeMap<String, String>) -> 
 fn service_env(mut env: BTreeMap<String, String>) -> BTreeMap<String, String> {
     let ssh = super::SSH_LOGIN.iter().any(|k| env.contains_key(*k));
     let valid = |k: &str| {
-        k.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        k.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
             && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
     env.retain(|k, _| {
@@ -235,8 +286,17 @@ fn service_env(mut env: BTreeMap<String, String>) -> BTreeMap<String, String> {
 /// change, and uresourced < 0.5.5 answers each rewrite with another change,
 /// flooding the user manager until it starts nothing. KillMode: when the core
 /// or holder exits, nothing else goes with it.
-fn unit_args(name: &str, environment: &Path, unset: &[&str], log: &Path, here: &Path, version: u32) -> Vec<OsString> {
-    let mut out: Vec<OsString> = ["--user", "--quiet", "--collect", "--service-type=exec"].map(OsString::from).into();
+fn unit_args(
+    name: &str,
+    environment: &Path,
+    unset: &[&str],
+    log: &Path,
+    here: &Path,
+    version: u32,
+) -> Vec<OsString> {
+    let mut out: Vec<OsString> = ["--user", "--quiet", "--collect", "--service-type=exec"]
+        .map(OsString::from)
+        .into();
     if version >= 243 {
         out.extend([OsString::from("-p"), OsString::from("OOMPolicy=continue")]);
     }
@@ -261,7 +321,11 @@ fn unit_args(name: &str, environment: &Path, unset: &[&str], log: &Path, here: &
 }
 
 fn shutdown_order(cmd: &Command, log: &Path) -> OsString {
-    let order = if cmd.get_args().next().is_some_and(|arg| arg == "hold") { "Before" } else { "After" };
+    let order = if cmd.get_args().next().is_some_and(|arg| arg == "hold") {
+        "Before"
+    } else {
+        "After"
+    };
     format!("{order}={}", shutdown_guard(log)).into()
 }
 
@@ -278,7 +342,9 @@ fn linger() {
         if pw.is_null() {
             return;
         }
-        std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned()
+        std::ffi::CStr::from_ptr((*pw).pw_name)
+            .to_string_lossy()
+            .into_owned()
     };
     if Path::new("/var/lib/systemd/linger").join(&user).exists() {
         return;
@@ -322,15 +388,28 @@ pub fn manager_env() -> Option<BTreeMap<String, String>> {
     let run = manager().ok()?;
     let out = Command::new("busctl")
         .env("XDG_RUNTIME_DIR", run)
-        .args(["--user", "--json=short", "--timeout=1", "get-property", "org.freedesktop.systemd1"])
-        .args(["/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "Environment"])
+        .args([
+            "--user",
+            "--json=short",
+            "--timeout=1",
+            "get-property",
+            "org.freedesktop.systemd1",
+        ])
+        .args([
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "Environment",
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()
         .filter(|o| o.status.success())?;
     let shown: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let pairs = shown["data"].as_array()?.iter().filter_map(|v| v.as_str()?.split_once('='));
+    let pairs = shown["data"]
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str()?.split_once('='));
     Some(pairs.map(|(k, v)| (k.into(), v.into())).collect())
 }
 
@@ -351,7 +430,10 @@ mod tests {
     use std::process::Command;
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -362,12 +444,17 @@ mod tests {
         let worker = super::enable_linger(command, "hc-test".into()).unwrap();
         let elapsed = start.elapsed();
         worker.join().unwrap();
-        assert!(elapsed < std::time::Duration::from_millis(500), "loginctl blocked startup");
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "loginctl blocked startup"
+        );
     }
 
     #[test]
     fn missing_loginctl_is_best_effort() {
-        let worker = super::enable_linger(Command::new("/no-such-hc-test-loginctl"), "hc-test".into()).unwrap();
+        let worker =
+            super::enable_linger(Command::new("/no-such-hc-test-loginctl"), "hc-test".into())
+                .unwrap();
         worker.join().unwrap();
     }
 
@@ -384,7 +471,10 @@ mod tests {
         ]));
         assert_eq!(ssh.keys().collect::<Vec<_>>(), ["HC_SESSION", "PATH"]);
         let desktop = super::service_env(map(&[("DISPLAY", ":0"), ("PATH", "/usr/bin")]));
-        assert!(desktop.contains_key("DISPLAY"), "a desktop that doesn't tell systemd keeps its display");
+        assert!(
+            desktop.contains_key("DISPLAY"),
+            "a desktop that doesn't tell systemd keeps its display"
+        );
     }
 
     #[test]
@@ -398,8 +488,14 @@ mod tests {
             Path::new("/"),
             259,
         );
-        let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(!args.iter().any(|a| a.contains("secret-canary")), "{args:?}");
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !args.iter().any(|a| a.contains("secret-canary")),
+            "{args:?}"
+        );
         for want in [
             "EnvironmentFile=/run/user/1/hc-hold-1/environment",
             "RuntimeDirectory=hc-hold-1",
@@ -409,10 +505,16 @@ mod tests {
             "OOMPolicy=continue",
             "WorkingDirectory=/",
         ] {
-            assert!(args.iter().any(|a| a == want), "{want} missing from {args:?}");
+            assert!(
+                args.iter().any(|a| a == want),
+                "{want} missing from {args:?}"
+            );
         }
         assert_eq!(super::literal(socket), "/run/$${USER}.sock");
-        assert!(!args.iter().any(|a| a.starts_with("ManagedOOM")), "uresourced loops on oomd's xattr: {args:?}");
+        assert!(
+            !args.iter().any(|a| a.starts_with("ManagedOOM")),
+            "uresourced loops on oomd's xattr: {args:?}"
+        );
     }
 
     #[test]
@@ -426,28 +528,52 @@ mod tests {
             239,
         );
         assert!(args.contains(&"WorkingDirectory=/home/user/my project/a%hb".into()));
-        assert!(!args.iter().any(|a| a.to_string_lossy().contains("OOMPolicy")));
-        assert!(!args.iter().any(|a| a == "--same-dir" || a.to_string_lossy().starts_with("--working-directory")));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.to_string_lossy().contains("OOMPolicy"))
+        );
+        assert!(
+            !args.iter().any(
+                |a| a == "--same-dir" || a.to_string_lossy().starts_with("--working-directory")
+            )
+        );
     }
 
     #[test]
     fn shutdown_stops_every_core_before_its_holders_even_after_a_restart() {
-        let order =
-            |command: &str, log: &str| super::shutdown_order(Command::new("/bin/hc").arg(command), Path::new(log));
+        let order = |command: &str, log: &str| {
+            super::shutdown_order(Command::new("/bin/hc").arg(command), Path::new(log))
+        };
         let first = order("serve", "/state/session/core.log");
         let next = order("serve", "/state/session/core.log");
         let holder = order("hold", "/state/session/holder.log");
-        let guard = first.to_str().unwrap().strip_prefix("After=hc-shutdown-").expect("core after guard");
+        let guard = first
+            .to_str()
+            .unwrap()
+            .strip_prefix("After=hc-shutdown-")
+            .expect("core after guard");
         assert_eq!(next, first, "new cores reuse the guard");
-        assert_eq!(holder, OsStr::new(&format!("Before=hc-shutdown-{guard}")), "holder stops last");
-        assert_ne!(order("serve", "/state/other/core.log"), first, "sessions stay separate");
+        assert_eq!(
+            holder,
+            OsStr::new(&format!("Before=hc-shutdown-{guard}")),
+            "holder stops last"
+        );
+        assert_ne!(
+            order("serve", "/state/other/core.log"),
+            first,
+            "sessions stay separate"
+        );
     }
 
     #[test]
     fn environment_file_quotes_values_without_shell_expansion() {
         let env = map(&[
             ("EMPTY", ""),
-            ("SECRET", " leading\tspaces\n\"quotes\" 'single' \\slash $dollar `ticks`\r\ntrailing "),
+            (
+                "SECRET",
+                " leading\tspaces\n\"quotes\" 'single' \\slash $dollar `ticks`\r\ntrailing ",
+            ),
         ]);
         assert_eq!(
             super::environment_file(&env),
@@ -459,22 +585,49 @@ mod tests {
     fn environment_file_and_directory_are_private() {
         use std::os::unix::fs::PermissionsExt;
         let name = format!("hc-env-test-{}", super::super::random_hex());
-        let dir =
-            super::write_environment(Path::new("/var/tmp"), &name, &map(&[("API_KEY", "secret-canary")])).unwrap();
+        let dir = super::write_environment(
+            Path::new("/var/tmp"),
+            &name,
+            &map(&[("API_KEY", "secret-canary")]),
+        )
+        .unwrap();
         let file = dir.join("environment");
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "API_KEY=\"secret-canary\"\n");
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "API_KEY=\"secret-canary\"\n"
+        );
         assert!(super::write_environment(Path::new("/var/tmp"), &name, &BTreeMap::new()).is_err());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "API_KEY=\"secret-canary\"\n");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "API_KEY=\"secret-canary\"\n"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn programs_get_the_desktop_the_manager_has_now() {
-        let mut env = map(&[("SSH_AUTH_SOCK", "/tmp/ssh-x/agent.1"), ("DISPLAY", ":1"), ("PATH", "/usr/bin")]);
-        super::apply_session(&mut env, &map(&[("PATH", "/x"), ("SSH_AUTH_SOCK", "/run/user/1/my keys/ssh")]));
+        let mut env = map(&[
+            ("SSH_AUTH_SOCK", "/tmp/ssh-x/agent.1"),
+            ("DISPLAY", ":1"),
+            ("PATH", "/usr/bin"),
+        ]);
+        super::apply_session(
+            &mut env,
+            &map(&[("PATH", "/x"), ("SSH_AUTH_SOCK", "/run/user/1/my keys/ssh")]),
+        );
         assert_eq!(env["SSH_AUTH_SOCK"], "/run/user/1/my keys/ssh");
-        assert_eq!((env["PATH"].as_str(), env["DISPLAY"].as_str()), ("/usr/bin", ":1"), "only what the manager has");
+        assert_eq!(
+            (env["PATH"].as_str(), env["DISPLAY"].as_str()),
+            ("/usr/bin", ":1"),
+            "only what the manager has"
+        );
     }
 }

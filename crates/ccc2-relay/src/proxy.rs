@@ -229,7 +229,8 @@ fn server_config(certs: &Certs) -> std::io::Result<rustls::ServerConfig> {
     Ok(cfg)
 }
 
-fn client(roots: Roots) -> std::io::Result<UpClient> {
+/// 上流へつなぐ TLS の設定（`roots` の CA で証明書を確かめる。webhook.rs と共有する）。
+pub(crate) fn tls_config(roots: Roots) -> std::io::Result<rustls::ClientConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -255,7 +256,11 @@ fn client(roots: Roots) -> std::io::Result<UpClient> {
     if store.is_empty() {
         return Err(std::io::Error::other("信頼できる CA がありません"));
     }
-    let tls = builder.with_root_certificates(store).with_no_client_auth();
+    Ok(builder.with_root_certificates(store).with_no_client_auth())
+}
+
+fn client(roots: Roots) -> std::io::Result<UpClient> {
+    let tls = tls_config(roots)?;
     let https = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls)
         .https_or_http()

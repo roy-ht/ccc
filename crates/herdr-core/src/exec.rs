@@ -60,7 +60,9 @@ impl Drop for Slot {
 pub fn timeout(secs: Option<f64>) -> Result<Duration, RpcError> {
     match secs.unwrap_or(DEFAULT_TIMEOUT) {
         s if s > 0.0 && s <= MAX_TIMEOUT => Ok(Duration::from_secs_f64(s)),
-        s => Err(RpcError::invalid_params(format!("timeout must be more than 0 and at most {MAX_TIMEOUT} s, not {s}"))),
+        s => Err(RpcError::invalid_params(format!(
+            "timeout must be more than 0 and at most {MAX_TIMEOUT} s, not {s}"
+        ))),
     }
 }
 
@@ -84,7 +86,9 @@ fn env(
     let hc_own = ["HC_TERMINAL_ID", crate::sweep::VAR, crate::sweep::RUNTIME];
     let mut env: BTreeMap<String, String> = base
         .into_iter()
-        .filter(|(k, _)| !crate::api::IDENTITY_VARS.contains(&k.as_str()) && !hc_own.contains(&k.as_str()))
+        .filter(|(k, _)| {
+            !crate::api::IDENTITY_VARS.contains(&k.as_str()) && !hc_own.contains(&k.as_str())
+        })
         .collect();
     if let Some(lang) = crate::locale::for_programs(&env) {
         env.insert("LANG".into(), lang);
@@ -102,14 +106,22 @@ fn tokens_dir(state: &Path) -> PathBuf {
 /// At start: sweep what execs of a crashed core left running.
 pub fn sweep_leftovers(state: &Path) {
     let dir = tokens_dir(state);
-    let files: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     if files.is_empty() {
         return;
     }
     let slot = Slot::cleanup();
     std::thread::spawn(move || {
         let _slot = slot;
-        let tokens: Vec<String> = files.iter().filter_map(|f| Some(f.file_name()?.to_str()?.to_string())).collect();
+        let tokens: Vec<String> = files
+            .iter()
+            .filter_map(|f| Some(f.file_name()?.to_str()?.to_string()))
+            .collect();
         crate::sweep::sweep(&tokens);
         files.iter().for_each(|f| drop(std::fs::remove_file(f)));
     });
@@ -121,7 +133,9 @@ pub fn sweep_leftovers(state: &Path) {
 pub fn folder(cwd: Option<&str>, from_afar: bool) -> String {
     let start = match (from_afar, std::env::var("HOME")) {
         (true, Ok(home)) => home,
-        _ => std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_else(|_| "/".into()),
+        _ => std::env::current_dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_else(|_| "/".into()),
     };
     match cwd {
         Some(cwd) => Path::new(&start).join(cwd).display().to_string(),
@@ -161,8 +175,17 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
     cmd.args(&argv[1..]);
     cmd.current_dir(&cwd)
         .env_clear()
-        .envs(env(crate::platform::program_env().await, crate::api::labels(&p.env), &token, &cwd))
-        .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+        .envs(env(
+            crate::platform::program_env().await,
+            crate::api::labels(&p.env),
+            &token,
+            &cwd,
+        ))
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -172,8 +195,16 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
         Ok(child) => child,
         Err(e) => {
             let _ = std::fs::remove_file(&file);
-            let what = if std::path::Path::new(&cwd).is_dir() { argv[0].clone() } else { format!("folder {cwd}") };
-            return Err(RpcError::new("spawn_failed", format!("cannot start {what}: {e}"), ""));
+            let what = if std::path::Path::new(&cwd).is_dir() {
+                argv[0].clone()
+            } else {
+                format!("folder {cwd}")
+            };
+            return Err(RpcError::new(
+                "spawn_failed",
+                format!("cannot start {what}: {e}"),
+                "",
+            ));
         }
     };
     // Never run uncontained.
@@ -183,12 +214,25 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
             let _ = child.start_kill();
             let _ = child.wait().await;
             let _ = std::fs::remove_file(&file);
-            return Err(RpcError::new("spawn_failed", format!("cannot contain {}: {e}", argv[0]), ""));
+            return Err(RpcError::new(
+                "spawn_failed",
+                format!("cannot contain {}: {e}", argv[0]),
+                "",
+            ));
         }
     };
-    let (out, err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    let (out, err) = (
+        child.stdout.take().expect("piped"),
+        child.stderr.take().expect("piped"),
+    );
     let stdin = child.stdin.take();
-    let mut tree = Tree { child: Some(child), group, token, file, slot: Some(slot) };
+    let mut tree = Tree {
+        child: Some(child),
+        group,
+        token,
+        file,
+        slot: Some(slot),
+    };
     let (ended, ended_rx) = watch::channel(false);
     let main = async {
         let stop = stopping(core);
@@ -210,7 +254,11 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
         feed(stdin, input.unwrap_or_default(), ended_rx)
     );
     if core.lock().stopping {
-        return Err(RpcError::new("unavailable", "the core stopped during the exec", ""));
+        return Err(RpcError::new(
+            "unavailable",
+            "the core stopped during the exec",
+            "",
+        ));
     }
     Ok(ExecResult {
         code: status.and_then(|s| s.code()),
@@ -275,7 +323,11 @@ async fn capture(
 
 /// Writes `input` to its stdin, then closes it; gives up once everything was
 /// ended (or it stopped reading).
-async fn feed(stdin: Option<tokio::process::ChildStdin>, input: Vec<u8>, mut ended: watch::Receiver<bool>) {
+async fn feed(
+    stdin: Option<tokio::process::ChildStdin>,
+    input: Vec<u8>,
+    mut ended: watch::Receiver<bool>,
+) {
     let Some(mut stdin) = stdin else { return };
     tokio::select! {
         _ = tokio::io::AsyncWriteExt::write_all(&mut stdin, &input) => {}
@@ -300,7 +352,10 @@ impl Tree {
 
     /// Ends it all, once; the slot goes when that is done. `child`, when
     /// given, is reaped only after that (its group id stays its own).
-    fn ender(&mut self, child: Option<tokio::process::Child>) -> Option<impl FnOnce() + Send + 'static> {
+    fn ender(
+        &mut self,
+        child: Option<tokio::process::Child>,
+    ) -> Option<impl FnOnce() + Send + 'static> {
         let slot = self.slot.take()?;
         let (group, token, file) = (self.group.clone(), self.token.clone(), self.file.clone());
         Some(move || {

@@ -34,9 +34,17 @@ pub struct Filter {
 impl Filter {
     /// `record`: a terminal as clients see it (here or on another machine).
     fn matches(&self, record: &Value) -> bool {
-        self.terminal.as_ref().is_none_or(|a| record["address"] == a.as_str())
-            && self.children_of.as_ref().is_none_or(|p| record["parent"] == p.as_str())
-            && self.labels.iter().all(|(k, v)| record["labels"][k] == v.as_str())
+        self.terminal
+            .as_ref()
+            .is_none_or(|a| record["address"] == a.as_str())
+            && self
+                .children_of
+                .as_ref()
+                .is_none_or(|p| record["parent"] == p.as_str())
+            && self
+                .labels
+                .iter()
+                .all(|(k, v)| record["labels"][k] == v.as_str())
     }
 }
 
@@ -63,14 +71,21 @@ struct Sub {
 }
 
 fn notification(method: &str, params: Value) -> String {
-    format!("{}\n", json!({"jsonrpc": "2.0", "method": method, "params": params}))
+    format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "method": method, "params": params})
+    )
 }
 
 impl Core {
     /// Terminals the filter matches: here, then those mirrored from machines.
     pub fn matching(&self, st: &State, filter: &Filter) -> Vec<Value> {
         let here = st.reg.terminals.values().map(record);
-        let afar = st.mirrors.values().filter(|_| !filter.here_only).flat_map(|m| m.values().cloned());
+        let afar = st
+            .mirrors
+            .values()
+            .filter(|_| !filter.here_only)
+            .flat_map(|m| m.values().cloned());
         here.chain(afar).filter(|r| filter.matches(r)).collect()
     }
 
@@ -85,7 +100,10 @@ impl Core {
 
     pub fn unsubscribe(&self, st: &mut State, conn: &Arc<Conn>, channel: Option<u32>) {
         st.events.subs.retain(|s| match &s.sink {
-            Sink::Framed { conn: c, channel: ch } => !(Arc::ptr_eq(c, conn) && channel.is_none_or(|x| x == *ch)),
+            Sink::Framed {
+                conn: c,
+                channel: ch,
+            } => !(Arc::ptr_eq(c, conn) && channel.is_none_or(|x| x == *ch)),
             _ => true,
         });
     }
@@ -106,14 +124,38 @@ impl Core {
     /// a removal (the record is already gone): subscribers that matched it as
     /// it `was` hear about it too, or they'd keep it forever. One it newly
     /// matches gets the whole record with it, to add.
-    pub fn emit_from(&self, st: &mut State, kind: &str, id: u32, data: Value, was: Option<&Terminal>) {
-        let Some(t) = st.reg.terminals.get(&id).or(was).map(record) else { return };
-        self.deliver(st, kind, &crate::terminals::address(id), data, &t, was.map(record).as_ref());
+    pub fn emit_from(
+        &self,
+        st: &mut State,
+        kind: &str,
+        id: u32,
+        data: Value,
+        was: Option<&Terminal>,
+    ) {
+        let Some(t) = st.reg.terminals.get(&id).or(was).map(record) else {
+            return;
+        };
+        self.deliver(
+            st,
+            kind,
+            &crate::terminals::address(id),
+            data,
+            &t,
+            was.map(record).as_ref(),
+        );
     }
 
     /// One fact change about the terminal at `address` to every subscriber it
     /// concerns: `record` is it now (or as it was, when removed), `was` before.
-    pub fn deliver(&self, st: &mut State, kind: &str, address: &str, data: Value, record: &Value, was: Option<&Value>) {
+    pub fn deliver(
+        &self,
+        st: &mut State,
+        kind: &str,
+        address: &str,
+        data: Value,
+        record: &Value,
+        was: Option<&Value>,
+    ) {
         let params = json!({"type": kind, "terminal": address, "data": data});
         self.deliver_event(st, params, record, was);
     }
@@ -127,10 +169,17 @@ impl Core {
         self.deliver_event(st, params, &Value::Null, None);
     }
 
-    fn deliver_event(&self, st: &mut State, mut params: Value, record: &Value, was: Option<&Value>) {
+    fn deliver_event(
+        &self,
+        st: &mut State,
+        mut params: Value,
+        record: &Value,
+        was: Option<&Value>,
+    ) {
         st.events.seq += 1;
         params["seq"] = st.events.seq.into();
-        let afar = params["machine"].is_string() || params["terminal"].as_str().is_some_and(|a| a.contains('/'));
+        let afar = params["machine"].is_string()
+            || params["terminal"].as_str().is_some_and(|a| a.contains('/'));
         let plain = notification("event", params.clone());
         let with_record = || {
             let mut params = params.clone();
@@ -139,11 +188,18 @@ impl Core {
         };
         let mut subs = std::mem::take(&mut st.events.subs);
         subs.retain(|sub| {
-            let (now, before) = (sub.filter.matches(record), was.is_some_and(|w| sub.filter.matches(w)));
+            let (now, before) = (
+                sub.filter.matches(record),
+                was.is_some_and(|w| sub.filter.matches(w)),
+            );
             if (!now && !before) || (afar && sub.filter.here_only) {
                 return true;
             }
-            let line = if now && was.is_some() && !before { with_record() } else { plain.clone() };
+            let line = if now && was.is_some() && !before {
+                with_record()
+            } else {
+                plain.clone()
+            };
             match &sub.sink {
                 Sink::Framed { conn, channel } => {
                     let fresh = || notification("missed", self.snapshot(st, &sub.filter));

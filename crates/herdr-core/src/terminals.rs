@@ -152,7 +152,9 @@ impl Terminal {
     }
 
     pub(crate) fn program_lost(&self) -> bool {
-        self.is_live() && self.pid.is_none() && self.reason.as_deref().is_some_and(|r| r != "spawn_pending")
+        self.is_live()
+            && self.pid.is_none()
+            && self.reason.as_deref().is_some_and(|r| r != "spawn_pending")
     }
 
     pub fn check_program(&self) -> Result<(), RpcError> {
@@ -189,7 +191,9 @@ pub fn address(n: u32) -> String {
 
 /// Shaped like an id, whether or not the number fits: names may not be.
 pub fn id_shaped(local: &str) -> bool {
-    let Some(rest) = local.strip_prefix('t') else { return false };
+    let Some(rest) = local.strip_prefix('t') else {
+        return false;
+    };
     rest.starts_with(|c: char| matches!(c, '1'..='9')) && rest.bytes().all(|b| SYMBOLS.contains(&b))
 }
 
@@ -197,7 +201,9 @@ pub fn parse_id(local: &str) -> Option<u32> {
     if !id_shaped(local) {
         return None;
     }
-    let mut symbols = local[1..].bytes().map(|b| SYMBOLS.iter().position(|&s| s == b).unwrap() as u64);
+    let mut symbols = local[1..]
+        .bytes()
+        .map(|b| SYMBOLS.iter().position(|&s| s == b).unwrap() as u64);
     let mut rest = symbols.next()? - 1;
     let (mut before, mut size) = (0u64, 9u64);
     for v in symbols {
@@ -254,14 +260,22 @@ impl Registry {
         }
         let id = self.next_id.max(1);
         self.next_id = id.checked_add(1).ok_or_else(|| {
-            RpcError::new("unavailable", "this core has used every terminal id", "wipe its state to start over")
+            RpcError::new(
+                "unavailable",
+                "this core has used every terminal id",
+                "wipe its state to start over",
+            )
         })?;
         self.terminals.insert(
             id,
             Terminal {
                 address: address(id),
                 name: new.name,
-                labels: new.labels.into_iter().filter(|(_, v)| !v.is_empty()).collect(),
+                labels: new
+                    .labels
+                    .into_iter()
+                    .filter(|(_, v)| !v.is_empty())
+                    .collect(),
                 argv: new.argv,
                 cwd: new.cwd,
                 keep: new.keep,
@@ -316,7 +330,9 @@ impl Registry {
     }
 
     fn live_named(&self, name: &str) -> Option<&Terminal> {
-        self.terminals.values().find(|t| t.is_live() && t.name.as_deref() == Some(name))
+        self.terminals
+            .values()
+            .find(|t| t.is_live() && t.name.as_deref() == Some(name))
     }
 
     /// An id means that terminal forever; a name means whoever holds it now,
@@ -324,21 +340,39 @@ impl Registry {
     pub fn resolve(&self, local: &str) -> Result<u32, RpcError> {
         let found = match parse_id(local) {
             Some(id) => self.terminals.get(&id),
-            None => self
-                .live_named(local)
-                .or_else(|| self.terminals.values().rev().find(|t| t.name.as_deref() == Some(local))),
+            None => self.live_named(local).or_else(|| {
+                self.terminals
+                    .values()
+                    .rev()
+                    .find(|t| t.name.as_deref() == Some(local))
+            }),
         };
-        found
-            .map(Terminal::id)
-            .ok_or_else(|| RpcError::new("not_found", format!("no terminal {local:?}"), "see `hc ls --all`"))
+        found.map(Terminal::id).ok_or_else(|| {
+            RpcError::new(
+                "not_found",
+                format!("no terminal {local:?}"),
+                "see `hc ls --all`",
+            )
+        })
     }
 
-    pub fn finish(&mut self, id: u32, code: Option<i32>, signal: Option<i32>, reason: &str, now_ms: u64) {
+    pub fn finish(
+        &mut self,
+        id: u32,
+        code: Option<i32>,
+        signal: Option<i32>,
+        reason: &str,
+        now_ms: u64,
+    ) {
         if let Some(t) = self.terminals.get_mut(&id).filter(|t| t.is_live()) {
             let pending = t.keep
                 && matches!(
                     reason,
-                    "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled"
+                    "holder_lost"
+                        | "stopped_by_restart"
+                        | "server_stop"
+                        | "host_shutdown"
+                        | "signaled"
                 );
             t.state = if pending { "live" } else { "finished" }.into();
             if let Some(f) = &t.foreground {
@@ -380,7 +414,8 @@ impl Registry {
     pub fn expired(&self, now_ms: u64) -> Vec<u32> {
         let parent_live = |t: &Terminal| {
             let id = t.parent.as_deref().and_then(parse_id);
-            id.and_then(|id| self.terminals.get(&id)).is_some_and(Terminal::is_live)
+            id.and_then(|id| self.terminals.get(&id))
+                .is_some_and(Terminal::is_live)
         };
         let mut finished: Vec<(u64, u32, Option<u64>)> = self
             .terminals
@@ -400,7 +435,9 @@ impl Registry {
         finished
             .iter()
             .enumerate()
-            .filter(|(i, (_, _, clock))| *i < over || clock.is_some_and(|c| now_ms.saturating_sub(c) > retain_ms()))
+            .filter(|(i, (_, _, clock))| {
+                *i < over || clock.is_some_and(|c| now_ms.saturating_sub(c) > retain_ms())
+            })
             .map(|(_, (_, id, _))| *id)
             .collect()
     }
@@ -461,7 +498,10 @@ impl JsonSchema for Public {
 
 /// `RETAIN_MS`, or `HC_RETAIN_MS` (tests can't wait a day).
 fn retain_ms() -> u64 {
-    std::env::var("HC_RETAIN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(RETAIN_MS)
+    std::env::var("HC_RETAIN_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(RETAIN_MS)
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -480,17 +520,37 @@ mod tests {
     use super::*;
 
     fn new(name: Option<&str>) -> NewTerminal {
-        NewTerminal { name: name.map(Into::into), argv: vec!["true".into()], cwd: "/".into(), ..Default::default() }
+        NewTerminal {
+            name: name.map(Into::into),
+            argv: vec!["true".into()],
+            cwd: "/".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn keep_preserves_losses_without_retention_or_rm_but_exit_and_kill_are_final() {
-        for reason in
-            ["holder_lost", "stopped_by_restart", "host_shutdown", "server_stop", "signaled", "exited", "killed"]
-        {
+        for reason in [
+            "holder_lost",
+            "stopped_by_restart",
+            "host_shutdown",
+            "server_stop",
+            "signaled",
+            "exited",
+            "killed",
+        ] {
             for keep in [false, true] {
                 let mut r = Registry::default();
-                let id = r.create(NewTerminal { keep, rm: true, ..new(None) }, 0).unwrap();
+                let id = r
+                    .create(
+                        NewTerminal {
+                            keep,
+                            rm: true,
+                            ..new(None)
+                        },
+                        0,
+                    )
+                    .unwrap();
                 r.finish(id, Some(3), None, reason, 5);
                 let pending = keep && !matches!(reason, "exited" | "killed");
                 assert_eq!(r.terminals[&id].is_live(), pending, "{reason}, keep={keep}");
@@ -504,14 +564,28 @@ mod tests {
     fn a_child_is_kept_until_its_live_parent_has_seen_it() {
         let mut r = Registry::default();
         let parent = r.create(new(None), 0).unwrap();
-        let child = r.create(NewTerminal { parent: Some(address(parent)), ..new(None) }, 0).unwrap();
+        let child = r
+            .create(
+                NewTerminal {
+                    parent: Some(address(parent)),
+                    ..new(None)
+                },
+                0,
+            )
+            .unwrap();
         r.finish(child, Some(0), None, "exited", 0);
         r.terminals.get_mut(&child).unwrap().news = 2;
-        assert!(r.expired(RETAIN_MS * 5).is_empty(), "unseen by a live parent");
+        assert!(
+            r.expired(RETAIN_MS * 5).is_empty(),
+            "unseen by a live parent"
+        );
         let c = r.terminals.get_mut(&child).unwrap();
         c.seen = 2;
         c.seen_ms = Some(RETAIN_MS * 5);
-        assert!(r.expired(RETAIN_MS * 5 + 10).is_empty(), "a day after it was seen");
+        assert!(
+            r.expired(RETAIN_MS * 5 + 10).is_empty(),
+            "a day after it was seen"
+        );
         assert_eq!(r.expired(RETAIN_MS * 6 + 10), vec![child]);
         // Without a live parent, the day runs from the finish.
         r.terminals.get_mut(&child).unwrap().seen = 0;
@@ -535,21 +609,41 @@ mod tests {
 
     #[test]
     fn ids_count_with_a_digit_then_digits_and_consonants() {
-        for (n, a) in
-            [(1, "t1"), (9, "t9"), (10, "t10"), (19, "t19"), (20, "t1b"), (39, "t1z"), (40, "t20"), (279, "t9z")]
-        {
+        for (n, a) in [
+            (1, "t1"),
+            (9, "t9"),
+            (10, "t10"),
+            (19, "t19"),
+            (20, "t1b"),
+            (39, "t1z"),
+            (40, "t20"),
+            (279, "t9z"),
+        ] {
             assert_eq!(address(n), a);
         }
-        for (n, a) in [(280, "t100"), (8379, "t9zz"), (8380, "t1000"), (148377, "t65jk")] {
+        for (n, a) in [
+            (280, "t100"),
+            (8379, "t9zz"),
+            (8380, "t1000"),
+            (148377, "t65jk"),
+        ] {
             assert_eq!(address(n), a);
             assert_eq!(parse_id(a), Some(n), "{a}");
         }
         assert_eq!(parse_id(&address(u32::MAX)), Some(u32::MAX));
-        for not_id in ["t", "t0", "t01", "tb", "t1l", "t1a", "T1", "t1B", "x1", "tmp", "t3po"] {
+        for not_id in [
+            "t", "t0", "t01", "tb", "t1l", "t1a", "T1", "t1B", "x1", "tmp", "t3po",
+        ] {
             assert_eq!(parse_id(not_id), None, "{not_id}");
         }
-        assert!(id_shaped("t9zzzzzzzzzz") && parse_id("t9zzzzzzzzzz").is_none(), "too big is still id-shaped");
-        let mut r = Registry { next_id: u32::MAX - 1, ..Default::default() };
+        assert!(
+            id_shaped("t9zzzzzzzzzz") && parse_id("t9zzzzzzzzzz").is_none(),
+            "too big is still id-shaped"
+        );
+        let mut r = Registry {
+            next_id: u32::MAX - 1,
+            ..Default::default()
+        };
         r.create(new(None), 0).unwrap();
         assert_eq!(r.create(new(None), 0).unwrap_err().kind, "unavailable");
     }

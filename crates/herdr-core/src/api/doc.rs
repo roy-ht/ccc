@@ -8,7 +8,11 @@ pub(super) async fn doc_get(core: Ctx<'_>, p: DocGetParams) -> Result<DocGetResu
 
 pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResult, RpcError> {
     crate::addr::check_name(&p.name)?;
-    if serde_json::to_vec(&p.value).map_err(|e| RpcError::invalid_params(e.to_string()))?.len() > 1024 * 1024 {
+    if serde_json::to_vec(&p.value)
+        .map_err(|e| RpcError::invalid_params(e.to_string()))?
+        .len()
+        > 1024 * 1024
+    {
         return Err(RpcError::invalid_params("document exceeds 1 MiB of JSON"));
     }
     let mut st = core.lock();
@@ -16,12 +20,23 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
     if p.version != current {
         return Err(RpcError::new(
             "conflict",
-            format!("document {:?} is at version {current}, not {}", p.name, p.version),
+            format!(
+                "document {:?} is at version {current}, not {}",
+                p.name, p.version
+            ),
             "read doc.get and retry with its version",
         ));
     }
-    let version = current.checked_add(1).ok_or_else(|| RpcError::internal("document version exhausted"))?;
-    let previous = st.docs.insert(p.name.clone(), DocGetResult { value: p.value, version });
+    let version = current
+        .checked_add(1)
+        .ok_or_else(|| RpcError::internal("document version exhausted"))?;
+    let previous = st.docs.insert(
+        p.name.clone(),
+        DocGetResult {
+            value: p.value,
+            version,
+        },
+    );
     let bytes = serde_json::to_vec(&st.docs).expect("documents serialize");
     if let Err(e) = write_atomic(&core.paths.state.join("docs.json"), &bytes) {
         match previous {

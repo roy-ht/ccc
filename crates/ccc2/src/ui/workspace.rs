@@ -281,3 +281,79 @@ pub fn open_settings(focus: Option<String>, cx: &mut App) {
     cx.global_mut::<Workspace>().settings = h;
     cx.activate(true);
 }
+
+/// オーケストレーターが積んだ macOS の通知を出す・消す（alerts.rs）。
+/// そのアカウントのウィンドウを見ている（前にある）ときは出さない（画面で見ればよいため）。
+pub fn deliver_mac_alerts(cx: &mut App) {
+    let mut todo: Vec<(Option<WindowHandle<BoardApp>>, Vec<crate::alerts::MacAlert>)> = vec![];
+    for o in cx.global::<Workspace>().open.values() {
+        let v = std::mem::take(&mut o.shared.lock().unwrap().mac_alerts);
+        if !v.is_empty() {
+            todo.push((o.window, v));
+        }
+    }
+    for (w, alerts) in todo {
+        let looking = w.is_some_and(|w| {
+            w.update(cx, |_, window, _| window.is_window_active())
+                .unwrap_or(false)
+        });
+        for a in alerts {
+            match a {
+                crate::alerts::MacAlert::Show { tag, body } => {
+                    if looking {
+                        eprintln!("ccc2: 通知を出しません（ウィンドウを見ているため）: {tag}");
+                        continue;
+                    }
+                    eprintln!("ccc2: macOS の通知を出します: {tag}");
+                    cx.show_system_notification(gpui::SystemNotification {
+                        tag: tag.into(),
+                        title: "ccc2".into(),
+                        body: body.into(),
+                        actions: vec![gpui::SystemNotificationAction {
+                            id: "open".into(),
+                            label: "開く".into(),
+                        }],
+                    });
+                }
+                crate::alerts::MacAlert::Dismiss { tag } => {
+                    eprintln!("ccc2: macOS の通知を消します: {tag}");
+                    cx.dismiss_system_notification(&tag);
+                }
+            }
+        }
+    }
+}
+
+/// 通知を押したとき: そのアカウントのウィンドウを開き、対象（Epic・Bundle）を選ぶ。
+pub fn open_from_notification(tag: &str, cx: &mut App) {
+    let Some((account, kind, n)) = crate::alerts::parse_tag(tag) else {
+        return;
+    };
+    if let Err(e) = open_account(&account, cx) {
+        eprintln!("ccc2: {e}");
+        return;
+    }
+    let Some(w) = cx
+        .global::<Workspace>()
+        .open
+        .get(&account)
+        .and_then(|o| o.window)
+    else {
+        return;
+    };
+    // 画面の選択は、画面確認の命令と同じ操作で行う（ui/app/dev.rs）
+    let cmds: Vec<String> = match kind.as_str() {
+        "epic" => vec!["view board".into(), format!("select epic {n}")],
+        "bundle" => vec!["view stack".into(), format!("select bundle {n}")],
+        "main" => vec!["side main".into()],
+        _ => vec![],
+    };
+    let _ = w.update(cx, |app, window, cx| {
+        for c in &cmds {
+            app.dev_command(c, cx);
+        }
+        window.activate_window();
+        cx.notify();
+    });
+    cx.activate(true);
+}

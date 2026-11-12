@@ -60,7 +60,11 @@ pub fn similar(a: &[String], b: &[String]) -> bool {
         return false;
     }
     let (a, b) = (identities(a), identities(b));
-    let pairs: Vec<(&String, &String)> = a.iter().zip(&b).filter(|(x, y)| !x.is_empty() || !y.is_empty()).collect();
+    let pairs: Vec<(&String, &String)> = a
+        .iter()
+        .zip(&b)
+        .filter(|(x, y)| !x.is_empty() || !y.is_empty())
+        .collect();
     let same = pairs.iter().filter(|(x, y)| x == y).count();
     pairs.is_empty() || same * 100 >= pairs.len() * SIMILAR_PERCENT
 }
@@ -117,11 +121,19 @@ pub fn merge_up(history: &mut Vec<String>, previous: &[String], next: &[String])
     }
     let Some((shift, anchor)) = alignment(&prev_ids, &next_ids) else {
         // Not scrolled, but a small region (a timer, a status row) redrew.
-        return if similar(previous, next) { Merge::Unchanged } else { Merge::Unaligned };
+        return if similar(previous, next) {
+            Merge::Unchanged
+        } else {
+            Merge::Unaligned
+        };
     };
     let history_ids = identities(history);
     let raw = previous[anchor].trim_end();
-    let Some(at) = history_ids.iter().take(previous.len()).position(|id| *id == prev_ids[anchor] || id == raw) else {
+    let Some(at) = history_ids
+        .iter()
+        .take(previous.len())
+        .position(|id| *id == prev_ids[anchor] || id == raw)
+    else {
         return Merge::Unaligned;
     };
     let boundary = anchor + shift;
@@ -140,7 +152,12 @@ const RESTORE_MAX: Duration = Duration::from_secs(10);
 const MAX_PACE: Duration = Duration::from_secs(1);
 
 fn limit() -> Duration {
-    Duration::from_millis(std::env::var("HC_STITCH_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(15_000))
+    Duration::from_millis(
+        std::env::var("HC_STITCH_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(15_000),
+    )
 }
 
 /// What a stitched read captured: the rows (history, then the screen), how
@@ -160,7 +177,10 @@ impl Capture {
     /// The screen plus up to `lines` of history, and whether that is all of it.
     fn answer(&self, lines: usize) -> (String, bool) {
         let keep = (lines + self.screen).min(self.rows.len());
-        (text(&self.rows[self.rows.len() - keep..]), self.covers(lines))
+        (
+            text(&self.rows[self.rows.len() - keep..]),
+            self.covers(lines),
+        )
     }
 }
 
@@ -172,16 +192,26 @@ impl Core {
     pub async fn stitch(&self, id: u32, lines: usize) -> Option<(String, bool)> {
         // Nothing printed since a read that covers this one: answer from memory.
         let ready = |st: &crate::runtime::State| -> Result<Option<(String, bool)>, ()> {
-            let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or(())?;
+            let t = st
+                .reg
+                .terminals
+                .get(&id)
+                .filter(|t| t.is_live())
+                .ok_or(())?;
             let screen = st.screens.get(&id).ok_or(())?;
-            let busy = t.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "working" | "blocked" | "error"));
+            let busy = t
+                .status
+                .as_ref()
+                .is_some_and(|s| matches!(s.state.as_str(), "working" | "blocked" | "error"));
             if !screen.alt_screen() || busy || screen.wheel(true).is_empty() {
                 return Err(());
             }
             Ok(st
                 .stitched
                 .get(&id)
-                .filter(|(seq, capture)| st.output_seq.get(&id) == Some(seq) && capture.covers(lines))
+                .filter(|(seq, capture)| {
+                    st.output_seq.get(&id) == Some(seq) && capture.covers(lines)
+                })
                 .map(|(_, capture)| capture.answer(lines)))
         };
         if let Some(answer) = ready(&self.lock()).ok()? {
@@ -244,7 +274,11 @@ impl Core {
                     // did nothing; above it, it moved the view down: undo only that.
                     // A screen that never settles can't be judged: leave it.
                     let short = Instant::now() + MAX_PACE * 2;
-                    if self.quiet_page(id, short).await.is_some_and(|now| !similar(&now, &initial)) {
+                    if self
+                        .quiet_page(id, short)
+                        .await
+                        .is_some_and(|now| !similar(&now, &initial))
+                    {
                         self.undo_probe(id).await;
                     }
                     return None;
@@ -263,7 +297,9 @@ impl Core {
             ups += NOTCHES;
             let started = Instant::now();
             loop {
-                let Some((next, step_over)) = self.next_page(id, started, &mut pace, deadline, true).await else {
+                let Some((next, step_over)) =
+                    self.next_page(id, started, &mut pace, deadline, true).await
+                else {
                     valid = false;
                     break 'scroll;
                 };
@@ -300,7 +336,11 @@ impl Core {
         }
         self.wheel(id, false, ups);
         let restored = self.put_back(id, &initial, &mut pace, ups).await;
-        (valid && restored).then_some(Capture { rows: history, screen: initial.len(), top })
+        (valid && restored).then_some(Capture {
+            rows: history,
+            screen: initial.len(),
+            top,
+        })
     }
 
     /// The probe moved a view someone scrolled up: one notch back, then let it draw.
@@ -331,7 +371,10 @@ impl Core {
             let quiet = {
                 let st = self.lock();
                 let sync = st.screens.get(&id).is_some_and(|s| s.dec_mode(2026));
-                st.last_output.get(&id).is_none_or(|t| t.elapsed() >= SETTLE) && !sync
+                st.last_output
+                    .get(&id)
+                    .is_none_or(|t| t.elapsed() >= SETTLE)
+                    && !sync
             };
             if quiet {
                 return self.rows(id);
@@ -365,7 +408,11 @@ impl Core {
             let (printed, quiet) = {
                 let st = self.lock();
                 let sync = st.screens.get(&id).is_some_and(|s| s.dec_mode(2026));
-                let quiet = st.last_output.get(&id).is_none_or(|t| t.elapsed() >= SETTLE) && !sync;
+                let quiet = st
+                    .last_output
+                    .get(&id)
+                    .is_none_or(|t| t.elapsed() >= SETTLE)
+                    && !sync;
                 (st.output_seq.get(&id).copied() != seen, quiet)
             };
             if printed && !measured {
@@ -384,7 +431,10 @@ impl Core {
     async fn quiet_page(&self, id: u32, deadline: Instant) -> Option<Vec<String>> {
         loop {
             let mut quiet = MAX_PACE;
-            if let (rows, true) = self.next_page(id, Instant::now(), &mut quiet, deadline, false).await? {
+            if let (rows, true) = self
+                .next_page(id, Instant::now(), &mut quiet, deadline, false)
+                .await?
+            {
                 return Some(rows);
             }
         }
@@ -392,10 +442,19 @@ impl Core {
 
     /// Scrolls down until the screen matches where it started. A slow app gets
     /// as long as its `steps` queued wheel steps take at its pace.
-    async fn put_back(&self, id: u32, initial: &[String], pace: &mut Duration, steps: usize) -> bool {
+    async fn put_back(
+        &self,
+        id: u32,
+        initial: &[String],
+        pace: &mut Duration,
+        steps: usize,
+    ) -> bool {
         let deadline = Instant::now() + RESTORE_MAX.max(*pace * steps as u32 + MAX_PACE);
         loop {
-            let Some((rows, over)) = self.next_page(id, Instant::now(), pace, deadline, false).await else {
+            let Some((rows, over)) = self
+                .next_page(id, Instant::now(), pace, deadline, false)
+                .await
+            else {
                 return false;
             };
             if similar(&rows, initial) {
@@ -441,8 +500,14 @@ mod tests {
     #[test]
     fn similar_screens_tolerate_a_small_changing_region() {
         let initial = page(&["line 1", "line 2", "worked for 2s", "prompt"]);
-        assert!(similar(&initial, &page(&["line 1", "line 2", "worked for 3s", "prompt"])));
-        assert!(!similar(&initial, &page(&["older", "line 1", "line 2", "prompt"])));
+        assert!(similar(
+            &initial,
+            &page(&["line 1", "line 2", "worked for 3s", "prompt"])
+        ));
+        assert!(!similar(
+            &initial,
+            &page(&["older", "line 1", "line 2", "prompt"])
+        ));
     }
 
     #[test]
@@ -451,7 +516,10 @@ mod tests {
         let next = page(&["line 1", "line 2", "line 3", "line 4"]);
         let mut history = previous.clone();
         assert_eq!(merge_up(&mut history, &previous, &next), Merge::Advanced(2));
-        assert_eq!(ids(&history), ["line 1", "line 2", "line 3", "line 4", "line 5", "status"]);
+        assert_eq!(
+            ids(&history),
+            ["line 1", "line 2", "line 3", "line 4", "line 5", "status"]
+        );
     }
 
     #[test]
@@ -460,7 +528,12 @@ mod tests {
         let next = page(&["sticky", "line 2", "line 3", "line 4", "line 5"]);
         let mut history = previous.clone();
         assert_eq!(merge_up(&mut history, &previous, &next), Merge::Advanced(2));
-        assert_eq!(ids(&history), ["sticky", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7"]);
+        assert_eq!(
+            ids(&history),
+            [
+                "sticky", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7"
+            ]
+        );
     }
 
     #[test]
@@ -473,16 +546,28 @@ mod tests {
         ];
         let mut history = pages[0].clone();
         for pair in pages.windows(2) {
-            assert!(matches!(merge_up(&mut history, &pair[0], &pair[1]), Merge::Advanced(_)));
+            assert!(matches!(
+                merge_up(&mut history, &pair[0], &pair[1]),
+                Merge::Advanced(_)
+            ));
         }
-        let want = ["title", "line 0", "line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8"];
+        let want = [
+            "title", "line 0", "line 1", "line 2", "line 3", "line 4", "line 5", "line 6",
+            "line 7", "line 8",
+        ];
         assert_eq!(ids(&history), want);
     }
 
     #[test]
     fn repeated_continuation_rows_survive_scrolling() {
         let rows: Vec<String> = (1..=18)
-            .flat_map(|n| [format!("line {n:03} begins"), "same continuation".into(), "same ending".into()])
+            .flat_map(|n| {
+                [
+                    format!("line {n:03} begins"),
+                    "same continuation".into(),
+                    "same ending".into(),
+                ]
+            })
             .map(|l| format!("{l:<W$}"))
             .collect();
         for shift in [3, 15] {
@@ -519,7 +604,11 @@ mod tests {
     }
 
     fn set_edge(row: &mut String, at: usize, c: char) {
-        *row = row.chars().enumerate().map(|(i, x)| if i == at { c } else { x }).collect();
+        *row = row
+            .chars()
+            .enumerate()
+            .map(|(i, x)| if i == at { c } else { x })
+            .collect();
     }
 
     #[test]
@@ -527,7 +616,10 @@ mod tests {
         let initial = transcript(10, false);
         let scrolled = transcript(7, true);
         let mut history = initial.clone();
-        assert_eq!(merge_up(&mut history, &initial, &scrolled), Merge::Advanced(3));
+        assert_eq!(
+            merge_up(&mut history, &initial, &scrolled),
+            Merge::Advanced(3)
+        );
         assert_eq!(&history[..3], &scrolled[..3]);
         assert_eq!(&history[3..], &initial[..]);
         assert!(similar(&initial, &transcript(10, true)));
@@ -539,7 +631,10 @@ mod tests {
             let swapped = if row.ends_with(TRACK) { '█' } else { TRACK };
             set_edge(row, 19, swapped);
         }
-        assert_eq!(merge_up(&mut history, &scrolled, &older), Merge::Advanced(3));
+        assert_eq!(
+            merge_up(&mut history, &scrolled, &older),
+            Merge::Advanced(3)
+        );
         assert_eq!(&history[..3], &older[..3]);
     }
 
@@ -555,8 +650,14 @@ mod tests {
             *row = format!("{:<19}┃", "repeated");
         }
         let mut history = initial.clone();
-        assert_eq!(merge_up(&mut history, &initial, &scrolled), Merge::Advanced(3));
-        assert_eq!(merge_up(&mut history, &scrolled, &older), Merge::Advanced(3));
+        assert_eq!(
+            merge_up(&mut history, &initial, &scrolled),
+            Merge::Advanced(3)
+        );
+        assert_eq!(
+            merge_up(&mut history, &scrolled, &older),
+            Merge::Advanced(3)
+        );
         assert_eq!(&history[..6], &older[..6]);
         assert_eq!(&history[6..], &initial[..]);
     }
@@ -580,7 +681,12 @@ mod tests {
         assert!(!similar(&real_edge, &transcript(10, true)));
 
         // A box border is not a scrollbar: no thumb.
-        let boxed = vec!["one   │".to_string(), "two   │".into(), "three │".into(), "four  │".into()];
+        let boxed = vec![
+            "one   │".to_string(),
+            "two   │".into(),
+            "three │".into(),
+            "four  │".into(),
+        ];
         assert_eq!(ids(&boxed), ["one   │", "two   │", "three │", "four  │"]);
     }
 
@@ -588,8 +694,18 @@ mod tests {
     fn unchanged_and_unaligned_pages_leave_history_alone() {
         let previous = page(&["line 1", "line 2", "line 3"]);
         let mut history = previous.clone();
-        assert_eq!(merge_up(&mut history, &previous, &previous), Merge::Unchanged);
-        assert_eq!(merge_up(&mut history, &previous, &page(&["other a", "other b", "other c"])), Merge::Unaligned);
+        assert_eq!(
+            merge_up(&mut history, &previous, &previous),
+            Merge::Unchanged
+        );
+        assert_eq!(
+            merge_up(
+                &mut history,
+                &previous,
+                &page(&["other a", "other b", "other c"])
+            ),
+            Merge::Unaligned
+        );
         assert_eq!(history, previous);
     }
 
@@ -606,7 +722,14 @@ mod tests {
     fn competing_unique_anchors_do_not_prove_a_distance() {
         let previous = page(&["U1", "U2", "U3", "c", "d"]);
         let mut history = previous.clone();
-        assert_eq!(merge_up(&mut history, &previous, &page(&["a", "b", "U2", "U3", "U1"])), Merge::Unaligned);
+        assert_eq!(
+            merge_up(
+                &mut history,
+                &previous,
+                &page(&["a", "b", "U2", "U3", "U1"])
+            ),
+            Merge::Unaligned
+        );
         assert_eq!(history, previous);
     }
 
@@ -614,7 +737,14 @@ mod tests {
     fn repeated_rows_alone_do_not_prove_a_distance() {
         let previous = page(&["a", "b", "a", "b", "a", "b"]);
         let mut history = previous.clone();
-        assert_eq!(merge_up(&mut history, &previous, &page(&["b", "a", "b", "a", "b", "a"])), Merge::Unaligned);
+        assert_eq!(
+            merge_up(
+                &mut history,
+                &previous,
+                &page(&["b", "a", "b", "a", "b", "a"])
+            ),
+            Merge::Unaligned
+        );
         assert_eq!(history, previous);
     }
 }

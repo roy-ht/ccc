@@ -4,9 +4,11 @@ use crate::rpc::RpcError;
 
 /// Terminal, machine and session names: typed anywhere without quoting.
 pub fn check_name(name: &str) -> Result<(), RpcError> {
-    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.');
+    let allowed =
+        |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.');
     let starts = name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit());
-    if !starts || name.len() > 32 || !name.chars().all(allowed) || crate::terminals::id_shaped(name) {
+    if !starts || name.len() > 32 || !name.chars().all(allowed) || crate::terminals::id_shaped(name)
+    {
         return Err(RpcError::invalid_params(format!(
             "bad name {name:?}: use 1-32 of a-z 0-9 - _ . starting with a letter or digit, not shaped like an id (t7)"
         )));
@@ -19,10 +21,24 @@ pub fn clean_name(raw: &str) -> String {
     let lower: String = raw
         .to_ascii_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
-    let name: String = lower.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()).chars().take(32).collect();
-    if check_name(&name).is_ok() { name } else { "local".into() }
+    let name: String = lower
+        .trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
+        .chars()
+        .take(32)
+        .collect();
+    if check_name(&name).is_ok() {
+        name
+    } else {
+        "local".into()
+    }
 }
 
 /// Returns the local part (id or name) of `address` if it names this core.
@@ -32,7 +48,9 @@ pub fn local<'a>(address: &'a str, core_id: &str, core_name: &str) -> Result<&'a
         Some((machine, local)) => (Some(machine), local),
     };
     if local.is_empty() || local.contains('/') || machine == Some("") {
-        return Err(RpcError::invalid_params(format!("bad terminal address {address:?}")));
+        return Err(RpcError::invalid_params(format!(
+            "bad terminal address {address:?}"
+        )));
     }
     match machine {
         Some(m) if m != core_id && m != core_name => Err(RpcError::new(
@@ -50,12 +68,33 @@ mod tests {
 
     #[test]
     fn names_need_no_quoting_anywhere() {
-        for good in ["rohan", "can-desktop", "w_2.b", "1.2.3.4", "tmp", "tty", "t3po", "t0", &"a".repeat(32)] {
+        for good in [
+            "rohan",
+            "can-desktop",
+            "w_2.b",
+            "1.2.3.4",
+            "tmp",
+            "tty",
+            "t3po",
+            "t0",
+            &"a".repeat(32),
+        ] {
             assert!(check_name(good).is_ok(), "{good}");
         }
-        for bad in
-            ["", "Rohan", "a b", "a/b", "-x", ".x", "t7", "t1b", "t9zzzzzzzzzz", "caf\u{e9}", "$x", &"a".repeat(33)]
-        {
+        for bad in [
+            "",
+            "Rohan",
+            "a b",
+            "a/b",
+            "-x",
+            ".x",
+            "t7",
+            "t1b",
+            "t9zzzzzzzzzz",
+            "caf\u{e9}",
+            "$x",
+            &"a".repeat(33),
+        ] {
             assert!(check_name(bad).is_err(), "{bad}");
         }
         assert_eq!(clean_name("Can's MacBook Pro"), "can-s-macbook-pro");
@@ -68,9 +107,16 @@ mod tests {
         assert_eq!(local("reviewer", "abc", "box").unwrap(), "reviewer");
         assert_eq!(local("box/t7", "abc", "box").unwrap(), "t7");
         assert_eq!(local("abc/t7", "abc", "box").unwrap(), "t7");
-        assert_eq!(local("other/t7", "abc", "box").unwrap_err().kind, "machine_unknown");
+        assert_eq!(
+            local("other/t7", "abc", "box").unwrap_err().kind,
+            "machine_unknown"
+        );
         for bad in ["", "/t7", "box/", "a/b/c"] {
-            assert_eq!(local(bad, "abc", "box").unwrap_err().kind, "invalid_params", "{bad}");
+            assert_eq!(
+                local(bad, "abc", "box").unwrap_err().kind,
+                "invalid_params",
+                "{bad}"
+            );
         }
     }
 }
