@@ -244,3 +244,144 @@ impl EventStream {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+
+    /// 1 回だけ接続を受け、届いた 1 行を返し、`replies` を順に書いて閉じる偽の実行基盤。
+    fn serve(replies: &[&str]) -> (PathBuf, std::thread::JoinHandle<String>) {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ccc2-rt-{}-{}.sock",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&path);
+        let l = UnixListener::bind(&path).unwrap();
+        let replies: Vec<String> = replies.iter().map(|s| format!("{s}\n")).collect();
+        let h = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            for r in replies {
+                w.write_all(r.as_bytes()).unwrap();
+            }
+            line
+        });
+        (path, h)
+    }
+
+    /// 偽の実行基盤に届いた 1 行（改行で終わる 1 つの JSON）。
+    /// 項目の順は serde_json の機能の選び方（workspace でそろう）で変わるので、値で比べる
+    fn sent(h: std::thread::JoinHandle<String>) -> Value {
+        let line = h.join().unwrap();
+        let body = line.strip_suffix('\n').expect("改行で終わる");
+        assert!(!body.contains('\n'));
+        serde_json::from_str(body).unwrap()
+    }
+
+    #[test]
+    fn call_skips_other_lines_and_returns_the_result() {
+        let (p, h) = serve(&[
+            r#"{"jsonrpc":"2.0","method":"event","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"result":{"x":0}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"x":1}}"#,
+        ]);
+        let c = Client::connect(&p).unwrap();
+        let v = c.call("terminal.get", json!({"terminal": "t1"})).unwrap();
+        assert_eq!(v, json!({"x": 1}));
+        assert_eq!(
+            sent(h),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.get", "params": {"terminal": "t1"}})
+        );
+        let _ = std::fs::remove_file(p);
+        // result が無ければ null
+        let (p, _h) = serve(&[r#"{"id":1}"#]);
+        let c = Client::connect(&p).unwrap();
+        assert_eq!(c.call("x", json!({})).unwrap(), Value::Null);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn call_maps_errors() {
+        let send = |replies: &[&str]| {
+            let (p, _h) = serve(replies);
+            let e = Client::connect(&p).unwrap().send("t", "x").unwrap_err();
+            let _ = std::fs::remove_file(p);
+            (e.kind, e.message)
+        };
+        let r = send(&[
+            r#"{"id":1,"error":{"code":1,"message":"止まっています","data":{"kind":"blocked"}}}"#,
+        ]);
+        assert_eq!(r, ("blocked".into(), "止まっています".into()));
+        // 分類が無ければ error
+        let r = send(&[r#"{"id":1,"error":{"code":1}}"#]);
+        assert_eq!(r, ("error".into(), "".into()));
+        // 応答の前に切れた・読めない行は io
+        let r = send(&[]);
+        assert_eq!(r, ("io".into(), "connection closed".into()));
+        let r = send(&["not json"]);
+        assert_eq!(r.0, "io");
+    }
+
+    /// 3 つの送り方の要求の形
+    #[test]
+    fn send_requests() {
+        type Send = fn(&Client) -> Result<Value, RpcError>;
+        let cases: [(Send, Value); 3] = [
+            (
+                |c| c.send("t1", "hi"),
+                json!({"terminal": "t1", "text": "hi"}),
+            ),
+            (
+                |c| c.send_force("t1", "hi"),
+                json!({"terminal": "t1", "text": "hi", "force": true}),
+            ),
+            (
+                |c| c.send_unless_typing("t1", "hi"),
+                json!({"terminal": "t1", "text": "hi", "unless_typing": true}),
+            ),
+        ];
+        for (f, params) in cases {
+            let (p, h) = serve(&[r#"{"id":1,"result":{}}"#]);
+            f(&Client::connect(&p).unwrap()).unwrap();
+            assert_eq!(
+                sent(h),
+                json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.send", "params": params})
+            );
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn subscribe_returns_the_snapshot_or_the_raw_error() {
+        let (p, h) = serve(&[
+            r#"{"method":"event","params":{}}"#,
+            r#"{"id":1,"result":{"terminals":[]}}"#,
+        ]);
+        let (_ev, snap) = EventStream::subscribe(&p).unwrap();
+        assert_eq!(snap, json!({"terminals": []}));
+        assert_eq!(
+            sent(h),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "events.subscribe", "params": {}})
+        );
+        let _ = std::fs::remove_file(p);
+        let fail = |replies: &[&str]| {
+            let (p, _h) = serve(replies);
+            let r = EventStream::subscribe(&p).map(|_| ()).unwrap_err();
+            let _ = std::fs::remove_file(p);
+            (r.kind, r.message)
+        };
+        // 失敗は分類 error、文は error の JSON そのまま
+        let r = fail(&[r#"{"id":1,"error":{"message":"m","data":{"kind":"k"}}}"#]);
+        assert_eq!(r.0, "error");
+        let msg: Value = serde_json::from_str(&r.1).unwrap();
+        assert_eq!(msg, json!({"message": "m", "data": {"kind": "k"}}));
+        let r = fail(&[]);
+        assert_eq!(r, ("io".into(), "connection closed".into()));
+    }
+}
