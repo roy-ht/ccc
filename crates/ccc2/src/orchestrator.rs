@@ -307,7 +307,12 @@ impl Orchestrator {
     }
 
     fn log(&self, s: impl Into<String>) {
-        self.shared.lock().unwrap().log(s);
+        self.shared().log(s);
+    }
+
+    /// GUI と共有する状態を開く（ほかのスレッドが持ったまま落ちていたら、ここも落ちる）。
+    fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap()
     }
 
     pub fn run(mut self) {
@@ -348,13 +353,13 @@ impl Orchestrator {
             Ok(c) => {
                 let c = Arc::new(c);
                 self.client = Some(c.clone());
-                self.shared.lock().unwrap().runtime = RtState::Ready;
+                self.shared().runtime = RtState::Ready;
                 self.spawn_events();
                 self.resync();
                 Some(c)
             }
             Err(e) => {
-                let mut s = self.shared.lock().unwrap();
+                let mut s = self.shared();
                 if s.runtime != RtState::Error(e.clone()) {
                     s.log(format!("実行基盤: {e}"));
                 }
@@ -395,6 +400,7 @@ impl Orchestrator {
         let Some(c) = self.client.clone() else { return };
         match c.list() {
             Ok(list) => {
+                // 持っている間に self.names も書くので、フィールドを直接開く
                 let mut s = self.shared.lock().unwrap();
                 let mut seen = HashSet::new();
                 for t in list {
@@ -428,7 +434,7 @@ impl Orchestrator {
 
     fn drop_client(&mut self, why: &str) {
         if self.client.take().is_some() {
-            let mut s = self.shared.lock().unwrap();
+            let mut s = self.shared();
             s.runtime = RtState::Error(format!("実行基盤との接続が切れました: {why}"));
             s.log("実行基盤との接続が切れました。再接続します");
         }
@@ -500,13 +506,13 @@ impl Orchestrator {
             Event::Created { terminal, info } => {
                 if let Some(name) = info.name.clone() {
                     self.names.insert(terminal, name.clone());
-                    let mut s = self.shared.lock().unwrap();
+                    let mut s = self.shared();
                     apply_info(s.agents.entry(name).or_default(), &info);
                 }
             }
             Event::Removed { terminal } => {
                 if let Some(name) = self.names.get(&terminal).cloned() {
-                    let mut s = self.shared.lock().unwrap();
+                    let mut s = self.shared();
                     if let Some(a) = s.agents.get_mut(&name)
                         && a.address == terminal
                     {
@@ -519,7 +525,7 @@ impl Orchestrator {
                     return;
                 };
                 {
-                    let mut s = self.shared.lock().unwrap();
+                    let mut s = self.shared();
                     let a = s.agents.entry(name.clone()).or_default();
                     if a.address != terminal && !a.address.is_empty() {
                         return; // 古い端末の報告
@@ -537,7 +543,7 @@ impl Orchestrator {
                     return;
                 };
                 let current = {
-                    let mut s = self.shared.lock().unwrap();
+                    let mut s = self.shared();
                     match s.agents.get_mut(&name) {
                         Some(a) if a.address == terminal => {
                             a.live = false;
@@ -651,7 +657,7 @@ impl Orchestrator {
             };
             let body = match stack::checkpoint_change(&self.board, t, &title) {
                 Ok(m) => {
-                    self.shared.lock().unwrap().stack_rev += 1;
+                    self.shared().stack_rev += 1;
                     m
                 }
                 Err(e) => format!("区切りの Change を積めませんでした: {e}"),
@@ -754,7 +760,7 @@ impl Orchestrator {
     // ---- claude の設定 ----------------------------------------------------
 
     fn profile_error(&self) -> Option<String> {
-        self.shared.lock().unwrap().profile_error.clone()
+        self.shared().profile_error.clone()
     }
 
     /// 起動の前の準備（設定を配る・作業ディレクトリを信頼済みにする）。書き換えを見つけたら記録する。
@@ -762,12 +768,12 @@ impl Orchestrator {
         self.last_profile_check = Some(Instant::now());
         match launch::prepare(&self.paths, cwd) {
             Ok(synced) => {
-                self.shared.lock().unwrap().profile_error = None;
+                self.shared().profile_error = None;
                 self.report_restored(&synced, epic_id);
                 Ok(())
             }
             Err(e) => {
-                let mut s = self.shared.lock().unwrap();
+                let mut s = self.shared();
                 if s.profile_error.as_deref() != Some(e.as_str()) {
                     s.log(format!("claude の設定: {e}"));
                 }
@@ -793,7 +799,7 @@ impl Orchestrator {
         self.last_profile_check = Some(Instant::now());
         match crate::profile::sync(&self.paths, &launch::self_exe()) {
             Ok(synced) => {
-                let was_error = self.shared.lock().unwrap().profile_error.take().is_some();
+                let was_error = self.shared().profile_error.take().is_some();
                 self.report_restored(&synced, None);
                 // 設定が直ったら、認証もすぐ確かめ直す
                 if was_error && matches!(self.auth, AuthState::Failed(_)) {
@@ -802,7 +808,7 @@ impl Orchestrator {
                 true
             }
             Err(e) => {
-                let mut s = self.shared.lock().unwrap();
+                let mut s = self.shared();
                 if s.profile_error.as_deref() != Some(e.as_str()) {
                     s.log(format!("claude の設定: {e}"));
                 }
@@ -849,7 +855,7 @@ impl Orchestrator {
             && let Ok(n) = c.ingest_all()
             && n > 0
         {
-            self.shared.lock().unwrap().chat_rev += 1;
+            self.shared().chat_rev += 1;
         }
     }
 
@@ -877,7 +883,7 @@ impl Orchestrator {
     /// 止まったエージェントの、利用量の起動を閉じる。
     fn track_runs(&mut self) {
         let live: HashSet<String> = {
-            let s = self.shared.lock().unwrap();
+            let s = self.shared();
             s.agents
                 .iter()
                 .filter(|(n, a)| a.live && Self::usage_owner(n).is_some())
@@ -894,7 +900,7 @@ impl Orchestrator {
     /// statusLine が書いた状態ファイルを読む（変わったものだけ）。
     fn read_infos(&mut self) {
         let names: Vec<String> = {
-            let s = self.shared.lock().unwrap();
+            let s = self.shared();
             s.agents.keys().cloned().collect()
         };
         for name in names {
@@ -954,7 +960,7 @@ impl Orchestrator {
             {
                 self.check(self.board.set_epic_session(id, sid));
             }
-            if let Some(a) = self.shared.lock().unwrap().agents.get_mut(&name) {
+            if let Some(a) = self.shared().agents.get_mut(&name) {
                 a.info = Some(info);
             }
         }
@@ -967,7 +973,7 @@ impl Orchestrator {
             self.log(st.label());
         }
         self.auth = st.clone();
-        let mut s = self.shared.lock().unwrap();
+        let mut s = self.shared();
         s.auth = st;
         s.auth_stalled = self.auth_stalled.iter().cloned().collect();
         s.auth_stalled.sort();
@@ -1029,7 +1035,7 @@ impl Orchestrator {
                 self.names
                     .insert(info.address.clone(), launch::LOGIN.into());
                 {
-                    let mut s = self.shared.lock().unwrap();
+                    let mut s = self.shared();
                     apply_info(s.agents.entry(launch::LOGIN.into()).or_default(), &info);
                     s.log(format!("{why}（ブラウザでログインしてください）"));
                 }
@@ -1143,7 +1149,7 @@ impl Orchestrator {
     }
 
     fn agent(&self, name: &str) -> Option<AgentView> {
-        self.shared.lock().unwrap().agents.get(name).cloned()
+        self.shared().agents.get(name).cloned()
     }
 
     fn ensure_main(&mut self, c: &Client) {
@@ -1173,7 +1179,7 @@ impl Orchestrator {
             Ok(info) => {
                 self.check(self.board.start_run(launch::MAIN, None).map(|_| ()));
                 self.names.insert(info.address.clone(), launch::MAIN.into());
-                let mut s = self.shared.lock().unwrap();
+                let mut s = self.shared();
                 apply_info(s.agents.entry(launch::MAIN.into()).or_default(), &info);
                 s.log("Main session を起動しました");
             }
@@ -1185,7 +1191,7 @@ impl Orchestrator {
     /// この確認は状態報告の対象外なので、状態の無いエージェントだけ画面を確かめる。
     fn handle_trust(&mut self, c: &Client) {
         let candidates: Vec<String> = {
-            let s = self.shared.lock().unwrap();
+            let s = self.shared();
             s.agents
                 .iter()
                 .filter(|(_, a)| a.live && a.status.is_none())
@@ -1301,7 +1307,7 @@ impl Orchestrator {
         self.check(self.board.start_run(&name, Some(epic.id)).map(|_| ()));
         self.names.insert(info.address.clone(), name.clone());
         {
-            let mut s = self.shared.lock().unwrap();
+            let mut s = self.shared();
             apply_info(s.agents.entry(name.clone()).or_default(), &info);
             s.log(format!("Epic #{} の Epic Agent を起動しました", epic.id));
         }
@@ -1434,7 +1440,7 @@ impl Orchestrator {
         if let Err(e) = stack::rebuild_for_epic(&self.board, t) {
             self.log(format!("統合ツリーを作れませんでした: {e}"));
         }
-        self.shared.lock().unwrap().stack_rev += 1;
+        self.shared().stack_rev += 1;
     }
 
     fn deliver_outbox(&mut self, c: &Client) {
@@ -1570,7 +1576,7 @@ impl Orchestrator {
                     .reference(format!("bundle:{}", b.id))
                     .notify(true),
             );
-            self.shared.lock().unwrap().stack_rev += 1;
+            self.shared().stack_rev += 1;
         }
     }
 
@@ -1582,7 +1588,7 @@ impl Orchestrator {
                 for r in repos {
                     self.log(format!("{r} の統合ツリーを作り直しました"));
                 }
-                self.shared.lock().unwrap().stack_rev += 1;
+                self.shared().stack_rev += 1;
             }
             Err(e) => self.log(format!("統合ツリーを作り直せません: {e}")),
         }
@@ -1614,7 +1620,7 @@ impl Orchestrator {
             }
             Err(e) => self.log(format!("変更スタックを確かめられません: {e}")),
         }
-        self.shared.lock().unwrap().stack_rev += 1;
+        self.shared().stack_rev += 1;
     }
 }
 
