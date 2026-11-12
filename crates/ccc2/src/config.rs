@@ -503,6 +503,26 @@ mod tests {
         );
     }
 
+    /// 片方の項目の形が壊れていても、もう片方は読める
+    #[test]
+    fn extra_path_and_ca_certs_are_read_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"extra_path":3,"extra_ca_certs":["/etc/a.pem"]}"#,
+        )
+        .unwrap();
+        assert!(extra_path_at(dir.path()).is_empty());
+        assert_eq!(extra_ca_certs_at(dir.path()), [PathBuf::from("/etc/a.pem")]);
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"extra_path":["/opt/bin"],"extra_ca_certs":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(extra_path_at(dir.path()), [PathBuf::from("/opt/bin")]);
+        assert!(extra_ca_certs_at(dir.path()).is_empty());
+    }
+
     #[test]
     fn extra_path_is_read_from_old_and_new_config() {
         let dir = tempfile::tempdir().unwrap();
