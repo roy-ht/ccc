@@ -196,17 +196,8 @@ pub fn extra_path_at(root: &Path) -> Vec<PathBuf> {
         #[serde(default)]
         extra_path: Vec<String>,
     }
-    std::fs::read_to_string(root.join("config.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Only>(&s).ok())
-        .map(|o| {
-            o.extra_path
-                .iter()
-                .map(|p| p.trim())
-                .filter(|p| !p.is_empty())
-                .map(expand_home)
-                .collect()
-        })
+    read_part::<Only>(root)
+        .map(|o| expand_list(&o.extra_path))
         .unwrap_or_default()
 }
 
@@ -218,18 +209,26 @@ pub fn extra_ca_certs_at(root: &Path) -> Vec<PathBuf> {
         #[serde(default)]
         extra_ca_certs: Vec<String>,
     }
+    read_part::<Only>(root)
+        .map(|o| expand_list(&o.extra_ca_certs))
+        .unwrap_or_default()
+}
+
+/// `root` の設定ファイルから、`T` に当たる項目だけを読む（読めなければ None）。
+/// 項目ごとに別に読むので、1 つの項目が壊れていても、ほかの項目は読める。
+fn read_part<T: serde::de::DeserializeOwned>(root: &Path) -> Option<T> {
     std::fs::read_to_string(root.join("config.json"))
         .ok()
-        .and_then(|s| serde_json::from_str::<Only>(&s).ok())
-        .map(|o| {
-            o.extra_ca_certs
-                .iter()
-                .map(|p| p.trim())
-                .filter(|p| !p.is_empty())
-                .map(expand_home)
-                .collect()
-        })
-        .unwrap_or_default()
+        .and_then(|s| serde_json::from_str::<T>(&s).ok())
+}
+
+/// パスの一覧の前後の空白を除き、空のものは飛ばし、`~` を展開する（順番は保つ）。
+fn expand_list(v: &[String]) -> Vec<PathBuf> {
+    v.iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(expand_home)
+        .collect()
 }
 
 /// ファイルを丸ごと置き換える（ccc2-board と共有する）。
