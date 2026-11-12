@@ -810,13 +810,19 @@ impl BoardApp {
         if t.state.is_finished() {
             return;
         }
-        let _ =
-            self.board
-                .add_message(&human_msg(Some(id), MessageKind::Instruction, text.clone()));
-        let _ = self
+        let sent = self
             .board
-            .enqueue(&t.agent_name(), &format!("[ccc] 人間からの指示: {text}"));
-        self.flash(format!("Epic #{id} の Epic Agent に指示を送りました"));
+            .add_message(&human_msg(Some(id), MessageKind::Instruction, text.clone()))
+            .and_then(|_| {
+                self.board
+                    .enqueue(&t.agent_name(), &format!("[ccc] 人間からの指示: {text}"))
+            });
+        match sent {
+            Ok(_) => self.flash(format!("Epic #{id} の Epic Agent に指示を送りました")),
+            Err(e) => self.flash(format!(
+                "Epic #{id} の Epic Agent に指示を送れませんでした: {e}"
+            )),
+        }
         self.reload();
         cx.notify();
     }
@@ -885,10 +891,18 @@ impl BoardApp {
     }
 
     fn cancel_epic(&mut self, id: i64, cx: &mut Context<Self>) {
-        let _ = self.board.set_epic_state(id, EpicState::Cancelled);
-        let _ = self.board.add_message(
-            &human_msg(Some(id), MessageKind::Judgment, "人間が中止しました。").notify(true),
-        );
+        let done = self
+            .board
+            .set_epic_state(id, EpicState::Cancelled)
+            .and_then(|_| {
+                self.board.add_message(
+                    &human_msg(Some(id), MessageKind::Judgment, "人間が中止しました。")
+                        .notify(true),
+                )
+            });
+        if let Err(e) = done {
+            self.flash(format!("Epic #{id} を中止できませんでした: {e}"));
+        }
         self.reload();
         cx.notify();
     }
@@ -909,8 +923,12 @@ impl BoardApp {
 
     /// 終わった Epic の worktree を片付けるよう頼む（コミットされていないファイルが残っていても消す）。
     fn cleanup_worktree(&mut self, id: i64, cx: &mut Context<Self>) {
-        let _ = self.board.set_cleanup_requested(id, true);
-        self.flash(format!("Epic #{id} の worktree を片付けます"));
+        match self.board.set_cleanup_requested(id, true) {
+            Ok(_) => self.flash(format!("Epic #{id} の worktree を片付けます")),
+            Err(e) => self.flash(format!(
+                "Epic #{id} の worktree の片付けを頼めませんでした: {e}"
+            )),
+        }
         cx.notify();
     }
 
@@ -1112,7 +1130,12 @@ impl BoardApp {
         } else {
             BundleState::Rejected
         };
-        let _ = self.board.set_bundle_state(id, state, None, None);
+        if let Err(e) = self.board.set_bundle_state(id, state, None, None) {
+            self.flash(format!("Bundle #{id} の判断を記録できませんでした: {e}"));
+            self.reload();
+            cx.notify();
+            return;
+        }
         let _ = self.board.add_message(
             &human_msg(
                 None,
