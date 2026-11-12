@@ -476,15 +476,10 @@ impl Board {
         let e = self.reopen_epic(id)?;
         let who = who_label(by);
         let reason = reason.trim();
-        self.add_message(&NewMessage {
-            epic_id: Some(id),
-            kind: if by == "human" {
-                MessageKind::Judgment
-            } else {
-                MessageKind::System
-            },
-            author: by.into(),
-            body: format!(
+        self.add_message(&by_message(
+            Some(id),
+            by,
+            format!(
                 "{who}が Epic を開き直しました。{reason}{}",
                 if e.change_round > 0 {
                     "（前の Change は PR になっているので、追加の成果は新しい Change にします）"
@@ -492,9 +487,8 @@ impl Board {
                     ""
                 }
             ),
-            reference: None,
-            notify_main: by == "human",
-        })?;
+            None,
+        ))?;
         self.enqueue(
             &e.agent_name(),
             &format!("[ccc] {who}が Epic #{id} を開き直しました。理由と続けてやること: {reason}"),
@@ -580,18 +574,7 @@ impl Board {
         if !reason.is_empty() {
             body.push_str(&format!("理由と追加の指示: {reason}"));
         }
-        self.add_message(&NewMessage {
-            epic_id: Some(id),
-            kind: if by == "human" {
-                MessageKind::Judgment
-            } else {
-                MessageKind::System
-            },
-            author: by.into(),
-            body,
-            reference: None,
-            notify_main: by == "human",
-        })?;
+        self.add_message(&by_message(Some(id), by, body, None))?;
         self.get_epic(id)
     }
 
@@ -1760,11 +1743,7 @@ impl Board {
                 b.state.label()
             )));
         }
-        let who = if by == "human" {
-            "人間"
-        } else {
-            "Main session"
-        };
+        let who = who_label(by);
         let tx = self.conn.unchecked_transaction()?;
         let mut removed = Vec::new();
         for b in bundles
@@ -1799,15 +1778,10 @@ impl Board {
             [format!("{STACK_REBUILD}{}", c.repo)],
         )?;
         tx.commit()?;
-        self.add_message(&NewMessage {
-            epic_id: c.epic_id,
-            kind: if by == "human" {
-                MessageKind::Judgment
-            } else {
-                MessageKind::System
-            },
-            author: by.into(),
-            body: format!(
+        self.add_message(&by_message(
+            c.epic_id,
+            by,
+            format!(
                 "{who}が Change #{id}「{}」を取り下げました。理由: {reason}（ブランチ {} は残します）{}",
                 c.title,
                 c.branch,
@@ -1817,9 +1791,8 @@ impl Board {
                     format!("。{} から外しました", removed.join("・"))
                 }
             ),
-            reference: Some(format!("change:{id}")),
-            notify_main: by == "human",
-        })?;
+            Some(format!("change:{id}")),
+        ))?;
         self.get_change(id)
     }
 
@@ -2107,6 +2080,28 @@ impl Board {
 
 #[cfg(test)]
 mod tests;
+
+/// 人間か Main session が操作した記録。人間なら判断として残し、Main session に知らせる。
+fn by_message(
+    epic_id: Option<i64>,
+    by: &str,
+    body: String,
+    reference: Option<String>,
+) -> NewMessage {
+    let human = by == "human";
+    NewMessage {
+        epic_id,
+        kind: if human {
+            MessageKind::Judgment
+        } else {
+            MessageKind::System
+        },
+        author: by.into(),
+        body,
+        reference,
+        notify_main: human,
+    }
+}
 
 /// やり取りに書く、操作した人の呼び名。
 fn who_label(by: &str) -> &'static str {
