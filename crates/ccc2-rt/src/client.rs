@@ -142,10 +142,12 @@ impl Client {
 
     /// 画面（と履歴）を、カーソルの位置と飾り（SGR の付いた同じ行）と一緒に読む。
     /// 返さない古い実行基盤なら、カーソル・飾りは `None`。
+    /// 画面いっぱいを使う claude（代替画面）は、画面を上へ送って履歴を読むことをせず（`stitch: false`）、
+    /// 今の画面だけを読む。送ると画面が上下に動いてちらつき、その間は人間の打鍵も止められるため。
     pub fn read_screen(&self, terminal: &str, lines: u32) -> Result<ScreenRead, RpcError> {
         let v = self.call(
             "terminal.read",
-            json!({"terminal": terminal, "lines": lines, "cursor": true, "styled": true}),
+            json!({"terminal": terminal, "lines": lines, "cursor": true, "styled": true, "stitch": false}),
         )?;
         let cursor = v
             .get("cursor")
@@ -155,6 +157,7 @@ impl Client {
             text: read_text(&v),
             cursor,
             styled,
+            stitched: v.get("how").and_then(Value::as_str) == Some("stitched"),
         })
     }
 

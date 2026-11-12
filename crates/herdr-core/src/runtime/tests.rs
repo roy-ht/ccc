@@ -172,6 +172,62 @@ async fn server_stop_succeeds_even_when_the_registry_flush_times_out() {
     assert_eq!(stop.unwrap()["stopped"], true);
 }
 
+/// ccc2: a viewer reading a full-screen app with `stitch` off gets its screen,
+/// cursor and styles without scrolling it, and a read waits for a synchronized
+/// update to end (the app moves the cursor around inside it).
+#[tokio::test]
+async fn a_full_screen_app_is_read_without_scrolling_and_after_its_frame() {
+    let (core, root) = test_core();
+    let (writer, frames) = mpsc::channel();
+    let (bye, _) = mpsc::channel();
+    let id = {
+        let mut st = core.lock();
+        let id =
+            st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
+        st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
+        st.screens.insert(id, Screen::new(40, 6, 1 << 20));
+        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        id
+    };
+    // Like Claude Code's fullscreen mode: the alternate screen, the wheel taken, the cursor hidden
+    // and drawn as an inverse cell, the real one left on the input.
+    core.output(
+        &mut core.lock(),
+        id,
+        b"\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[2J\x1b[Htitle\x1b[4;1H> hi\x1b[7m \x1b[27m\x1b[4;5H",
+    );
+    {
+        let call = crate::api::Call { core: &core, conn: None, plain: None };
+        let read = |stitch: bool| {
+            json!({"terminal": crate::terminals::address(id), "lines": 300, "cursor": true, "styled": true, "stitch": stitch})
+        };
+        let r = crate::api::dispatch(&call, "terminal.read", read(false)).await.unwrap();
+        assert_eq!(r["how"], "screen");
+        assert_eq!(r["text"], "title\n\n\n> hi");
+        assert_eq!(r["cursor"], json!({"line": 3, "col": 4, "visible": false}));
+        assert!(r["styled"].as_str().unwrap().contains("> hi\x1b[0m\x1b[7m "), "{r}");
+        assert!(frames.try_recv().is_err(), "nothing typed: no wheel");
+
+        // Mid-frame (the cursor parked at the bottom): the read waits for the frame to end.
+        core.output(&mut core.lock(), id, b"\x1b[?2026h\x1b[4;5Hx\x1b[6;1H");
+        let reading = crate::api::dispatch(&call, "terminal.read", read(false));
+        tokio::pin!(reading);
+        assert!(tokio::time::timeout(Duration::from_millis(15), &mut reading).await.is_err());
+        core.output(&mut core.lock(), id, b"\x1b[4;6H\x1b[?2026l");
+        let r = reading.await.unwrap();
+        assert_eq!(r["cursor"], json!({"line": 3, "col": 5, "visible": false}));
+        // A frame that never ends doesn't hold the read for long.
+        core.output(&mut core.lock(), id, b"\x1b[?2026h\x1b[6;1H");
+        let r = tokio::time::timeout(Duration::from_millis(500), crate::api::dispatch(&call, "terminal.read", read(false)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r["cursor"]["line"], 5);
+    }
+    drop(core);
+    remove_root(&root);
+}
+
 fn test_core() -> (Arc<Core>, PathBuf) {
     let root = std::env::temp_dir().join(format!("hc-persistence-{}", platform::random_hex()));
     let paths = Paths {

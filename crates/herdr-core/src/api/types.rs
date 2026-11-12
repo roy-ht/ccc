@@ -365,6 +365,16 @@ pub struct ReadParams {
     #[arg(skip)]
     #[serde(default)]
     pub styled: bool,
+    /// A full-screen app: read its history by scrolling it (true, the default).
+    /// False reads only its screen, without touching it (ccc2: a viewer that
+    /// reads often while a person types; scrolling would make it flicker).
+    #[arg(skip = true)]
+    #[serde(default = "yes")]
+    pub stitch: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Where the terminal's cursor is in the text read.
@@ -395,7 +405,8 @@ pub struct ReadResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<ReadCursor>,
     /// With `styled`: `text` with SGR escape sequences, line for line (a live,
-    /// main-screen terminal only; trailing spaces are kept).
+    /// main-screen terminal, or a full-screen one read with `stitch` off;
+    /// trailing spaces are kept).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub styled: Option<String>,
 }

@@ -356,12 +356,28 @@ async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcErro
     result
 }
 
+/// How long `terminal.read` with `cursor` waits for a synchronized update to end.
+const SYNC_WAIT_STEP: Duration = Duration::from_millis(10);
+const SYNC_WAIT_STEPS: usize = 10;
+
 async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
     core.saw(p.caller.as_deref(), id);
-    // A full-screen app keeps its history to itself: scroll it to read it.
+    // A viewer drawing the cursor wants a whole frame: a program that wraps
+    // its redraw in synchronized output (DEC 2026) moves the cursor around
+    // inside it. Give the frame a moment to end (the output may arrive in pieces).
+    if p.cursor {
+        for _ in 0..SYNC_WAIT_STEPS {
+            if !core.lock().screens.get(&id).is_some_and(|s| s.dec_mode(2026)) {
+                break;
+            }
+            tokio::time::sleep(SYNC_WAIT_STEP).await;
+        }
+    }
+    // A full-screen app keeps its history to itself: scroll it to read it
+    // (unless asked to leave it alone: then only its screen).
     let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
-    if full_screen && p.lines > 0 {
+    if full_screen && p.lines > 0 && p.stitch {
         let lines = p.lines.min(FINISHED_LINES);
         let mut result = match core.stitch(id, lines).await {
             Some((text, complete)) => ReadResult { text, complete, how: "stitched".into(), why: None, cursor: None, styled: None },
@@ -419,7 +435,7 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
         ReadResult {
             text: all[start..].join("\n"),
             complete,
-            how: if p.lines == 0 { "screen" } else { "history" }.into(),
+            how: if p.lines == 0 || full_screen { "screen" } else { "history" }.into(),
             why: None,
             cursor,
             styled,
