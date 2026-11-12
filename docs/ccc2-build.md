@@ -32,7 +32,7 @@ just deps-fetch   # Cargo.lock の版の crate を取得し、取得元を確か
 ```sh
 just build-debug  # target/debug/{ccc2, ccc2-mcp, ccc2-runtime}
 just test
-just lint         # clippy（警告もエラー扱い）
+just lint         # clippy（ccc2 のすべての crate・テストも含む。警告もエラー扱い）
 just app          # target/release をまとめて dist/ccc2.app を作り、scripts/sign-app.sh で署名する
 just install      # just app のあと ~/Applications/ccc2.app に入れる（ここから起動するのを標準にする）
 ```
@@ -57,6 +57,10 @@ PATH 上の `hc` を探す後戻りと、古い実行基盤の画面の読み取
 - Task Board と連携の台帳は `Board::open_in_memory()` / `Exchange::open_in_memory()` で足りることが多い
 - GPUI の画面そのものはテストしない（テスト用の仕組みがオフラインで使えないため）。判定や計算は描画から切り離した関数にして
   テストする（例: `ui/text_input.rs` の `edit`、`ui/app/links.rs` の `LinkView`）。見た目は `CCC2_SNAPSHOT` で確かめる
+- MCP の道具（`crates/ccc2-mcp`）のテストは、呼び出しごとに返した文と、増えたメッセージ・送信待ちを
+  `crates/ccc2-mcp/src/golden/<テスト名>.txt` の記録と丸ごと比べる（golden テスト。`src/golden.rs`）。エージェントへ届く文を
+  変えずにコードを組み替えるときの確かめに使う。文を変えたときだけ `CCC2_UPDATE_GOLDEN=1 cargo test -p ccc2-mcp` で記録を
+  作り直し、差分を読んでからコミットする（時刻と一時ディレクトリの場所は伏せて比べる）
 
 ### ghostty のソースが無い場所（Epic の worktree など）で実行基盤をビルドする
 
