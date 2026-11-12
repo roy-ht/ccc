@@ -26,7 +26,7 @@ pub(super) fn task_add(
                 title: arg_str(args, "title")?.into(),
                 detail: args["detail"].as_str().unwrap_or("").into(),
                 goal: goal.into(),
-                covers: arg_covers(args),
+                covers: arg_i64_list(args, "covers"),
                 created_by: author.into(),
             },
         )
@@ -66,7 +66,9 @@ pub(super) fn task_update(board: &Board, epic_id: i64, args: &Value) -> Result<S
                 handoff,
                 goal: opt("goal"),
                 result: opt("result"),
-                covers: args["covers"].is_array().then(|| arg_covers(args)),
+                covers: args["covers"]
+                    .is_array()
+                    .then(|| arg_i64_list(args, "covers")),
             },
         )
         .map_err(e)?;
@@ -234,17 +236,7 @@ pub(super) fn epic_define(
         board.set_epic_goal(t.id, goal).map_err(e)?;
         done.push("目的".to_string());
     }
-    let criteria: Vec<String> = args["criteria"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|x| !x.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let criteria = arg_str_list(args, "criteria");
     for c in &criteria {
         let c = board.add_criterion(t.id, c, author).map_err(e)?;
         done.push(format!("完了条件 {}「{}」", c.seq, c.text));

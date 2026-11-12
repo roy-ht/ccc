@@ -31,10 +31,7 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_string),
-        depends_on: args["depends_on"]
-            .as_array()
-            .map(|a| a.iter().filter_map(Value::as_i64).collect())
-            .unwrap_or_default(),
+        depends_on: arg_i64_list(args, "depends_on"),
         permission_mode: args["permission_mode"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -302,7 +299,7 @@ pub(super) fn task_add(board: &Board, args: &Value, author: &str) -> Result<Stri
                 title: arg_str(args, "title")?.into(),
                 detail: args["detail"].as_str().unwrap_or("").into(),
                 goal: args["goal"].as_str().unwrap_or("").into(),
-                covers: arg_covers(args),
+                covers: arg_i64_list(args, "covers"),
                 created_by: author.into(),
             },
         )
@@ -505,10 +502,7 @@ pub(super) fn bundle_propose(board: &Board, args: &Value, author: &str) -> Resul
             repo: arg_str(args, "repo")?.into(),
             title: arg_str(args, "title")?.into(),
             note: args["note"].as_str().unwrap_or("").into(),
-            change_ids: args["change_ids"]
-                .as_array()
-                .map(|a| a.iter().filter_map(Value::as_i64).collect())
-                .unwrap_or_default(),
+            change_ids: arg_i64_list(args, "change_ids"),
             mode: match args["mode"].as_str() {
                 None => BundleMode::Pr,
                 Some(m) => BundleMode::parse(m)

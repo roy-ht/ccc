@@ -3,9 +3,9 @@
 use ccc2_board::{ArtifactKind, Board, Epic, Handoff, NewArtifact, Priority};
 use serde_json::Value;
 
-/// 完了条件のリスト（1 つ以上）。
-pub(crate) fn arg_criteria(args: &Value) -> Result<Vec<String>, String> {
-    let list: Vec<String> = args["criteria"]
+/// 文字列のリスト。空白を除き、空のものと文字列でないものは捨てる。無ければ空。
+pub(super) fn arg_str_list(args: &Value, k: &str) -> Vec<String> {
+    args[k]
         .as_array()
         .map(|a| {
             a.iter()
@@ -15,19 +15,24 @@ pub(crate) fn arg_criteria(args: &Value) -> Result<Vec<String>, String> {
                 .map(str::to_string)
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// 整数のリスト。整数でないものは捨てる。無ければ空。
+pub(super) fn arg_i64_list(args: &Value, k: &str) -> Vec<i64> {
+    args[k]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default()
+}
+
+/// 完了条件のリスト（1 つ以上）。
+pub(crate) fn arg_criteria(args: &Value) -> Result<Vec<String>, String> {
+    let list = arg_str_list(args, "criteria");
     if list.is_empty() {
         return Err("criteria（完了条件）を 1 つ以上書いてください".into());
     }
     Ok(list)
-}
-
-/// Task が覆う Epic の完了条件の番号（`covers`）。
-pub(super) fn arg_covers(args: &Value) -> Vec<i64> {
-    args["covers"]
-        .as_array()
-        .map(|a| a.iter().filter_map(Value::as_i64).collect())
-        .unwrap_or_default()
 }
 
 pub(super) fn arg_priority(args: &Value) -> Result<Option<Priority>, String> {
