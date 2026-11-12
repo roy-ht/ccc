@@ -264,11 +264,11 @@ impl BoardApp {
     pub fn new(
         account: Account,
         paths: Paths,
+        board: Board,
         shared: SharedRef,
         tx: Sender<Cmd>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let board = Board::open(&paths.board_db()).expect("open board");
         let instr_input = multiline_input(
             cx,
             "担当の Epic Agent に指示する…（Shift+Enter で送信・Enter で改行）",

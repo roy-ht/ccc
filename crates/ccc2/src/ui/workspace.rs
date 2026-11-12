@@ -120,7 +120,7 @@ pub fn open_account(id: &str, cx: &mut App) -> Result<(), String> {
     })?;
     let runtime = ccc2_rt::Runtime::new(rt_bin, paths.runtime(), &config::sanitize(&account.id));
     let shared = Arc::new(Mutex::new(Shared::default()));
-    let (orch, tx) = Orchestrator::new(account.clone(), paths.clone(), runtime, shared.clone());
+    let (orch, tx) = Orchestrator::new(account.clone(), paths.clone(), runtime, shared.clone())?;
     std::thread::Builder::new()
         .name(format!("ccc2-orchestrator-{}", account.id))
         .spawn(move || orch.run())
@@ -162,6 +162,7 @@ fn open_board_window(
         account.level.label()
     );
     let acc2 = account.clone();
+    let board = crate::orchestrator::open_board(&paths)?;
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -171,7 +172,7 @@ fn open_board_window(
             }),
             ..Default::default()
         },
-        move |_, cx| cx.new(|cx| BoardApp::new(acc2, paths, shared, tx, cx)),
+        move |_, cx| cx.new(|cx| BoardApp::new(acc2, paths, board, shared, tx, cx)),
     )
     .map_err(|e| e.to_string())
 }

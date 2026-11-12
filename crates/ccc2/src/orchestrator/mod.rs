@@ -241,9 +241,9 @@ impl Orchestrator {
         paths: Paths,
         runtime: Runtime,
         shared: SharedRef,
-    ) -> (Self, Sender<Cmd>) {
+    ) -> Result<(Self, Sender<Cmd>), String> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let board = Board::open(&paths.board_db()).expect("open board");
+        let board = open_board(&paths)?;
         let chat = ChatStore::open(&paths.chat_db()).ok();
         // アカウント共通の決まりごと（無ければ作り、最初の内容を入れる）
         if let Err(e) = CommonRules::open(&memory::common_rules_path(&crate::config::root())) {
@@ -296,7 +296,7 @@ impl Orchestrator {
             info_mtime: HashMap::new(),
             branches: HashMap::new(),
         };
-        (o, tx)
+        Ok((o, tx))
     }
 
     /// Task Board への書き込みの失敗を記録に残す（処理は続ける）。
@@ -463,4 +463,10 @@ fn apply_info(a: &mut AgentView, t: &TerminalInfo) {
 
 pub fn is_trust_prompt(screen: &str) -> bool {
     screen.contains("trust this folder") && screen.contains("Yes, I trust")
+}
+
+/// アカウントの Task Board を開く。開けなければ、落ちずに理由を返す（画面に出す）。
+pub(crate) fn open_board(paths: &Paths) -> Result<Board, String> {
+    let path = paths.board_db();
+    Board::open(&path).map_err(|e| format!("Task Board（{}）を開けません: {e}", path.display()))
 }

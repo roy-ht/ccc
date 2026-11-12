@@ -232,3 +232,13 @@ fn trust_prompt_detection() {
     ));
     assert!(!is_trust_prompt("hello"));
 }
+
+#[test]
+fn open_board_returns_an_error_instead_of_panicking() {
+    let t = tempfile::tempdir().unwrap();
+    // アカウントの場所がファイルで、board.db を作れない
+    let file = t.path().join("not-a-dir");
+    std::fs::write(&file, "x").unwrap();
+    let e = open_board(&Paths { dir: file }).err().unwrap();
+    assert!(e.starts_with("Task Board（") && e.contains("を開けません"), "{e}");
+}
