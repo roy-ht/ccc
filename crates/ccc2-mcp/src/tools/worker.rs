@@ -3,7 +3,7 @@
 use super::args::*;
 use super::format::*;
 use super::main::check_not_finished;
-use super::{e, record, record_ref, report_to_main};
+use super::{atomic, e, record, record_ref, report_to_main};
 use ccc2_board::{
     Board, CriterionResult, CriterionState, EpicState, Handoff, MessageKind, NewArtifact,
     NewReview, NewTask, ReviewKind, TaskState,
@@ -309,38 +309,42 @@ pub(super) fn report_done(
         })
         .transpose()?
         .unwrap_or_default();
-    board.report_criteria(epic_id, &results).map_err(e)?;
-    let mut warn = vec![];
-    for a in &artifacts {
-        board.add_artifact(a).map_err(e)?;
-        warn.extend(vanishing_note(board, epic_id, &a.location));
-    }
-    board.set_epic_result(epic_id, summary, path).map_err(e)?;
-    board
-        .set_epic_state(epic_id, EpicState::Reported)
-        .map_err(e)?;
-    let criteria = board.list_criteria(epic_id).map_err(e)?;
-    let unmet = criteria
-        .iter()
-        .filter(|c| c.state == CriterionState::Unmet)
-        .count();
-    let mut body = match path {
-        Some(p) => format!("{summary}\n（詳細: {p}）"),
-        None => summary.to_string(),
-    };
-    if !criteria.is_empty() {
-        body.push_str(&format!(
-            "\n完了条件: {}/{} を満たした{}",
-            criteria.iter().filter(|c| c.settled()).count(),
-            criteria.len(),
-            if unmet > 0 {
-                format!("（満たしていないもの {unmet} 件）")
-            } else {
-                String::new()
-            }
-        ));
-    }
-    report_to_main(board, epic_id, MessageKind::Report, author, &body)?;
+    // ここからの書き込み（完了条件の結果・成果・Epic の結果と状態・報告）は、すべて残すか何も残さないか
+    let warn = atomic(board, || {
+        board.report_criteria(epic_id, &results).map_err(e)?;
+        let mut warn = vec![];
+        for a in &artifacts {
+            board.add_artifact(a).map_err(e)?;
+            warn.extend(vanishing_note(board, epic_id, &a.location));
+        }
+        board.set_epic_result(epic_id, summary, path).map_err(e)?;
+        board
+            .set_epic_state(epic_id, EpicState::Reported)
+            .map_err(e)?;
+        let criteria = board.list_criteria(epic_id).map_err(e)?;
+        let unmet = criteria
+            .iter()
+            .filter(|c| c.state == CriterionState::Unmet)
+            .count();
+        let mut body = match path {
+            Some(p) => format!("{summary}\n（詳細: {p}）"),
+            None => summary.to_string(),
+        };
+        if !criteria.is_empty() {
+            body.push_str(&format!(
+                "\n完了条件: {}/{} を満たした{}",
+                criteria.iter().filter(|c| c.settled()).count(),
+                criteria.len(),
+                if unmet > 0 {
+                    format!("（満たしていないもの {unmet} 件）")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        report_to_main(board, epic_id, MessageKind::Report, author, &body)?;
+        Ok(warn)
+    })?;
     let mut out = String::from(
         "完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。",
     );

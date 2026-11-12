@@ -2,7 +2,7 @@
 
 use super::args::*;
 use super::format::*;
-use super::{e, record, record_ref};
+use super::{atomic, e, record, record_ref};
 use ccc2_board::{
     Board, BundleMode, Epic, EpicState, MessageKind, NewBundle, NewEpic, NewTask, Priority,
     Project, TaskState,
@@ -194,47 +194,51 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
             unsettled.join("、")
         ));
     }
-    for (n, reason) in &waive {
-        board.waive_criterion(epic.id, *n, reason).map_err(e)?;
-    }
-    if let Some(reason) = drop_reason {
-        for x in &open {
-            board
-                .update_task(
-                    epic.id,
-                    x.seq,
-                    &ccc2_board::TaskUpdate {
-                        state: Some(TaskState::Dropped),
-                        result: Some(format!("Epic を閉じるときに取り下げ: {reason}")),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)?;
+    // ここからの書き込み（見送り・Task の取り下げ・Epic の状態・記録）は、すべて残すか何も残さないか
+    atomic(board, || {
+        for (n, reason) in &waive {
+            board.waive_criterion(epic.id, *n, reason).map_err(e)?;
         }
-    }
-    board.set_epic_state(epic.id, EpicState::Done).map_err(e)?;
-    let mut note = args["note"].as_str().unwrap_or("").trim().to_string();
-    for (n, reason) in &waive {
-        note.push_str(&format!("（完了条件 {n} を見送り: {reason}）"));
-    }
-    record(
-        board,
-        Some(epic.id),
-        MessageKind::System,
-        author,
-        &format!(
-            "Main session が Epic を閉じました。{note}{}",
-            if open.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "（終わっていない Task {} 件を取り下げました: {}）",
-                    open.len(),
-                    drop_reason.unwrap_or("")
-                )
+        if let Some(reason) = drop_reason {
+            for x in &open {
+                board
+                    .update_task(
+                        epic.id,
+                        x.seq,
+                        &ccc2_board::TaskUpdate {
+                            state: Some(TaskState::Dropped),
+                            result: Some(format!("Epic を閉じるときに取り下げ: {reason}")),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(e)?;
             }
-        ),
-    )?;
+        }
+        board.set_epic_state(epic.id, EpicState::Done).map_err(e)?;
+        let mut note = args["note"].as_str().unwrap_or("").trim().to_string();
+        for (n, reason) in &waive {
+            note.push_str(&format!("（完了条件 {n} を見送り: {reason}）"));
+        }
+        record(
+            board,
+            Some(epic.id),
+            MessageKind::System,
+            author,
+            &format!(
+                "Main session が Epic を閉じました。{note}{}",
+                if open.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "（終わっていない Task {} 件を取り下げました: {}）",
+                        open.len(),
+                        drop_reason.unwrap_or("")
+                    )
+                }
+            ),
+        )?;
+        Ok(())
+    })?;
     Ok(format!(
         "Epic #{} を閉じました。成果は変更スタックに積まれ、Epic Agent は止まります。",
         epic.id

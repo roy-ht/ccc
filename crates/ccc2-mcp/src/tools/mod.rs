@@ -63,6 +63,20 @@ pub(crate) fn e(err: ccc2_board::Error) -> String {
     err.to_string()
 }
 
+/// Task Board への書き込みをまとめる。`f` が途中で失敗したら、それまでの書き込みも取り消す
+/// （Epic が閉じかけ・報告しかけのまま残らないようにする）。返す文は `f` のものをそのまま返す。
+fn atomic<T>(board: &Board, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    struct Failed(String);
+    impl From<ccc2_board::Error> for Failed {
+        fn from(err: ccc2_board::Error) -> Self {
+            Failed(e(err))
+        }
+    }
+    board
+        .transaction(|| f().map_err(Failed))
+        .map_err(|Failed(m)| m)
+}
+
 /// やり取りに書く（参照なし。Main session には知らせない）。
 fn record(
     board: &Board,

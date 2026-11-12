@@ -1501,3 +1501,128 @@ fn golden_manual_epic_notes_and_overview() {
     call(&m, "project_list", json!({}));
     call(&m, "stack_status", json!({}));
 }
+
+/// 書き込みを途中で失敗させるための、ファイルの Task Board と別の接続。
+/// （golden の記録を増やさないよう、道具は `tools::call` で直接呼ぶ）
+fn board_on_file() -> (tempfile::TempDir, std::path::PathBuf, Board) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let board = Board::open(&path).unwrap();
+    (dir, path, board)
+}
+
+/// 表 `table` への INSERT を必ず失敗させるトリガーを作る（`None` なら消す）。
+fn fail_inserts(path: &std::path::Path, table: Option<&str>) {
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch("DROP TRIGGER IF EXISTS test_fail").unwrap();
+    if let Some(t) = table {
+        c.execute_batch(&format!(
+            "CREATE TRIGGER test_fail BEFORE INSERT ON {t} BEGIN SELECT RAISE(ABORT, 'テストで失敗させる'); END;"
+        ))
+        .unwrap();
+    }
+}
+
+/// Epic について書き込まれうるものをまとめて見る（失敗の前後で変わっていないことを確かめる）。
+fn snapshot(b: &Board, id: i64) -> String {
+    let e = b.get_epic(id).unwrap();
+    format!(
+        "{:?} {:?} {:?} {:?} {:?} {} {} {}",
+        e.state,
+        e.summary,
+        b.list_tasks(id)
+            .unwrap()
+            .iter()
+            .map(|t| (t.seq, t.state, t.result.clone()))
+            .collect::<Vec<_>>(),
+        b.list_criteria(id)
+            .unwrap()
+            .iter()
+            .map(|c| (c.seq, c.state, c.note.clone()))
+            .collect::<Vec<_>>(),
+        b.list_artifacts(id).unwrap().len(),
+        b.recent_messages(10_000).unwrap().len(),
+        b.pending_main_notifications().unwrap().len(),
+        b.pending_outbox().unwrap().len(),
+    )
+}
+
+fn running_epic(b: &Board, criteria: &[&str]) -> i64 {
+    let t = b
+        .create_epic(&NewEpic {
+            cwd: "/tmp".into(),
+            criteria: criteria.iter().map(|c| c.to_string()).collect(),
+            ..NewEpic::new("t", "g")
+        })
+        .unwrap();
+    b.set_epic_state(t.id, EpicState::Running).unwrap();
+    t.id
+}
+
+#[test]
+fn epic_close_leaves_nothing_when_a_write_fails() {
+    let (_dir, path, b) = board_on_file();
+    let id = running_epic(&b, &["a", "b"]);
+    let w = Role::Worker { epic_id: id };
+    tools::call(&b, &w, "task_add", &json!({"title":"x","goal":"g"})).unwrap();
+    b.report_criteria(
+        id,
+        &[
+            ccc2_board::CriterionResult {
+                seq: 1,
+                met: true,
+                note: "ok".into(),
+            },
+            ccc2_board::CriterionResult {
+                seq: 2,
+                met: false,
+                note: "まだ".into(),
+            },
+        ],
+    )
+    .unwrap();
+    let args = json!({"epic_id": id, "drop_open_tasks":"要らない", "waive":[{"criterion":2,"reason":"後で"}]});
+    let before = snapshot(&b, id);
+    // 最後の書き込み（閉じた記録）で失敗させる → 見送り・Task の取り下げ・Epic の状態も残らない
+    fail_inserts(&path, Some("messages"));
+    let r = tools::call(&b, &Role::Main, "epic_close", &args);
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(snapshot(&b, id), before);
+    assert_eq!(b.get_epic(id).unwrap().state, EpicState::Running);
+    // 失敗の原因が無くなれば、同じ呼び出しで閉じられる
+    fail_inserts(&path, None);
+    tools::call(&b, &Role::Main, "epic_close", &args).unwrap();
+    assert_eq!(b.get_epic(id).unwrap().state, EpicState::Done);
+    assert_eq!(b.list_tasks(id).unwrap()[0].state, TaskState::Dropped);
+    assert_eq!(
+        b.list_criteria(id).unwrap()[1].state,
+        ccc2_board::CriterionState::Waived
+    );
+}
+
+#[test]
+fn report_done_leaves_nothing_when_a_write_fails() {
+    let (_dir, path, b) = board_on_file();
+    let id = running_epic(&b, &["a"]);
+    let w = Role::Worker { epic_id: id };
+    let args = json!({
+        "summary":"できた",
+        "criteria":[{"criterion":1,"met":true,"note":"確かめた"}],
+        "artifacts":[{"kind":"file","location":"/srv/out.txt"}]
+    });
+    let before = snapshot(&b, id);
+    // 途中（成果）で失敗させる → 先に書いた完了条件の結果も残らない
+    fail_inserts(&path, Some("artifacts"));
+    assert!(tools::call(&b, &w, "report_done", &args).is_err());
+    assert_eq!(snapshot(&b, id), before);
+    // 最後（Main session への報告）で失敗させる → 成果・Epic の結果と状態も残らない
+    fail_inserts(&path, Some("messages"));
+    assert!(tools::call(&b, &w, "report_done", &args).is_err());
+    assert_eq!(snapshot(&b, id), before);
+    assert_eq!(b.get_epic(id).unwrap().state, EpicState::Running);
+    fail_inserts(&path, None);
+    tools::call(&b, &w, "report_done", &args).unwrap();
+    assert_eq!(b.get_epic(id).unwrap().state, EpicState::Reported);
+    assert_eq!(b.list_artifacts(id).unwrap().len(), 1);
+    assert_eq!(b.pending_main_notifications().unwrap().len(), 1);
+}

@@ -13,6 +13,8 @@ serde_json = "1"
 [dev-dependencies]
 # テストの一時ディレクトリ（失敗しても片付く・名前が重ならない）
 tempfile = "3.27.0"
+# テストで書き込みを途中で失敗させる（Task Board の DB に失敗用のトリガーを作る）
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
 
 [lints]
 workspace = true
