@@ -568,10 +568,7 @@ impl Orchestrator {
         } else if name != launch::LOGIN && status.is_some() && !self.awaiting_work.contains(name) {
             self.auth_scan.insert(name.to_string());
         }
-        let Some(epic_id) = name
-            .strip_prefix("epic-")
-            .and_then(|s| s.parse::<i64>().ok())
-        else {
+        let Some(epic_id) = launch::epic_id_of_agent(name) else {
             return;
         };
         let Ok(epic) = self.board.get_epic(epic_id) else {
@@ -837,9 +834,7 @@ impl Orchestrator {
         if name == launch::MAIN {
             return Some(None);
         }
-        name.strip_prefix("epic-")
-            .and_then(|n| n.parse::<i64>().ok())
-            .map(Some)
+        launch::epic_id_of_agent(name).map(Some)
     }
 
     /// 会話の記録（transcript）の増えた分を、会話の履歴に取り込む（1 秒ごと）。
@@ -954,11 +949,9 @@ impl Orchestrator {
                 self.check(c.watch(path, &name, owner));
             }
             // Epic Agent の会話の ID を覚える（起こし直すときに続けるため）
-            if let (Some(id), Some(sid)) = (
-                name.strip_prefix("epic-")
-                    .and_then(|n| n.parse::<i64>().ok()),
-                info.session_id.as_deref(),
-            ) {
+            if let (Some(id), Some(sid)) =
+                (launch::epic_id_of_agent(&name), info.session_id.as_deref())
+            {
                 self.check(self.board.set_epic_session(id, sid));
             }
             if let Some(a) = self.shared.lock().unwrap().agents.get_mut(&name) {
@@ -1091,10 +1084,7 @@ impl Orchestrator {
                 continue; // 既に止まっている扱い
             }
             self.log(format!("{name}: 認証エラー「{}」", err.line));
-            if let Some(epic_id) = name
-                .strip_prefix("epic-")
-                .and_then(|s| s.parse::<i64>().ok())
-            {
+            if let Some(epic_id) = launch::epic_id_of_agent(&name) {
                 self.post(ccc_msg(
                     Some(epic_id),
                     MessageKind::System,
@@ -1412,7 +1402,7 @@ impl Orchestrator {
         if let Ok(text) = c.read(name, 2000) {
             let dir = self.paths.logs();
             let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(dir.join(format!("epic-{}.txt", t.id)), text);
+            let _ = std::fs::write(self.paths.screen_log(t.id), text);
         }
     }
 

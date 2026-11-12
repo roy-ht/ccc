@@ -380,6 +380,10 @@ impl Paths {
     pub fn logs(&self) -> PathBuf {
         self.dir.join("logs")
     }
+    /// Epic Agent を止めるときに残す、最後の画面の文字。
+    pub fn screen_log(&self, epic_id: i64) -> PathBuf {
+        self.logs().join(format!("epic-{epic_id}.txt"))
+    }
     /// 同じアカウントを 2 つのプロセスで開かないための印。
     pub fn lock(&self) -> PathBuf {
         self.dir.join("lock")

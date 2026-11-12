@@ -18,6 +18,11 @@ pub const MAIN: &str = "main";
 /// ログイン（`claude auth login`）を動かす端末の名前。
 pub const LOGIN: &str = "login";
 
+/// Epic Agent の名前（`epic-<ID>`）から Epic の ID を読む。Epic Agent の名前でなければ None。
+pub fn epic_id_of_agent(name: &str) -> Option<i64> {
+    name.strip_prefix("epic-").and_then(|n| n.parse().ok())
+}
+
 pub fn claude_bin() -> PathBuf {
     if let Some(p) = std::env::var_os("CCC2_CLAUDE_BIN") {
         return PathBuf::from(p);
@@ -264,7 +269,7 @@ fn base_request(
     let relay = matches!(role, "main" | "worker").then(|| RelayFor {
         paths,
         agent: name,
-        epic: name.strip_prefix("epic-").and_then(|n| n.parse().ok()),
+        epic: epic_id_of_agent(name),
     });
     let mut req = RunRequest {
         argv: wrap(account, relay, argv),
@@ -580,7 +585,7 @@ const RESTART_NOTE: &str = "## 再開\nこの Epic は前にも動いていま�
 
 /// 失敗・中止からやり直した Epic Agent への最初の指示: 止まった箇所を調べ、結果と方針を残してから再開する。
 pub fn retry_note(paths: &Paths, epic: &Epic, brief: &str, resumed: bool) -> String {
-    let log = paths.logs().join(format!("epic-{}.txt", epic.id));
+    let log = paths.screen_log(epic.id);
     let mut s = format!("## やり直し: まず止まった箇所を調べる\n{brief}\n");
     if !resumed && epic.session_id.is_some() {
         s.push_str("前の会話を続けられないため、新しく起動しました。\n");
@@ -782,6 +787,27 @@ const MANUAL_WORKER_PROMPT: &str = "\
 
 #[cfg(test)]
 mod tests {
+    use super::epic_id_of_agent;
+
+    /// `epic-<ID>` だけを読む（i64 として読めるもの）
+    #[test]
+    fn epic_id_is_read_from_the_agent_name() {
+        assert_eq!(epic_id_of_agent("epic-12"), Some(12));
+        assert_eq!(epic_id_of_agent("epic--1"), Some(-1));
+        assert_eq!(epic_id_of_agent("epic-+2"), Some(2));
+        for n in [
+            "main",
+            "login",
+            "epic-",
+            "epic-1x",
+            "epic- 1",
+            "xepic-1",
+            "epic-99999999999999999999",
+        ] {
+            assert_eq!(epic_id_of_agent(n), None, "{n}");
+        }
+    }
+
     #[test]
     fn login_env_is_imported_only_outside_a_shell() {
         use std::ffi::OsString;
