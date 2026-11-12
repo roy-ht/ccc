@@ -1,0 +1,380 @@
+//! 道具の一覧と、引数の形（JSON Schema）。
+
+use super::Role;
+use ccc2_board::ArtifactKind;
+use serde_json::{Value, json};
+
+pub(crate) fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {"type": "object", "properties": properties, "required": required},
+    })
+}
+
+pub fn list(role: &Role) -> Vec<Value> {
+    let int = |d: &str| json!({"type": "integer", "description": d});
+    let s = |d: &str| json!({"type": "string", "description": d});
+    match role {
+        Role::Main => vec![
+            tool(
+                "project_list",
+                "Project（作業の対象）の一覧と、それぞれの進行中の Epic の数を読む。",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "project_focus",
+                "これからどの Project について作業するかを宣言する（人間の画面に表示される）。依頼を受けたら最初に使う。",
+                json!({"project": s("Project の名前")}),
+                &["project"],
+            ),
+            tool(
+                "board_overview",
+                "Task Board の全体（Epic の一覧と状態、要判断、変更スタック）を読む。",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "epic_get",
+                "Epic の詳細と、やり取りの履歴を読む。",
+                json!({"epic_id": int("Epic 番号")}),
+                &["epic_id"],
+            ),
+            tool(
+                "epic_create",
+                "Project の中に Epic を作り、Epic Agent に割り当てる（ccc2 が自動で起動する）。Epic は専用の git worktree で動く（git で管理していない Project はその場で）。Epic の分け方・まとめ方は決まりごと（rules）に従う。",
+                json!({
+                    "project": s("Project の名前"),
+                    "title": s("短いタイトル"),
+                    "goal": s("目的・背景・注意点。Epic Agent への指示になる（複数の依頼をまとめるときは項目ごとに書く）"),
+                    "criteria": criteria_schema(),
+                    "priority": priority_schema(),
+                    "cwd": s("作業ディレクトリ。省略時は Project のディレクトリ。相対パスなら Project のディレクトリから。絶対パスなら Project のディレクトリの中に限る"),
+                    "base": s("worktree の起点。省略時は作業ディレクトリの HEAD。epic:<番号> でその Epic の成果の上に積む"),
+                    "depends_on": {"type": "array", "items": {"type": "integer"}, "description": "先に完了している必要がある Epic "},
+                    "permission_mode": s("claude の権限モード（default / acceptEdits / plan など）。省略時は設定どおり"),
+                }),
+                &["project", "title", "goal", "criteria"],
+            ),
+            tool(
+                "epic_update",
+                "Epic のタイトル・優先度を変える。指定しない項目は変えない。",
+                json!({"epic_id": int("Epic 番号"), "title": s("タイトル"), "priority": priority_schema()}),
+                &["epic_id"],
+            ),
+            tool(
+                "criterion_add",
+                "Epic に完了条件を足す（Epic Agent にも知らせる）。",
+                json!({"epic_id": int("Epic 番号"), "text": s("完了条件")}),
+                &["epic_id", "text"],
+            ),
+            tool(
+                "epic_instruct",
+                "作業中の Epic Agent に追加の指示を送る。特定の Task についてなら task に「11.3」のように番号を書く。",
+                json!({"epic_id": int("Epic 番号"), "text": s("指示"), "task": s("対象の Task（任意。例: 11.3）")}),
+                &["epic_id", "text"],
+            ),
+            tool(
+                "epic_close",
+                "Epic Agent が完了を報告した Epic を、成果を確認したうえで閉じる。閉じると成果が変更スタックに積まれ、Epic Agent は止まる。Epic は Task がすべて終わったら完了なので、終わっていない Task があれば drop_open_tasks に理由を書いて取り下げないと閉じられない。満たしていない完了条件は、waive に理由を書いて見送らないと閉じられない。",
+                json!({
+                    "epic_id": int("Epic の番号"),
+                    "note": s("閉じるときの記録（任意）"),
+                    "drop_open_tasks": s("終わっていない Task を取り下げて閉じるときの理由（任意）"),
+                    "waive": {
+                        "type": "array",
+                        "description": "見送る完了条件と理由",
+                        "items": {
+                            "type": "object",
+                            "properties": {"criterion": int("完了条件の番号"), "reason": s("見送る理由")},
+                            "required": ["criterion", "reason"],
+                        },
+                    },
+                }),
+                &["epic_id"],
+            ),
+            tool(
+                "epic_reopen",
+                "完了した Epic を開き直し、Epic Agent に続きをさせる（前の会話を続ける）。追加の成果は、前の Change がまだ PR になっていなければ同じ Change に、なっていれば新しい Change に積まれる。失敗・中止した Epic には epic_retry を使う。",
+                json!({"epic_id": int("Epic の番号"), "reason": s("開き直す理由と、続けてやること")}),
+                &["epic_id", "reason"],
+            ),
+            tool(
+                "epic_retry",
+                "失敗・中止した Epic をやり直す（人間の画面の「やり直す」と同じ）。同じ Epic 番号・worktree・ブランチのまま待機に戻し、同時に動かせる数に空きがあれば優先度の順に Epic Agent を起こし直す。終わった Task は終わったまま残る。Epic Agent は前の会話を続け（続けられなければ新しく起動し）、最初に止まった箇所（Task の状態・コミット・コミットしていない変更・前の会話やログ・失敗や中止の理由）を調べて、その結果と再開の方針をやり取りに残してから作業を再開する。worktree が片付けられているなど続けられないときは、エラーで理由を返す。",
+                json!({"epic_id": int("Epic の番号"), "reason": s("やり直す理由と追加の指示（任意。書けば記録に残り、Epic Agent に渡る）")}),
+                &["epic_id"],
+            ),
+            tool(
+                "task_add",
+                "Epic に作業（Task）を足す。Epic Agent にも知らせる。",
+                json!({
+                    "epic_id": int("Epic の番号"),
+                    "title": s("短いタイトル"),
+                    "detail": s("内容（任意）"),
+                    "goal": s("この Task の完了条件（任意。省略したら Epic Agent が決める）"),
+                    "covers": covers_schema(),
+                }),
+                &["epic_id", "title"],
+            ),
+            tool(
+                "epic_cancel",
+                "Epic を中止する（Epic Agent も止まる）。",
+                json!({"epic_id": int("Epic 番号"), "reason": s("理由")}),
+                &["epic_id"],
+            ),
+            tool(
+                "answer",
+                "質問や相談（message_id）に答える。人間の質問への答えは Task Board に表示され、Epic Agent の相談への答えはその Epic Agent に届く。",
+                json!({"message_id": int("質問・相談のメッセージ番号"), "text": s("答え")}),
+                &["message_id", "text"],
+            ),
+            tool(
+                "note",
+                "Task Board に記録を残す（人間への報告など）。",
+                json!({"text": s("内容"), "epic_id": int("関係する Epic （任意）")}),
+                &["text"],
+            ),
+            tool(
+                "change_resolve",
+                "変更スタックで衝突した Change の、競合を解消する Epic を作る。統合ツリー（先に積まれた変更を合わせたもの）の上で元の Change を合わせる途中の worktree を用意し、Epic Agent が衝突を直す。終わると元の Change が更新される。",
+                json!({"change_id": int("Change の番号"), "note": s("Epic Agent への補足（どちらを優先するかなど。任意）")}),
+                &["change_id"],
+            ),
+            tool(
+                "change_drop",
+                "変更スタックの Change を取り下げる（理由は必須。Change の Epic のやり取りに記録が残る）。すでに同じ内容が基準のブランチに取り込まれている古い Change（取り込み済みと判定されず衝突のまま残っているものなど）や、要らなくなった Change に使う。取り下げた Change は統合ツリーから外れ、後ろの Change の衝突がそれによるものなら解ける（ccc2 が数秒のうちに統合ツリーを作り直す）。ブランチは消さない。提案中・失敗の Bundle からは外す（空になった Bundle は却下になる）。PR 用ブランチを作った Change・承認済みの Bundle に入っている Change・競合の解消の Epic が進めている Change は取り下げられない。",
+                json!({"change_id": int("Change の番号"), "reason": s("取り下げる理由（例: 「Change #5 で同じ内容が取り込み済み」）")}),
+                &["change_id", "reason"],
+            ),
+            tool(
+                "worktree_cleanup",
+                "終わった Epic の worktree を片付ける（コミットされていないファイルが残っていても消す。ブランチと Change は残る）。残ったファイルの扱いを決めてから使う。残ったものがビルド結果など再生成できるもので、Project の「片付けで消してよいもの」に無ければ、人間に「今度から自動で片付けますか？」と提案し、承諾されたら project_cleanup で足す。",
+                json!({"epic_id": int("Epic 番号")}),
+                &["epic_id"],
+            ),
+            tool(
+                "project_cleanup",
+                "Project の「片付けで消してよいもの」（target/・node_modules/・*.log のような、worktree の中の再生成できる生成物のパターン）を一覧する・足す・消す。終わった Epic の worktree に残ったファイルがすべてこれに当たれば、ccc2 は知らせずに worktree を片付ける。足す・消すのは人間が承諾・指示したときだけ（自分の判断で足さない）。パターン: / で終わるとディレクトリだけ、途中に / が無ければどの深さの名前にも当たる、途中に / があればリポジトリの根から、* と ? が使える。",
+                json!({
+                    "project": s("Project の名前"),
+                    "action": {"type": "string", "enum": ["list", "add", "remove"], "description": "list（一覧）/ add（足す）/ remove（消す）"},
+                    "pattern": s("add / remove のときのパターン（例: target/）"),
+                }),
+                &["project", "action"],
+            ),
+            tool(
+                "review_resolve",
+                "Epic Agent のレビュー依頼に、人間の結果を返す。人間がこの会話で結果を言ったときだけ使う（自分の判断で承認しない）。人間は ccc2 の画面からも返せる。",
+                json!({
+                    "review_id": int("レビュー依頼の番号"),
+                    "verdict": {"type": "string", "enum": ["approved", "changes_requested"], "description": "approved（承認）/ changes_requested（直してほしい）"},
+                    "comment": s("人間のコメント（直してほしいときは、これか line_comments のどちらかが必須）"),
+                    "line_comments": {"type": "array", "description": "Diff のレビューで、人間が行について言ったこと（任意）", "items": {"type": "object", "properties": {
+                        "file": s("ファイル（作業ディレクトリからの相対パス）"),
+                        "line": int("行（1 始まり）"),
+                        "old": {"type": "boolean", "description": "変更前の行なら true（既定は変更後の行）"},
+                        "text": s("コメント"),
+                    }, "required": ["file", "line", "text"]}},
+                }),
+                &["review_id", "verdict"],
+            ),
+            tool(
+                "stack_status",
+                "変更スタック（Epic の成果の Change と、PR・マージの単位の Bundle）と、リポジトリごとの基準のブランチ（worktree の分岐元）を読む。",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "bundle_retry",
+                "失敗した Bundle を、同じ Bundle のまま再挑戦する（新しい Bundle は作らない）。承認待ち（提案中）に戻り、人間がもう一度承認すると作り直す（auto=true の Bundle は承認を待たずに作り直す）。衝突で失敗したときは、先に change_resolve で衝突している Change を解消する（衝突したままの Change を含む Bundle は再挑戦できない）。未コミットの変更で失敗したときは、人間が作業ディレクトリを片付けてから使う。失敗の理由は stack_status で分かる。",
+                json!({"bundle_id": int("Bundle の番号")}),
+                &["bundle_id"],
+            ),
+            tool(
+                "bundle_propose",
+                "Change の組を 1 つの単位（Bundle）として提案する。人間が承認すると、mode=pr なら PR 用のブランチが作られ、mode=merge なら PR を作らずに worktree の分岐元のブランチ（基準のブランチ）へ直接マージされる。どちらにするかは人間の指示に従う（指示が無ければ pr）。人間は承認するときに変えられる。マージで衝突したとき・分岐元のブランチを開いている作業ディレクトリに未コミットの変更があるときは、何も変えずに失敗として知らせが届く（理由は衝突 / 未コミットの変更 / その他で区別される）。直したら bundle_retry で同じ Bundle のまま再挑戦する（新しく提案し直さない）。人間が事前に許可している場合だけ auto=true にしてよい。",
+                json!({
+                    "repo": s("リポジトリ（stack_status の repo）"),
+                    "change_ids": {"type": "array", "items": {"type": "integer"}},
+                    "title": s("PR のタイトル（マージのときはマージの commit の見出し）"),
+                    "note": s("PR の説明"),
+                    "mode": {"type": "string", "enum": ["pr", "merge"], "description": "pr（PR 用ブランチを作る。既定）/ merge（分岐元のブランチへ直接マージする）"},
+                    "auto": {"type": "boolean"},
+                }),
+                &["repo", "change_ids", "title"],
+            ),
+        ],
+        Role::Worker { .. } => vec![
+            tool(
+                "my_epic",
+                "担当 Epic の内容と、これまでのやり取りを読む。",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "epic_define",
+                "手動の Epic（人間が画面で作った白紙の Epic）だけで使う。人間と話して合意したタイトル・目的（goal）・完了条件を Task Board に書く。人間が合意していない内容を推測で書いてはいけない（書く前に、書く内容を人間に見せて確かめる）。title・goal は書き換え、criteria は足す（指定しない項目は変えない）。完了条件を後から変えたいときも人間と話して決める。",
+                json!({
+                    "title": s("短いタイトル"),
+                    "goal": s("目的・背景・注意点（人間と合意した内容）"),
+                    "criteria": {"type": "array", "items": {"type": "string"}, "description": "足す完了条件（確かめられる形で。人間と合意したもの）"},
+                }),
+                &[],
+            ),
+            tool(
+                "task_add",
+                "Epic の中に作業（Task）を足す。番号（#<Epic>.<連番>）が返る。Task は大きめに切る（Epic の中のまとまった成果 1 つにつき 1 Task。目安は数個まで。細かい手順は Task にせず、detail や handoff に書く）。完了条件（goal）は必須。",
+                json!({
+                    "title": s("短いタイトル"),
+                    "detail": s("内容（任意）"),
+                    "goal": s("この Task の完了条件（sub goal）。確かめられる形で書く（例: 「x のテストが通る」「docs/y.md に手順がある」）"),
+                    "covers": covers_schema(),
+                }),
+                &["title", "goal"],
+            ),
+            tool(
+                "task_update",
+                "Task の状態（todo / doing / waiting / done / dropped）・内容・完了条件・担当・再開の情報を更新する。指定しない項目は変えない。waiting にするときは wait_reason が要る。完了条件のある Task を done にするときは result（完了条件を確かめた結果）が要る。すべての Task が終わったら report_done で報告する。",
+                json!({
+                    "task": s("Task の番号（例: 3 または 11.3）"),
+                    "state": s("todo / doing / waiting / done / dropped"),
+                    "wait_reason": s("waiting のとき、何を待っているか"),
+                    "assignee": s("担当（サブエージェントの名前など。任意）"),
+                    "title": s("タイトル"),
+                    "detail": s("内容"),
+                    "goal": s("完了条件（sub goal）"),
+                    "result": s("完了条件を確かめた結果（done にするとき。どう確かめたか）や、取り下げる理由"),
+                    "covers": covers_schema(),
+                    "handoff": handoff_schema("この Task を再開するのに必要十分な情報"),
+                }),
+                &["task"],
+            ),
+            tool(
+                "epic_handoff",
+                "Epic を再開するのに必要十分な情報を書き残す。区切りごとに書き直す（指定しない欄は前の内容のまま）。",
+                handoff_schema("")["properties"].clone(),
+                &[],
+            ),
+            tool(
+                "artifact_add",
+                "作ったもの（成果物）を記録する。同じ種類・場所なら説明を書き直す。worktree の中のファイルは worktree を片付けると消えるので、残すものは Project の共有するディレクトリなど本来の場所に置いてから記録する。",
+                artifact_props(),
+                &["kind", "location"],
+            ),
+            tool(
+                "review_request",
+                "Task について人間にレビューを頼む。web: 起動したサービスの URL をブラウザで見てもらう。files: ファイルを見てもらう。diff: ファイルの変更（Diff）を見てもらう。人間は画面の Diff で GitHub の PR のレビューのように行ごとにコメントを付け、承認か修正を求めるを返す（文書・コードの変更が意図どおりか確かめてほしいときに使う）。依頼している間 Task は待ちになり、Main session と人間の画面に知らせる。結果（判断・全体のコメント・diff では行ごとのコメント）は入力として届く。同じ Task で依頼し直すと前の依頼は取り下げになる。",
+                json!({
+                    "task": s("対象の Task（例: 3 または 11.3）"),
+                    "kind": {"type": "string", "enum": ["web", "files", "diff"], "description": "web（URL をブラウザで）/ files（ファイルを）/ diff（ファイルの変更を、行ごとのコメント付きで）"},
+                    "url": s("web のとき: 開く URL（http:// か https://。手元のサービスなら http://127.0.0.1:<port>/...）"),
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "files / diff のとき: 見てほしいファイル（絶対パスか、作業ディレクトリからの相対パス。diff では消したファイルも入れられる。複数可）"},
+                    "base": s("diff のとき（任意）: 比べる基準のコミット。省くと Epic のブランチの分岐元"),
+                    "head": s("diff のとき（任意）: 比べる先のコミット。省くと作業ディレクトリの今の中身（コミットしていない変更も含む）"),
+                    "note": s("何を・どう見てほしいか（観点・確かめる手順など）"),
+                }),
+                &["task", "kind", "note"],
+            ),
+            tool(
+                "change_checkpoint",
+                "ここまでの成果を、区切りの Change として先に変更スタックに積む（長い Epic の途中で PR にしたいとき）。残りは Epic を閉じたときに別の Change になる。",
+                json!({"title": s("この区切りのタイトル")}),
+                &["title"],
+            ),
+            tool(
+                "report_progress",
+                "進み具合を伝える（Main session には知らせない軽い連絡）。",
+                json!({"text": s("内容"), "task": s("関係する Task（任意。例: 3）")}),
+                &["text"],
+            ),
+            tool(
+                "report_done",
+                "Epic の作業が終わったことを報告する（すべての Task が done か dropped になってから。状態は「確認待ち」になる。閉じるのは Main session）。成果の要約、完了条件ごとの結果（満たしたか・根拠）、詳しい報告のファイルがあればその場所を渡す。成果物もここで記録できる。",
+                json!({
+                    "summary": s("成果の要約"),
+                    "criteria": {
+                        "type": "array",
+                        "description": "完了条件ごとの結果（見送り済みのもの以外すべて。ただし、covers で覆う Task がすべて done の条件は、書かなければ Task の結果で埋まる）",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "criterion": int("完了条件の番号"),
+                                "met": {"type": "boolean", "description": "満たしたか"},
+                                "note": s("根拠（どう確かめたか・満たせなかった理由）"),
+                            },
+                            "required": ["criterion", "met", "note"],
+                        },
+                    },
+                    "artifacts": {"type": "array", "description": "成果物（任意）", "items": artifact_schema()},
+                    "result_path": s("詳しい報告のファイル（任意）"),
+                }),
+                &["summary", "criteria"],
+            ),
+            tool(
+                "report_failed",
+                "Epic を続けられないことを報告する。",
+                json!({"reason": s("理由")}),
+                &["reason"],
+            ),
+            tool(
+                "ask",
+                "判断に迷ったことを Main session に相談する。答えは入力として届く。",
+                json!({"question": s("相談の内容")}),
+                &["question"],
+            ),
+        ],
+    }
+}
+
+/// Task が覆う Epic の完了条件の番号の入力欄。
+pub(super) fn covers_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "integer"},
+        "description": "この Task で満たす Epic の完了条件の番号（任意）。覆う Task がすべて done になると、その条件は Task の結果で満たしたことになる",
+    })
+}
+
+/// 完了条件のリストの入力欄。
+pub(crate) fn criteria_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "完了条件（確かめられる形で 1 つ以上。Epic Agent は完了の報告で条件ごとに満たしたかを書く）",
+    })
+}
+
+pub(super) fn priority_schema() -> Value {
+    json!({"type": "string", "enum": ["high", "normal", "low"], "description": "優先度（待機中の Epic は高いものから起動する。省略時は normal）"})
+}
+
+pub(super) fn handoff_schema(description: &str) -> Value {
+    let s = |d: &str| json!({"type": "string", "description": d});
+    json!({
+        "type": "object",
+        "description": description,
+        "properties": {
+            "done": s("済んだこと"),
+            "next": s("次にやること"),
+            "notes": s("注意点（前提・決めたこと・はまりどころ）"),
+            "open": s("未解決のこと（相談中・分かっていないこと）"),
+        },
+    })
+}
+
+pub(super) fn artifact_props() -> Value {
+    let s = |d: &str| json!({"type": "string", "description": d});
+    json!({
+        "kind": {"type": "string", "enum": ArtifactKind::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+                 "description": "種類（file / dir / data（生成データ）/ pr / change / url / other）"},
+        "location": s("場所（絶対パス・URL など）"),
+        "note": s("説明（任意）"),
+        "task": s("関係する Task（任意。例: 3）"),
+    })
+}
+
+pub(super) fn artifact_schema() -> Value {
+    json!({"type": "object", "properties": artifact_props(), "required": ["kind", "location"]})
+}
