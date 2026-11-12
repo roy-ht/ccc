@@ -510,4 +510,49 @@ mod tests {
         assert_eq!(v["projects"]["/a"]["allowedTools"], json!([]));
         assert_eq!(v["projects"]["/b"]["hasTrustDialogAccepted"], true);
     }
+
+    /// オブジェクト・配列であるべき所がほかの形なら、空にしてから足す
+    #[test]
+    fn replaces_wrong_shapes_with_empty_ones() {
+        let (_t, p) = tmp_paths();
+        std::fs::create_dir_all(p.claude_dir()).unwrap();
+        std::fs::write(
+            p.claude_dir().join(".claude.json"),
+            r#"{"projects":{"/a":"x","/c":1}}"#,
+        )
+        .unwrap();
+        prepare_claude_json(&p, &["/a"]).unwrap();
+        let v: Value =
+            serde_json::from_slice(&std::fs::read(p.claude_dir().join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            v["projects"],
+            json!({"/a":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true},"/c":1})
+        );
+        std::fs::write(p.claude_dir().join(".claude.json"), r#"{"projects":[1]}"#).unwrap();
+        prepare_claude_json(&p, &["/b"]).unwrap();
+        let v: Value =
+            serde_json::from_slice(&std::fs::read(p.claude_dir().join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            v["projects"],
+            json!({"/b":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}})
+        );
+
+        let deny_of = |settings: &str| {
+            std::fs::write(p.profile().join("settings.json"), settings).unwrap();
+            let b = settings_json(&p, "/bin/ccc2", &no_peers()).unwrap();
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            v["permissions"].clone()
+        };
+        let all = deny_of("{}");
+        assert!(!all["deny"].as_array().unwrap().is_empty());
+        // permissions がオブジェクトでない・deny が配列でないときは、ccc2 のルールだけになる
+        assert_eq!(deny_of(r#"{"permissions":"x"}"#), all);
+        assert_eq!(deny_of(r#"{"permissions":{"deny":{"a":1}}}"#), all);
+        // ほかの項目は残す
+        let kept = deny_of(r#"{"permissions":{"allow":["Read"],"deny":"x"}}"#);
+        assert_eq!(kept["allow"], json!(["Read"]));
+        assert_eq!(kept["deny"], all["deny"]);
+    }
 }
