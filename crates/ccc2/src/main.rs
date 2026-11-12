@@ -13,6 +13,7 @@ mod config;
 mod launch;
 mod levels;
 mod links;
+mod msg;
 mod orchestrator;
 mod profile;
 mod prompt;

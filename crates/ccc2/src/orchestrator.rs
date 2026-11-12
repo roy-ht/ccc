@@ -9,6 +9,7 @@
 use crate::auth::{self, AuthState};
 use crate::config::{Account, Paths};
 use crate::launch;
+use crate::msg::{CccMsg, ccc_msg};
 use crate::screen_reader::ScreenReader;
 use crate::stack;
 use crate::statusline::{self, AgentInfo};
@@ -300,6 +301,11 @@ impl Orchestrator {
         }
     }
 
+    /// ccc2 の記録を Task Board に書く（失敗は記録に残して続ける）。
+    fn post(&self, m: NewMessage) {
+        self.check(self.board.add_message(&m));
+    }
+
     fn log(&self, s: impl Into<String>) {
         self.shared.lock().unwrap().log(s);
     }
@@ -584,18 +590,12 @@ impl Orchestrator {
                         .unwrap_or_else(|| "確認".into())
                 });
                 self.check(self.board.set_epic_state(epic_id, EpicState::NeedsDecision));
-                self.check(self.board.add_message(&NewMessage {
-                    epic_id: Some(epic_id),
-                    kind: MessageKind::Decision,
-                    author: "ccc".into(),
-                    body: if status.and_then(|s| s.kind.as_deref()) == Some("question") {
-                        format!("質問への答えを待っています: {what}")
-                    } else {
-                        format!("権限の確認で止まっています: {what}")
-                    },
-                    reference: None,
-                    notify_main: false,
-                }));
+                let body = if status.and_then(|s| s.kind.as_deref()) == Some("question") {
+                    format!("質問への答えを待っています: {what}")
+                } else {
+                    format!("権限の確認で止まっています: {what}")
+                };
+                self.post(ccc_msg(Some(epic_id), MessageKind::Decision, body));
                 self.blocked_epics.insert(epic_id);
             }
         } else if self.blocked_epics.remove(&epic_id) && epic.state == EpicState::NeedsDecision {
@@ -668,14 +668,7 @@ impl Orchestrator {
                 Err(e) => format!("区切りの Change を積めませんでした: {e}"),
             };
             self.log(format!("Epic #{}: {body}", t.id));
-            self.check(self.board.add_message(&NewMessage {
-                epic_id: Some(t.id),
-                kind: MessageKind::System,
-                author: "ccc".into(),
-                body,
-                reference: None,
-                notify_main: false,
-            }));
+            self.post(ccc_msg(Some(t.id), MessageKind::System, body));
         }
         for t in epics
             .iter()
@@ -720,14 +713,7 @@ impl Orchestrator {
             };
             self.check(self.board.set_worktree_done(t.id, true));
             if let Some((notify, body)) = body {
-                self.check(self.board.add_message(&NewMessage {
-                    epic_id: Some(t.id),
-                    kind: MessageKind::System,
-                    author: "ccc".into(),
-                    body,
-                    reference: None,
-                    notify_main: notify,
-                }));
+                self.post(ccc_msg(Some(t.id), MessageKind::System, body).notify(notify));
             }
         }
     }
@@ -855,14 +841,7 @@ impl Orchestrator {
             synced.restored.join(", ")
         );
         self.log(body.clone());
-        self.check(self.board.add_message(&NewMessage {
-            epic_id,
-            kind: MessageKind::System,
-            author: "ccc".into(),
-            body,
-            reference: None,
-            notify_main: false,
-        }));
+        self.post(ccc_msg(epic_id, MessageKind::System, body));
     }
 
     /// 利用量を記録するエージェントなら、その Epic（Main session は None）。
@@ -1136,17 +1115,14 @@ impl Orchestrator {
                 .strip_prefix("epic-")
                 .and_then(|s| s.parse::<i64>().ok())
             {
-                self.check(self.board.add_message(&NewMessage {
-                    epic_id: Some(epic_id),
-                    kind: MessageKind::System,
-                    author: "ccc".into(),
-                    body: format!(
+                self.post(ccc_msg(
+                    Some(epic_id),
+                    MessageKind::System,
+                    format!(
                         "認証エラーで止まっています（{}）。認証をやり直した後に続きを促します。",
                         err.line
                     ),
-                    reference: None,
-                    notify_main: false,
-                }));
+                ));
             }
             if self.auth.blocks() {
                 self.set_auth(self.auth.clone()); // 止まっている一覧を画面に伝える
@@ -1285,29 +1261,26 @@ impl Orchestrator {
                 continue;
             }
             self.check(self.board.set_remote_notified(epic.id));
-            self.check(self.board.add_message(&NewMessage {
-                epic_id: Some(epic.id),
-                kind: MessageKind::System,
-                author: "ccc".into(),
-                body: format!(
+            self.post(ccc_msg(
+                Some(epic.id),
+                MessageKind::System,
+                format!(
                     "接続先 {} での実行はまだ対応していないため、待機のままにします。",
                     epic.machine.as_deref().unwrap_or("")
                 ),
-                reference: None,
-                notify_main: false,
-            }));
+            ));
         }
         for epic in start {
             if let Err(e) = self.start_epic(c, epic.clone()) {
                 self.check(self.board.set_epic_state(epic.id, EpicState::Failed));
-                self.check(self.board.add_message(&NewMessage {
-                    epic_id: Some(epic.id),
-                    kind: MessageKind::Failure,
-                    author: "ccc".into(),
-                    body: format!("Epic Agent を起動できませんでした: {e}"),
-                    reference: None,
-                    notify_main: true,
-                }));
+                self.post(
+                    ccc_msg(
+                        Some(epic.id),
+                        MessageKind::Failure,
+                        format!("Epic Agent を起動できませんでした: {e}"),
+                    )
+                    .notify(true),
+                );
             }
         }
     }
@@ -1324,28 +1297,22 @@ impl Orchestrator {
                 let notes =
                     stack::assign_worktree(&self.board, &self.paths, &epic, project.as_ref())?;
                 if !notes.is_empty() {
-                    self.check(self.board.add_message(&NewMessage {
-                        epic_id: Some(epic.id),
-                        kind: MessageKind::System,
-                        author: "ccc".into(),
-                        body: format!("worktree を用意しました。{}", notes.join("。")),
-                        reference: None,
-                        notify_main: false,
-                    }));
+                    self.post(ccc_msg(
+                        Some(epic.id),
+                        MessageKind::System,
+                        format!("worktree を用意しました。{}", notes.join("。")),
+                    ));
                 }
                 epic = self.board.get_epic(epic.id).map_err(|e| e.to_string())?;
             } else if epic.workdir.is_none() {
-                self.check(self.board.add_message(&NewMessage {
-                    epic_id: Some(epic.id),
-                    kind: MessageKind::System,
-                    author: "ccc".into(),
-                    body: format!(
+                self.post(ccc_msg(
+                    Some(epic.id),
+                    MessageKind::System,
+                    format!(
                         "{} は git で管理されていないため、worktree を作らずにその場で作業します（同じ場所の他の Epic と干渉しうる）",
                         epic.cwd
                     ),
-                    reference: None,
-                    notify_main: false,
-                }));
+                ));
             }
         }
         if !std::path::Path::new(epic.effective_dir()).is_dir() {
@@ -1397,14 +1364,7 @@ impl Orchestrator {
             );
         }
         self.board
-            .add_message(&NewMessage {
-                epic_id: Some(epic.id),
-                kind: MessageKind::System,
-                author: "ccc".into(),
-                body,
-                reference: None,
-                notify_main: false,
-            })
+            .add_message(&ccc_msg(Some(epic.id), MessageKind::System, body))
             .map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -1425,14 +1385,14 @@ impl Orchestrator {
                 EpicState::Running | EpicState::NeedsDecision | EpicState::Reported => {
                     if !live && agent.is_some() {
                         self.check(self.board.set_epic_state(t.id, EpicState::Failed));
-                        self.check(self.board.add_message(&NewMessage {
-                            epic_id: Some(t.id),
-                            kind: MessageKind::Failure,
-                            author: "ccc".into(),
-                            body: "Epic Agent が報告をせずに終了しました。".into(),
-                            reference: None,
-                            notify_main: true,
-                        }));
+                        self.post(
+                            ccc_msg(
+                                Some(t.id),
+                                MessageKind::Failure,
+                                "Epic Agent が報告をせずに終了しました。",
+                            )
+                            .notify(true),
+                        );
                         self.check(self.board.outbox_drop_target(&name));
                     }
                 }
@@ -1492,14 +1452,14 @@ impl Orchestrator {
             }
             Ok(None) => {}
             Err(e) => {
-                self.check(self.board.add_message(&NewMessage {
-                    epic_id: Some(t.id),
-                    kind: MessageKind::Decision,
-                    author: "ccc".into(),
-                    body: format!("成果を変更スタックに積めませんでした: {e}"),
-                    reference: None,
-                    notify_main: true,
-                }));
+                self.post(
+                    ccc_msg(
+                        Some(t.id),
+                        MessageKind::Decision,
+                        format!("成果を変更スタックに積めませんでした: {e}"),
+                    )
+                    .notify(true),
+                );
             }
         }
     }
@@ -1639,14 +1599,11 @@ impl Orchestrator {
                     (MessageKind::Failure, body)
                 }
             };
-            self.check(self.board.add_message(&NewMessage {
-                epic_id: None,
-                kind,
-                author: "ccc".into(),
-                body,
-                reference: Some(format!("bundle:{}", b.id)),
-                notify_main: true,
-            }));
+            self.post(
+                ccc_msg(None, kind, body)
+                    .reference(format!("bundle:{}", b.id))
+                    .notify(true),
+            );
             self.shared.lock().unwrap().stack_rev += 1;
         }
     }

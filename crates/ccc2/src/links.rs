@@ -3,7 +3,8 @@
 //! 台帳（`~/.ccc2/exchange.db`）を見て、自分の Task Board に知らせを書き、状態を台帳に映す。
 //! 情報の流れの決まりは ccc2_board::exchange と specs/ccc2/accounts.md 7 章。
 
-use ccc2_board::{Board, Exchange, LinkOrigin, MessageKind, NewMessage};
+use crate::msg::{CccMsg, ccc_msg};
+use ccc2_board::{Board, Exchange, LinkOrigin, MessageKind};
 use std::collections::HashMap;
 
 /// アカウントの ID → (表示名, 起動時に固定したレベル)。
@@ -49,11 +50,7 @@ pub fn sync(board: &Board, x: &Exchange, me: &str, name: &dyn Fn(&str) -> String
                     .source_epic_id
                     .map(|t| format!(" の #{t}"))
                     .unwrap_or_default();
-                let posted = board.add_message(&NewMessage {
-                    epic_id: None,
-                    kind: MessageKind::System,
-                    author: "ccc".into(),
-                    body: format!(
+                let posted = board.add_message(&ccc_msg(None, MessageKind::System, format!(
                         "アカウント {}{src} から引き継ぎの依頼 link #{}「{}」: {} → 自分の Project を決めて link_accept({}, project) で受けるか、link_decline({}) で断ってください",
                         name(&l.source_account),
                         l.id,
@@ -61,10 +58,7 @@ pub fn sync(board: &Board, x: &Exchange, me: &str, name: &dyn Fn(&str) -> String
                         l.body,
                         l.id,
                         l.id
-                    ),
-                    reference: Some(format!("link:{}", l.id)),
-                    notify_main: true,
-                });
+                    )).reference(format!("link:{}", l.id)).notify(true));
                 match posted.map_err(|e| e.to_string()) {
                     Ok(_) => {
                         if let Err(e) = x.mark_worker_notified(l.id) {
@@ -109,18 +103,19 @@ pub fn sync(board: &Board, x: &Exchange, me: &str, name: &dyn Fn(&str) -> String
                         "declined" | "done" | "failed" | "cancelled" | "needs_decision"
                     ) || matches!(l.source_seen.as_deref(), None | Some("requested"));
                     let epic_id = l.source_epic_id.filter(|t| board.get_epic(*t).is_ok());
-                    let posted = board.add_message(&NewMessage {
-                        epic_id,
-                        kind: MessageKind::System,
-                        author: "ccc".into(),
-                        body: format!(
-                            "link #{}: {what}が「{}」になりました（相手の作業の内容は見えません）",
-                            l.id,
-                            l.state_label()
-                        ),
-                        reference: Some(format!("link:{}", l.id)),
-                        notify_main: notify,
-                    });
+                    let posted = board.add_message(
+                        &ccc_msg(
+                            epic_id,
+                            MessageKind::System,
+                            format!(
+                                "link #{}: {what}が「{}」になりました（相手の作業の内容は見えません）",
+                                l.id,
+                                l.state_label()
+                            ),
+                        )
+                        .reference(format!("link:{}", l.id))
+                        .notify(notify),
+                    );
                     if let Err(e) = posted {
                         errors.push(format!("link #{} の状態を書けません: {e}", l.id));
                         continue;

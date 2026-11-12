@@ -4,6 +4,7 @@
 //! 最初に Change を積んだときの、本体リポジトリの現在のブランチを使う。
 
 use crate::config::Paths;
+use crate::msg::{CccMsg, ccc_msg};
 use ccc2_board::*;
 use ccc2_stack::{Repo, StackItem};
 use std::path::{Path, PathBuf};
@@ -380,14 +381,11 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
     let commits = main.commits(base_rev, branch).map_err(|e| e.to_string())?;
     if commits.is_empty() {
         board
-            .add_message(&NewMessage {
-                epic_id: Some(epic.id),
-                kind: MessageKind::System,
-                author: "ccc".into(),
-                body: "変更はありませんでした（Change は作りません）。".into(),
-                reference: None,
-                notify_main: false,
-            })
+            .add_message(&ccc_msg(
+                Some(epic.id),
+                MessageKind::System,
+                "変更はありませんでした（Change は作りません）。",
+            ))
             .map_err(|e| e.to_string())?;
         return Ok(None);
     }
@@ -418,14 +416,10 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
         )
     };
     board
-        .add_message(&NewMessage {
-            epic_id: Some(epic.id),
-            kind: MessageKind::System,
-            author: "ccc".into(),
-            body: text.clone(),
-            reference: Some(format!("change:{}", c.id)),
-            notify_main: false,
-        })
+        .add_message(
+            &ccc_msg(Some(epic.id), MessageKind::System, text.clone())
+                .reference(format!("change:{}", c.id)),
+        )
         .map_err(|e| e.to_string())?;
     Ok(Some(text))
 }
@@ -553,33 +547,27 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
             if let Some(files) = now {
                 let c = board.get_change(id).map_err(|e| e.to_string())?;
                 board
-                    .add_message(&NewMessage {
-                        epic_id: c.epic_id,
-                        kind: MessageKind::Decision,
-                        author: "ccc".into(),
-                        body: format!(
+                    .add_message(&ccc_msg(c.epic_id, MessageKind::Decision, format!(
                             "Change #{}「{}」は、先に積まれた変更と衝突するため統合ツリーに入れられませんでした（{files}）。change_resolve({}) で解消の Epic を作ってください。",
                             c.id, c.title, c.id
-                        ),
-                        reference: Some(format!("change:{id}")),
-                        notify_main: true,
-                    })
+                        )).reference(format!("change:{id}")).notify(true))
                     .map_err(|e| e.to_string())?;
             } else {
                 // 先の Change を取り下げた・解消したなどで、衝突が解けた
                 let c = board.get_change(id).map_err(|e| e.to_string())?;
                 board
-                    .add_message(&NewMessage {
-                        epic_id: c.epic_id,
-                        kind: MessageKind::System,
-                        author: "ccc".into(),
-                        body: format!(
-                            "Change #{}「{}」の衝突が解け、統合ツリーに入りました。",
-                            c.id, c.title
-                        ),
-                        reference: Some(format!("change:{id}")),
-                        notify_main: true,
-                    })
+                    .add_message(
+                        &ccc_msg(
+                            c.epic_id,
+                            MessageKind::System,
+                            format!(
+                                "Change #{}「{}」の衝突が解け、統合ツリーに入りました。",
+                                c.id, c.title
+                            ),
+                        )
+                        .reference(format!("change:{id}"))
+                        .notify(true),
+                    )
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -803,17 +791,17 @@ pub fn merge_bundle(board: &Board, b: &Bundle) -> Result<(String, String), Bundl
             .set_change_state(c.id, ChangeState::Merged, None)
             .map_err(|e| BundleError::other(e.to_string()))?;
         board
-            .add_message(&NewMessage {
-                epic_id: c.epic_id,
-                kind: MessageKind::System,
-                author: "ccc".into(),
-                body: format!(
-                    "Change #{}「{}」は Bundle #{} で {base} にマージされました",
-                    c.id, c.title, b.id
-                ),
-                reference: Some(format!("change:{}", c.id)),
-                notify_main: false,
-            })
+            .add_message(
+                &ccc_msg(
+                    c.epic_id,
+                    MessageKind::System,
+                    format!(
+                        "Change #{}「{}」は Bundle #{} で {base} にマージされました",
+                        c.id, c.title, b.id
+                    ),
+                )
+                .reference(format!("change:{}", c.id)),
+            )
             .map_err(|e| BundleError::other(e.to_string()))?;
     }
     rebuild_repo(board, &repo.root).map_err(BundleError::other)?;
@@ -852,14 +840,10 @@ pub fn refresh_merged(board: &Board) -> Result<Vec<String>, String> {
                 c.id, c.title
             );
             board
-                .add_message(&NewMessage {
-                    epic_id: c.epic_id,
-                    kind: MessageKind::System,
-                    author: "ccc".into(),
-                    body: text.clone(),
-                    reference: Some(format!("change:{}", c.id)),
-                    notify_main: false,
-                })
+                .add_message(
+                    &ccc_msg(c.epic_id, MessageKind::System, text.clone())
+                        .reference(format!("change:{}", c.id)),
+                )
                 .map_err(|e| e.to_string())?;
             out.push(text);
             if !touched.contains(&c.repo) {
