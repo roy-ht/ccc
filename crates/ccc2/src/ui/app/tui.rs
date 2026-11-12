@@ -298,25 +298,35 @@ pub struct TermKeys {
     bounds: Option<Bounds<Pixels>>,
     /// 前回描いたカーソルの位置（変換中の文字の左上。変換の候補の窓を出す場所）
     ime: Option<ImeSpot>,
+    /// TUI の画面のスクロール（打ったら下の端へ送り、打っている位置を見せる）
+    scroll: ScrollHandle,
     shared: SharedRef,
 }
 
 impl TermKeys {
-    pub fn new(shared: SharedRef, cx: &mut Context<Self>) -> Self {
+    pub fn new(shared: SharedRef, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
         TermKeys {
             focus: cx.focus_handle(),
             agent: String::new(),
             marked: String::new(),
             bounds: None,
             ime: None,
+            scroll,
             shared,
         }
+    }
+
+    /// 打っている位置（claude の入力欄・カーソル）を見せる。画面いっぱいの claude は入力欄が画面の下の端にあり、
+    /// 欄が端末より低いと、上を見ている間は打っても見えない。端末と同じく、打ったら下の端へ送る
+    fn follow_input(&self) {
+        self.scroll.scroll_to_bottom();
     }
 
     fn send(&self, input: Vec<Typed>) {
         if self.agent.is_empty() || input.is_empty() {
             return;
         }
+        self.follow_input();
         let typer = self.shared.lock().unwrap().typer.clone();
         if let Some(t) = typer {
             t.send(&self.agent, input);
@@ -328,6 +338,7 @@ impl TermKeys {
             KeyAction::Key(name) => {
                 self.send(vec![Typed::Key(name)]);
                 cx.stop_propagation();
+                cx.notify();
             }
             KeyAction::Paste => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
@@ -411,6 +422,10 @@ impl EntityInputHandler for TermKeys {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.marked.is_empty() && !new_text.is_empty() {
+            // 変換を始めたら、変換中の文字を出す位置（カーソル）を見せる
+            self.follow_input();
+        }
         self.marked = new_text.to_string();
         cx.notify();
     }
@@ -673,11 +688,18 @@ impl BoardApp {
     /// フォーカス中は打った結果が早く見えるよう、画面を頻繁に読み直して描き直す。
     pub(super) fn tui_tick(&mut self, cx: &mut Context<Self>) {
         if !self.show_tui {
+            self.tui_opened = None;
             return;
         }
         let Some(agent) = self.side_agent() else {
             return;
         };
+        if self.tui_opened.as_deref() != Some(agent.as_str()) {
+            // 開いた・切り替えたときは下の端（入力欄）から見せる
+            self.tui_opened = Some(agent.clone());
+            self.tui_scroll.scroll_to_bottom();
+            cx.notify();
+        }
         let every = if self.tui_focused {
             Duration::from_millis(200)
         } else {
