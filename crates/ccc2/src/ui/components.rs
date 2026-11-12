@@ -2,8 +2,43 @@
 
 use super::{tail_lines, theme};
 use gpui::{
-    AnyElement, App, FontWeight, MouseButton, Rgba, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Div, FontWeight, MouseButton, Pixels, Rgba, SharedString, Window, div,
+    prelude::*, px,
 };
+use std::time::{Duration, Instant};
+
+/// 一時の知らせ（右下に出し、決まった時間が過ぎたら消す）。
+#[derive(Default)]
+pub(crate) struct Flash(Option<(Instant, String)>);
+
+impl Flash {
+    pub(crate) fn set(&mut self, s: impl Into<String>) {
+        self.0 = Some((Instant::now(), s.into()));
+    }
+
+    /// 今出す文。`ttl` が過ぎていれば消して `None`。
+    pub(crate) fn current(&mut self, ttl: Duration) -> Option<String> {
+        if self.0.as_ref().is_some_and(|(at, _)| at.elapsed() > ttl) {
+            self.0 = None;
+        }
+        self.0.as_ref().map(|(_, s)| s.clone())
+    }
+}
+
+/// 一時の知らせの枠（親は `relative()` にする）。`bottom` は下の端からの距離。
+pub(crate) fn toast(text: String, bottom: Pixels) -> Div {
+    div()
+        .absolute()
+        .bottom(bottom)
+        .right(px(16.))
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(theme::card_selected())
+        .border_1()
+        .border_color(theme::accent())
+        .child(text)
+}
 
 pub(crate) fn chip(label: &str, color: Rgba) -> impl IntoElement {
     let mut bg = color;

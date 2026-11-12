@@ -29,7 +29,7 @@ mod side;
 mod stack_filter;
 mod tui;
 
-use super::components::{button, chip, notice_text, screen_box, section_title};
+use super::components::{Flash, button, chip, notice_text, screen_box, section_title, toast};
 use super::text_input::{Submitted, TextInput, input, multiline_input};
 use super::workspace;
 use super::{ago, kind_color, short_path, state_color, task_color, theme};
@@ -253,7 +253,7 @@ pub struct BoardApp {
     auth_stalled: Vec<String>,
     profile_error: Option<String>,
     last_read: HashMap<String, Instant>,
-    flash: Option<(Instant, String)>,
+    flash: Flash,
     _subs: Vec<Subscription>,
 }
 
@@ -477,7 +477,7 @@ impl BoardApp {
             auth_stalled: vec![],
             profile_error: None,
             last_read: HashMap::new(),
-            flash: None,
+            flash: Flash::default(),
             _subs: subs,
         };
         app.reload();
@@ -776,7 +776,7 @@ impl BoardApp {
     }
 
     fn flash(&mut self, s: impl Into<String>) {
-        self.flash = Some((Instant::now(), s.into()));
+        self.flash.set(s);
     }
 
     // ---- 操作 ------------------------------------------------------------
@@ -1202,11 +1202,7 @@ impl Render for BoardApp {
                 .overflow_hidden()
                 .child(body)
         });
-        let flash = self
-            .flash
-            .as_ref()
-            .filter(|(t, _)| t.elapsed() < Duration::from_secs(4))
-            .map(|(_, s)| s.clone());
+        let flash = self.flash.current(Duration::from_secs(4));
         div()
             .relative()
             .flex()
@@ -1245,21 +1241,7 @@ impl Render for BoardApp {
                     .children(right)
                     .child(self.right_bar(cx)),
             )
-            .when_some(flash, |d, f| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom(px(16.))
-                        .right(px(16.))
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(theme::card_selected())
-                        .border_1()
-                        .border_color(theme::accent())
-                        .child(f),
-                )
-            })
+            .when_some(flash, |d, f| d.child(toast(f, px(16.))))
             .when(self.accounts_open, |d| d.child(self.accounts_menu(cx)))
             .children(self.context_menu(cx))
             .children(self.resize_overlay(cx))

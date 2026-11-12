@@ -6,6 +6,7 @@
 //! - 中身の文字はマウスで選んで ⌘C でコピーでき、選んだ範囲をパス・行の範囲付きで Epic Agent
 //!   （または Main session）への入力欄に引用できる
 
+use super::components::{Flash, toast};
 use super::highlight::{self, Lang, Spans};
 use super::markdown::{self, Align, Block, Rich};
 use super::selectable::{CopySelection, Key, Pos, SelectAllText, Selection};
@@ -18,7 +19,7 @@ use gpui::{
 };
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LINES: usize = 2000;
@@ -183,7 +184,7 @@ pub struct Explorer {
     focus: FocusHandle,
     scroll: ScrollHandle,
     menu: Option<(MenuKind, Point<Pixels>)>,
-    flash: Option<(Instant, String)>,
+    flash: Flash,
     /// リンクで移る前に見ていたファイル（「← 戻る」）
     back: Vec<PathBuf>,
     /// 読み込んだ後に移る見出し（`a.md#見出し`）
@@ -207,7 +208,7 @@ impl Explorer {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             menu: None,
-            flash: None,
+            flash: Flash::default(),
             back: vec![],
             pending_anchor: None,
         };
@@ -327,7 +328,7 @@ impl Explorer {
     }
 
     fn flash(&mut self, s: impl Into<String>) {
-        self.flash = Some((Instant::now(), s.into()));
+        self.flash.set(s);
     }
 
     /// 根からの相対パス（根そのものなら "."）。
@@ -1296,13 +1297,6 @@ impl Render for Explorer {
         {
             self.flash(format!("見出しが見つかりません: #{a}"));
         }
-        if self
-            .flash
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() > Duration::from_secs(4))
-        {
-            self.flash = None;
-        }
         let rows = self.tree(cx);
         let mode = self.shown_mode();
         let is_md = self.is_markdown();
@@ -1331,7 +1325,7 @@ impl Render for Explorer {
         let has_sel = self.sel.has_selection();
         let dest = self.default_dest();
         let menu = self.menu_view(cx);
-        let flash = self.flash.as_ref().map(|(_, s)| s.clone());
+        let flash = self.flash.current(Duration::from_secs(4));
         let preview = div()
             .id("preview")
             .flex_1()
@@ -1541,21 +1535,7 @@ impl Render for Explorer {
                             .child(preview),
                     ),
             )
-            .when_some(flash, |d, f| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom(px(16.))
-                        .right(px(16.))
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(theme::card_selected())
-                        .border_1()
-                        .border_color(theme::accent())
-                        .child(f),
-                )
-            })
+            .when_some(flash, |d, f| d.child(toast(f, px(16.))))
             .children(menu)
     }
 }

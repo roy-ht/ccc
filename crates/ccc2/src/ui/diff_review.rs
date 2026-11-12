@@ -7,6 +7,7 @@
 //!
 //! Diff は git で作る（`git diff <base> [<head>] -- <file>`）。基準・先の名前は Task Board で確かめてある。
 
+use super::components::{Flash, toast};
 use super::highlight::{Highlighter, Lang, Spans};
 use super::markdown::Rich;
 use super::selectable::{CopySelection, SelectAllText, Selection};
@@ -21,7 +22,7 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// 1 ファイルで見せる行の上限（大きな生成物で固まらないように）。
 const MAX_LINES: usize = 6000;
@@ -289,7 +290,7 @@ pub struct DiffReview {
     scroll: ScrollHandle,
     /// 返した結果（返した後はボタンを出さない）
     done: Option<String>,
-    flash: Option<(Instant, String)>,
+    flash: Flash,
     _subs: Vec<Subscription>,
 }
 
@@ -324,7 +325,7 @@ impl DiffReview {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             done: None,
-            flash: None,
+            flash: Flash::default(),
             target,
             _subs: subs,
         };
@@ -356,7 +357,7 @@ impl DiffReview {
     }
 
     fn flash(&mut self, s: impl Into<String>) {
-        self.flash = Some((Instant::now(), s.into()));
+        self.flash.set(s);
     }
 
     fn start_edit(&mut self, fi: usize, li: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -734,13 +735,6 @@ impl DiffReview {
 
 impl Render for DiffReview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self
-            .flash
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() > Duration::from_secs(5))
-        {
-            self.flash = None;
-        }
         self.sel.begin();
         let r = &self.target.review;
         let range = format!(
@@ -799,7 +793,7 @@ impl Render for DiffReview {
             .map(|fi| self.file_section(fi, &self.files[fi], cx))
             .collect();
         let done = self.done.clone();
-        let flash = self.flash.as_ref().map(|(_, s)| s.clone());
+        let flash = self.flash.current(Duration::from_secs(5));
         div()
             .flex()
             .flex_col()
@@ -958,21 +952,7 @@ impl Render for DiffReview {
                             ),
                     }),
             )
-            .when_some(flash, |d, f| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom(px(90.))
-                        .right(px(16.))
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(theme::card_selected())
-                        .border_1()
-                        .border_color(theme::accent())
-                        .child(f),
-                )
-            })
+            .when_some(flash, |d, f| d.child(toast(f, px(90.))))
     }
 }
 
