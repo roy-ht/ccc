@@ -42,7 +42,7 @@ impl BoardApp {
                             .min_w_0()
                             .text_xs()
                             .line_clamp(3)
-                            .child(m.body.clone()),
+                            .child(self.ref_text(format!("recent-body-{}", m.id), &m.body, cx)),
                     )
                     .child(
                         div()

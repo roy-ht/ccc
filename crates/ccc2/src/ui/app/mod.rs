@@ -24,6 +24,7 @@ mod links;
 mod pending;
 mod projects;
 mod quote;
+mod ref_links;
 mod review;
 mod side;
 mod stack_filter;
@@ -189,6 +190,8 @@ pub struct BoardApp {
     /// まだ答えていないレビュー依頼（Epic の番号ごと）と、選んだ Epic のレビュー依頼（新しい順）
     open_reviews: HashMap<i64, Vec<Review>>,
     sel_reviews: Vec<Review>,
+    /// 文の中の番号のリンクにしてよいもの（ref_links.rs）
+    refs: ref_links::RefIndex,
     /// レビューの結果に添えるコメント
     review_input: Entity<TextInput>,
     /// web のレビューの URL に、つながるか（確かめた時刻と結果）
@@ -438,6 +441,7 @@ impl BoardApp {
             sel_runs: vec![],
             open_reviews: HashMap::new(),
             sel_reviews: vec![],
+            refs: Default::default(),
             review_input,
             reachable: HashMap::new(),
             human_only: false,
@@ -523,6 +527,12 @@ impl BoardApp {
             .unwrap_or_default();
         self.stacks = stack::overview(&self.board);
         self.pending = pending::by_project(&self.stacks, &self.epics, &self.projects);
+        self.refs = ref_links::RefIndex::build(
+            &self.epics,
+            &self.subtasks,
+            &self.board.all_reviews().unwrap_or_default(),
+            &self.stacks,
+        );
         if let Some(pid) = self.stack_project
             && !self.projects.iter().any(|p| p.id == pid)
         {

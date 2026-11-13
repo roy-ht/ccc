@@ -168,6 +168,31 @@ impl BoardApp {
                     cx.notify();
                 }
             }
+            // 会話の欄をその位置で押したことにする（chat-click x y。リンクなら開く）
+            ("chat-click", _) => {
+                let v: Vec<f32> = format!("{b} {c}")
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
+                if let [x, y] = v[..] {
+                    let p = gpui::point(px(x), px(y));
+                    self.chat_select.mouse_down(p, false);
+                    let url = self.chat_select.mouse_up(p);
+                    eprintln!("ccc2: chat-click: {url:?}");
+                    if let Some(url) = url {
+                        self.follow_link(&url, cx);
+                    }
+                }
+            }
+            // open-ref <文>: 文の中で最初に見つかった番号のリンクを押したことにする（例: open-ref レビュー #2）
+            ("open-ref", _) => {
+                let text = format!("{b} {c}");
+                let found = crate::ui::refs::find(&text, &self.ref_known());
+                match found.first() {
+                    Some(&(_, r)) => self.open_ref(r, cx),
+                    None => eprintln!("ccc2: open-ref: リンクになる番号がありません: {text}"),
+                }
+            }
             // Main session の入力欄に文字を入れる（送らない）。\n は改行にする
             ("main-input", _) => {
                 let t = format!("{b} {c}").trim().replace("\\n", "\n");

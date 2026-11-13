@@ -328,6 +328,16 @@ impl Board {
         )
     }
 
+    /// すべてのレビュー依頼（答えたもの・取り下げたものも。古い順）。
+    pub fn all_reviews(&self) -> Result<Vec<Review>> {
+        query_list(
+            &self.conn,
+            &format!("SELECT {} FROM reviews ORDER BY id", Review::COLUMNS),
+            [],
+            Review::from_row,
+        )
+    }
+
     /// まだ答えていないレビュー依頼（すべての Epic。古い順）。
     pub fn open_reviews(&self) -> Result<Vec<Review>> {
         query_list(

@@ -8,6 +8,7 @@ pub mod markdown;
 pub mod memory;
 pub mod notify_editor;
 pub mod path_editor;
+pub mod refs;
 pub mod selectable;
 pub mod settings;
 pub mod stream;
