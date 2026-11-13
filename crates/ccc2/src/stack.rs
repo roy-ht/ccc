@@ -896,6 +896,83 @@ pub fn refresh_merged(board: &Board) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// PR 用ブランチを作った（ブランチ作成済みの）Bundle のうち、ブランチがあとから基準のブランチに入ったもの
+/// （PR のマージ・手でのマージ・rebase・squash など、ccc2 の外で入ったもの）をマージ済みにする。
+/// 入ったブランチはローカルのものだけ消す（リモートのブランチや PR には触らない）。
+/// マージ済みにしたら Main session に知らせる（Board のやり取りに残し、notify を付ける）。
+/// マージ済みにした Bundle の番号と知らせた文、確かめられなかった Bundle の理由を返す
+/// （1 つ確かめられなくても、ほかの Bundle は確かめる）。
+///
+/// - 入ったかどうかは `Repo::branch_merged_into` で確かめる（祖先・同じ内容のコミット・squash）
+/// - まだ入っていない Bundle と、ローカルのブランチが見つからない Bundle は何も変えない
+/// - ブランチを worktree で開いているときは消さず、そのことを文に書く
+pub fn refresh_merged_bundles(board: &Board) -> Result<MergedBundles, String> {
+    let mut out = MergedBundles::default();
+    let mut bundles = board.list_bundles().map_err(|e| e.to_string())?;
+    bundles.sort_by_key(|b| b.id); // 古い順に知らせる
+    for b in bundles
+        .iter()
+        .filter(|b| b.state == BundleState::Created && b.mode == BundleMode::Pr)
+    {
+        let Some(branch) = b.branch.as_deref() else {
+            continue;
+        };
+        let repo = Repo {
+            root: PathBuf::from(&b.repo),
+        };
+        if !repo.root.is_dir() || repo.try_rev(&format!("refs/heads/{branch}")).is_none() {
+            continue;
+        }
+        let base = base_of(board, &repo)?;
+        if base == "HEAD" || base == branch {
+            continue;
+        }
+        let how = match repo.branch_merged_into(&base, branch) {
+            Ok(Some(how)) => how,
+            Ok(None) => continue,
+            Err(e) => {
+                out.errors.push(format!(
+                    "Bundle #{} の PR 用ブランチを確かめられません: {e}",
+                    b.id
+                ));
+                continue;
+            }
+        };
+        let removed = match repo.delete_branch(branch) {
+            Ok(()) => "用が済んだローカルの PR 用ブランチは消しました".to_string(),
+            Err(e) => format!("ローカルの PR 用ブランチは消していません（{e}）"),
+        };
+        let text = format!(
+            "Bundle #{}「{}」の PR 用ブランチ {branch} は {base} に入っていたので（{}）、マージ済みにしました。{removed}。リモートのブランチと PR には触れていません（リポジトリ {}）。",
+            b.id,
+            b.title,
+            how.label(),
+            b.repo
+        );
+        board
+            .set_bundle_state(b.id, BundleState::Merged, None, Some(&text))
+            .map_err(|e| e.to_string())?;
+        board
+            .add_message(
+                &ccc_msg(None, MessageKind::Report, text.clone())
+                    .reference(format!("bundle:{}", b.id))
+                    .notify(true),
+            )
+            .map_err(|e| e.to_string())?;
+        out.merged.push((b.id, text));
+    }
+    Ok(out)
+}
+
+/// `refresh_merged_bundles` の結果。
+#[derive(Debug, Default)]
+pub struct MergedBundles {
+    /// マージ済みにした Bundle の番号と、Main session に知らせた文
+    pub merged: Vec<(i64, String)>,
+    /// 確かめられなかった Bundle の理由（ログに出す）
+    pub errors: Vec<String>,
+}
+
 /// 画面に出すための、リポジトリごとのまとめ。
 pub struct RepoStack {
     pub repo: String,
@@ -1020,6 +1097,144 @@ mod tests {
         let msgs = refresh_merged(&board).unwrap();
         assert_eq!(msgs.len(), 1);
         assert_eq!(board.list_changes().unwrap()[0].state, ChangeState::Merged);
+    }
+
+    /// PR 用ブランチが ccc2 の外で基準のブランチに入った Bundle は、マージ済みになり、ローカルの PR 用ブランチが
+    /// 消え、Main session に知らせが届く（そのまま・rebase・squash）。まだ入っていない Bundle は何も変わらない
+    #[test]
+    fn pr_bundles_merged_outside_become_merged() {
+        let (_t, repo, board, paths) = setup();
+        let mut bundles = vec![];
+        for (i, file) in ["f1.txt", "f2.txt", "f3.txt", "f4.txt"].iter().enumerate() {
+            let new = NewEpic {
+                cwd: repo.display().to_string(),
+                ..NewEpic::new(format!("e{i}"), "g")
+            };
+            run_epic(&board, &paths, new, None, |wd| {
+                std::fs::write(wd.join(file), "1\n").unwrap();
+                git(wd, &["add", "-A"]);
+                git(wd, &["commit", "-q", "-m", "one"]);
+                std::fs::write(wd.join(file), "1\n2\n").unwrap();
+            });
+            let c = board.list_changes().unwrap().last().unwrap().clone();
+            let b = board
+                .propose_bundle(&NewBundle {
+                    repo: c.repo.clone(),
+                    title: format!("PR {i}"),
+                    note: String::new(),
+                    change_ids: vec![c.id],
+                    mode: BundleMode::Pr,
+                    auto: false,
+                    created_by: "main".into(),
+                })
+                .unwrap();
+            let branch = build_bundle(&board, &b).unwrap();
+            board
+                .set_bundle_state(b.id, BundleState::Created, Some(&branch), None)
+                .unwrap();
+            bundles.push((b.id, branch));
+        }
+        let has = |b: &str| {
+            Repo { root: repo.clone() }
+                .try_rev(&format!("refs/heads/{b}"))
+                .is_some()
+        };
+        let state = |id: i64| board.get_bundle(id).unwrap().state;
+        // まだどれも入っていない: 何も変わらない
+        let r = refresh_merged_bundles(&board).unwrap();
+        assert!(r.merged.is_empty() && r.errors.is_empty(), "{r:?}");
+        assert!(
+            bundles
+                .iter()
+                .all(|(id, b)| state(*id) == BundleState::Created && has(b))
+        );
+
+        // 1: そのままマージ、2: rebase（コミットを積み直す）、3: squash。4 は入れない
+        git(&repo, &["merge", "-q", "--no-edit", &bundles[0].1]);
+        git(&repo, &["cherry-pick", &format!("main..{}", bundles[1].1)]);
+        git(&repo, &["merge", "-q", "--squash", &bundles[2].1]);
+        git(&repo, &["commit", "-q", "-m", "squashed"]);
+        let r = refresh_merged_bundles(&board).unwrap();
+        assert!(r.errors.is_empty(), "{r:?}");
+        let ids: Vec<i64> = r.merged.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [bundles[0].0, bundles[1].0, bundles[2].0]);
+        for (id, branch) in &bundles[..3] {
+            assert_eq!(state(*id), BundleState::Merged);
+            assert!(!has(branch), "{branch} が残っている");
+            // Main session への知らせ
+            let msgs = board
+                .messages_for_reference(&format!("bundle:{id}"))
+                .unwrap();
+            let m = msgs
+                .iter()
+                .find(|m| m.body.contains("マージ済みにしました"))
+                .unwrap();
+            assert_eq!(m.notify_main, 1);
+            assert!(
+                m.body
+                    .contains("リモートのブランチと PR には触れていません"),
+                "{}",
+                m.body
+            );
+        }
+        let text = |i: usize| &r.merged[i].1;
+        assert!(text(0).contains("そのまま"), "{}", text(0));
+        assert!(text(1).contains("rebase"), "{}", text(1));
+        assert!(text(2).contains("squash"), "{}", text(2));
+        assert!(text(0).contains("ローカルの PR 用ブランチは消しました"));
+        // 4 は入っていないので、状態もブランチもそのまま
+        assert_eq!(state(bundles[3].0), BundleState::Created);
+        assert!(has(&bundles[3].1));
+        // 2 度目は何もしない
+        assert!(refresh_merged_bundles(&board).unwrap().merged.is_empty());
+    }
+
+    /// 入った PR 用ブランチを worktree で開いているときは、マージ済みにするがブランチは消さない
+    #[test]
+    fn merged_pr_branch_open_in_a_worktree_is_kept() {
+        let (t, repo, board, paths) = setup();
+        let new = NewEpic {
+            cwd: repo.display().to_string(),
+            ..NewEpic::new("e", "g")
+        };
+        run_epic(&board, &paths, new, None, |wd| {
+            std::fs::write(wd.join("a.txt"), "1\n2\n").unwrap()
+        });
+        let c = board.list_changes().unwrap()[0].clone();
+        let b = board
+            .propose_bundle(&NewBundle {
+                repo: c.repo.clone(),
+                title: "PR".into(),
+                note: String::new(),
+                change_ids: vec![c.id],
+                mode: BundleMode::Pr,
+                auto: false,
+                created_by: "main".into(),
+            })
+            .unwrap();
+        let branch = build_bundle(&board, &b).unwrap();
+        board
+            .set_bundle_state(b.id, BundleState::Created, Some(&branch), None)
+            .unwrap();
+        git(&repo, &["merge", "-q", "--ff-only", &branch]);
+        let wt = canonical(t.path()).join("open-pr");
+        git(
+            &repo,
+            &["worktree", "add", "-q", &wt.display().to_string(), &branch],
+        );
+        let r = refresh_merged_bundles(&board).unwrap();
+        assert_eq!(r.merged.len(), 1);
+        assert!(
+            r.merged[0].1.contains("消していません"),
+            "{}",
+            r.merged[0].1
+        );
+        assert_eq!(board.get_bundle(b.id).unwrap().state, BundleState::Merged);
+        assert!(
+            Repo { root: repo }
+                .try_rev(&format!("refs/heads/{branch}"))
+                .is_some()
+        );
     }
 
     /// mode=merge の Bundle: 分岐元のブランチ（main）へ直接マージし、Change は取り込み済みになる。

@@ -107,6 +107,18 @@ impl Orchestrator {
             }
             Err(e) => self.log(format!("変更スタックを確かめられません: {e}")),
         }
+        // PR 用ブランチがあとから基準のブランチに入った Bundle をマージ済みにする（Main session への知らせは中で行う）
+        match stack::refresh_merged_bundles(&self.board) {
+            Ok(done) => {
+                for e in done.errors {
+                    self.log(e);
+                }
+                for (_, text) in done.merged {
+                    self.log(text);
+                }
+            }
+            Err(e) => self.log(format!("PR 用ブランチを確かめられません: {e}")),
+        }
         self.shared().stack_rev += 1;
     }
 }

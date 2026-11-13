@@ -518,3 +518,124 @@ fn prunable_worktree_and_commits_on_other_branches() {
     );
     assert!(repo.try_rev("refs/heads/w").is_none());
 }
+
+/// PR 用ブランチが基準のブランチに入ったかの判定: そのまま・rebase（同じ内容のコミット）・squash・
+/// squash のあと同じ所が直された（trailer）場合を入ったとみなし、入っていなければ None
+#[test]
+fn pr_branch_merge_is_detected_in_every_way() {
+    let (tmp, repo) = setup("branch-merge");
+    let dir = tmp.path();
+    let a = task_change(&repo, &tmp, 1, "a.txt", "1\n2\n3\n4\n");
+    let b = task_change(&repo, &tmp, 2, "b.txt", "y\n");
+    repo.build_bundle_branch("main", "ccc/pr-1", std::slice::from_ref(&a))
+        .unwrap();
+    repo.build_bundle_branch("main", "ccc/pr-2", std::slice::from_ref(&b))
+        .unwrap();
+    // まだ入っていない
+    assert_eq!(repo.branch_merged_into("main", "ccc/pr-1").unwrap(), None);
+    // main を別に進めてから、pr-1 を cherry-pick（rebase と同じ: 別のコミットで同じ内容）
+    fs::write(dir.join("c.txt"), "c\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "other"]);
+    assert_eq!(repo.branch_merged_into("main", "ccc/pr-1").unwrap(), None);
+    git(dir, &["cherry-pick", "ccc/pr-1"]);
+    assert_eq!(
+        repo.branch_merged_into("main", "ccc/pr-1").unwrap(),
+        Some(BranchMerge::SameCommits)
+    );
+    // pr-2 はまだ
+    assert_eq!(repo.branch_merged_into("main", "ccc/pr-2").unwrap(), None);
+    // 祖先になった（そのままマージ）
+    git(dir, &["merge", "-q", "--no-edit", "ccc/pr-2"]);
+    assert_eq!(
+        repo.branch_merged_into("main", "ccc/pr-2").unwrap(),
+        Some(BranchMerge::Ancestor)
+    );
+    // ブランチが無ければエラー
+    assert!(repo.branch_merged_into("main", "ccc/none").is_err());
+}
+
+/// 2 つのコミットからなる Change（squash すると patch-id が一致しないので `git cherry` では判定できない）
+fn two_commit_change(repo: &Repo, tmp: &Tmp) -> StackItem {
+    let wt = tmp.path().join("wt-1");
+    let w = repo.create_worktree(&wt, "ccc/task-1", "main").unwrap();
+    let r = Repo::discover(&wt).unwrap();
+    fs::write(wt.join("a.txt"), "1\n2\n3\n4\n").unwrap();
+    assert!(r.commit_all("one", &[]).unwrap());
+    fs::write(wt.join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+    assert!(r.commit_all("two", &[]).unwrap());
+    StackItem {
+        id: 1,
+        change_id: "c1".into(),
+        title: "task 1".into(),
+        base_rev: w.base_rev,
+        head_rev: "ccc/task-1".into(),
+    }
+}
+
+#[test]
+fn squash_merged_pr_branch_is_detected_even_if_edited_later() {
+    let (tmp, repo) = setup("branch-squash");
+    let dir = tmp.path();
+    let a = two_commit_change(&repo, &tmp);
+    repo.build_bundle_branch("main", "ccc/pr-1", &[a]).unwrap();
+    git(dir, &["merge", "-q", "--squash", "ccc/pr-1"]);
+    git(dir, &["commit", "-q", "-m", "squashed"]);
+    assert_eq!(
+        repo.branch_merged_into("main", "ccc/pr-1").unwrap(),
+        Some(BranchMerge::Squashed)
+    );
+    // squash のあと同じ行が直されると内容では判定できないが、trailer が残っていれば入ったとみなす
+    let (tmp2, repo2) = setup("branch-squash-edited");
+    let dir2 = tmp2.path();
+    let a2 = two_commit_change(&repo2, &tmp2);
+    repo2
+        .build_bundle_branch("main", "ccc/pr-1", &[a2])
+        .unwrap();
+    git(dir2, &["merge", "-q", "--squash", "ccc/pr-1"]);
+    git(dir2, &["commit", "-q", "-m", "squashed"]);
+    fs::write(dir2.join("a.txt"), "1\n2\n3\nfour\nfive\n").unwrap();
+    git(dir2, &["commit", "-q", "-am", "edit"]);
+    // trailer の無い squash では判定できない
+    assert_eq!(repo2.branch_merged_into("main", "ccc/pr-1").unwrap(), None);
+    // 別の Change（c1-r1）の trailer には当たらない
+    git(
+        dir2,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "other\n\nCcc-Change: c1-r1",
+        ],
+    );
+    assert_eq!(repo2.branch_merged_into("main", "ccc/pr-1").unwrap(), None);
+    git(
+        dir2,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "squashed\n\nCcc-Change: c1",
+        ],
+    );
+    assert_eq!(
+        repo2.branch_merged_into("main", "ccc/pr-1").unwrap(),
+        Some(BranchMerge::Squashed)
+    );
+}
+
+/// 開いているブランチは消さない。開いていなければ消す
+#[test]
+fn delete_branch_keeps_checked_out_branches() {
+    let (tmp, repo) = setup("delete-branch");
+    let a = task_change(&repo, &tmp, 1, "a.txt", "1\n2\n3\n4\n");
+    // ccc/task-1 は worktree で開いている
+    let e = repo.delete_branch(&a.head_rev).unwrap_err();
+    assert!(e.0.contains("開かれている"), "{e}");
+    assert!(repo.try_rev("refs/heads/ccc/task-1").is_some());
+    repo.build_bundle_branch("main", "ccc/pr-1", &[a]).unwrap();
+    repo.delete_branch("ccc/pr-1").unwrap();
+    assert!(repo.try_rev("refs/heads/ccc/pr-1").is_none());
+}
