@@ -4,6 +4,10 @@
 //! アカウントごとの `chat.db` に残す（claude は古い transcript を消すため）。
 //!
 //! - 取り込むのは、人間・ccc2 の入力の文章と、claude の返答の文章。道具は名前だけを残し、引数や結果は残さない
+//! - claude が作業している途中に送られた入力は、user の行ではなく `queued_command` の attachment の行に残る。
+//!   人間（`origin.kind` が `human`）の入力だけをこの行から取り込み、送った時刻の位置に置く。
+//!   道具の結果に付けて写された同じ文（`The user sent a new message while you were working: ...`）は
+//!   user の行の中の tool_result にあるので取り込まない（2 回出さない）
 //! - サブエージェントの会話（isSidechain）と、claude の内部向けの行（isMeta）は取り込まない
 //! - 知らない種類の行は読み飛ばす。書きかけの行（改行で終わっていない）は次に回す
 //! - 同じ行（uuid）は 1 回だけ（`--resume` で前の会話が新しい記録に写されても重ならない）
@@ -230,7 +234,7 @@ fn parse_line(line: &[u8]) -> Vec<Entry> {
         return vec![];
     };
     let kind = v["type"].as_str().unwrap_or("");
-    if !matches!(kind, "user" | "assistant")
+    if !matches!(kind, "user" | "assistant" | "attachment")
         || v["isSidechain"].as_bool() == Some(true)
         || v["isMeta"].as_bool() == Some(true)
     {
@@ -254,27 +258,22 @@ fn parse_line(line: &[u8]) -> Vec<Entry> {
     };
     let content = &v["message"]["content"];
     let mut out = vec![];
-    if kind == "user" {
-        let text = match content {
-            Value::String(s) => s.clone(),
-            Value::Array(a) => a
-                .iter()
-                .filter(|b| b["type"] == "text")
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
+    if kind == "attachment" {
+        let Some(text) = queued_prompt(&v["attachment"]) else {
+            return vec![];
         };
         let text = text.trim();
         if text.is_empty() || is_internal(text) {
             return vec![];
         }
-        let role = if text.starts_with("[ccc]") {
-            ChatRole::Ccc
-        } else {
-            ChatRole::Human
-        };
-        out.push(entry(0, role, text.to_string()));
+        out.push(entry(0, input_role(text), text.to_string()));
+    } else if kind == "user" {
+        let text = input_text(content);
+        let text = text.trim();
+        if text.is_empty() || is_internal(text) {
+            return vec![];
+        }
+        out.push(entry(0, input_role(text), text.to_string()));
     } else if let Value::Array(a) = content {
         for (i, b) in a.iter().enumerate() {
             match b["type"].as_str() {
@@ -295,6 +294,39 @@ fn parse_line(line: &[u8]) -> Vec<Entry> {
     out
 }
 
+/// 入力の本文（文字列か、text の塊の並び。画像などの塊は除く）。
+fn input_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// 入力が ccc2 からか人間からか（`[ccc]` で始まれば ccc2）。
+fn input_role(text: &str) -> ChatRole {
+    if text.starts_with("[ccc]") {
+        ChatRole::Ccc
+    } else {
+        ChatRole::Human
+    }
+}
+
+/// 作業中に送られた入力の attachment（`queued_command`）から本文を取り出す。
+/// 人間の入力（`origin.kind` が `human`）だけ。バックグラウンドの作業の知らせ（`task-notification`）や
+/// サブエージェントの報告（`peer`）は人間の発言ではないので除く。
+fn queued_prompt(a: &Value) -> Option<String> {
+    if a["type"] != "queued_command" || a["origin"]["kind"] != "human" {
+        return None;
+    }
+    Some(input_text(&a["prompt"]))
+}
+
 /// claude が会話に差し込む内部向けの文章（スラッシュコマンドの記録など）。
 fn is_internal(text: &str) -> bool {
     [
@@ -303,6 +335,8 @@ fn is_internal(text: &str) -> bool {
         "<local-command-",
         "<system-reminder>",
         "Caveat: The messages below were generated",
+        // 作業中に送られた入力を claude に写した文。本文は queued_command の行から取り込む
+        "The user sent a new message while you were working",
     ]
     .iter()
     .any(|p| text.starts_with(p))
@@ -484,5 +518,56 @@ mod tests {
         assert_eq!(last2[1].text, "直しました");
         assert!(s.last_id("epic-3").unwrap() > 0);
         assert_eq!(s.last_id("main").unwrap(), 0);
+    }
+    /// 作業中に送られた入力（本物の記録の形を写した断片。testdata/mid_turn_input.jsonl）。
+    /// 人間の入力は queued_command の attachment の行から、送った時刻の位置に 1 回だけ出る。
+    #[test]
+    fn input_sent_while_working_is_kept_once_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let body = include_str!("testdata/mid_turn_input.jsonl");
+        std::fs::write(&path, body).unwrap();
+        let s = ChatStore::open_in_memory().unwrap();
+        s.watch(path.to_str().unwrap(), "main", None).unwrap();
+        s.ingest_all().unwrap();
+        let m = s.messages("main", 100).unwrap();
+        let got: Vec<(ChatRole, &str)> = m.iter().map(|x| (x.role, x.text.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (ChatRole::Human, "Epic の一覧を見せて"),
+                (ChatRole::Tool, "mcp__ccc2__memory_forget"),
+                (ChatRole::Tool, "mcp__ccc2__memory_add"),
+                // 道具を使っている途中に送った発言が、送った位置に人間の発言として出る
+                (ChatRole::Human, "いま、#46 の実行中に GUI を閉じました"),
+                (
+                    ChatRole::Assistant,
+                    "閉じても動いているのは想定どおりです。"
+                ),
+                // ccc2 が作業中に送った知らせは ccc2 の発言
+                (ChatRole::Ccc, "[ccc] Epic #46 が完了しました"),
+                // 画像の付いた入力は文の部分だけ
+                (ChatRole::Human, "この画像も見て"),
+            ]
+        );
+        // 送った時刻（attachment の時刻）に置く
+        assert_eq!(
+            m[3].created_at,
+            parse_time("2026-11-13T00:57:33.216Z").unwrap()
+        );
+        // 同じ発言は 2 回出ない（道具の結果に写された文・API への送信の写し・キューの操作の行は取り込まない）
+        let all = format!("{m:?}");
+        assert_eq!(all.matches("GUI を閉じました").count(), 1);
+        // バックグラウンドの知らせ・サブエージェントの報告・サブエージェントの会話は人間の発言にしない
+        assert!(
+            !all.contains("task-notification")
+                && !all.contains("Subagent")
+                && !all.contains("内部")
+        );
+        // 同じ記録を別のファイル（--resume）で読み直しても増えない
+        let copy = dir.path().join("s2.jsonl");
+        std::fs::write(&copy, body).unwrap();
+        s.watch(copy.to_str().unwrap(), "main", None).unwrap();
+        assert_eq!(s.ingest_all().unwrap(), 0);
     }
 }
