@@ -296,14 +296,40 @@ impl Repo {
         }
     }
 
+    /// git の設定（このリポジトリから見える `commit.gpgsign`）で、コミットに署名することになっているか。
+    pub fn wants_signing(&self) -> Result<bool> {
+        let out = self.run(&["config", "--type=bool", "--get", "commit.gpgsign"], &[])?;
+        match out.code {
+            0 => Ok(out.stdout.trim() == "true"),
+            1 => Ok(false), // 設定が無い
+            _ => Err(GitError(format!(
+                "commit.gpgsign の設定を読めません: {}",
+                out.stderr.trim()
+            ))),
+        }
+    }
+
+    /// `tree` からコミットを作る。
+    ///
+    /// `sign` が true で、git の設定の `commit.gpgsign` が true なら、`-S` で署名する
+    /// （`git commit-tree` は `commit.gpgsign` を読まないため。鍵・方式・プログラムは
+    /// `user.signingkey`・`gpg.format`・`gpg.program` などの設定のまま git に任せる）。
+    /// 署名できなければ、署名なしのコミットは作らずに理由を返す。
+    /// 署名するかを呼ぶ側で選べるのは、人間が見るブランチに入るコミットだけ署名するため
+    /// （統合ツリーや試しの積み直しは、作り直すたびに gpg を呼ぶことになるので署名しない）。
     fn commit_tree(
         &self,
         tree: &str,
         parents: &[&str],
         message: &str,
         author: Option<&Author>,
+        sign: bool,
     ) -> Result<String> {
+        let sign = sign && self.wants_signing()?;
         let mut args = vec!["commit-tree", tree];
+        if sign {
+            args.push("-S");
+        }
         for p in parents {
             args.push("-p");
             args.push(p);
@@ -320,9 +346,19 @@ impl Repo {
         }
         // 作者を引き継ぐときはコミッターだけ、git の設定に無い分を ccc2 にする
         env.extend(self.fallback_identity(author.is_some())?);
-        let out = self.run(&args, &env)?;
+        if !sign {
+            let out = self.run(&args, &env)?;
+            if !out.ok {
+                return Err(GitError(format!("commit-tree: {}", out.stderr.trim())));
+            }
+            return Ok(out.stdout.trim().to_string());
+        }
+        let out = raw_detached(&self.root, &args, &env, sign_timeout())?;
         if !out.ok {
-            return Err(GitError(format!("commit-tree: {}", out.stderr.trim())));
+            return Err(GitError(format!(
+                "コミットに署名できません（git の設定で commit.gpgsign が true。署名なしのコミットは作っていません）: {}",
+                sign_failure_reason(&out)
+            )));
         }
         Ok(out.stdout.trim().to_string())
     }
@@ -378,6 +414,7 @@ impl Repo {
                         &[&acc, &head],
                         &format!("ccc2 統合: {}", c.title),
                         None,
+                        false, // 人間が見るブランチには入らない
                     )?;
                     results.push((c.id, Ok(())));
                 }
@@ -400,7 +437,7 @@ impl Repo {
         branch: &str,
         changes: &[StackItem],
     ) -> Result<String> {
-        let acc = match self.replay(&self.rev(base)?, changes)? {
+        let acc = match self.replay(&self.rev(base)?, changes, true)? {
             Ok(acc) => acc,
             Err(c) => return Err(GitError(c.to_string())),
         };
@@ -416,14 +453,17 @@ impl Repo {
     ///   第 1 親からの差分（元の変更＋解消）だけを積み、第 2 親側の元の commit は積まない
     /// - 1 つずつでは積めないとき（途中の commit が衝突するなど）は、Change 全体を 1 つの commit にまとめて
     ///   3-way merge で積む（統合ツリーと同じ判定）。それでも衝突したら、衝突として返す
+    ///
+    /// `sign` は作るコミットに署名するか（`commit_tree` を参照）。
     fn replay(
         &self,
         base_rev: &str,
         changes: &[StackItem],
+        sign: bool,
     ) -> Result<std::result::Result<String, ReplayConflict>> {
         let mut acc = base_rev.to_string();
         for c in changes {
-            match self.replay_one(&acc, c)? {
+            match self.replay_one(&acc, c, sign)? {
                 Ok(next) => acc = next,
                 Err(conflict) => return Ok(Err(conflict)),
             }
@@ -436,6 +476,7 @@ impl Repo {
         &self,
         onto: &str,
         c: &StackItem,
+        sign: bool,
     ) -> Result<std::result::Result<String, ReplayConflict>> {
         let head = self.rev(&c.head_rev)?;
         let mb = self.rev(&c.base_rev)?;
@@ -455,7 +496,7 @@ impl Repo {
             }
             let (author, body) = self.author_of(&commit.rev)?;
             let msg = with_trailer(&body, &c.change_id);
-            acc = self.commit_tree(&tree, &[&acc], &msg, Some(&author))?;
+            acc = self.commit_tree(&tree, &[&acc], &msg, Some(&author), sign)?;
         }
         if stepwise {
             return Ok(Ok(acc));
@@ -468,7 +509,13 @@ impl Repo {
                 }
                 let (author, _) = self.author_of(&head)?;
                 let msg = with_trailer(&c.title, &c.change_id);
-                Ok(Ok(self.commit_tree(&tree, &[onto], &msg, Some(&author))?))
+                Ok(Ok(self.commit_tree(
+                    &tree,
+                    &[onto],
+                    &msg,
+                    Some(&author),
+                    sign,
+                )?))
             }
             Merged::Conflict(files) => Ok(Err(ReplayConflict {
                 change: c.id,
@@ -487,7 +534,8 @@ impl Repo {
         base: &str,
         changes: &[StackItem],
     ) -> Result<Option<ReplayConflict>> {
-        Ok(self.replay(&self.rev(base)?, changes)?.err())
+        // 試しに積むだけ（作ったコミットは捨てる）なので署名しない
+        Ok(self.replay(&self.rev(base)?, changes, false)?.err())
     }
 
     /// `base..head` の first-parent の commit（古い順）。
@@ -526,7 +574,7 @@ impl Repo {
         let base_rev = self
             .try_rev(&full)
             .ok_or_else(|| GitError(format!("ブランチ {branch} がありません")))?;
-        let acc = match self.replay(&base_rev, changes)? {
+        let acc = match self.replay(&base_rev, changes, true)? {
             Ok(acc) => acc,
             Err(c) => return Ok(MergeOutcome::Conflict(c)),
         };
@@ -534,7 +582,7 @@ impl Repo {
             return Ok(MergeOutcome::AlreadyMerged);
         }
         let tree = self.tree_of(&acc)?;
-        let merge = self.commit_tree(&tree, &[&base_rev, &acc], message, None)?;
+        let merge = self.commit_tree(&tree, &[&base_rev, &acc], message, None, true)?;
         match self.worktree_of(&full)? {
             Some(dir) => {
                 let wt = Repo { root: dir.clone() };
@@ -701,6 +749,118 @@ fn raw(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Out> {
         code: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+/// 署名を待つ長さの既定（秒）。
+pub const SIGN_TIMEOUT_SECS: u64 = 30;
+
+/// 署名を待つ長さ。テストなどで `CCC2_SIGN_TIMEOUT_SECS` で変えられる。
+fn sign_timeout() -> std::time::Duration {
+    let secs = std::env::var("CCC2_SIGN_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(SIGN_TIMEOUT_SECS);
+    std::time::Duration::from_secs(secs)
+}
+
+/// 署名に失敗した理由（git と gpg の出力から、人間に分かる部分）。
+fn sign_failure_reason(out: &Out) -> String {
+    let lines: Vec<&str> = out
+        .stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("[GNUPG:]"))
+        .collect();
+    if lines.is_empty() {
+        format!("git commit-tree が終了コード {} で終わりました", out.code)
+    } else {
+        lines.join(" / ")
+    }
+}
+
+/// 署名するコミットのための git の実行。対話の入力を待って止まらないようにする。
+///
+/// - `setsid` で新しいセッションにし、端末から切り離す（gpg・ssh-keygen が端末でパスフレーズを尋ねられない）
+/// - `GPG_TTY` を渡さない（gpg-agent が ccc2 の端末に pinentry を出さない）
+/// - `SSH_ASKPASS_REQUIRE=never`（ssh の署名で、パスフレーズを尋ねる画面を出さない）
+/// - それでも `timeout` を過ぎたら、git と、git が呼んだ gpg などをまとめて止めて失敗にする
+///   （画面でパスフレーズを尋ねる pinentry や、触れるのを待つ鍵など）
+fn raw_detached(
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: std::time::Duration,
+) -> Result<Out> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let mut cmd = local_git(dir);
+    cmd.args(args)
+        .envs(env.iter().copied())
+        .env("LC_ALL", "C")
+        .env_remove("GPG_TTY")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: fork と exec の間で呼ぶのは setsid だけ（async-signal-safe）
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| GitError(format!("git を実行できません: {e}")))?;
+    let read = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    };
+    let stdout = read(
+        child
+            .stdout
+            .take()
+            .map(|r| Box::new(r) as Box<dyn Read + Send>),
+    );
+    let stderr = read(
+        child
+            .stderr
+            .take()
+            .map(|r| Box::new(r) as Box<dyn Read + Send>),
+    );
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                // setsid したので、git のプロセスグループ（= git の pid）に gpg なども入っている
+                if let Ok(pid) = i32::try_from(child.id()) {
+                    // SAFETY: 自分が起動したプロセスグループにシグナルを送るだけ
+                    unsafe {
+                        libc::kill(-pid, libc::SIGKILL);
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(GitError(format!(
+                    "コミットに署名できません（git の設定で commit.gpgsign が true。署名なしのコミットは作っていません）: {} 秒待っても署名が終わりませんでした。gpg・ssh が端末や画面でパスフレーズなどの入力を待っている可能性があります（ccc2 は入力を待てません。gpg-agent に鍵を覚えさせておくなどしてください）",
+                    timeout.as_secs()
+                )));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => return Err(GitError(format!("git を待てません: {e}"))),
+        }
+    };
+    Ok(Out {
+        ok: status.success(),
+        code: status.code().unwrap_or(-1),
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
     })
 }
 

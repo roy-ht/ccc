@@ -2,7 +2,7 @@
 //!
 //! - git の設定（user.name / user.email）があればその名前とメール
 //! - 無いものだけ `ccc2` / `ccc2@localhost`（名前とメールは別々に判定する）
-//! - 署名の設定（commit.gpgsign）は commit にそのまま効く
+//! - 署名の設定（commit.gpgsign）は commit と、PR 用ブランチの commit-tree に効く
 //!
 //! 人間の git の設定を読まないよう、HOME と GIT_CONFIG_GLOBAL をテスト用に切り替える。
 //! プロセス全体の環境変数を変えるので、ほかのテストと別のプロセス（このファイル）で、
@@ -285,8 +285,12 @@ fn ccc2_commits_use_the_git_config_identity() {
         raw_commit(p, &m.task).contains("gpgsig"),
         "commit に署名が無い"
     );
-    // commit-tree は git がもともと commit.gpgsign を読まない（-S を付けたときだけ署名する）。
-    // ccc2 はこれまでどおり -S を付けないので、署名の有無は今までと変わらない
+    // commit-tree は、人間が見るブランチに入るもの（PR 用ブランチなど）だけ -S で署名する。
+    // 統合ツリーには署名しない（詳しくは tests/commit_signing.rs）
+    assert!(
+        raw_commit(p, &m.bundle).contains("gpgsig"),
+        "PR 用ブランチのコミットに署名が無い"
+    );
     assert!(!raw_commit(p, &m.integration).contains("gpgsig"));
     assert_eq!(
         ident(p, &m.task).author,
