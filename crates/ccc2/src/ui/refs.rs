@@ -80,11 +80,8 @@ const OTHER_JA: &[&str] = &[
 
 /// 番号の直前の語から、番号が指すものを決める。
 fn context(before: &str) -> Ctx {
-    // 番号との間の空白（改行は除く）は 1 つまで許す
-    let b = before
-        .strip_suffix(' ')
-        .or_else(|| before.strip_suffix('\u{3000}'))
-        .unwrap_or(before);
+    // 語と番号の間の空白（改行は除く）は数を問わない
+    let b = before.trim_end_matches([' ', '\t', '\u{3000}']);
     let word: String = {
         let rev: String = b
             .chars()
@@ -331,6 +328,8 @@ mod tests {
     fn other_things_are_not_links() {
         for s in [
             "PR #12",
+            "PR  #12",
+            "PR\t#12",
             "pr#12",
             "issue #3",
             "msg #10",
