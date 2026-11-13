@@ -24,6 +24,7 @@ mod screen_reader;
 mod search_path;
 mod stack;
 mod statusline;
+mod strays;
 mod tray;
 mod typer;
 mod ui;

@@ -1077,3 +1077,27 @@ pub struct TaskUpdate {
     pub result: Option<String>,
     pub covers: Option<Vec<i64>>,
 }
+
+/// ccc2 の外で作られた git worktree（Claude Code のサブエージェントの `isolation: worktree` など）を
+/// 調べた結果。ccc2 本体が見つけて Task Board（meta）に残し、Main session の worktree_cleanup が使う。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StrayWorktree {
+    /// worktree の場所
+    pub path: String,
+    /// 本体のリポジトリの場所
+    pub repo: String,
+    /// ブランチ（HEAD を切り離していれば None）
+    pub branch: Option<String>,
+    /// HEAD の commit
+    pub head: Option<String>,
+    /// 結び付いた Epic（作った Epic Agent が分かったとき）
+    pub epic_id: Option<i64>,
+    /// 消しても何も失われないか（下の problems が空で、Epic が終わっている）
+    pub safe: bool,
+    /// 消すと失われるもの・消せない理由（人間が読む文）
+    pub problems: Vec<String>,
+    /// 大きさ（バイト。ディスク上で使っている量）
+    pub size: u64,
+    /// .gitignore されたもの（target/ など）の数
+    pub ignored: usize,
+}

@@ -234,6 +234,23 @@ Project は作業の対象（ローカルのディレクトリ、またはリモ
   - 「共有するディレクトリ」との違い: 共有するディレクトリは残したい生成物を本来の場所に出すための設定で、片付けても中身は残る。
     「片付けで消してよい」は worktree の中に出て消えてもよいもののための設定で、片付けると中身ごと消える。
     残したいデータを「片付けで消してよい」に書かない
+- ccc2 が作っていない worktree（Epic Agent のサブエージェントが `isolation: worktree` で作る `.claude/worktrees/agent-…` など）も、
+  ccc2 が見回って消し忘れを片付ける（設計は `specs/ccc2/change-stack.md` 2.1.4）
+  - 見回る時: ccc2 を起動して 1 分ほど後・その後 1 時間ごと・Epic の worktree の後始末のあと・Main session に消すよう頼まれたとき。
+    各 Project のリポジトリの `git worktree list` から、本体と ccc2 の Epic の worktree（ほかのアカウントのものも）を除いたものを調べる
+  - どの Epic のものか: Epic の worktree の中にあるか、Epic Agent の Claude Code の記録
+    （`~/.ccc2/accounts/<ID>/claude/projects/<作業ディレクトリ>/<会話>/subagents/*.meta.json` の `worktreePath`）に載っていれば、その Epic のもの
+  - 自動で消すのは、Epic に結び付いていて、次をすべて満たすものだけ。ブランチも一緒に消し、Main session に知らせる
+    - コミットされていない変更（submodule の中の変更・未追跡のファイルも）が無い
+    - コミットがすべて、ほかのブランチ・タグにあるか、基準のブランチか Epic のブランチに同じ内容のコミットがある（`git cherry`）
+    - Epic が終わっていて（完了・失敗・中止）、Epic Agent が止まっている
+    - `.gitignore` されたものがすべて、その Project の「片付けで消してよい」に当たる（Epic の worktree と同じ扱い）
+  - それ以外は消さずに、理由（コミットされていない変更・ほかに無いコミット・消してよいものに当たらない `.gitignore` されたもののパスと大きさ）と
+    大きさを付けて Main session に知らせる（同じものは一度だけ。Epic がまだ動いている間は知らせない）。どの Epic のものか分からないものは、
+    人間のものかもしれないので自動では消さない
+  - Main session は中身を確かめて（分からないものは人間に確かめて）、`worktree_cleanup(path=…)` でブランチごと消す。
+    submodule がある worktree も消せる。引数なしの `worktree_cleanup` で、今残っている一覧が見られる
+  - Epic の worktree の中に別の worktree があると、それが片付くまで Epic の worktree は消さない（消すと中の変更も消えるため）
 - Main session が今どの Project について動いているかは、Main session の見出しの「対象: web」・画面の左の色・
   一覧の 💬 で分かる
 

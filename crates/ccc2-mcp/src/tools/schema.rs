@@ -150,9 +150,9 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "worktree_cleanup",
-                "終わった Epic の worktree を片付ける（コミットされていないファイルが残っていても消す。ブランチと Change は残る）。残ったファイルの扱いを決めてから使う。残ったものがビルド結果など再生成できるもので、Project の「片付けで消してよいもの」に無ければ、人間に「今度から自動で片付けますか？」と提案し、承諾されたら project_cleanup で足す。",
-                json!({"epic_id": int("Epic 番号")}),
-                &["epic_id"],
+                "worktree を片付ける。epic_id: 終わった Epic の worktree（コミットされていないファイルが残っていても消す。ブランチと Change は残る）。残ったファイルの扱いを決めてから使う。残ったものがビルド結果など再生成できるもので、Project の「片付けで消してよいもの」に無ければ、人間に「今度から自動で片付けますか？」と提案し、承諾されたら project_cleanup で足す。path: ccc2 が知らせた、ccc2 の外の worktree（サブエージェントのものなど）をブランチごと消す（submodule があっても消える）。どの Epic のものか分からないものは、人間に確かめてから使う。どちらも無ければ、ccc2 の外の worktree の一覧を返す。",
+                json!({"epic_id": int("Epic 番号"), "path": s("ccc2 の外の worktree の場所（知らせにあるもの）")}),
+                &[],
             ),
             tool(
                 "project_cleanup",

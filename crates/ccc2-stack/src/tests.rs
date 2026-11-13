@@ -385,3 +385,136 @@ fn local_git_never_calls_credential_helpers() {
     assert!(!marker.exists(), "ヘルパーが呼ばれた");
     assert!(!st.success());
 }
+
+/// ccc2 の外で作られた worktree（サブエージェントのものなど）を見つけ、判定し、ブランチごと消す。
+#[test]
+fn foreign_worktree_is_listed_judged_and_removed_with_submodule() {
+    let (tmp, repo) = setup("foreign");
+    // submodule を持つリポジトリにする
+    let sub = tmp.path().join("subsrc");
+    fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q", "-b", "main"]);
+    fs::write(sub.join("s.txt"), "s\n").unwrap();
+    git(&sub, &["add", "-A"]);
+    git(&sub, &["commit", "-q", "-m", "sub"]);
+    let file_ok = ["-c", "protocol.file.allow=always"];
+    let mut args = file_ok.to_vec();
+    args.extend(["submodule", "add", "-q", sub.to_str().unwrap(), "third/sub"]);
+    git(&repo.root, &args);
+    git(&repo.root, &["commit", "-q", "-m", "add sub"]);
+
+    // サブエージェントのような worktree（.claude/worktrees/ の下・独自のブランチ）
+    let wt = repo.root.join(".claude/worktrees/agent-1");
+    git(
+        &repo.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worktree-agent-1",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let mut args = file_ok.to_vec();
+    args.extend(["submodule", "update", "--init", "-q"]);
+    git(&wt, &args);
+    let list = repo.worktrees().unwrap();
+    let e = list.iter().find(|e| e.path.ends_with("agent-1")).unwrap();
+    assert_eq!(e.branch.as_deref(), Some("worktree-agent-1"));
+    assert!(!e.prunable);
+    let w = Repo::discover(&wt).unwrap();
+    assert!(w.uncommitted().unwrap().is_empty());
+
+    // submodule の中の変更も「コミットされていない変更」に数える
+    fs::write(wt.join("third/sub/s.txt"), "changed\n").unwrap();
+    assert_eq!(w.uncommitted().unwrap(), vec!["third/sub".to_string()]);
+    git(&wt.join("third/sub"), &["checkout", "-q", "--", "s.txt"]);
+    // ignore されたものは別に数える
+    fs::write(wt.join(".gitignore"), "target/\n").unwrap();
+    fs::create_dir_all(wt.join("target")).unwrap();
+    fs::write(wt.join("target/x"), "x").unwrap();
+    git(&wt, &["add", ".gitignore"]);
+    git(&wt, &["commit", "-q", "-m", "ignore"]);
+    assert!(w.uncommitted().unwrap().is_empty());
+    assert_eq!(w.ignored_files().unwrap(), vec!["target/".to_string()]);
+
+    // ブランチだけにあるコミットは「失われる」。同じ内容を main に入れると失われない扱い
+    let lost = w
+        .commits_only_in("worktree-agent-1", Some("worktree-agent-1"), &["main"])
+        .unwrap();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].subject, "ignore");
+    git(&repo.root, &["cherry-pick", &lost[0].rev]);
+    assert!(
+        w.commits_only_in("worktree-agent-1", Some("worktree-agent-1"), &["main"])
+            .unwrap()
+            .is_empty()
+    );
+
+    // submodule があっても、ブランチごと消せる
+    repo.remove_worktree_and_branch(&wt, Some("worktree-agent-1"))
+        .unwrap();
+    assert!(!wt.exists());
+    assert!(repo.try_rev("refs/heads/worktree-agent-1").is_none());
+    assert!(
+        !repo
+            .worktrees()
+            .unwrap()
+            .iter()
+            .any(|e| e.path.ends_with("agent-1"))
+    );
+}
+
+/// 場所が消えて記録だけが残った worktree も片付けられ、ほかのブランチにあるコミットは失われない扱い。
+#[test]
+fn prunable_worktree_and_commits_on_other_branches() {
+    let (tmp, repo) = setup("prunable");
+    let wt = tmp.path().join("gone");
+    git(
+        &repo.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "w",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    fs::write(wt.join("c.txt"), "c\n").unwrap();
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-q", "-m", "c"]);
+    // 別のブランチ（Epic のブランチなど）にも入っていれば、消しても失われない
+    git(&repo.root, &["branch", "keep", "w"]);
+    assert!(
+        repo.commits_only_in("w", Some("w"), &["main"])
+            .unwrap()
+            .is_empty()
+    );
+    git(&repo.root, &["branch", "-D", "keep"]);
+    assert_eq!(
+        repo.commits_only_in("w", Some("w"), &["main"])
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::remove_dir_all(&wt).unwrap();
+    assert!(
+        repo.worktrees()
+            .unwrap()
+            .iter()
+            .any(|e| e.path.ends_with("gone") && e.prunable)
+    );
+    repo.remove_worktree_and_branch(&wt, Some("w")).unwrap();
+    assert!(
+        !repo
+            .worktrees()
+            .unwrap()
+            .iter()
+            .any(|e| e.path.ends_with("gone"))
+    );
+    assert!(repo.try_rev("refs/heads/w").is_none());
+}

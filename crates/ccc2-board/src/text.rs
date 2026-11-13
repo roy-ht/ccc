@@ -18,6 +18,21 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
+/// 大きさを読みやすく（1.2 GB など）。
+pub fn human_size(n: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if n < 1024 {
+        return format!("{n} B");
+    }
+    let mut v = n as f64 / 1024.0;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    format!("{v:.1} {}", UNITS[i])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

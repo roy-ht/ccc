@@ -658,6 +658,130 @@ impl Repo {
         Ok(None)
     }
 
+    /// このリポジトリの worktree の一覧（本体を含む。`git worktree list --porcelain`）。
+    pub fn worktrees(&self) -> Result<Vec<WorktreeEntry>> {
+        let out = self.git(&["worktree", "list", "--porcelain"])?;
+        let mut list: Vec<WorktreeEntry> = vec![];
+        for line in out.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                list.push(WorktreeEntry {
+                    path: PathBuf::from(p),
+                    ..Default::default()
+                });
+                continue;
+            }
+            let Some(e) = list.last_mut() else { continue };
+            if let Some(h) = line.strip_prefix("HEAD ") {
+                e.head = Some(h.to_string());
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                e.branch = Some(b.trim_start_matches("refs/heads/").to_string());
+            } else if line == "bare" {
+                e.bare = true;
+            } else if line == "locked" || line.starts_with("locked ") {
+                e.locked = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                e.prunable = true;
+            }
+        }
+        Ok(list)
+    }
+
+    /// コミットされていない変更（変更・追加・削除・未追跡のファイル。submodule の中の変更も含む）。
+    /// `.gitignore` されたものは含めない（それは `ignored_files`）。
+    pub fn uncommitted(&self) -> Result<Vec<String>> {
+        Ok(self
+            .git(&[
+                "status",
+                "--porcelain",
+                "--ignore-submodules=none",
+                "--untracked-files=all",
+            ])?
+            .lines()
+            .filter(|l| l.len() > 3)
+            .map(|l| l[3..].trim_matches('"').to_string())
+            .collect())
+    }
+
+    /// `.gitignore` されたファイル・ディレクトリ（ビルド結果など）。
+    pub fn ignored_files(&self) -> Result<Vec<String>> {
+        Ok(self
+            .git(&[
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=normal",
+            ])?
+            .lines()
+            .filter_map(|l| l.strip_prefix("!! "))
+            .map(|p| p.trim_matches('"').to_string())
+            .collect())
+    }
+
+    /// `head` のコミットのうち、消すと失われるもの（ほかのブランチ・タグ・リモートの参照からたどれず、
+    /// `keep` のどのブランチにも同じ内容のコミットが無いもの。同じ内容かは `git cherry` で見る）。
+    /// `own` は `head` 自身のブランチ（ほかのブランチとして数えない）。
+    pub fn commits_only_in(
+        &self,
+        head: &str,
+        own: Option<&str>,
+        keep: &[&str],
+    ) -> Result<Vec<Commit>> {
+        let mut args = vec!["rev-list".to_string(), head.to_string(), "--not".into()];
+        if let Some(b) = own {
+            args.push(format!("--exclude={b}"));
+        }
+        args.extend(["--branches", "--tags", "--remotes"].map(String::from));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut risky: Vec<String> = self.git(&args)?.lines().map(str::to_string).collect();
+        for k in keep {
+            if risky.is_empty() {
+                break;
+            }
+            if self.try_rev(k).is_none() {
+                continue;
+            }
+            // 「-」は同じ内容のコミットが k にあるもの
+            let same: Vec<String> = self
+                .git(&["cherry", k, head])?
+                .lines()
+                .filter_map(|l| l.strip_prefix("- "))
+                .map(str::to_string)
+                .collect();
+            risky.retain(|c| !same.contains(c));
+        }
+        let mut out = vec![];
+        for c in risky {
+            let subject = self.git(&["log", "-1", "--format=%s", &c])?;
+            out.push(Commit {
+                rev: c,
+                subject: subject.trim().to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// worktree をブランチごと消す。submodule がある・ロックされている worktree も消す（`--force` を 2 回）。
+    /// 場所がもう無ければ、git の記録だけを片付ける。ブランチは `branch` があれば消す。
+    pub fn remove_worktree_and_branch(&self, path: &Path, branch: Option<&str>) -> Result<()> {
+        if path.exists() {
+            self.git(&[
+                "worktree",
+                "remove",
+                "--force",
+                "--force",
+                &path.display().to_string(),
+            ])?;
+        } else {
+            self.git(&["worktree", "prune"])?;
+        }
+        if let Some(b) = branch
+            && self.try_rev(&format!("refs/heads/{b}")).is_some()
+        {
+            self.git(&["branch", "-D", b])?;
+        }
+        Ok(())
+    }
+
     /// Change の内容がすでに `base` に入っているか（squash merge でも判定できる）。
     pub fn is_merged_into(&self, base: &str, change: &StackItem) -> Result<bool> {
         let base_rev = self.rev(base)?;
@@ -869,6 +993,19 @@ pub struct Worktree {
     pub path: PathBuf,
     pub branch: String,
     pub base_rev: String,
+}
+
+/// `git worktree list` の 1 件。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WorktreeEntry {
+    pub path: PathBuf,
+    pub head: Option<String>,
+    /// ブランチの名前（`refs/heads/` を除いたもの）。HEAD を切り離していれば None
+    pub branch: Option<String>,
+    pub bare: bool,
+    pub locked: bool,
+    /// 場所がもう無い（git の記録だけが残っている）
+    pub prunable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

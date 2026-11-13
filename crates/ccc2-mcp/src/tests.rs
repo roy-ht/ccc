@@ -1631,3 +1631,43 @@ fn report_done_leaves_nothing_when_a_write_fails() {
     assert_eq!(b.list_artifacts(id).unwrap().len(), 1);
     assert_eq!(b.pending_main_notifications().unwrap().len(), 1);
 }
+
+/// ccc2 の外の worktree（サブエージェントのものなど）は、ccc2 が見つけて知らせたものだけ path で消すよう頼める。
+#[test]
+fn stray_worktree_cleanup_by_path() {
+    let s = server(Board::open_in_memory().unwrap(), Role::Main);
+    // まだ見つかっていない
+    let (err, text) = call(&s, "worktree_cleanup", json!({}));
+    assert!(!err, "{text}");
+    let (err, _) = call(
+        &s,
+        "worktree_cleanup",
+        json!({"path": "/src/web/.claude/worktrees/agent-1"}),
+    );
+    assert!(err, "知らせていないものは消せない");
+    s.board
+        .set_stray_worktrees(&[ccc2_board::StrayWorktree {
+            path: "/src/web/.claude/worktrees/agent-1".into(),
+            repo: "/src/web".into(),
+            branch: Some("worktree-agent-1".into()),
+            head: Some("abc".into()),
+            epic_id: None,
+            safe: false,
+            problems: vec!["コミットされていない変更が 1 件あります（a.txt）".into()],
+            size: 1024,
+            ignored: 0,
+        }])
+        .unwrap();
+    let (err, text) = call(&s, "worktree_cleanup", json!({}));
+    assert!(!err && text.contains("agent-1"), "{text}");
+    let (err, text) = call(
+        &s,
+        "worktree_cleanup",
+        json!({"path": "/src/web/.claude/worktrees/agent-1"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(
+        s.board.stray_removal_requests().unwrap(),
+        vec!["/src/web/.claude/worktrees/agent-1".to_string()]
+    );
+}
