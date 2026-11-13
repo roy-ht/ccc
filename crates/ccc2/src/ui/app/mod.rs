@@ -16,6 +16,7 @@ mod answer;
 mod board;
 mod changes;
 mod chat;
+mod clear_recall;
 mod detail;
 mod dev;
 mod header;
@@ -253,6 +254,9 @@ pub struct BoardApp {
     accounts_open: bool,
     /// Main の欄のメニュー（☰）を開いているか
     main_menu_open: bool,
+    /// 「直近の会話の記憶を消す」の確認の窓を開いているか（clear_recall.rs）
+    clear_recall_open: bool,
+    clear_recall_focus: gpui::FocusHandle,
     instr_input: Entity<TextInput>,
     main_input: Entity<TextInput>,
     login_input: Entity<TextInput>,
@@ -478,6 +482,8 @@ impl BoardApp {
             ticks: 0,
             accounts_open: false,
             main_menu_open: false,
+            clear_recall_open: false,
+            clear_recall_focus: cx.focus_handle(),
             instr_input,
             main_input,
             login_input,
@@ -1262,6 +1268,7 @@ impl Render for BoardApp {
             .when(self.accounts_open, |d| d.child(self.accounts_menu(cx)))
             .children(self.context_menu(cx))
             .children(self.resize_overlay(cx))
+            .children(self.clear_recall_dialog(cx))
     }
 }
 

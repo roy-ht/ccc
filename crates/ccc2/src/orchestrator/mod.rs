@@ -47,6 +47,8 @@ pub enum Cmd {
         agent: String,
     },
     RestartMain,
+    /// 直近の会話の記憶を消して Main session を起動し直す（人間が確認の窓で「消す」を押したとき。specs/ccc2/memory.md 4.3）
+    ClearRecallAndRestartMain,
     /// 変更スタックを読み直す
     RefreshStack,
     /// 確認・質問に、画面のボタンで選んだ答えを送る（確かめながら。answer.rs）
@@ -127,6 +129,12 @@ impl Shared {
 }
 
 pub type SharedRef = Arc<Mutex<Shared>>;
+
+/// Main session を止めて（`stop`）から、直近の会話の記憶を消した時刻を残す。
+fn clear_after_stop(board: &Board, stop: impl FnOnce()) -> Result<i64, ccc2_board::Error> {
+    stop();
+    board.clear_recall()
+}
 
 pub struct Orchestrator {
     account: Account,
@@ -385,6 +393,23 @@ impl Orchestrator {
                     let _ = c.rm(launch::MAIN);
                     self.main_started_at = None;
                     self.log("Main session を再起動します");
+                }
+            }
+            Cmd::ClearRecallAndRestartMain => {
+                let c = self.connect();
+                // 先に止めてから消した時刻を残す（止めるまでに書かれた会話も、起動し直した Main に渡さない）
+                let cleared = clear_after_stop(&self.board, || {
+                    if let Some(c) = &c {
+                        let _ = c.kill(launch::MAIN);
+                        let _ = c.rm(launch::MAIN);
+                    }
+                });
+                match cleared {
+                    Ok(_) => {
+                        self.main_started_at = None;
+                        self.log("直近の会話の記憶を消しました。Main session を起動し直します");
+                    }
+                    Err(e) => self.log(format!("直近の会話の記憶を消せません: {e}")),
                 }
             }
             Cmd::RefreshStack => {

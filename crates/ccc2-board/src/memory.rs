@@ -185,7 +185,24 @@ impl crate::Board {
     pub fn remove_memo(&self, id: i64) -> Result<()> {
         remove(&self.conn, "memos", id)
     }
+    /// 直近の会話の記憶を消す（人間が画面で承諾したとき）。消した時刻（ミリ秒）を残して返す。
+    /// 会話の記録（`chat.db`・Claude Code の transcript）はそのまま残し、
+    /// 次に Main session を起動するとき、この時刻より前の会話を渡さない。決まりごと・短期の記憶は変えない。
+    pub fn clear_recall(&self) -> Result<i64> {
+        let at = now_ms();
+        self.set_meta(RECALL_CLEARED_KEY, &at.to_string())?;
+        Ok(at)
+    }
+    /// 直近の会話の記憶を最後に消した時刻（ミリ秒）。消したことが無ければ None。
+    pub fn recall_cleared_at(&self) -> Result<Option<i64>> {
+        Ok(self
+            .get_meta(RECALL_CLEARED_KEY)?
+            .and_then(|v| v.parse().ok()))
+    }
 }
+
+/// 直近の会話の記憶を消した時刻を残す meta の鍵。
+const RECALL_CLEARED_KEY: &str = "main_recall_cleared_at";
 
 fn list(conn: &Connection, table: &str) -> Result<Vec<MemoryItem>> {
     query_list(
@@ -409,5 +426,21 @@ mod tests {
         assert_eq!(parse_item_ref("a12", 'a'), Some(12));
         assert_eq!(parse_item_ref("12", 'a'), Some(12));
         assert_eq!(parse_item_ref("c12", 'a'), None);
+    }
+
+    #[test]
+    fn clearing_recall_keeps_rules_and_memos() {
+        let b = Board::open_in_memory().unwrap();
+        assert_eq!(b.recall_cleared_at().unwrap(), None);
+        let r = b.add_rule("決まりごと").unwrap();
+        let m = b.add_memo("短期の記憶").unwrap();
+        let at = b.clear_recall().unwrap();
+        assert_eq!(b.recall_cleared_at().unwrap(), Some(at));
+        assert_eq!(b.list_rules().unwrap(), vec![r]);
+        assert_eq!(b.list_memos().unwrap(), vec![m]);
+        // もう一度消すと時刻が新しくなる
+        let again = b.clear_recall().unwrap();
+        assert!(again >= at);
+        assert_eq!(b.recall_cleared_at().unwrap(), Some(again));
     }
 }

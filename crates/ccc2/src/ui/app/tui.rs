@@ -828,6 +828,7 @@ impl BoardApp {
     /// - `tui-commit 文字`: 日本語入力で確定したことにする / `tui-mark 文字`: 変換中にする
     /// - `answer-tui main`: 答える欄の「TUI で答える」を押したことにする
     /// - `tui-ime-rect`: 変換の候補の窓を出す場所（IME へ返す矩形）を標準エラーに出す
+    /// - `clear-recall`: 「直近の会話の記憶を消す」の確認の窓を開く
     pub fn dev_window_command(
         &mut self,
         line: &str,
@@ -837,6 +838,8 @@ impl BoardApp {
         let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
         let focus = self.term.read(cx).focus.clone();
         match cmd {
+            // 「直近の会話の記憶を消す」の確認の窓を開く（窓にキーの向き先を移す。`tui-key enter` で本物のキーを試せる）
+            "clear-recall" if arg.is_empty() => self.open_clear_recall(window, cx),
             "tui-focus" => window.focus(&focus, cx),
             "tui-blur" => window.blur(cx),
             "tui-key" => {

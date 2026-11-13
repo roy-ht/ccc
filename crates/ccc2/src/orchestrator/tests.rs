@@ -532,3 +532,25 @@ mod alert_flow {
         assert!(c.notify.mac && c.notify.slack);
     }
 }
+
+/// 「消す」: Main session を止めてから消した時刻を残す（止めるまでに書かれた会話も渡さない）。決まりごと・短期の記憶は残る
+#[test]
+fn clearing_recall_stops_main_first() {
+    let board = Board::open_in_memory().unwrap();
+    board.add_rule("決まりごと").unwrap();
+    board.add_memo("短期の記憶").unwrap();
+    let mut stopped_at = None;
+    let at = clear_after_stop(&board, || {
+        assert_eq!(
+            board.recall_cleared_at().unwrap(),
+            None,
+            "止める前は消さない"
+        );
+        stopped_at = Some(ccc2_board::now_ms());
+    })
+    .unwrap();
+    assert!(at >= stopped_at.unwrap());
+    assert_eq!(board.recall_cleared_at().unwrap(), Some(at));
+    assert_eq!(board.list_rules().unwrap().len(), 1);
+    assert_eq!(board.list_memos().unwrap().len(), 1);
+}
