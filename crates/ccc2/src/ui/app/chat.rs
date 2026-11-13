@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::ui::markdown::{self, Align, Block, Rich};
+use crate::ui::refs::{self, Ref};
 use crate::ui::selectable::{CopySelection, SelectAllText, Selection};
 use crate::ui::stream::Preview;
 use gpui::{ClipboardItem, CursorStyle, MouseMoveEvent, MouseUpEvent};
@@ -69,6 +70,8 @@ impl BoardApp {
     pub(super) fn chat_view(&self, agent: &str, cx: &mut Context<Self>) -> AnyElement {
         let sel = &self.chat_select;
         sel.begin();
+        let known = self.ref_known();
+        let known: &dyn Fn(Ref) -> bool = &known;
         let mut list = div().flex().flex_col().gap_2().p_2();
         if self.chat_msgs.is_empty() && self.preview.shown().is_empty() {
             list = list.child(
@@ -94,7 +97,15 @@ impl BoardApp {
                 continue;
             }
             list = flush(list, &mut tools);
-            list = list.child(bubble(sel, m.id, m.role, &m.text, Some(m.created_at), cx));
+            list = list.child(bubble(
+                sel,
+                known,
+                m.id,
+                m.role,
+                &m.text,
+                Some(m.created_at),
+                cx,
+            ));
         }
         list = flush(list, &mut tools);
         // 書き終わったが、まだ履歴に無い返答
@@ -107,7 +118,15 @@ impl BoardApp {
                 .take(5)
                 .any(|m| m.role == ChatRole::Assistant && m.text.trim() == text.trim())
         {
-            list = list.child(bubble(sel, DONE_KEY, ChatRole::Assistant, text, None, cx));
+            list = list.child(bubble(
+                sel,
+                known,
+                DONE_KEY,
+                ChatRole::Assistant,
+                text,
+                None,
+                cx,
+            ));
         }
         for (n, l) in self.preview.shown().into_iter().enumerate() {
             if !l.tools.is_empty() && l.text.is_empty() {
@@ -123,7 +142,7 @@ impl BoardApp {
                 );
             }
             if !l.text.is_empty() {
-                list = list.child(writing_bubble(sel, LIVE_KEY + n as i64, &l.text, cx));
+                list = list.child(writing_bubble(sel, known, LIVE_KEY + n as i64, &l.text, cx));
             }
         }
         let notice = self.relay_notice(agent);
@@ -177,7 +196,7 @@ impl BoardApp {
                         MouseButton::Left,
                         cx.listener(|this, e: &MouseUpEvent, _, cx| {
                             if let Some(url) = this.chat_select.mouse_up(e.position) {
-                                this.open_review_url(&url);
+                                this.follow_link(&url, cx);
                                 cx.notify();
                             }
                         }),
@@ -278,6 +297,7 @@ fn tool_line(tools: &[String]) -> AnyElement {
 /// 発言の吹き出し。本文は Markdown として整形し、文字はマウスで選べる。
 fn bubble(
     sel: &Selection,
+    known: &dyn Fn(Ref) -> bool,
     key: i64,
     role: ChatRole,
     text: &str,
@@ -327,14 +347,20 @@ fn bubble(
                     div()
                         .text_sm()
                         .when(role == ChatRole::Ccc, |d| d.text_color(theme::dim()))
-                        .child(markdown_view(sel, key, text, cx)),
+                        .child(markdown_view(sel, known, key, text, cx)),
                 ),
         )
         .into_any_element()
 }
 
 /// 書いている途中の返答（中継から）。
-fn writing_bubble(sel: &Selection, key: i64, text: &str, cx: &mut Context<BoardApp>) -> AnyElement {
+fn writing_bubble(
+    sel: &Selection,
+    known: &dyn Fn(Ref) -> bool,
+    key: i64,
+    text: &str,
+    cx: &mut Context<BoardApp>,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -353,7 +379,7 @@ fn writing_bubble(sel: &Selection, key: i64, text: &str, cx: &mut Context<BoardA
         .child(
             div()
                 .text_sm()
-                .child(markdown_view(sel, key, &format!("{text}▍"), cx)),
+                .child(markdown_view(sel, known, key, &format!("{text}▍"), cx)),
         )
         .into_any_element()
 }
@@ -379,14 +405,32 @@ fn copy_link(id: String, label: &str, text: String, cx: &mut Context<BoardApp>) 
 }
 
 /// Markdown の本文を描く。文字のまとまりはすべて `sel` に登録し、選べるようにする。
-fn markdown_view(sel: &Selection, key: i64, text: &str, cx: &mut Context<BoardApp>) -> AnyElement {
+/// 見出し・コードブロック以外の文では、実在する Epic・Task・レビューなどの番号をリンクにする（ui/refs.rs）。
+fn markdown_view(
+    sel: &Selection,
+    known: &dyn Fn(Ref) -> bool,
+    key: i64,
+    text: &str,
+    cx: &mut Context<BoardApp>,
+) -> AnyElement {
     let mut sub: u32 = 0;
     let mut next = || {
         sub += 1;
         (key, sub)
     };
     let mut col = div().flex().flex_col().gap_1().min_w_0();
-    for (i, b) in markdown::parse(text).into_iter().enumerate() {
+    for (i, mut b) in markdown::parse(text).into_iter().enumerate() {
+        match &mut b {
+            Block::Para(r) | Block::Quote(r) | Block::Item { body: r, .. } => {
+                refs::linkify(r, known)
+            }
+            Block::Table { header, rows, .. } => {
+                for r in header.iter_mut().chain(rows.iter_mut().flatten()) {
+                    refs::linkify(r, known)
+                }
+            }
+            Block::Heading(..) | Block::Code { .. } | Block::Rule => {}
+        }
         // 発言と発言の間は空行、同じ発言の中のまとまりは改行でつなぐ
         let sep = if i == 0 { "\n\n" } else { "\n" };
         let el: AnyElement = match b {

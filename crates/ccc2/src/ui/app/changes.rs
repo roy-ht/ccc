@@ -765,7 +765,7 @@ impl BoardApp {
             .child(section_title("変更の量"))
             .child(screen_box(&stat, 30))
             .child(section_title("質問と回答"))
-            .child(self.timeline())
+            .child(self.timeline(cx))
             .into_any_element()
     }
 
@@ -996,7 +996,7 @@ impl BoardApp {
                     .child(div().text_color(theme::dim()).child(r))
             })
             .child(section_title("質問と回答"))
-            .child(self.timeline())
+            .child(self.timeline(cx))
             .into_any_element()
     }
 }

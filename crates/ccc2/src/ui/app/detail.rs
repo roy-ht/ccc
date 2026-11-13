@@ -73,7 +73,11 @@ impl BoardApp {
             .child(div().text_color(theme::text()).child(t.goal.clone()))
             .child(self.criteria_section(t));
         if let Some(s) = &t.summary {
-            d = d.child(section_title("結果")).child(div().child(s.clone()));
+            d = d.child(section_title("結果")).child(self.ref_text(
+                format!("epic-summary-{id}"),
+                s,
+                cx,
+            ));
             if let Some(p) = &t.result_path {
                 d = d.child(meta_row("詳細", short_path(p)));
             }
@@ -85,7 +89,7 @@ impl BoardApp {
                 .child(section_title(
                     "再開のための情報（Epic Agent が書き残したもの）",
                 ))
-                .child(handoff_view(&t.handoff));
+                .child(self.handoff_view(&format!("epic-{id}"), &t.handoff, cx));
         }
         d = self.runs_section(d);
         let links = self.links_for_epic(id);
@@ -357,7 +361,7 @@ impl BoardApp {
                     }),
                 )),
         )
-        .child(self.timeline())
+        .child(self.timeline(cx))
     }
 
     /// Epic の中の Task の一覧。右クリックで、その Task について質問・Epic Agent に直接言う。
@@ -440,10 +444,20 @@ impl BoardApp {
                             div()
                                 .text_xs()
                                 .text_color(theme::warn())
-                                .child(format!("待っているもの: {}", t.wait_reason)),
+                                .child(self.ref_text(
+                                    format!("task-wait-{}-{}", t.epic_id, t.seq),
+                                    &format!("待っているもの: {}", t.wait_reason),
+                                    cx,
+                                )),
                         )
                     })
-                    .when(!t.handoff.is_empty(), |d| d.child(handoff_view(&t.handoff))),
+                    .when(!t.handoff.is_empty(), |d| {
+                        d.child(self.handoff_view(
+                            &format!("task-{}-{}", t.epic_id, t.seq),
+                            &t.handoff,
+                            cx,
+                        ))
+                    }),
             );
         }
         d.into_any_element()
@@ -517,7 +531,11 @@ impl BoardApp {
                         .border_1()
                         .border_color(theme::warn())
                         .text_color(theme::warn())
-                        .child(format!("待っているもの: {}", t.wait_reason)),
+                        .child(self.ref_text(
+                            format!("task-detail-wait-{eid}-{n}"),
+                            &format!("待っているもの: {}", t.wait_reason),
+                            cx,
+                        )),
                 )
             })
             .child(section_title("完了条件"))
@@ -553,16 +571,26 @@ impl BoardApp {
             } else {
                 "結果（完了条件を確かめた結果）"
             }))
-            .child(text_or(&t.result, "まだありません"));
+            .child(if t.result.trim().is_empty() {
+                text_or(&t.result, "まだありません")
+            } else {
+                div().text_color(theme::text()).child(self.ref_text(
+                    format!("task-result-{eid}-{n}"),
+                    &t.result,
+                    cx,
+                ))
+            });
         if !t.detail.trim().is_empty() {
-            d = d
-                .child(section_title("内容"))
-                .child(div().child(t.detail.clone()));
+            d = d.child(section_title("内容")).child(self.ref_text(
+                format!("task-body-{eid}-{n}"),
+                &t.detail,
+                cx,
+            ));
         }
         if !t.handoff.is_empty() {
             d = d
                 .child(section_title("再開のための情報"))
-                .child(handoff_view(&t.handoff));
+                .child(self.handoff_view(&format!("task-detail-{eid}-{n}"), &t.handoff, cx));
         }
         let arts: Vec<&Artifact> = self
             .sel_artifacts
@@ -649,7 +677,7 @@ impl BoardApp {
                             .child(div().flex_1())
                             .child(div().text_color(theme::muted()).child(ago(m.created_at))),
                     )
-                    .child(div().child(m.body.clone())),
+                    .child(self.ref_text(format!("msg-body-{}", m.id), &m.body, cx)),
             );
         }
         d.into_any_element()
@@ -716,7 +744,7 @@ impl BoardApp {
         d.into_any_element()
     }
 
-    pub(super) fn timeline(&self) -> AnyElement {
+    pub(super) fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut d = div().flex().flex_col().gap_2();
         let thread: Vec<&Message> = self
             .thread
@@ -762,40 +790,41 @@ impl BoardApp {
                             .child(div().flex_1())
                             .child(div().text_color(theme::muted()).child(ago(m.created_at))),
                     )
-                    .child(div().child(m.body.clone())),
+                    .child(self.ref_text(format!("msg-body-{}", m.id), &m.body, cx)),
             );
         }
         d.into_any_element()
     }
 }
 
-/// 再開の情報（書かれている欄だけ）。
-fn handoff_view(h: &Handoff) -> AnyElement {
-    let mut d = div().flex().flex_col().gap(px(2.)).text_xs();
-    for (k, v) in h.fields() {
-        if v.trim().is_empty() {
-            continue;
+impl BoardApp {
+    /// 再開の情報（書かれている欄だけ）。`id` は欄の文の部品の id の頭。
+    fn handoff_view(&self, id: &str, h: &Handoff, cx: &mut Context<Self>) -> AnyElement {
+        let mut d = div().flex().flex_col().gap(px(2.)).text_xs();
+        for (k, v) in h.fields() {
+            if v.trim().is_empty() {
+                continue;
+            }
+            d = d.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_none()
+                            .text_color(theme::muted())
+                            .child(k),
+                    )
+                    .child(div().flex_1().text_color(theme::dim()).child(self.ref_text(
+                        format!("{id}-handoff-{k}"),
+                        v.trim(),
+                        cx,
+                    ))),
+            );
         }
-        d = d.child(
-            div()
-                .flex()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(84.))
-                        .flex_none()
-                        .text_color(theme::muted())
-                        .child(k),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_color(theme::dim())
-                        .child(v.trim().to_string()),
-                ),
-        );
+        d.into_any_element()
     }
-    d.into_any_element()
 }
 
 /// 利用量の 1 行（「$1.23・12 分・起動 2 回」）。
