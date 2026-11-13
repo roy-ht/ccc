@@ -810,6 +810,104 @@ impl Repo {
             Merged::Conflict(_) => Ok(false),
         }
     }
+
+    /// ローカルのブランチ `branch` の中身が、すでに `base` に入っているか。入っていれば入り方を返す。
+    /// ローカルだけで判定する（fetch などはしない）。`branch` が無ければエラー。
+    ///
+    /// 次の順に確かめ、どれかに当たれば入ったとみなす。
+    /// 1. `branch` の先頭が `base` の祖先（そのままマージされた・fast-forward された）
+    /// 2. `branch` だけにあるコミットすべてと同じ内容のコミットが `base` にある（`git cherry`。rebase や cherry-pick）
+    /// 3. `branch` を `base` に合わせても `base` が変わらない（squash でまとめてマージされた）
+    /// 4. `branch` だけにあるコミットすべてに `Ccc-Change` trailer があり、その Change の id が
+    ///    `base` のコミットの説明にある（squash のあと `base` で同じ所が直され、3 で判定できないとき）
+    pub fn branch_merged_into(&self, base: &str, branch: &str) -> Result<Option<BranchMerge>> {
+        let base_rev = self.rev(base)?;
+        let head = self.rev(&format!("refs/heads/{branch}"))?;
+        let anc = self.run(&["merge-base", "--is-ancestor", &head, &base_rev], &[])?;
+        match anc.code {
+            0 => return Ok(Some(BranchMerge::Ancestor)),
+            1 => {}
+            _ => return Err(GitError(format!("merge-base: {}", anc.stderr.trim()))),
+        }
+        // 「+」は base に同じ内容のコミットが無いもの、「-」はあるもの
+        let cherry = self.git(&["cherry", &base_rev, &head])?;
+        let missing: Vec<&str> = cherry
+            .lines()
+            .filter_map(|l| l.strip_prefix("+ "))
+            .collect();
+        if missing.is_empty() {
+            return Ok(Some(BranchMerge::SameCommits));
+        }
+        let mb = self.git(&["merge-base", &base_rev, &head])?;
+        if let Merged::Clean(tree) = self.merge_tree(mb.trim(), &base_rev, &head)?
+            && tree == self.tree_of(&base_rev)?
+        {
+            return Ok(Some(BranchMerge::Squashed));
+        }
+        for c in missing {
+            let body = self.git(&["log", "-1", "--format=%B", c])?;
+            let Some(id) = body
+                .lines()
+                .rev()
+                .find_map(|l| l.strip_prefix(&format!("{TRAILER}: ")))
+                .map(str::trim)
+            else {
+                return Ok(None);
+            };
+            // id は英数字と「-」だけ（change_id_for）。行全体で比べ、abc が abc-r1 に当たらないようにする
+            if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Ok(None);
+            }
+            let found = self.git(&[
+                "log",
+                "-1",
+                "--format=%H",
+                &format!("--grep=^{TRAILER}: {id}$"),
+                &base_rev,
+            ])?;
+            if found.trim().is_empty() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(BranchMerge::Squashed))
+    }
+
+    /// ローカルのブランチを消す（中身がほかに入ったと確かめてから使う。`-D` で消す）。
+    /// どこかの worktree（本体を含む）で開いているブランチは消さず、その場所をエラーにして返す。
+    pub fn delete_branch(&self, branch: &str) -> Result<()> {
+        let full = format!("refs/heads/{branch}");
+        if let Some(p) = self.worktree_of(&full)? {
+            return Err(GitError(format!(
+                "{} で開かれているので消していません",
+                p.display()
+            )));
+        }
+        self.git(&["branch", "-D", branch]).map(|_| ())
+    }
+}
+
+/// ブランチが基準のブランチに入った入り方（`Repo::branch_merged_into`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchMerge {
+    /// ブランチの先頭が基準のブランチの履歴にある
+    Ancestor,
+    /// 同じ内容のコミットが基準のブランチにある（rebase・cherry-pick）
+    SameCommits,
+    /// まとめて 1 つのコミットで入った（squash）
+    Squashed,
+}
+
+impl BranchMerge {
+    /// 人間に見せる説明。
+    pub fn label(self) -> &'static str {
+        match self {
+            BranchMerge::Ancestor => "ブランチのコミットがそのまま入っていました",
+            BranchMerge::SameCommits => {
+                "同じ内容のコミットが入っていました（rebase などでマージされたもの）"
+            }
+            BranchMerge::Squashed => "変更がまとめて入っていました（squash でマージされたもの）",
+        }
+    }
 }
 
 fn with_trailer(body: &str, change_id: &str) -> String {
