@@ -464,6 +464,12 @@ Bundle はリポジトリごとに作るので、まとまりの中はリポジ�
 Change の詳細にも所属する Bundle、Bundle の詳細にも含まれる Change の一覧が出る。Main session の `stack_status` も同じ並び。
 
 1. worktree を使う Epic が完了すると、その成果が Change として積まれる（未コミットの変更は ccc2 がコミットする）
+   - ccc2 がするコミット（Epic の残りの変更・統合ツリー・PR 用ブランチ・分岐元へのマージ）の作者とコミッターは、
+     git の設定（worktree から見える `user.name` / `user.email`）の名前とメールになる。
+     設定に無いものだけ `ccc2` / `ccc2@localhost` を使う（名前とメールは別々に決める）。
+     PR 用ブランチに積み直したコミットの作者は、元のコミットの作者のまま（コミッターだけが上の名前になる）
+   - Epic の残りの変更のコミットには、git の署名の設定（`commit.gpgsign`）がそのまま効く。
+     統合ツリー・PR 用ブランチ・マージのコミットは `git commit-tree` で作るので、これまでどおり署名しない
 2. 積まれた Change を合わせた**統合ツリー**が `refs/ccc/<board-id>/integration` に作られる。
    衝突した Change は「衝突」と表示され、Main session に知らせが届く。
    統合ツリーは、基準のブランチが進んだとき（1 分ごとに確かめる）と、PR 用ブランチを作る・マージする直前にも作り直す
