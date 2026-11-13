@@ -343,9 +343,11 @@ impl MainMemory {
                 .unwrap_or_default(),
             rules: board.list_rules().unwrap_or_default(),
             memos: board.list_memos().unwrap_or_default(),
-            chat: chat
-                .and_then(|c| c.messages(MAIN, RECALL_SCAN).ok())
-                .unwrap_or_default(),
+            chat: since_cleared(
+                chat.and_then(|c| c.messages(MAIN, RECALL_SCAN).ok())
+                    .unwrap_or_default(),
+                board.recall_cleared_at().ok().flatten(),
+            ),
         }
     }
 
@@ -376,6 +378,14 @@ impl MainMemory {
             s.push_str(&recent);
         }
         s
+    }
+}
+
+/// 人間が直近の会話の記憶を消していたら、消した時刻より前の会話を除く（その時に動いていた会話の分も渡さない）。
+fn since_cleared(chat: Vec<ChatMessage>, cleared_at: Option<i64>) -> Vec<ChatMessage> {
+    match cleared_at {
+        Some(at) => chat.into_iter().filter(|m| m.created_at > at).collect(),
+        None => chat,
     }
 }
 
@@ -902,6 +912,91 @@ mod tests {
             serde_json::json!([{"type": "text", "text": text}, {"type": "tool_use", "name": "board_overview", "input": {"secret": "引数は渡さない"}}])
         };
         serde_json::json!({"type": kind, "uuid": uuid, "sessionId": "s1", "timestamp": "2026-11-11T01:00:00.000Z", "message": {"role": kind, "content": content}}).to_string() + "\n"
+    }
+
+    /// 人間が直近の会話の記憶を消すと、次の起動では消した時刻より前の会話を渡さない。
+    /// 決まりごと・短期の記憶は残り、会話の記録（chat.db）も消えない。
+    #[test]
+    fn cleared_recall_is_not_passed_on_the_next_start() {
+        let (t, p) = paths();
+        let board = Board::open_in_memory().unwrap();
+        board.add_rule("target/ は片付けてよい").unwrap();
+        board.add_memo("起動し直した後に X をする").unwrap();
+        let file = t.path().join("main.jsonl");
+        std::fs::write(
+            &file,
+            line("u1", "user", "消す前の依頼") + &line("a1", "assistant", "消す前の返事"),
+        )
+        .unwrap();
+        let chat = ChatStore::open_in_memory().unwrap();
+        chat.watch(&file.display().to_string(), MAIN, None).unwrap();
+        chat.ingest_all().unwrap();
+        let a = Account::new("acct", 0);
+        let prompt = |mem: &MainMemory| {
+            flag(
+                &main_session(&a, &p, mem).unwrap().argv,
+                "--append-system-prompt",
+            )
+            .unwrap()
+        };
+        let sp = prompt(&MainMemory::load(&board, Some(&chat)));
+        assert!(sp.contains("消す前の依頼"), "消す前は渡す: {sp}");
+
+        let at = board.clear_recall().unwrap();
+        let sp = prompt(&MainMemory::load(&board, Some(&chat)));
+        let recent = &sp[sp.find("## 直近の会話").unwrap()..];
+        assert!(recent.contains("（なし）"), "直近の会話は空: {recent}");
+        assert!(!sp.contains("消す前の依頼") && !sp.contains("消す前の返事"));
+        assert!(
+            sp.contains("- [a1] target/ は片付けてよい"),
+            "決まりごとは残る"
+        );
+        assert!(
+            sp.contains("- [m1] 起動し直した後に X をする"),
+            "短期の記憶は残る"
+        );
+        assert!(
+            chat.messages(MAIN, 10)
+                .unwrap()
+                .iter()
+                .any(|m| m.text == "消す前の依頼"),
+            "会話の記録（画面の「会話」）は残る"
+        );
+
+        // 消した後に（動いていた会話で）話した分は、次の起動で渡す
+        let after = chrono_like_iso(at + 1000);
+        let mut more = std::fs::read_to_string(&file).unwrap();
+        more.push_str(
+            &line("u2", "user", "消した後の依頼").replace("2026-11-11T01:00:00.000Z", &after),
+        );
+        std::fs::write(&file, more).unwrap();
+        chat.ingest_all().unwrap();
+        let sp = prompt(&MainMemory::load(&board, Some(&chat)));
+        assert!(sp.contains("**人間**: 消した後の依頼"), "{sp}");
+        assert!(!sp.contains("消す前の依頼"));
+    }
+
+    /// ミリ秒の時刻を transcript と同じ形（UTC の ISO 8601）にする。
+    fn chrono_like_iso(ms: i64) -> String {
+        let secs = ms.div_euclid(1000);
+        let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+        // 1970-01-01 からの日数を年月日に（civil_from_days）
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + i64::from(m <= 2);
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+            rem / 3600,
+            rem % 3600 / 60,
+            rem % 60,
+            ms.rem_euclid(1000)
+        )
     }
 
     /// 起動のときに、決まりごと（共通・アカウント）・短期の記憶・直近の会話（既定 7000 文字。新しい方から）を渡す

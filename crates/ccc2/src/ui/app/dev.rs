@@ -77,6 +77,15 @@ impl BoardApp {
             ("accounts", _) => self.accounts_open = !self.accounts_open,
             // main-menu: Main の欄のメニュー（☰）を開く・閉じる
             ("main-menu", _) => self.main_menu_open = !self.main_menu_open,
+            // clear-recall（確認の窓を開く。tui.rs の dev_window_command）/ clear-recall key enter|escape（キーを押す）
+            // / clear-recall cancel（やめる・窓の外）/ clear-recall confirm（消す）
+            ("clear-recall", "key") => {
+                if clear_recall::key_outcome(c) == clear_recall::KeyOutcome::Cancel {
+                    self.cancel_clear_recall(cx)
+                }
+            }
+            ("clear-recall", "cancel") => self.cancel_clear_recall(cx),
+            ("clear-recall", "confirm") => self.confirm_clear_recall(cx),
             ("key", _) => self.keys(b, &[c]),
             // approve <番号> [pr|merge]
             ("approve", _) => match BundleMode::parse(c) {

@@ -457,7 +457,7 @@ pub(super) fn agent_title(project: Option<&str>, epic_id: i64) -> String {
 }
 
 impl BoardApp {
-    /// Main の欄の右上のメニュー（☰）。押すと TUI の表示の切り替え・中断（Esc を送る）・再起動を出す。
+    /// Main の欄の右上のメニュー（☰）。押すと TUI の表示の切り替え・中断（Esc を送る）・再起動・直近の会話の記憶を消すを出す。
     fn main_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.main_menu_open;
         let show_tui = self.show_tui;
@@ -517,6 +517,13 @@ impl BoardApp {
                                     cx.notify();
                                 },
                             )))
+                            .child(
+                                entry("main-menu-clear-recall", "直近の会話の記憶を消す…")
+                                    .text_color(theme::danger())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_clear_recall(window, cx)
+                                    })),
+                            )
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                                 this.main_menu_open = false;
                                 cx.notify();
