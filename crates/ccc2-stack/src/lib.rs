@@ -14,6 +14,10 @@ pub fn integration_ref(board_id: &str) -> String {
 }
 pub const TRAILER: &str = "Ccc-Change";
 
+/// git の設定に名前・メールが無いときに、ccc2 がするコミットに使う名前とメール。
+pub const FALLBACK_NAME: &str = "ccc2";
+pub const FALLBACK_EMAIL: &str = "ccc2@localhost";
+
 #[derive(Debug, Clone)]
 pub struct GitError(pub String);
 
@@ -81,6 +85,32 @@ impl Repo {
             )));
         }
         Ok(out.stdout)
+    }
+
+    /// ccc2 がするコミット（commit・commit-tree）の名前とメールを決める。
+    ///
+    /// git の設定（このリポジトリから見える `user.name` / `user.email`）があればそれを使う
+    /// （何も足さず、git に任せる）。無いものだけ `ccc2` / `ccc2@localhost` にする環境変数を返す。
+    /// 名前とメールは別々に判定する。`committer_only` なら作者は足さない（作者を引き継ぐとき）。
+    fn fallback_identity(&self, committer_only: bool) -> Result<Vec<(&'static str, &'static str)>> {
+        let has = |key: &str| -> Result<bool> {
+            let out = self.run(&["config", "--get", key], &[])?;
+            Ok(out.ok && !out.stdout.trim().is_empty())
+        };
+        let mut env = vec![];
+        if !has("user.name")? {
+            env.push(("GIT_COMMITTER_NAME", FALLBACK_NAME));
+            if !committer_only {
+                env.push(("GIT_AUTHOR_NAME", FALLBACK_NAME));
+            }
+        }
+        if !has("user.email")? {
+            env.push(("GIT_COMMITTER_EMAIL", FALLBACK_EMAIL));
+            if !committer_only {
+                env.push(("GIT_AUTHOR_EMAIL", FALLBACK_EMAIL));
+            }
+        }
+        Ok(env)
     }
 
     pub fn rev(&self, rev: &str) -> Result<String> {
@@ -165,21 +195,10 @@ impl Repo {
         if self.git(&["diff", "--cached", "--quiet"]).is_ok() {
             return Ok(false);
         }
-        let out = self.run(
-            &[
-                "-c",
-                "user.name=ccc2",
-                "-c",
-                "user.email=ccc2@localhost",
-                "commit",
-                "-q",
-                "-m",
-                message,
-            ],
-            &[],
-        )?;
+        // 作者・コミッターは git の設定の名前（無い分だけ ccc2 にする）。署名（commit.gpgsign）などの設定はそのまま効く
+        let env = self.fallback_identity(false)?;
+        let out = self.run(&["commit", "-q", "-m", message], &env)?;
         if !out.ok {
-            // ユーザー設定の名前で再試行する（設定がある場合はそちらが優先される）
             return Err(GitError(format!("commit: {}", out.stderr.trim())));
         }
         Ok(true)
@@ -299,20 +318,8 @@ impl Repo {
                 ("GIT_AUTHOR_DATE", a.date.as_str()),
             ]);
         }
-        // コミッターが未設定の環境でも動くようにする（設定があればそちらを使う）
-        let has_name = self.run(&["config", "user.name"], &[])?.ok;
-        if !has_name {
-            env.extend([
-                ("GIT_COMMITTER_NAME", "ccc2"),
-                ("GIT_COMMITTER_EMAIL", "ccc2@localhost"),
-            ]);
-            if author.is_none() {
-                env.extend([
-                    ("GIT_AUTHOR_NAME", "ccc2"),
-                    ("GIT_AUTHOR_EMAIL", "ccc2@localhost"),
-                ]);
-            }
-        }
+        // 作者を引き継ぐときはコミッターだけ、git の設定に無い分を ccc2 にする
+        env.extend(self.fallback_identity(author.is_some())?);
         let out = self.run(&args, &env)?;
         if !out.ok {
             return Err(GitError(format!("commit-tree: {}", out.stderr.trim())));
