@@ -289,6 +289,11 @@ pub fn finish_worktree(epic: &Epic, cleanup: &[String], force: bool) -> Result<F
     }
     let mut cleaned = vec![];
     if !force {
+        // 中にサブエージェントの worktree などがあれば、それを先に片付ける（消すと中の変更も消えるため）
+        let nested = crate::strays::nested_worktrees(&wt.root);
+        if !nested.is_empty() {
+            return Ok(Finished::Nested(nested));
+        }
         let stray = wt
             .stray_files(&epic.worktree_extras)
             .map_err(|e| e.to_string())?;
@@ -323,6 +328,8 @@ pub enum Finished {
         files: Vec<String>,
         cleanable: Vec<String>,
     },
+    /// 中に別の worktree（サブエージェントのものなど）があるので、それが片付くまで待つ
+    Nested(Vec<PathBuf>),
 }
 
 pub fn epic_branch(board: &Board, epic_id: i64) -> Result<String, String> {

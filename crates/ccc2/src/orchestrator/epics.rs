@@ -51,6 +51,23 @@ impl Orchestrator {
                 .map(|p| p.cleanup.clone())
                 .unwrap_or_default();
             let body = match stack::finish_worktree(t, &cleanup, asked) {
+                Ok(stack::Finished::Nested(paths)) => {
+                    // 中の worktree を見回りで片付けてから、また試す（片付け済みの印は付けない）
+                    if self.nested_waiting.insert(t.id) {
+                        self.stray_wanted = true;
+                        let list: Vec<String> =
+                            paths.iter().map(|p| p.display().to_string()).collect();
+                        self.post(ccc_msg(
+                            Some(t.id),
+                            MessageKind::System,
+                            format!(
+                                "worktree の中に別の worktree（サブエージェントのものなど）があるので、先にそれを調べて片付けます: {}",
+                                list.join(", ")
+                            ),
+                        ));
+                    }
+                    continue;
+                }
                 Ok(stack::Finished::NoWorktree) => None,
                 Ok(stack::Finished::Removed) => Some((
                     false,
@@ -79,11 +96,57 @@ impl Orchestrator {
                 }
                 Err(e) => Some((false, format!("worktree を片付けられません: {e}"))),
             };
+            self.nested_waiting.remove(&t.id);
+            // Epic の後始末のたびに、ccc2 の外の worktree（サブエージェントのものなど）も見回る
+            self.stray_wanted = true;
             self.check(self.board.set_worktree_done(t.id, true));
             if let Some((notify, body)) = body {
                 self.post(ccc_msg(Some(t.id), MessageKind::System, body).notify(notify));
             }
         }
+        self.patrol_strays();
+    }
+
+    /// ccc2 の外の worktree を見回る（起動のとき・1 時間ごと・Epic の後始末のあと・Main session に消すよう頼まれたとき）。
+    /// 大きさを測る・消すのに時間がかかるので、別のスレッドで行う。
+    fn patrol_strays(&mut self) {
+        use std::sync::atomic::Ordering;
+        if self.stray_busy.load(Ordering::SeqCst) {
+            return;
+        }
+        let asked = self
+            .board
+            .stray_removal_requests()
+            .is_ok_and(|r| !r.is_empty());
+        let wanted = std::mem::take(&mut self.stray_wanted);
+        if !(asked || wanted || due(&mut self.last_stray_patrol, Duration::from_secs(3600))) {
+            return;
+        }
+        self.last_stray_patrol = Some(Instant::now());
+        let live: std::collections::HashSet<String> = self
+            .shared()
+            .agents
+            .iter()
+            .filter(|(_, a)| a.live)
+            .map(|(n, _)| n.clone())
+            .collect();
+        let paths = self.paths.clone();
+        let busy = self.stray_busy.clone();
+        let shared = self.shared.clone();
+        busy.store(true, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            match open_board(&paths) {
+                Ok(board) => {
+                    let out = crate::strays::patrol(&board, &paths, &live);
+                    crate::strays::record(&board, &out);
+                }
+                Err(e) => shared
+                    .lock()
+                    .unwrap()
+                    .log(format!("ccc2 の外の worktree を見回れません: {e}")),
+            }
+            busy.store(false, Ordering::SeqCst);
+        });
     }
 
     pub(super) fn ensure_main(&mut self, c: &Client) {

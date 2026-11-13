@@ -173,6 +173,14 @@ pub struct Orchestrator {
     last_merge_check: Option<Instant>,
     last_link_sync: Option<Instant>,
     last_tidy: Option<Instant>,
+    /// ccc2 の外の worktree を最後に見回った時刻（None なら起動してまだ）
+    last_stray_patrol: Option<Instant>,
+    /// 次の機会に ccc2 の外の worktree を見回る（Epic の worktree を片付けたときなど）
+    stray_wanted: bool,
+    /// 見回りのスレッドが動いている
+    stray_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 中に別の worktree があって、片付けを待っている Epic
+    nested_waiting: HashSet<i64>,
     last_connect_try: Option<Instant>,
     auth: AuthState,
     auth_checked_at: Option<Instant>,
@@ -299,6 +307,11 @@ impl Orchestrator {
             last_merge_check: None,
             last_link_sync: None,
             last_tidy: None,
+            // 起動して 1 分ほど経ってから最初に見回る（動いているエージェントを読み終えてから）
+            last_stray_patrol: Instant::now().checked_sub(Duration::from_secs(3600 - 60)),
+            stray_wanted: false,
+            stray_busy: Default::default(),
+            nested_waiting: HashSet::new(),
             last_connect_try: None,
             auth: AuthState::Unknown,
             auth_checked_at: None,

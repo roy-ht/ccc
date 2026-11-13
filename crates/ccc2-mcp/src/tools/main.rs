@@ -443,6 +443,12 @@ pub(super) fn project_cleanup(board: &Board, args: &Value) -> Result<String, Str
 }
 
 pub(super) fn worktree_cleanup(board: &Board, args: &Value) -> Result<String, String> {
+    if let Some(path) = opt_str(args, "path") {
+        return stray_cleanup(board, path);
+    }
+    if args.get("epic_id").is_none_or(Value::is_null) {
+        return stray_list(board);
+    }
     let epic = board.get_epic(arg_i64(args, "epic_id")?).map_err(e)?;
     if !epic.state.is_finished() {
         return Err(format!(
@@ -459,6 +465,48 @@ pub(super) fn worktree_cleanup(board: &Board, args: &Value) -> Result<String, St
         "Epic #{} の worktree の片付けを頼みました（ccc2 が数秒のうちに消します）。",
         epic.id
     ))
+}
+
+/// ccc2 の外の worktree（サブエージェントのものなど）を消すよう頼む。ccc2 が見つけて知らせたものだけ。
+fn stray_cleanup(board: &Board, path: &str) -> Result<String, String> {
+    let list = board.stray_worktrees().map_err(e)?;
+    let Some(s) = list.iter().find(|s| s.path == path) else {
+        return Err(format!(
+            "{path} は、ccc2 が見つけた ccc2 の外の worktree にありません。Epic の worktree なら epic_id で指定してください。{}",
+            stray_list(board)?
+        ));
+    };
+    board.request_stray_removal(path).map_err(e)?;
+    Ok(format!(
+        "worktree {path} の片付けを頼みました（ccc2 が数秒のうちに、ブランチ {} ごと消します。コミットされていない変更やほかに無いコミットがあっても消えます）。",
+        s.branch.as_deref().unwrap_or("なし")
+    ))
+}
+
+/// ccc2 が見つけた、ccc2 の外の worktree の一覧。
+fn stray_list(board: &Board) -> Result<String, String> {
+    let list = board.stray_worktrees().map_err(e)?;
+    if list.is_empty() {
+        return Ok("ccc2 の外の worktree は見つかっていません。".into());
+    }
+    let mut out = format!("ccc2 の外の worktree（{} 件）:", list.len());
+    for s in &list {
+        out.push_str(&format!(
+            "\n- {}（ブランチ {}、{}、{}）{}",
+            s.path,
+            s.branch.as_deref().unwrap_or("なし"),
+            ccc2_board::text::human_size(s.size),
+            s.epic_id
+                .map(|id| format!("Epic #{id} のもの"))
+                .unwrap_or_else(|| "どの Epic のものか分からない".into()),
+            if s.problems.is_empty() {
+                String::new()
+            } else {
+                format!("：{}", s.problems.join("。"))
+            }
+        ));
+    }
+    Ok(out)
 }
 
 pub(super) fn bundle_retry(board: &Board, args: &Value, author: &str) -> Result<String, String> {

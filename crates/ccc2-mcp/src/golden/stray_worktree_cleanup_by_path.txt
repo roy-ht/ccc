@@ -1,0 +1,16 @@
+[main] worktree_cleanup {}
+--> ok
+ccc2 の外の worktree は見つかっていません。
+=====
+[main] worktree_cleanup {"path":"/src/web/.claude/worktrees/agent-1"}
+--> error
+/src/web/.claude/worktrees/agent-1 は、ccc2 が見つけた ccc2 の外の worktree にありません。Epic の worktree なら epic_id で指定してください。ccc2 の外の worktree は見つかっていません。
+=====
+[main] worktree_cleanup {}
+--> ok
+ccc2 の外の worktree（1 件）:
+- /src/web/.claude/worktrees/agent-1（ブランチ worktree-agent-1、1.0 KB、どの Epic のものか分からない）：コミットされていない変更が 1 件あります（a.txt）
+=====
+[main] worktree_cleanup {"path":"/src/web/.claude/worktrees/agent-1"}
+--> ok
+worktree /src/web/.claude/worktrees/agent-1 の片付けを頼みました（ccc2 が数秒のうちに、ブランチ worktree-agent-1 ごと消します。コミットされていない変更やほかに無いコミットがあっても消えます）。
