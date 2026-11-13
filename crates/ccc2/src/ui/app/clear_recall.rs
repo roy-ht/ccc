@@ -3,12 +3,13 @@
 //! ```text
 //! ┌ 直近の会話の記憶を消す ────────────────────────────────┐
 //! │ 本当に消しますか？ 消した記憶は元に戻せません。                │
-//! │ 消すもの: 次に Main session を起動したときに渡す「直近の会話」 │
+//! │ 消すもの: Main session に渡す「直近の会話」（今の会話の分も）   │
 //! │ 残るもの: 決まりごと（rules）・短期の記憶（memo）・会話の表示  │
-//! │ 今動いている Main session の会話はそのまま続きます。           │
+//! │ 消すと Main session をすぐに起動し直します（今の会話は止まる）  │
 //! │                                   [やめる（Enter）] [消す]   │
 //! └────────────────────────────────────────────┘
 //! ```
+//! 「消す」を押すと、オーケストレーターが Main session を止め、消した時刻を残して、すぐに起動し直す。
 //! 間違って押しても消えないように、既定（Enter）は「やめる」。Esc・窓の外を押しても消さずに閉じる。
 //! 「消す」はマウスで押したときだけ（キーでは押せない）。
 
@@ -20,9 +21,9 @@ pub(super) const TITLE: &str = "直近の会話の記憶を消す";
 /// 窓の本文（1 行ずつ出す）。
 pub(super) const BODY: [&str; 4] = [
     "本当に消しますか？ 消した記憶は元に戻せません。",
-    "消すもの: 次に Main session を起動したときに渡す「直近の会話」（今までの会話の分。今動いている会話の分も含みます）",
-    "残るもの: 決まりごと（rules）と短期の記憶（memo）は消えません。画面の「会話」の表示と会話の記録もそのまま残ります",
-    "今動いている Main session の会話は止めず、そのまま続きます。消した効き目は次に起動したときからです",
+    "消すと、Main session をすぐに起動し直します。今の会話は途中でも止まります（返事を書いている途中でも止めます）",
+    "消すもの: Main session に渡す「直近の会話」（今までの会話の分。今の会話の分も含みます）。起動し直した Main session には、直近の会話を空で渡します",
+    "残るもの: 決まりごと（rules）と短期の記憶（memo）は消えず、起動し直した Main session にも渡します。画面の「会話」の表示と会話の記録もそのまま残ります",
 ];
 /// 窓の下の案内。
 pub(super) const HINT: &str = "Enter・Esc・窓の外を押すと、消さずに閉じます";
@@ -59,12 +60,13 @@ impl BoardApp {
         cx.notify();
     }
 
-    /// 承諾したので消す（消した時刻を残し、次の起動ではそれより前の会話を渡さない）。
+    /// 承諾したので消し、Main session をすぐに起動し直す。
     pub(super) fn confirm_clear_recall(&mut self, cx: &mut Context<Self>) {
         self.clear_recall_open = false;
-        match self.board.clear_recall() {
-            Ok(_) => self.flash(
-                "直近の会話の記憶を消しました。次に Main session を起動したときから効きます",
+        // 止める・消す・起動し直すはオーケストレーターが順に行う（止めてから消した時刻を残す）
+        match self.tx.send(Cmd::ClearRecallAndRestartMain) {
+            Ok(()) => self.flash(
+                "直近の会話の記憶を消し、Main session を起動し直しています（決まりごと・短期の記憶は残っています）",
             ),
             Err(e) => self.flash(format!("直近の会話の記憶を消せません: {e}")),
         }
@@ -201,7 +203,8 @@ mod tests {
         assert!(all.contains("元に戻せません"));
         assert!(all.contains("直近の会話"));
         assert!(all.contains("決まりごと（rules）") && all.contains("短期の記憶（memo）"));
-        assert!(all.contains("消えません"));
+        assert!(all.contains("消えず"));
         assert!(all.contains("Enter・Esc・窓の外"));
+        assert!(all.contains("起動し直します") && all.contains("途中でも止まります"));
     }
 }
