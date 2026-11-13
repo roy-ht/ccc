@@ -302,14 +302,30 @@ impl Settings {
             return;
         }
         self.confirm_delete = None;
-        match self.store.delete(&name) {
-            Ok(()) => {
-                self.ok(format!("secret「{name}」を消しました"));
+        // 割り当てを先に外して設定を保存し、それから Keychain から消す（config.rs の delete_secret_at）
+        match crate::config::delete_secret_at(&Config::path(), &self.store, &name) {
+            Ok(gone) => {
+                self.ok(if gone.is_empty() {
+                    format!("secret「{name}」を消しました")
+                } else {
+                    format!(
+                        "secret「{name}」を消し、割り当て（{}）も外しました",
+                        crate::config::describe_uses(&gone)
+                    )
+                });
                 if self.picked.as_deref() == Some(name.as_str()) {
                     self.picked = None;
                 }
+                self.reload_accounts();
+                // 開いているアカウントのオーケストレーターに、外した後の設定を伝える
+                let ids: std::collections::BTreeSet<_> = gone.iter().map(|u| &u.account).collect();
+                for a in self.accounts.iter().filter(|a| ids.contains(&a.id)) {
+                    if let Some(tx) = self.txs.get(&a.id) {
+                        let _ = tx.send(Cmd::AccountUpdated(Box::new(a.clone())));
+                    }
+                }
             }
-            Err(e) => self.err(e.to_string()),
+            Err(e) => self.err(e),
         }
         self.reload_names();
         cx.notify();
@@ -471,6 +487,14 @@ impl Settings {
             "pick" => self.picked = Some(arg.to_string()),
             "all" => self.targets = self.accounts.iter().map(|a| a.id.clone()).collect(),
             "assign" => self.assign(Some(arg.to_string()), cx),
+            // secret の「消す」「本当に消す」を押したのと同じ（画面確認は CCC2_SECRETS=memory で）
+            "secret-del" => self.delete_secret(arg.trim().to_string(), cx),
+            // 偽の保存先（CCC2_SECRETS=memory）にだけ、仮の値で secret を入れる
+            "secret-add" if std::env::var("CCC2_SECRETS").as_deref() == Ok("memory") => {
+                if let Err(e) = self.store.set(arg.trim(), "dummy") {
+                    self.err(e.to_string());
+                }
+            }
             "bottom" => self.scroll.scroll_to_bottom(),
             // 上から <px> だけ送る（画面確認で途中の欄を見るため）
             "scroll" => self.scroll.set_offset(gpui::point(

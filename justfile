@@ -8,7 +8,9 @@ default:
 
 # --- 準備（ネットワークを使う。最初の 1 回と、依存を変えたときだけ） ---
 
-# ghostty のソースと、そのビルドに必要な Zig の依存を取得する
+# ghostty のソースと、そのビルドに必要な Zig の依存を取得する。
+# このあと一度ビルドすると、作った libghostty-vt が .shared/ghostty-vt/ に置かれ、
+# ghostty のソースが無い Epic の worktree でも使える（docs/ccc2-build.md 3 章）
 setup:
     git submodule update --init --depth 1 third_party/ghostty
     cd third_party/ghostty && {{zig}} zig build -Demit-lib-vt -Demit-xcframework=false -Doptimize=ReleaseFast -Dcpu=baseline --prefix /tmp/ccc2-ghostty-prefetch
@@ -35,8 +37,9 @@ dev: build-debug
 # ccc2 の crate（herdr-core・ghostty-vt は上流の写しなので lint / fmt の対象にしない）
 pkgs := "-p ccc2 -p ccc2-board -p ccc2-mcp -p ccc2-relay -p ccc2-rt -p ccc2-runtime -p ccc2-secrets -p ccc2-stack"
 
+# すべての crate のテスト（Epic の worktree では .shared/ghostty-vt/ の libghostty-vt を使う）
 test:
-    {{zig}} cargo test --locked --workspace --exclude herdr-core --exclude ghostty-vt
+    {{zig}} cargo test --locked --workspace
 
 lint:
     {{zig}} cargo clippy --locked {{pkgs}} --all-targets -- -D warnings

@@ -52,3 +52,7 @@ temp/
 
 # 取り込んだ gpui のサンプル用の画像（ビルドには使わない・大きい）
 vendor/gpui/gpui-pre/examples/image/*.gif
+
+# Project の共有するディレクトリ（worktree からは本来の場所へのリンクになる。末尾に / を付けるとリンクに効かない）。
+# ghostty-vt の build.rs がソースから作った libghostty-vt を .shared/ghostty-vt/ に置き、ソースの無い worktree で使う
+/.shared

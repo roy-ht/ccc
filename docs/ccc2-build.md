@@ -62,17 +62,45 @@ PATH 上の `hc` を探す後戻りと、古い実行基盤の画面の読み取
   変えずにコードを組み替えるときの確かめに使う。文を変えたときだけ `CCC2_UPDATE_GOLDEN=1 cargo test -p ccc2-mcp` で記録を
   作り直し、差分を読んでからコミットする（時刻と一時ディレクトリの場所は伏せて比べる）
 
-### ghostty のソースが無い場所（Epic の worktree など）で実行基盤をビルドする
+### ghostty のソースが無い場所（Epic の worktree など）でビルド・テストする
 
-`third_party/ghostty` が空でも、別の場所で一度作った `libghostty-vt.a` があれば、cargo の `links` の上書きで
-ghostty-vt のビルド（Zig）を飛ばして herdr-core・ccc2-runtime をビルド・テストできる（`<lib>` は作ったものがあるディレクトリ。
-例: 本来のディレクトリの `target/debug/build/ghostty-vt-*/out/lib`）。
+Epic の worktree では submodule の `third_party/ghostty` が空になる（`git worktree add` は submodule を取らず、
+Epic Agent はネットワークを使えない）。そこで、本来のディレクトリでソースから作った `libghostty-vt.a` を
+Project の共有するディレクトリ `.shared` に置いて使い回す。ghostty-vt の `build.rs` は次のように動く。
+
+| `third_party/ghostty` | 動き |
+|---|---|
+| ソースがある（本来のディレクトリ） | 今までどおり Zig で作り、できたものを `.shared/ghostty-vt/<submodule の commit>/<target>/libghostty-vt.a` に写す |
+| 空（Epic の worktree など） | submodule の commit（`git rev-parse :third_party/ghostty`）が同じものを `.shared/ghostty-vt/` から使い、Zig を呼ばない |
+| 空で、同じ commit のものが無い | ビルドを止め、探した場所・commit・置いてある版と、することを書いたエラーにする（古い版は使わない） |
+
+そのため、Epic の worktree でも特別な引数なしに全 crate をビルド・テストできる（Zig も要らない）。
 
 ```sh
-cargo test --locked -p herdr-core \
-  --config 'target.aarch64-apple-darwin.ghostty-vt.rustc-link-search=["<lib>"]' \
-  --config 'target.aarch64-apple-darwin.ghostty-vt.rustc-link-lib=["static=ghostty-vt"]'
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
+
+`just test` / `just lint` は `mise exec` を通すので、worktree では mise の設定の信頼（`mise trust`）が無いと動かない。
+そのときは上の cargo を直接使う。
+
+人間が一度だけすること:
+
+1. ccc2 の画面で、Project の「共有するディレクトリ」に `.shared` を登録する（worktree の `.shared` が本来の
+   ディレクトリの `.shared` につながる）
+2. 本来のディレクトリで `just setup` のあと、一度ビルドする（`just build-debug`・`just test`・`just install` のどれでもよい）。
+   ghostty の submodule の commit を変えたときも、本来のディレクトリで一度ビルドすると新しい版が置かれる
+
+補足:
+
+- `.shared` は `.gitignore` に入っている（worktree ではリンクになるので、末尾に `/` を付けない形で書く）
+- 置くのは、submodule に手を入れていない（`git status` が空）ときだけ。手を入れたソースから作ったものは commit の版と食い違うため
+- 写すときは一時の名前で書いてから名前を変えるので、別のビルドが写している途中のものを読むことはない
+- 共有の場所の `libghostty-vt.a` を消すと、本来のディレクトリの次のビルドで写し直す
+- 共有の場所は環境変数 `CCC2_GHOSTTY_VT_SHARED`（`ghostty-vt` のディレクトリにあたる場所）で差し替えられる。
+  確かめるときに人間の `.shared` へ書きたくなければ、一時ディレクトリを渡す
+- worktree では、git の index が変わる（commit・add など）たびに ghostty-vt の `build.rs` がもう一度走り、
+  ghostty-vt・herdr-core・ccc2-runtime を作り直す（数秒）。submodule の commit が変わったことに気付くため
 
 ## 4. 保存場所
 
@@ -103,10 +131,11 @@ cargo test --locked -p herdr-core \
 | 変数 | 働き |
 |---|---|
 | `CCC2_HOME` | 保存場所 |
+| `CCC2_GHOSTTY_VT_SHARED` | ghostty-vt の `build.rs` が libghostty-vt を置く・探す場所（既定は `<リポジトリ>/.shared/ghostty-vt`。3 章） |
 | `CCC2_RUNTIME_BIN` / `CCC2_MCP_BIN` / `CCC2_CLAUDE_BIN` | 各実行ファイルの場所 |
 | `CCC2_CLAUDE_CMD` | claude の起動コマンドの頭を差し替える（空白区切り。擬似 claude で画面を確かめるとき） |
 | `CCC2_SNAPSHOT=<png>` | 全ウィンドウの描画を定期的に PNG に書き出す（画面収録の権限が無くても使える） |
-| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select epic 3` / `side activity|links` / `talk 3` / `talk 3.2`（Epic Agent に直接話す欄を出す） / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu epic 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key epic-3 enter` / `reopen 3 理由`（完了した Epic を開き直す）/ `retry 3 [理由]`（失敗・中止した Epic をやり直す。理由は任意）/ `human-only`（やり取りを人間が関わったものに絞る・戻す）/ `detail-bottom`（詳細の欄を下まで送る）/ `tui`（左の欄の会話と TUI の画面を切り替える）/ `tui-focus`・`tui-blur`（TUI の画面を押した・外を押したことにする）/ `tui-key ctrl-c enter a`（TUI の画面にキーを押したことにする。gpui の表記で、本物のキーと同じ道筋で配る）/ `tui-commit 文字`・`tui-mark 文字`（日本語入力で確定した・変換中にしたことにする） / `tui-ime-rect`（変換の候補の窓を出す場所＝IME へ返す矩形を標準エラーに出す）/ `answer-tui main|epic-1`（答える欄の「TUI で答える」を押す）/ `manual <Project 名>`（手動の Epic を作る）/ `chat-drag x1 y1 x2 y2`（会話の欄をなぞったことにして、選んだ文字を標準エラーに出す）/ `main-input …`（Main session の入力欄に文字を入れる。`\n` は改行）/ `left-toggle` / `right-toggle`（左・右のサイドバーをたたむ・開く）/ `right projects|detail`（右のサイドバーで Project の一覧・詳細を開く）/ `left-width 600` / `right-width 500`（左右のサイドバーの幅を決める）/ `review 3 approve|changes コメント`（レビュー依頼に結果を返す） / `expand 3`（ボードの Epic の行の Task の一覧を開く・閉じる）/ `select task 3.2`（Task の詳細を開く）/ `approve 2 [pr|merge]`（Bundle を承認する。pr / merge で行うことを選ぶ） / `bundle-retry 2 [pr|merge]`（失敗した Bundle を同じ Bundle のまま再挑戦する。画面の「再挑戦」ボタンと同じ） / `drop-form 2`・`drop 2 理由`・`drop-confirm`（Change の取り下げの欄を開く・理由を書いて確認を出す・取り下げる） / `pick 3`・`pick-clear`（変更スタックの Change のチェックボックスを押す・選択を解除する）/ `stack-filter open|failed|merged|dropped|reset`（変更スタックの「表示する状態」の項目を切り替える・既定に戻す） / `stack-project <Project 名>|none`（ボードの未取り込みの札を押したのと同じ。その Project で絞り込んだ変更スタックを開く・絞り込みを外す）/ `bundle-form`・`bundle-title タイトル`・`bundle-mode pr|merge`・`bundle-create`（選んだ Change を Bundle にする欄を開く・タイトルを書く・行うことを選ぶ・作って承認する）/ `review-comment …`（レビューのコメント欄に書く）/ `view-file <root> <file>`（Explorer でファイルを選んで開く）/ `prompt-demo main|epic-1 question|permission|terminal|long|gutter`（確認・質問で止まったことにする。long は確認の文が長いとき、gutter は改行を含む質問文）/ `notice main-blocked|main-chat-prompt-msg`（Main の欄の確認待ちの文・会話の欄の下の答える枠の文の「全文を見る / たたむ」を押す）/ `press-left main|activity|log|links`・`press-right projects|detail`（左右の端のアイコンを押す。開いている中身なら閉じる）/ `main-menu`（Main の欄の ☰ のメニューを開く・閉じる）/ `answer-pick main 0 1`（答える欄の選択肢を押す）/ `settings-bottom`（設定の画面を下まで送る）/ `settings-scroll 900`（設定の画面を上から 900px 送る）/ `settings-path add ~/bin`・`edit 2 [/opt/x/bin]`・`del 1`・`up 2`・`down 1`（設定の画面の PATH に足すディレクトリを操作する。番号は画面の行の番号）/ `settings-memory add …`・`add-common …`・`edit a3`・`del a3`・`recall 5000`（設定の画面の Main session の記憶を操作する）など）を実行する |
+| `CCC2_DEV_CMD=<ファイル>` | ファイルに書いた命令（`view stack` / `select epic 3` / `side activity|links` / `talk 3` / `talk 3.2`（Epic Agent に直接話す欄を出す） / `scope summary|<Project 名>|none` / `project-form [Project 名]` / `menu epic 3` / `menu project 2` / `ask …`（選んでいる要素について質問）/ `instruct …` / `main …` / `key epic-3 enter` / `reopen 3 理由`（完了した Epic を開き直す）/ `retry 3 [理由]`（失敗・中止した Epic をやり直す。理由は任意）/ `human-only`（やり取りを人間が関わったものに絞る・戻す）/ `detail-bottom`（詳細の欄を下まで送る）/ `tui`（左の欄の会話と TUI の画面を切り替える）/ `tui-focus`・`tui-blur`（TUI の画面を押した・外を押したことにする）/ `tui-key ctrl-c enter a`（TUI の画面にキーを押したことにする。gpui の表記で、本物のキーと同じ道筋で配る）/ `tui-commit 文字`・`tui-mark 文字`（日本語入力で確定した・変換中にしたことにする） / `tui-ime-rect`（変換の候補の窓を出す場所＝IME へ返す矩形を標準エラーに出す）/ `answer-tui main|epic-1`（答える欄の「TUI で答える」を押す）/ `manual <Project 名>`（手動の Epic を作る）/ `chat-drag x1 y1 x2 y2`（会話の欄をなぞったことにして、選んだ文字を標準エラーに出す）/ `main-input …`（Main session の入力欄に文字を入れる。`\n` は改行）/ `left-toggle` / `right-toggle`（左・右のサイドバーをたたむ・開く）/ `right projects|detail`（右のサイドバーで Project の一覧・詳細を開く）/ `left-width 600` / `right-width 500`（左右のサイドバーの幅を決める）/ `review 3 approve|changes コメント`（レビュー依頼に結果を返す） / `expand 3`（ボードの Epic の行の Task の一覧を開く・閉じる）/ `select task 3.2`（Task の詳細を開く）/ `approve 2 [pr|merge]`（Bundle を承認する。pr / merge で行うことを選ぶ） / `bundle-retry 2 [pr|merge]`（失敗した Bundle を同じ Bundle のまま再挑戦する。画面の「再挑戦」ボタンと同じ） / `drop-form 2`・`drop 2 理由`・`drop-confirm`（Change の取り下げの欄を開く・理由を書いて確認を出す・取り下げる） / `pick 3`・`pick-clear`（変更スタックの Change のチェックボックスを押す・選択を解除する）/ `stack-filter open|failed|merged|dropped|reset`（変更スタックの「表示する状態」の項目を切り替える・既定に戻す） / `stack-project <Project 名>|none`（ボードの未取り込みの札を押したのと同じ。その Project で絞り込んだ変更スタックを開く・絞り込みを外す）/ `bundle-form`・`bundle-title タイトル`・`bundle-mode pr|merge`・`bundle-create`（選んだ Change を Bundle にする欄を開く・タイトルを書く・行うことを選ぶ・作って承認する）/ `review-comment …`（レビューのコメント欄に書く）/ `view-file <root> <file>`（Explorer でファイルを選んで開く）/ `prompt-demo main|epic-1 question|permission|terminal|long|gutter`（確認・質問で止まったことにする。long は確認の文が長いとき、gutter は改行を含む質問文）/ `notice main-blocked|main-chat-prompt-msg`（Main の欄の確認待ちの文・会話の欄の下の答える枠の文の「全文を見る / たたむ」を押す）/ `press-left main|activity|log|links`・`press-right projects|detail`（左右の端のアイコンを押す。開いている中身なら閉じる）/ `main-menu`（Main の欄の ☰ のメニューを開く・閉じる）/ `answer-pick main 0 1`（答える欄の選択肢を押す）/ `settings-bottom`（設定の画面を下まで送る）/ `settings-scroll 900`（設定の画面を上から 900px 送る）/ `settings-secret-add 名前`（偽の保存先 `CCC2_SECRETS=memory` のときだけ、仮の値で secret を入れる）・`settings-secret-del 名前`（secret の「消す」を押したのと同じ。2 回で消える）/ `settings-path add ~/bin`・`edit 2 [/opt/x/bin]`・`del 1`・`up 2`・`down 1`（設定の画面の PATH に足すディレクトリを操作する。番号は画面の行の番号）/ `settings-memory add …`・`add-common …`・`edit a3`・`del a3`・`recall 5000`（設定の画面の Main session の記憶を操作する）など）を実行する |
 | （`CCC2_DEV_CMD` の続き）Explorer・Diff のレビュー | `explorer <ディレクトリ>`（Explorer を開く）/ `diff-review <番号>`（Diff のレビューの窓を開く）/ `xp select <根からの相対パス>`・`xp mode source|preview`・`xp lines 3 5`（3〜5 番目の行・まとまりを選ぶ）・`xp menu-entry <パス>`・`xp menu-content`（右クリックのメニューを出す）・`xp link <リンク先>`（リンクを押したのと同じ）・`xp quote [main]`（選んだ範囲を引用して入力欄に入れる）・`xp copy`（選んだ文字を標準エラーに出す）/ `dr edit <ファイル> <行の位置>`・`dr typing …`・`dr comment <ファイル> <行の位置> <文>`・`dr overall …`・`dr file <ファイル>`・`dr approve|changes`（Diff のレビューの窓の操作。ファイル・行の位置は 0 始まり） |
 
 ## 6. 落ちたとき

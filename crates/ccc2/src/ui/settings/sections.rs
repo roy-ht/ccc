@@ -1,6 +1,7 @@
 //! 設定ウィンドウの節ごとの描画（認証・secret・割り当て・アカウント・CA・環境変数）。
 
 use super::*;
+use crate::config::{SecretUse, dangling_secrets, describe_uses, secret_uses};
 
 impl Settings {
     pub(super) fn auth_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -176,6 +177,50 @@ impl Settings {
                         this.picked = Some(n2.clone());
                         cx.notify();
                     })),
+            );
+            if confirming {
+                // 消す前に、一緒に外れる割り当てを見せる
+                let gone = secret_uses(&self.accounts, n);
+                list = list.child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(theme::danger())
+                        .child(if gone.is_empty() {
+                            format!("secret「{n}」を Keychain から消します（どのアカウントにも割り当てていません）。もう一度「本当に消す」で消します")
+                        } else {
+                            format!(
+                                "secret「{n}」を Keychain から消し、次の割り当ても外します: {}。もう一度「本当に消す」で消します",
+                                describe_uses(&gone)
+                            )
+                        }),
+                );
+            }
+        }
+        // 読み込んだ設定がすでに Keychain に無い secret を割り当てているとき（黙って外さず、知らせる）
+        let dangling: Vec<SecretUse> = if self.list_error.is_none() {
+            dangling_secrets(&self.accounts, &self.names)
+        } else {
+            vec![]
+        };
+        if !dangling.is_empty() {
+            let items = dangling
+                .iter()
+                .map(|u| format!("{u} ← secret「{}」", u.secret))
+                .collect::<Vec<_>>()
+                .join("・");
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::danger())
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child(format!(
+                        "Keychain に無い secret を割り当てています（このままではそのアカウントのエージェントを起動できません）: {items}。同じ名前で secret を保存するか、下の「エージェントに渡す secret」で外してください"
+                    )),
             );
         }
         div()

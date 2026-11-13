@@ -29,7 +29,7 @@ macOS デスクトップアプリです（旧 ccc を Agent Orchestration 中心
 ```sh
 just setup        # ghostty のソースと Zig の依存を取得（初回のみ、ネットワークを使う）
 just deps-fetch   # crate を取得（初回と依存を変えたときだけ、ネットワークを使う）
-just install      # dist/ccc2.app を作り、~/Applications/ccc2.app に入れる
+just install      # dist/ccc2.app を作り、~/Applications/ccc2.app に入れる（作った libghostty-vt は .shared/ghostty-vt/ にも置かれる）
 open ~/Applications/ccc2.app
 ```
 

@@ -122,6 +122,16 @@ impl Account {
         }
     }
 
+    /// このアカウントの secret の割り当て（環境変数の名前の順）。
+    pub fn secret_uses(&self) -> impl Iterator<Item = SecretUse> + '_ {
+        self.secrets.iter().map(|(env, name)| SecretUse {
+            account: self.id.clone(),
+            label: self.label().to_string(),
+            env: env.clone(),
+            secret: name.clone(),
+        })
+    }
+
     /// 画面に出す名前。
     pub fn label(&self) -> &str {
         if self.name.trim().is_empty() {
@@ -334,8 +344,12 @@ impl Config {
 
     /// 読み込む。無い・壊れている・アカウントが無いときは Err（移行の手順は `ccc2 --help-migration`）。
     pub fn load() -> Result<Config, String> {
-        let path = Self::path();
-        let s = std::fs::read_to_string(&path).map_err(|e| {
+        Self::load_from(&Self::path())
+    }
+
+    /// 指定した場所から読み込む（中身の確かめ方は `load` と同じ）。
+    pub fn load_from(path: &Path) -> Result<Config, String> {
+        let s = std::fs::read_to_string(path).map_err(|e| {
             format!(
                 "設定 {} を読めません（{e}）。初めて使うときは `ccc2 --help-migration` の手順で用意してください",
                 path.display()
@@ -362,19 +376,37 @@ impl Config {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::path();
+        self.save_to(&Self::path())
+    }
+
+    /// 指定した場所へ保存する。
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        write_atomic(&path, &serde_json::to_string_pretty(self).unwrap())
+        write_atomic(path, &serde_json::to_string_pretty(self).unwrap())
     }
 
     /// 設定ファイルを読み直し、全体の設定を書き換えて保存する（ほかの画面の変更を消さないため）。
     pub fn update(f: impl FnOnce(&mut Config)) -> std::io::Result<Config> {
-        let mut c = Config::load().map_err(std::io::Error::other)?;
+        Self::update_at(&Self::path(), f)
+    }
+
+    /// 指定した場所の設定ファイルで `update` をする。
+    pub fn update_at(path: &Path, f: impl FnOnce(&mut Config)) -> std::io::Result<Config> {
+        let mut c = Config::load_from(path).map_err(std::io::Error::other)?;
         f(&mut c);
-        c.save()?;
+        c.save_to(path)?;
         Ok(c)
+    }
+
+    /// secret `name` の割り当てを全アカウントから外す。外したところを返す。
+    pub fn unassign_secret(&mut self, name: &str) -> Vec<SecretUse> {
+        let gone = secret_uses(&self.accounts, name);
+        for a in &mut self.accounts {
+            a.secrets.retain(|_, v| v != name);
+        }
+        gone
     }
 
     /// 設定ファイルを読み直し、1 つのアカウントを書き換えて保存する（ほかのアカウントの変更を消さないため）。
@@ -391,6 +423,66 @@ impl Config {
         c.save()?;
         Ok(a)
     }
+}
+
+/// secret の割り当て 1 つ（どのアカウントの、どの環境変数に、どの secret を渡すか）。名前だけで値は持たない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretUse {
+    pub account: String,
+    /// アカウントの表示名
+    pub label: String,
+    pub env: String,
+    pub secret: String,
+}
+
+impl std::fmt::Display for SecretUse {
+    /// 「表示名 の 環境変数」
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} の {}", self.label, self.env)
+    }
+}
+
+/// secret `name` を割り当てているところ（全アカウント）。
+pub fn secret_uses(accounts: &[Account], name: &str) -> Vec<SecretUse> {
+    accounts
+        .iter()
+        .flat_map(|a| a.secret_uses().filter(move |u| u.secret == name))
+        .collect()
+}
+
+/// Keychain に無い secret を割り当てているところ（`have` は保存している secret の名前）。
+pub fn dangling_secrets(accounts: &[Account], have: &[String]) -> Vec<SecretUse> {
+    accounts
+        .iter()
+        .flat_map(|a| a.secret_uses().filter(|u| !have.contains(&u.secret)))
+        .collect()
+}
+
+/// 割り当てを人間向けに並べる（「A の X・B の Y」）。
+pub fn describe_uses(uses: &[SecretUse]) -> String {
+    uses.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("・")
+}
+
+/// secret を消す。先に設定（`config`）から全アカウントの割り当てを外して保存し、それから保存先から消す。
+/// 設定を保存できなければ secret は消さない（「無い secret を割り当てている」状態を作らないため）。
+/// 設定ファイルが無い・読めないときは、割り当ても無いものとして secret だけ消す。
+/// 外した割り当てを返す。値は読まない。
+pub fn delete_secret_at(
+    config: &Path,
+    store: &ccc2_secrets::Store,
+    name: &str,
+) -> Result<Vec<SecretUse>, String> {
+    let mut gone = vec![];
+    if config.exists() && Config::load_from(config).is_ok() {
+        Config::update_at(config, |c| gone = c.unassign_secret(name)).map_err(|e| {
+            format!("設定を保存できないので secret「{name}」は消しませんでした: {e}")
+        })?;
+    }
+    store.delete(name).map_err(|e| e.to_string())?;
+    Ok(gone)
 }
 
 /// アカウントの ID に使えるか。
@@ -625,5 +717,95 @@ mod tests {
             extra_path_at(dir.path()),
             [home().join("bin"), PathBuf::from("/opt/x/bin"), home()]
         );
+    }
+
+    fn memory_store() -> (std::sync::Arc<ccc2_secrets::Memory>, ccc2_secrets::Store) {
+        let m = std::sync::Arc::new(ccc2_secrets::Memory::default());
+        let st = ccc2_secrets::Store::new(m.clone(), "t-new", "t-old");
+        (m, st)
+    }
+
+    const TWO_ACCOUNTS: &str = r#"{"accounts":[
+        {"id":"a","name":"会社","secrets":{"GITHUB_TOKEN":"sample","GH_TOKEN":"sample","X":"keep"}},
+        {"id":"b","secrets":{"TOKEN":"sample"}},
+        {"id":"c"}
+    ]}"#;
+
+    /// secret を消すと、全アカウントの割り当ても外れて設定に保存される（一時ディレクトリと偽の保存先）
+    #[test]
+    fn deleting_a_secret_unassigns_it_everywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, TWO_ACCOUNTS).unwrap();
+        let (_m, st) = memory_store();
+        st.set("sample", "v1").unwrap();
+        st.set("keep", "v2").unwrap();
+
+        // 確認の文に出す割り当て
+        let c = Config::load_from(&path).unwrap();
+        let uses = secret_uses(&c.accounts, "sample");
+        assert_eq!(
+            describe_uses(&uses),
+            "会社 の GH_TOKEN・会社 の GITHUB_TOKEN・b の TOKEN"
+        );
+
+        let gone = delete_secret_at(&path, &st, "sample").unwrap();
+        assert_eq!(gone, uses);
+        assert_eq!(st.list().unwrap(), ["keep"]);
+        let c = Config::load_from(&path).unwrap();
+        assert!(secret_uses(&c.accounts, "sample").is_empty());
+        assert_eq!(c.accounts[0].secrets.len(), 1);
+        assert_eq!(c.accounts[0].secrets["X"], "keep");
+        assert!(c.accounts[1].secrets.is_empty());
+        assert!(dangling_secrets(&c.accounts, &st.list().unwrap()).is_empty());
+    }
+
+    /// 設定を保存できなければ secret を消さない（無い secret を割り当てた状態を作らない）
+    #[test]
+    fn secret_is_kept_when_config_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        // 読めるが保存できない設定（置き場所のディレクトリを読み取り専用にする）
+        let ro = dir.path().join("ro");
+        std::fs::create_dir_all(&ro).unwrap();
+        let path = ro.join("config.json");
+        std::fs::write(&path, TWO_ACCOUNTS).unwrap();
+        let (_m, st) = memory_store();
+        st.set("sample", "v1").unwrap();
+        let mut perm = std::fs::metadata(&ro).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&ro, perm.clone()).unwrap();
+        let r = delete_secret_at(&path, &st, "sample");
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&ro, perm).unwrap();
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(st.list().unwrap(), ["sample"]);
+        assert_eq!(
+            secret_uses(&Config::load_from(&path).unwrap().accounts, "sample").len(),
+            3
+        );
+    }
+
+    /// 設定ファイルが無いときは secret だけ消す
+    #[test]
+    fn deleting_a_secret_without_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_m, st) = memory_store();
+        st.set("sample", "v1").unwrap();
+        let gone = delete_secret_at(&dir.path().join("config.json"), &st, "sample").unwrap();
+        assert!(gone.is_empty());
+        assert!(st.list().unwrap().is_empty());
+        assert!(!dir.path().join("config.json").exists());
+    }
+
+    /// 読み込んだ設定の食い違い（無い secret の割り当て）を見つける。設定は書き換えない
+    #[test]
+    fn dangling_assignments_are_found() {
+        let c: Config = serde_json::from_str(TWO_ACCOUNTS).unwrap();
+        let d = dangling_secrets(&c.accounts, &["keep".to_string()]);
+        assert_eq!(d.len(), 3);
+        assert!(d.iter().all(|u| u.secret == "sample"));
+        assert_eq!(d[2].account, "b");
+        assert_eq!(d[2].to_string(), "b の TOKEN");
     }
 }

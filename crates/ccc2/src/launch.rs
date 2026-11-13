@@ -193,33 +193,47 @@ fn wrap(account: &Account, relay: Option<RelayFor>, argv: Vec<String>) -> Vec<St
     v
 }
 
-/// 割り当てたのに Keychain に無い secret の名前。値は読まない（名前の一覧だけを見る）。
-pub fn missing_secrets(account: &Account) -> Result<Vec<String>, String> {
+/// 割り当てたのに Keychain に無い secret（どの環境変数に割り当てたか）。値は読まない（名前の一覧だけを見る）。
+pub fn missing_secrets(account: &Account) -> Result<Vec<crate::config::SecretUse>, String> {
     if account.secrets.is_empty() {
         return Ok(vec![]);
     }
     let have = ccc2_secrets::Store::default()
         .list()
         .map_err(|e| e.to_string())?;
-    Ok(account
-        .secrets
-        .values()
-        .filter(|n| !have.contains(n))
-        .cloned()
-        .collect())
+    Ok(missing_in(account, &have))
+}
+
+fn missing_in(account: &Account, have: &[String]) -> Vec<crate::config::SecretUse> {
+    account
+        .secret_uses()
+        .filter(|u| !have.contains(&u.secret))
+        .collect()
 }
 
 /// 起動前の確認: 割り当てた secret が全部そろっているか。
 pub fn check_secrets(account: &Account) -> Result<(), String> {
-    let missing = missing_secrets(account)?;
+    missing_message(&missing_secrets(account)?)
+}
+
+/// 足りない secret の知らせ（アカウント名・環境変数・secret の名前を書く）。
+fn missing_message(missing: &[crate::config::SecretUse]) -> Result<(), String> {
     if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "secret {} が Keychain にありません（設定 → secret で登録してください）",
-            missing.join(", ")
-        ))
+        return Ok(());
     }
+    let list = missing
+        .iter()
+        .map(|u| {
+            format!(
+                "{} の環境変数 {} に割り当てた secret「{}」",
+                u.label, u.env, u.secret
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("・");
+    Err(format!(
+        "{list} が Keychain にありません（設定 → secret で登録するか、割り当てを外してください）"
+    ))
 }
 
 /// ccc2 自身の実行ファイル（secret の受け渡しと statusLine に使う）。
@@ -787,7 +801,24 @@ const MANUAL_WORKER_PROMPT: &str = "\
 
 #[cfg(test)]
 mod tests {
-    use super::epic_id_of_agent;
+    use super::{epic_id_of_agent, missing_in, missing_message};
+
+    /// 起動を止める文に、アカウント名・環境変数・secret の名前が入る（値は扱わない）
+    #[test]
+    fn missing_secret_message_names_account_and_env() {
+        let a: crate::config::Account = serde_json::from_str(
+            r#"{"id":"oute","name":"外の作業","secrets":{"GITHUB_TOKEN":"sample","OTHER":"kept"}}"#,
+        )
+        .unwrap();
+        let missing = missing_in(&a, &["kept".to_string()]);
+        assert_eq!(missing.len(), 1);
+        let e = missing_message(&missing).unwrap_err();
+        assert!(e.contains("外の作業"), "{e}");
+        assert!(e.contains("GITHUB_TOKEN"), "{e}");
+        assert!(e.contains("sample"), "{e}");
+        assert!(!e.contains("OTHER"), "{e}");
+        assert!(missing_message(&missing_in(&a, &["kept".into(), "sample".into()])).is_ok());
+    }
 
     /// `epic-<ID>` だけを読む（i64 として読めるもの）
     #[test]
