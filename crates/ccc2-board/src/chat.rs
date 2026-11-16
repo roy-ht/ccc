@@ -9,6 +9,10 @@
 //!   道具の結果に付けて写された同じ文（`The user sent a new message while you were working: ...`）は
 //!   user の行の中の tool_result にあるので取り込まない（2 回出さない）
 //! - サブエージェントの会話（isSidechain）と、claude の内部向けの行（isMeta）は取り込まない
+//! - claude が user の発言として差し込む知らせは、人間の発言にせず「システム」（`ChatRole::System`）にする。
+//!   見分けは行の印で行う: 会話の要約は `isCompactSummary`、裏の作業の知らせは `origin.kind` が `task-notification`。
+//!   人間の文に混ざった `<system-reminder>` には印が無いので、文字列で分ける（`split_reminders`）。
+//!   印を残していなかった頃に取り込んだ行は、読み出すときに先頭の決まった文で見分ける（`legacy_system`）
 //! - 知らない種類の行は読み飛ばす。書きかけの行（改行で終わっていない）は次に回す
 //! - 同じ行（uuid）は 1 回だけ（`--resume` で前の会話が新しい記録に写されても重ならない）
 //!
@@ -73,6 +77,30 @@ pub enum ChatRole {
     Assistant,
     /// claude が道具を使った（名前だけ）
     Tool,
+    /// claude が user の発言として会話に差し込んだ知らせ（人間の発言ではない）
+    System(SystemKind),
+}
+
+/// claude が差し込む知らせの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemKind {
+    /// 会話の要約（文脈が尽きて続きから始めたときの `This session is being continued ...`）
+    Summary,
+    /// 裏で動かした作業が終わった知らせ（`<task-notification>`）
+    TaskNotice,
+    /// 発言に付く補足（`<system-reminder>`）
+    Reminder,
+}
+
+impl SystemKind {
+    /// 閉じた状態で出す短い見出し。
+    pub fn title(self) -> &'static str {
+        match self {
+            SystemKind::Summary => "会話の要約",
+            SystemKind::TaskNotice => "作業完了の知らせ",
+            SystemKind::Reminder => "補足（system-reminder）",
+        }
+    }
 }
 
 impl ChatRole {
@@ -82,6 +110,9 @@ impl ChatRole {
             ChatRole::Ccc => "ccc",
             ChatRole::Assistant => "assistant",
             ChatRole::Tool => "tool",
+            ChatRole::System(SystemKind::Summary) => "system:summary",
+            ChatRole::System(SystemKind::TaskNotice) => "system:task",
+            ChatRole::System(SystemKind::Reminder) => "system:reminder",
         }
     }
 
@@ -90,6 +121,9 @@ impl ChatRole {
             "ccc" => ChatRole::Ccc,
             "assistant" => ChatRole::Assistant,
             "tool" => ChatRole::Tool,
+            "system:summary" => ChatRole::System(SystemKind::Summary),
+            "system:task" => ChatRole::System(SystemKind::TaskNotice),
+            "system:reminder" => ChatRole::System(SystemKind::Reminder),
             _ => ChatRole::Human,
         }
     }
@@ -202,12 +236,17 @@ impl ChatStore {
         query_list(&self.conn, "SELECT id, agent, epic_id, role, text, created_at FROM
                (SELECT * FROM chat_messages WHERE agent = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2)
              ORDER BY created_at, id", params![agent, limit], |r| {
+            let text: String = r.get(4)?;
+            let role = match ChatRole::parse(&r.get::<_, String>(3)?) {
+                ChatRole::Human => legacy_system(&text).map_or(ChatRole::Human, ChatRole::System),
+                role => role,
+            };
             Ok(ChatMessage {
                 id: r.get(0)?,
                 agent: r.get(1)?,
                 epic_id: r.get(2)?,
-                role: ChatRole::parse(&r.get::<_, String>(3)?),
-                text: r.get(4)?,
+                role,
+                text,
                 created_at: r.get(5)?,
             })
         })
@@ -259,21 +298,32 @@ fn parse_line(line: &[u8]) -> Vec<Entry> {
     let content = &v["message"]["content"];
     let mut out = vec![];
     if kind == "attachment" {
-        let Some(text) = queued_prompt(&v["attachment"]) else {
+        let Some((text, system)) = queued_prompt(&v["attachment"]) else {
             return vec![];
         };
         let text = text.trim();
         if text.is_empty() || is_internal(text) {
             return vec![];
         }
-        out.push(entry(0, input_role(text), text.to_string()));
+        out.push(entry(
+            0,
+            system.unwrap_or_else(|| input_role(text)),
+            text.to_string(),
+        ));
     } else if kind == "user" {
         let text = input_text(content);
         let text = text.trim();
         if text.is_empty() || is_internal(text) {
             return vec![];
         }
-        out.push(entry(0, input_role(text), text.to_string()));
+        let role = if v["isCompactSummary"].as_bool() == Some(true) {
+            ChatRole::System(SystemKind::Summary)
+        } else if v["origin"]["kind"] == "task-notification" {
+            ChatRole::System(SystemKind::TaskNotice)
+        } else {
+            input_role(text)
+        };
+        out.push(entry(0, role, text.to_string()));
     } else if let Value::Array(a) = content {
         for (i, b) in a.iter().enumerate() {
             match b["type"].as_str() {
@@ -317,14 +367,101 @@ fn input_role(text: &str) -> ChatRole {
     }
 }
 
-/// 作業中に送られた入力の attachment（`queued_command`）から本文を取り出す。
-/// 人間の入力（`origin.kind` が `human`）だけ。バックグラウンドの作業の知らせ（`task-notification`）や
-/// サブエージェントの報告（`peer`）は人間の発言ではないので除く。
-fn queued_prompt(a: &Value) -> Option<String> {
-    if a["type"] != "queued_command" || a["origin"]["kind"] != "human" {
+/// 作業中に送られた入力の attachment（`queued_command`）から本文と、知らせならその種類を取り出す。
+/// 人間の入力（`origin.kind` が `human`）と、裏の作業の知らせ（`task-notification`。システムとして出す）だけ。
+/// サブエージェントの報告（`peer`）は取り込まない（user の行に写されたものも isMeta で除いている）。
+fn queued_prompt(a: &Value) -> Option<(String, Option<ChatRole>)> {
+    if a["type"] != "queued_command" {
         return None;
     }
-    Some(input_text(&a["prompt"]))
+    let system = match a["origin"]["kind"].as_str() {
+        Some("human") => None,
+        Some("task-notification") => Some(ChatRole::System(SystemKind::TaskNotice)),
+        _ => return None,
+    };
+    Some((input_text(&a["prompt"]), system))
+}
+
+/// 会話の要約の書き出し（claude が文脈を要約して続きから始めたときに差し込む文）。
+const SUMMARY_HEAD: &str = "This session is being continued from a previous conversation";
+
+/// 印を残していなかった頃に人間の発言として取り込んだ知らせを、先頭の決まった文で見分ける。
+fn legacy_system(text: &str) -> Option<SystemKind> {
+    if text.starts_with(SUMMARY_HEAD) {
+        Some(SystemKind::Summary)
+    } else if text.starts_with("<task-notification>") && text.ends_with("</task-notification>") {
+        Some(SystemKind::TaskNotice)
+    } else {
+        None
+    }
+}
+
+/// 発言の一部分。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part<'a> {
+    /// 発言そのものの文
+    Text(&'a str),
+    /// 混ざっている知らせ（タグを含む全体）
+    System(SystemKind, &'a str),
+}
+
+/// 発言に混ざった `<system-reminder>…</system-reminder>` を分ける。
+/// 人間が文の中でタグの名前に触れただけのもの（文の途中の `<system-reminder>` や閉じていないもの）を
+/// 取り違えないよう、行の頭の `<system-reminder>` から行の終わりの `</system-reminder>` までだけを知らせとみなす。
+/// 前後の文は空白を除いて返し、空なら返さない。
+pub fn split_reminders(text: &str) -> Vec<Part<'_>> {
+    const OPEN: &str = "<system-reminder>";
+    const CLOSE: &str = "</system-reminder>";
+    let mut out = vec![];
+    let mut rest = 0; // まだ返していない文の始まり
+    let mut from = 0; // 次に探す位置
+    fn push_text<'a>(out: &mut Vec<Part<'a>>, s: &'a str) {
+        let s = s.trim();
+        if !s.is_empty() {
+            out.push(Part::Text(s));
+        }
+    }
+    // 行頭の OPEN を探す
+    while let Some(i) = text[from..].find(OPEN).map(|i| i + from) {
+        from = i + OPEN.len();
+        let line_start = text[..i].rfind('\n').map_or(0, |n| n + 1);
+        if !text[line_start..i].trim().is_empty() {
+            continue;
+        }
+        // 行の終わりに来る最初の CLOSE
+        let mut end = None;
+        let mut j = from;
+        while let Some(c) = text[j..].find(CLOSE).map(|c| c + j) {
+            let after = c + CLOSE.len();
+            let line_end = text[after..].find('\n').map_or(text.len(), |n| n + after);
+            if text[after..line_end].trim().is_empty() {
+                end = Some(after);
+                break;
+            }
+            j = after;
+        }
+        let Some(end) = end else {
+            break;
+        };
+        push_text(&mut out, &text[rest..i]);
+        out.push(Part::System(SystemKind::Reminder, &text[i..end]));
+        rest = end;
+        from = end;
+    }
+    push_text(&mut out, &text[rest..]);
+    out
+}
+
+/// 人間の発言から、混ざった知らせを除いた文（記憶に渡すときなどに使う）。
+pub fn without_reminders(text: &str) -> String {
+    split_reminders(text)
+        .into_iter()
+        .filter_map(|p| match p {
+            Part::Text(t) => Some(t),
+            Part::System(..) => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// claude が会話に差し込む内部向けの文章（スラッシュコマンドの記録など）。
@@ -333,7 +470,6 @@ fn is_internal(text: &str) -> bool {
         "<command-name>",
         "<command-message>",
         "<local-command-",
-        "<system-reminder>",
         "Caveat: The messages below were generated",
         // 作業中に送られた入力を claude に写した文。本文は queued_command の行から取り込む
         "The user sent a new message while you were working",
@@ -519,6 +655,144 @@ mod tests {
         assert!(s.last_id("epic-3").unwrap() > 0);
         assert_eq!(s.last_id("main").unwrap(), 0);
     }
+    /// claude が user の発言として差し込む知らせは、行の印で「システム」として取り込む
+    #[test]
+    fn injected_notices_are_system_by_their_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let summary = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\n\nSummary:\n1. 依頼";
+        let notice = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>";
+        let body = [
+            user(
+                "u1",
+                serde_json::json!(summary),
+                serde_json::json!({"isCompactSummary": true, "isVisibleInTranscriptOnly": true}),
+            ),
+            user(
+                "u2",
+                serde_json::json!(notice),
+                serde_json::json!({"origin": {"kind": "task-notification", "producer": "session-task"}}),
+            ),
+            // 人間の文に混ざった補足は、人間の発言のまま取り込む（画面で分ける）
+            user(
+                "u3",
+                serde_json::json!("<system-reminder>\n補足\n</system-reminder>\n直して"),
+                serde_json::json!({"origin": {"kind": "human"}}),
+            ),
+            // 印の無い補足だけの行（isMeta）は今までどおり取り込まない
+            user(
+                "u4",
+                serde_json::json!("<system-reminder>\nx\n</system-reminder>"),
+                serde_json::json!({"isMeta": true}),
+            ),
+        ]
+        .concat();
+        std::fs::write(&path, body).unwrap();
+        let s = ChatStore::open_in_memory().unwrap();
+        s.watch(path.to_str().unwrap(), "main", None).unwrap();
+        assert_eq!(s.ingest_all().unwrap(), 3);
+        let m = s.messages("main", 100).unwrap();
+        let got: Vec<(ChatRole, &str)> = m.iter().map(|x| (x.role, x.text.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (ChatRole::System(SystemKind::Summary), summary),
+                (ChatRole::System(SystemKind::TaskNotice), notice),
+                (
+                    ChatRole::Human,
+                    "<system-reminder>\n補足\n</system-reminder>\n直して"
+                ),
+            ]
+        );
+    }
+
+    /// 印を残していなかった頃に人間の発言として取り込んだ知らせは、読み出すときに先頭の文で見分ける
+    #[test]
+    fn notices_stored_as_human_are_read_as_system() {
+        let s = ChatStore::open_in_memory().unwrap();
+        let put = |uuid: &str, text: &str| {
+            s.conn
+                .execute(
+                    "INSERT INTO chat_messages (agent, uuid, role, text, created_at) VALUES ('main', ?1, 'human', ?2, 1)",
+                    params![uuid, text],
+                )
+                .unwrap();
+        };
+        put(
+            "a",
+            "This session is being continued from a previous conversation that ran out of context.\n\nSummary: x",
+        );
+        put(
+            "b",
+            "<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+        );
+        // 人間がタグに触れただけの発言は人間のまま
+        put("c", "<task-notification> が「あなた」に出ます");
+        put(
+            "d",
+            "\"This session is being continued from a previous conversation\" は何？",
+        );
+        let roles: Vec<ChatRole> = s
+            .messages("main", 10)
+            .unwrap()
+            .iter()
+            .map(|m| m.role)
+            .collect();
+        assert_eq!(
+            roles,
+            vec![
+                ChatRole::System(SystemKind::Summary),
+                ChatRole::System(SystemKind::TaskNotice),
+                ChatRole::Human,
+                ChatRole::Human,
+            ]
+        );
+    }
+
+    #[test]
+    fn reminders_are_split_from_the_text() {
+        use Part::{System, Text};
+        const R: SystemKind = SystemKind::Reminder;
+        // 混ざった部分だけを分ける（前・後ろ・間）
+        assert_eq!(
+            split_reminders(
+                "<system-reminder>\nA\n</system-reminder>\n直して\n\n<system-reminder>\nB\n</system-reminder>"
+            ),
+            vec![
+                System(R, "<system-reminder>\nA\n</system-reminder>"),
+                Text("直して"),
+                System(R, "<system-reminder>\nB\n</system-reminder>"),
+            ]
+        );
+        assert_eq!(
+            split_reminders("前\n  <system-reminder>x</system-reminder>  \n後"),
+            vec![
+                Text("前"),
+                System(R, "<system-reminder>x</system-reminder>"),
+                Text("後")
+            ]
+        );
+        // 補足だけ
+        assert_eq!(
+            split_reminders("<system-reminder>\nA\n</system-reminder>"),
+            vec![System(R, "<system-reminder>\nA\n</system-reminder>")]
+        );
+        // 文の中でタグに触れただけ・閉じていない・閉じタグの後ろに文が続くものは分けない
+        for t in [
+            "`<system-reminder>…</system-reminder>` を折りたたむ",
+            "これは何？\n<system-reminder>",
+            "<system-reminder>a</system-reminder> の意味は？",
+            "ふつうの文",
+        ] {
+            assert_eq!(split_reminders(t), vec![Text(t)], "{t}");
+        }
+        assert_eq!(split_reminders("  "), vec![]);
+        assert_eq!(
+            without_reminders("<system-reminder>\nA\n</system-reminder>\n直して"),
+            "直して"
+        );
+    }
+
     /// 作業中に送られた入力（本物の記録の形を写した断片。testdata/mid_turn_input.jsonl）。
     /// 人間の入力は queued_command の attachment の行から、送った時刻の位置に 1 回だけ出る。
     #[test]
@@ -540,6 +814,11 @@ mod tests {
                 (ChatRole::Tool, "mcp__ccc2__memory_add"),
                 // 道具を使っている途中に送った発言が、送った位置に人間の発言として出る
                 (ChatRole::Human, "いま、#46 の実行中に GUI を閉じました"),
+                // 作業中に届いた裏の作業の知らせは、人間の発言ではなくシステムとして出る
+                (
+                    ChatRole::System(SystemKind::TaskNotice),
+                    "<task-notification>\n<task-id>b-0001</task-id>\n<status>completed</status>\n</task-notification>"
+                ),
                 (
                     ChatRole::Assistant,
                     "閉じても動いているのは想定どおりです。"
@@ -558,12 +837,13 @@ mod tests {
         // 同じ発言は 2 回出ない（道具の結果に写された文・API への送信の写し・キューの操作の行は取り込まない）
         let all = format!("{m:?}");
         assert_eq!(all.matches("GUI を閉じました").count(), 1);
-        // バックグラウンドの知らせ・サブエージェントの報告・サブエージェントの会話は人間の発言にしない
+        // バックグラウンドの知らせは人間の発言にしない。サブエージェントの報告・サブエージェントの会話は取り込まない
         assert!(
-            !all.contains("task-notification")
-                && !all.contains("Subagent")
-                && !all.contains("内部")
+            m.iter()
+                .filter(|x| x.text.contains("task-notification"))
+                .all(|x| x.role == ChatRole::System(SystemKind::TaskNotice))
         );
+        assert!(!all.contains("Subagent") && !all.contains("内部"));
         // 同じ記録を別のファイル（--resume）で読み直しても増えない
         let copy = dir.path().join("s2.jsonl");
         std::fs::write(&copy, body).unwrap();

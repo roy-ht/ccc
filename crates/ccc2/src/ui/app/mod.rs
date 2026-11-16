@@ -232,6 +232,8 @@ pub struct BoardApp {
     /// 会話の欄で選んでいる文字（マウスで選んで ⌘C でコピー）
     chat_select: crate::ui::selectable::Selection,
     chat_focus: gpui::FocusHandle,
+    /// 会話の欄で開いている「システム」の知らせ（折りたたみの鍵。初めはどれも閉じている）
+    chat_open: std::collections::HashSet<i64>,
     /// 書いている途中の返答の受け取り
     streams: crate::ui::stream::Streams,
     preview: crate::ui::stream::Preview,
@@ -469,6 +471,7 @@ impl BoardApp {
             chat_scroll: ScrollHandle::new(),
             chat_select: Default::default(),
             chat_focus: cx.focus_handle(),
+            chat_open: Default::default(),
             streams: crate::ui::stream::Streams::new(paths.dir.clone()),
             preview: Default::default(),
             prompts: HashMap::new(),
