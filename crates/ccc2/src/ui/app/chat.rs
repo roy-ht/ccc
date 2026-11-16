@@ -9,11 +9,15 @@ use crate::ui::markdown::{self, Align, Block, Rich};
 use crate::ui::refs::{self, Ref};
 use crate::ui::selectable::{CopySelection, SelectAllText, Selection};
 use crate::ui::stream::Preview;
+use ccc2_board::{Part, SystemKind};
 use gpui::{ClipboardItem, CursorStyle, MouseMoveEvent, MouseUpEvent};
 
 /// 書き終わって履歴に取り込まれる前の返答・書いている途中の返答の鍵（履歴の id より後ろに並ぶ）。
 const DONE_KEY: i64 = i64::MAX - 1000;
 const LIVE_KEY: i64 = i64::MAX - 900;
+
+/// 1 件の発言を分けて描くときの、部分ごとの鍵の幅（発言の鍵は `id * PARTS + 部分の番号`。選ぶ順は鍵の順）。
+const PARTS: i64 = 1024;
 
 /// 会話の画面に出す履歴の件数。
 const HISTORY: i64 = 300;
@@ -97,15 +101,27 @@ impl BoardApp {
                 continue;
             }
             list = flush(list, &mut tools);
-            list = list.child(bubble(
-                sel,
-                known,
-                m.id,
-                m.role,
-                &m.text,
-                Some(m.created_at),
-                cx,
-            ));
+            let key = m.id * PARTS;
+            let at = Some(m.created_at);
+            match m.role {
+                // claude が差し込んだ知らせは「システム」として折りたたむ
+                ChatRole::System(kind) => {
+                    list = list.child(self.system_fold(sel, known, key, kind, &m.text, at, cx));
+                }
+                // 人間の文に混ざった補足は、その部分だけを折りたたむ
+                ChatRole::Human => {
+                    for (i, part) in ccc2_board::split_reminders(&m.text).into_iter().enumerate() {
+                        let key = key + (i as i64).min(PARTS - 1);
+                        list = list.child(match part {
+                            Part::Text(t) => bubble(sel, known, key, m.role, t, at, cx),
+                            Part::System(kind, t) => {
+                                self.system_fold(sel, known, key, kind, t, at, cx)
+                            }
+                        });
+                    }
+                }
+                role => list = list.child(bubble(sel, known, key, role, &m.text, at, cx)),
+            }
         }
         list = flush(list, &mut tools);
         // 書き終わったが、まだ履歴に無い返答
@@ -237,6 +253,121 @@ impl BoardApp {
             .into_any_element()
     }
 
+    /// claude が差し込んだ知らせ（「システム」）。初めは閉じて種類の見出しだけを出し、押すと中身を開く。
+    /// 閉じている間の中身は選べない（⌘A・⌘C の対象にしない）が、「コピー」でいつでも全文を写せる。
+    #[allow(clippy::too_many_arguments)]
+    fn system_fold(
+        &self,
+        sel: &Selection,
+        known: &dyn Fn(Ref) -> bool,
+        key: i64,
+        kind: SystemKind,
+        text: &str,
+        at: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.chat_open.contains(&key);
+        let head = div()
+            .id(SharedString::from(format!("system-fold-{key}")))
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .child(
+                div()
+                    .text_color(theme::muted())
+                    .child(if open { "▾" } else { "▸" }),
+            )
+            .child(
+                div()
+                    .text_color(theme::violet())
+                    .child(format!("システム: {}", kind.title())),
+            )
+            .when_some(at.filter(|t| *t > 0), |d, t| {
+                d.child(div().text_color(theme::muted()).child(ago(t)))
+            })
+            // 押しても文字の選択を始めない
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.chat_open.remove(&key) {
+                    this.chat_open.insert(key);
+                }
+                cx.notify();
+            }));
+        let body = open.then(|| match kind {
+            // 要約は Markdown で書かれている
+            SystemKind::Summary => markdown_view(sel, known, key, text, cx),
+            // タグの並び（XML）は行を崩さずにそのまま出す
+            SystemKind::TaskNotice | SystemKind::Reminder => div()
+                .font_family(theme::mono())
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .child(sel.text((key, 1), &Rich::plain(text), "\n\n", ""))
+                .into_any_element(),
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::panel())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .child(head)
+                    .child(copy_link(
+                        format!("copy-msg-{key}"),
+                        "コピー",
+                        text.to_string(),
+                        cx,
+                    )),
+            )
+            .when_some(body, |d, b| {
+                d.child(
+                    div()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(theme::border())
+                        .text_sm()
+                        .child(b),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// 画面確認用: 会話の欄の「システム」の知らせをすべて開く・閉じる。
+    pub(super) fn toggle_all_system_folds(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.chat_open.clear();
+        if open {
+            for m in &self.chat_msgs {
+                let key = m.id * PARTS;
+                match m.role {
+                    ChatRole::System(_) => {
+                        self.chat_open.insert(key);
+                    }
+                    ChatRole::Human => {
+                        for (i, p) in ccc2_board::split_reminders(&m.text).into_iter().enumerate() {
+                            if matches!(p, Part::System(..)) {
+                                self.chat_open.insert(key + (i as i64).min(PARTS - 1));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// 会話の欄で選んでいる文字をクリップボードへ。
     fn copy_chat_selection(&mut self, cx: &mut Context<Self>) {
         if let Some(t) = self.chat_select.selected_text() {
@@ -309,6 +440,7 @@ fn bubble(
         ChatRole::Ccc => ("ccc2", theme::dim(), true),
         ChatRole::Assistant => ("claude", theme::ok(), false),
         ChatRole::Tool => ("道具", theme::dim(), false),
+        ChatRole::System(_) => ("システム", theme::violet(), false),
     };
     let mut bg = color;
     bg.a = if role == ChatRole::Assistant {

@@ -390,19 +390,24 @@ fn since_cleared(chat: Vec<ChatMessage>, cleared_at: Option<i64>) -> Vec<ChatMes
 }
 
 /// 会話の本文を新しい方から `limit` 文字まで詰め、古い順に並べる。
-/// 道具は名前だけなので入れない。最後に入りきらない 1 件は、終わりの方だけを入れる。
+/// 道具は名前だけなので入れない。claude が差し込んだ知らせ（会話の要約・裏の作業の知らせ・人間の文に
+/// 混ざった補足）は人間の発言ではなく、前の会話の流れを伝えるものでもないので入れない。
+/// 最後に入りきらない 1 件は、終わりの方だけを入れる。
 pub fn recent_conversation(chat: &[ChatMessage], limit: usize) -> String {
     let mut picked: Vec<String> = vec![];
     let mut left = limit;
     for m in chat.iter().rev() {
-        let who = match m.role {
-            ChatRole::Human => "人間",
-            ChatRole::Ccc => "ccc2",
-            ChatRole::Assistant => "あなた",
-            ChatRole::Tool => continue,
+        let (who, text) = match m.role {
+            ChatRole::Human => ("人間", ccc2_board::without_reminders(&m.text)),
+            ChatRole::Ccc => ("ccc2", m.text.trim().to_string()),
+            ChatRole::Assistant => ("あなた", m.text.trim().to_string()),
+            ChatRole::Tool | ChatRole::System(_) => continue,
         };
+        if text.is_empty() {
+            continue;
+        }
         let head = format!("**{who}**: ");
-        let text = m.text.trim();
+        let text = text.as_str();
         let need = head.chars().count() + text.chars().count() + 2;
         if need <= left {
             picked.push(format!("{head}{text}\n\n"));
@@ -1123,6 +1128,42 @@ mod tests {
             "{r}"
         );
         assert_eq!(recent_conversation(&[], 100), "");
+    }
+
+    /// claude が差し込んだ知らせは記憶に入れない。人間の文に混ざった補足は除いて人間の文だけを入れる
+    #[test]
+    fn recent_conversation_leaves_out_injected_notices() {
+        let msg = |role: ChatRole, text: &str| ChatMessage {
+            id: 1,
+            agent: MAIN.into(),
+            epic_id: None,
+            role,
+            text: text.into(),
+            created_at: 0,
+        };
+        let chat = [
+            msg(
+                ChatRole::System(ccc2_board::SystemKind::Summary),
+                "This session is being continued from a previous conversation. 要約",
+            ),
+            msg(
+                ChatRole::Human,
+                "<system-reminder>\n補足\n</system-reminder>\nログインを直して",
+            ),
+            msg(
+                ChatRole::Human,
+                "<system-reminder>\nだけ\n</system-reminder>",
+            ),
+            msg(
+                ChatRole::System(ccc2_board::SystemKind::TaskNotice),
+                "<task-notification>\n</task-notification>",
+            ),
+            msg(ChatRole::Assistant, "直しました"),
+        ];
+        assert_eq!(
+            recent_conversation(&chat, 1000),
+            "**人間**: ログインを直して\n\n**あなた**: 直しました\n\n"
+        );
     }
 
     fn paths() -> (tempfile::TempDir, Paths) {
