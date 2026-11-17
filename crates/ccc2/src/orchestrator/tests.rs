@@ -233,6 +233,120 @@ fn trust_prompt_detection() {
     assert!(!is_trust_prompt("hello"));
 }
 
+/// 起動の直後の確認（--add-dir の信頼）・そのほかの確認の画面を見分ける。作業ディレクトリの信頼は ccc2 が答える
+#[test]
+fn screen_prompts_are_recognized() {
+    // Claude Code 2.1.326 の --add-dir の確認（端末から読んだ画面の文字）
+    let add_dir = "\
+ ────────────────────────────────────────
+ Adding a new directory:
+
+ /Users/me/src/oute/experiments
+
+ This directory is part of the repository at /Users/me/src/oute . Trusting it trusts that whole repository, including its other worktrees and
+ subdirectories.
+
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+
+ ❯ No, exit
+   Yes, add it
+
+ Enter to confirm · Esc to cancel
+";
+    assert_eq!(
+        screen_prompt(add_dir),
+        Some(ScreenPrompt::Waiting(
+            "足すディレクトリ（--add-dir）を信頼するかの確認: /Users/me/src/oute/experiments"
+                .into()
+        ))
+    );
+    // 枠で囲まれた確認でも、中身の行を読む
+    let boxed = "╭─────╮\n│ Adding a new directory: │\n│ │\n│ /x/y │\n│ ❯ No, exit │\n│ Yes, add it │\n╰─────╯";
+    assert_eq!(
+        screen_prompt(boxed),
+        Some(ScreenPrompt::Waiting(
+            "足すディレクトリ（--add-dir）を信頼するかの確認: /x/y".into()
+        ))
+    );
+    // そのほかの、入力を待つ確認
+    assert!(matches!(
+        screen_prompt("Some new dialog\n ❯ Yes\n   No\n Enter to confirm · Esc to cancel"),
+        Some(ScreenPrompt::Waiting(_))
+    ));
+    // 作業ディレクトリの信頼は、今までどおり ccc2 が答える
+    assert_eq!(
+        screen_prompt(
+            " Is this a project you created or one you trust this folder\n ❯ No, exit\n   Yes, I trust this folder"
+        ),
+        Some(ScreenPrompt::Trust)
+    );
+    // ふだんの入力欄・作業中の画面は確認ではない
+    assert_eq!(
+        screen_prompt("> \n ⏵⏵ auto mode on (shift+tab to cycle)"),
+        None
+    );
+    assert_eq!(screen_prompt("✻ Working… (esc to interrupt)"), None);
+}
+
+/// 画面の確認で止まった Epic Agent は、権限の確認と同じく、Epic を要判断にし、人間に知らせ、
+/// Main session にやり取りで知らせる。確認が消えたら実行中に戻す
+#[test]
+fn screen_prompt_on_epic_agent_reaches_main_session() {
+    use super::alerts::Alerter;
+    use super::runtime::epic_status;
+    let board = Board::open_in_memory().unwrap();
+    let e = board.create_epic(&NewEpic::new("e", "g")).unwrap();
+    board.set_epic_state(e.id, EpicState::Running).unwrap();
+    let al = Alerter {
+        board: &board,
+        account_id: "acct",
+        account_label: "acct",
+    };
+    let mut blocked = HashSet::new();
+    let status = Status {
+        state: "blocked".into(),
+        kind: Some(SCREEN_PROMPT_KIND.into()),
+        msg: Some("足すディレクトリ（--add-dir）を信頼するかの確認: /x/y".into()),
+        app: None,
+    };
+    epic_status(&board, &al, &mut blocked, e.id, Some(&status)).unwrap();
+    assert_eq!(
+        board.get_epic(e.id).unwrap().state,
+        EpicState::NeedsDecision
+    );
+    let msgs = board.messages_for_epic(e.id).unwrap();
+    let m = msgs
+        .iter()
+        .find(|m| m.kind == MessageKind::Decision)
+        .expect("Main session へのやり取り");
+    assert_eq!(m.notify_main, 1, "Main session に知らせる");
+    assert!(
+        m.body.contains("Claude Code の確認の画面で止まっています") && m.body.contains("/x/y"),
+        "{}",
+        m.body
+    );
+    let open = board.notifications_open().unwrap();
+    assert!(
+        open.iter()
+            .any(|n| n.event == NotifyEvent::Permission && n.epic_id == Some(e.id)),
+        "人間への通知"
+    );
+    // 同じ確認を見つけ直しても、重ねて知らせない
+    epic_status(&board, &al, &mut blocked, e.id, Some(&status)).unwrap();
+    assert_eq!(
+        board
+            .messages_for_epic(e.id)
+            .unwrap()
+            .iter()
+            .filter(|m| m.kind == MessageKind::Decision)
+            .count(),
+        1
+    );
+    // 確認が消えたら（元の状態が無い＝起動の直後）、実行中に戻す
+    epic_status(&board, &al, &mut blocked, e.id, None).unwrap();
+    assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Running);
+}
+
 #[test]
 fn open_board_returns_an_error_instead_of_panicking() {
     let t = tempfile::tempdir().unwrap();

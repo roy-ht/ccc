@@ -195,6 +195,18 @@ impl BoardApp {
                     }
                 }
             }
+            // text-sel detail|side: 詳細の欄・左のパネルで選んでいる文字を標準エラーに出す
+            // （⌘C・右クリックのコピーは、mouse-drag で選んでから tui-key cmd-c・mouse-right で試す）
+            ("text-sel", _) => {
+                let area = match b {
+                    "side" => text_select::TextArea::Side,
+                    _ => text_select::TextArea::Detail,
+                };
+                eprintln!(
+                    "ccc2: text-sel {b}: {:?}",
+                    self.selection_of(area).selected_text()
+                );
+            }
             // open-ref <文>: 文の中で最初に見つかった番号のリンクを押したことにする（例: open-ref レビュー #2）
             ("open-ref", _) => {
                 let text = format!("{b} {c}");

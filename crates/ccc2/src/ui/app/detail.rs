@@ -1,5 +1,6 @@
 //! 右側の、選んだ要素の詳細（Epic）と、やり取りのタイムライン。
 
+use super::text_select::{CELL, LINE, TextArea};
 use super::*;
 use gpui::Div;
 
@@ -69,52 +70,52 @@ impl BoardApp {
             d = d.child(r);
         }
         d = d
-            .child(section_title("目的"))
-            .child(div().text_color(theme::text()).child(t.goal.clone()))
+            .child(self.sel_title("目的"))
+            .child(
+                div()
+                    .text_color(theme::text())
+                    .child(self.sel_text(&t.goal)),
+            )
             .child(self.criteria_section(t));
         if let Some(s) = &t.summary {
-            d = d.child(section_title("結果")).child(self.ref_text(
-                format!("epic-summary-{id}"),
-                s,
-                cx,
-            ));
+            d = d.child(self.sel_title("結果")).child(self.sel_ref(s, LINE));
             if let Some(p) = &t.result_path {
-                d = d.child(meta_row("詳細", short_path(p)));
+                d = d.child(self.meta_row("詳細", short_path(p)));
             }
         }
         d = d.child(self.tasks_section(t, cx));
         d = self.artifacts_section(d, id);
         if !t.handoff.is_empty() {
             d = d
-                .child(section_title(
-                    "再開のための情報（Epic Agent が書き残したもの）",
-                ))
-                .child(self.handoff_view(&format!("epic-{id}"), &t.handoff, cx));
+                .child(self.sel_title("再開のための情報（Epic Agent が書き残したもの）"))
+                .child(self.handoff_view(&t.handoff));
         }
         d = self.runs_section(d);
         let links = self.links_for_epic(id);
         if !links.is_empty() {
-            d = d.child(section_title("アカウント連携"));
+            d = d.child(self.sel_title("アカウント連携"));
             for l in links {
-                d = d.child(self.link_row(l));
+                d = d.child(self.link_row(l, TextArea::Detail));
             }
         }
         d = self.thread_section(d, cx);
         if t.state == EpicState::Done {
             d = d
-                .child(section_title("開き直す（理由を書いて Shift+Enter）"))
+                .child(self.sel_title("開き直す（理由を書いて Shift+Enter）"))
                 .child(div().flex().child(self.reopen_input.clone()));
         }
         if matches!(t.state, EpicState::Failed | EpicState::Cancelled) {
             d = d
-                .child(section_title(
-                    "やり直す（理由・追加の指示は任意。Shift+Enter か上のボタンで）",
-                ))
+                .child(
+                    self.sel_title(
+                        "やり直す（理由・追加の指示は任意。Shift+Enter か上のボタンで）",
+                    ),
+                )
                 .child(div().flex().child(self.retry_input.clone()));
         }
         if !t.state.is_finished() {
             d = d
-                .child(section_title("担当の Epic Agent に指示"))
+                .child(self.sel_title("担当の Epic Agent に指示"))
                 .child(div().flex().child(self.instr_input.clone()));
         }
 
@@ -138,7 +139,11 @@ impl BoardApp {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().text_color(theme::dim()).child(format!("Epic #{id}")))
+            .child(
+                div()
+                    .text_color(theme::dim())
+                    .child(self.sel_text(format!("Epic #{id}"))),
+            )
             .child(chip(t.state.label(), state_color(t.state)))
             .child(div().flex_1())
             .child(button(
@@ -185,17 +190,17 @@ impl BoardApp {
             div()
                 .text_size(px(16.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(t.display_title()),
+                .child(self.sel_text(t.display_title())),
         )
         .when(t.manual, |d| {
-            d.child(meta_row(
+            d.child(self.meta_row(
                 "種類",
                 "手動の Epic（Epic Agent と対話して進める。目的・完了条件は対話で決まる）".into(),
             ))
         })
-        .child(meta_row("優先度", t.priority.label().to_string()))
+        .child(self.meta_row("優先度", t.priority.label().to_string()))
         .when_some(t.origin.clone(), |d, o| {
-            d.child(meta_row(
+            d.child(self.meta_row(
                 "出どころ",
                 format!(
                     "{}{} からの依頼（link #{}）",
@@ -205,13 +210,15 @@ impl BoardApp {
                 ),
             ))
         })
-        .child(meta_row(
-            "Project",
-            self.epic_project(t)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| "なし".into()),
-        ))
-        .child(meta_row(
+        .child(
+            self.meta_row(
+                "Project",
+                self.epic_project(t)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "なし".into()),
+            ),
+        )
+        .child(self.meta_row(
             "作業場所",
             match &t.machine {
                 Some(h) => format!("{h}:{}", t.cwd),
@@ -226,7 +233,7 @@ impl BoardApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(meta_row(
+                    .child(div().flex_1().min_w_0().child(self.meta_row(
                         "worktree",
                         if exists {
                             short_path(&w)
@@ -244,18 +251,22 @@ impl BoardApp {
                     }),
             )
         })
-        .when_some(t.branch.clone(), |d, b| d.child(meta_row("ブランチ", b)))
-        .when(!t.depends_on.is_empty(), |d| {
-            d.child(meta_row(
-                "依存",
-                t.depends_on
-                    .iter()
-                    .map(|x| format!("#{x}"))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ))
+        .when_some(t.branch.clone(), |d, b| {
+            d.child(self.meta_row("ブランチ", b))
         })
-        .child(meta_row(
+        .when(!t.depends_on.is_empty(), |d| {
+            d.child(
+                self.meta_row(
+                    "依存",
+                    t.depends_on
+                        .iter()
+                        .map(|x| format!("#{x}"))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+            )
+        })
+        .child(self.meta_row(
             "担当",
             match agent {
                 Some(a) if a.live => format!(
@@ -266,28 +277,22 @@ impl BoardApp {
                 None => "まだ起動していません".into(),
             },
         ))
-        .child(meta_row(
-            "作成",
-            format!("{}（{}）", ago(t.created_at), t.created_by),
-        ))
+        .child(self.meta_row("作成", format!("{}（{}）", ago(t.created_at), t.created_by)))
         .when_some(agent.and_then(|a| a.info.clone()), |d, i| {
-            d.child(meta_row("状態", i.summary()))
+            d.child(self.meta_row("状態", i.summary()))
                 .when_some(i.branch.filter(|_| t.branch.is_none()), |d, b| {
-                    d.child(meta_row("ブランチ", b))
+                    d.child(self.meta_row("ブランチ", b))
                 })
         })
         .when_some(self.usage.get(&id).cloned(), |d, u| {
-            d.child(meta_row("利用量", usage_text(&u)))
+            d.child(self.meta_row("利用量", usage_text(&u)))
         })
     }
 
     /// 成果物の一覧（無ければ何も足さない）。
     fn artifacts_section(&self, mut d: Div, id: i64) -> Div {
         if !self.sel_artifacts.is_empty() {
-            d = d.child(section_title(&format!(
-                "成果物（{}）",
-                self.sel_artifacts.len()
-            )));
+            d = d.child(self.sel_title(&format!("成果物（{}）", self.sel_artifacts.len())));
             for a in &self.sel_artifacts {
                 d = d.child(
                     div()
@@ -296,9 +301,13 @@ impl BoardApp {
                         .gap_2()
                         .text_xs()
                         .child(chip(a.kind.label(), theme::dim()))
-                        .child(div().min_w_0().truncate().child(a.location.clone()))
+                        .child(div().min_w_0().truncate().child(self.sel_text(&a.location)))
                         .when_some(a.task_seq, |d, n| {
-                            d.child(div().text_color(theme::muted()).child(format!("#{id}.{n}")))
+                            d.child(
+                                div()
+                                    .text_color(theme::muted())
+                                    .child(self.sel_cell(format!("#{id}.{n}"))),
+                            )
                         })
                         .when(!a.note.is_empty(), |d| {
                             d.child(
@@ -307,7 +316,7 @@ impl BoardApp {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(theme::dim())
-                                    .child(a.note.clone()),
+                                    .child(self.sel_cell(&a.note)),
                             )
                         }),
                 );
@@ -319,9 +328,13 @@ impl BoardApp {
     /// 起動ごとの利用量（2 回以上起動したときだけ）。
     fn runs_section(&self, mut d: Div) -> Div {
         if self.sel_runs.len() > 1 {
-            d = d.child(section_title("起動ごとの利用量"));
+            d = d.child(self.sel_title("起動ごとの利用量"));
             for (i, r) in self.sel_runs.iter().enumerate() {
-                d = d.child(div().text_xs().text_color(theme::dim()).child(format!(
+                d = d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(self.sel_text(format!(
                             "{}. {}{} — ${:.2}・{}{}",
                             i + 1,
                             ago(r.started_at),
@@ -331,7 +344,8 @@ impl BoardApp {
                             r.context_max_pct
                                 .map(|p| format!("・コンテキスト最大 {p:.0}%"))
                                 .unwrap_or_default()
-                        )));
+                        ))),
+                );
             }
         }
         d
@@ -345,7 +359,7 @@ impl BoardApp {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(section_title("やり取り"))
+                .child(self.sel_title("やり取り"))
                 .child(div().flex_1())
                 .child(button(
                     "thread-filter",
@@ -361,7 +375,7 @@ impl BoardApp {
                     }),
                 )),
         )
-        .child(self.timeline(cx))
+        .child(self.timeline())
     }
 
     /// Epic の中の Task の一覧。右クリックで、その Task について質問・Epic Agent に直接言う。
@@ -372,13 +386,13 @@ impl BoardApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section_title(&format!("Task（{closed}/{}）", tasks.len())));
+            .child(self.sel_title(&format!("Task（{closed}/{}）", tasks.len())));
         if tasks.is_empty() {
             d = d.child(
                 div()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("まだありません（Epic Agent が作業を分けると並びます）"),
+                    .child(self.sel_text("まだありません（Epic Agent が作業を分けると並びます）")),
             );
         }
         for t in tasks {
@@ -396,9 +410,12 @@ impl BoardApp {
                     .bg(theme::card())
                     .hover(|d| d.bg(theme::card_hover()))
                     .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.select(Sel::Task(e_id, n), cx)),
-                    )
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                        // なぞって文字を選んだとき・番号のリンクを押したときは、行を開かない
+                        if !this.press_taken(TextArea::Detail, e.position()) {
+                            this.select(Sel::Task(e_id, n), cx)
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -410,7 +427,12 @@ impl BoardApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_xs().text_color(theme::dim()).child(t.label()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::dim())
+                                    .child(self.sel_text(t.label())),
+                            )
                             .child(chip(t.state.label(), color))
                             .child(
                                 div()
@@ -420,14 +442,14 @@ impl BoardApp {
                                     .when(t.state == TaskState::Dropped, |d| {
                                         d.text_color(theme::dim())
                                     })
-                                    .child(t.title.clone()),
+                                    .child(self.sel_cell(&t.title)),
                             )
                             .when(!t.assignee.is_empty(), |d| {
                                 d.child(
                                     div()
                                         .text_xs()
                                         .text_color(theme::muted())
-                                        .child(t.assignee.clone()),
+                                        .child(self.sel_cell(&t.assignee)),
                                 )
                             }),
                     )
@@ -436,27 +458,16 @@ impl BoardApp {
                             div()
                                 .text_xs()
                                 .text_color(theme::dim())
-                                .child(format!("完了条件: {}", t.goal)),
+                                .child(self.sel_text(format!("完了条件: {}", t.goal))),
                         )
                     })
                     .when(!t.wait_reason.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::warn())
-                                .child(self.ref_text(
-                                    format!("task-wait-{}-{}", t.epic_id, t.seq),
-                                    &format!("待っているもの: {}", t.wait_reason),
-                                    cx,
-                                )),
-                        )
+                        d.child(div().text_xs().text_color(theme::warn()).child(
+                            self.sel_ref(&format!("待っているもの: {}", t.wait_reason), LINE),
+                        ))
                     })
                     .when(!t.handoff.is_empty(), |d| {
-                        d.child(self.handoff_view(
-                            &format!("task-{}-{}", t.epic_id, t.seq),
-                            &t.handoff,
-                            cx,
-                        ))
+                        d.child(self.handoff_view(&t.handoff))
                     }),
             );
         }
@@ -469,9 +480,9 @@ impl BoardApp {
         let criteria = self.criteria.get(&eid).cloned().unwrap_or_default();
         let text_or = |s: &str, none: &str| {
             if s.trim().is_empty() {
-                div().text_color(theme::dim()).child(none.to_string())
+                div().text_color(theme::dim()).child(self.sel_text(none))
             } else {
-                div().text_color(theme::text()).child(s.to_string())
+                div().text_color(theme::text()).child(self.sel_text(s))
             }
         };
         let mut d = div()
@@ -487,7 +498,7 @@ impl BoardApp {
                     .child(
                         div()
                             .text_color(theme::dim())
-                            .child(format!("Task {}", t.label())),
+                            .child(self.sel_text(format!("Task {}", t.label()))),
                     )
                     .child(chip(t.state.label(), task_color(t.state)))
                     .child(div().flex_1())
@@ -512,17 +523,14 @@ impl BoardApp {
                 div()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(t.title.clone()),
+                    .child(self.sel_text(&t.title)),
             )
-            .child(meta_row("Epic", format!("#{eid} {}", e.title)))
+            .child(self.meta_row("Epic", format!("#{eid} {}", e.title)))
             .when(!t.assignee.is_empty(), |d| {
-                d.child(meta_row("担当", t.assignee.clone()))
+                d.child(self.meta_row("担当", t.assignee.clone()))
             })
-            .child(meta_row(
-                "作成",
-                format!("{}（{}）", ago(t.created_at), t.created_by),
-            ))
-            .child(meta_row("更新", ago(t.updated_at)))
+            .child(self.meta_row("作成", format!("{}（{}）", ago(t.created_at), t.created_by)))
+            .child(self.meta_row("更新", ago(t.updated_at)))
             .when(!t.wait_reason.is_empty(), |d| {
                 d.child(
                     div()
@@ -531,27 +539,23 @@ impl BoardApp {
                         .border_1()
                         .border_color(theme::warn())
                         .text_color(theme::warn())
-                        .child(self.ref_text(
-                            format!("task-detail-wait-{eid}-{n}"),
-                            &format!("待っているもの: {}", t.wait_reason),
-                            cx,
-                        )),
+                        .child(self.sel_ref(&format!("待っているもの: {}", t.wait_reason), LINE)),
                 )
             })
-            .child(section_title("完了条件"))
+            .child(self.sel_title("完了条件"))
             .child(text_or(&t.goal, "設定されていません"));
         if !t.covers.is_empty() {
-            d = d.child(section_title("この Task で満たす Epic の完了条件"));
+            d = d.child(self.sel_title("この Task で満たす Epic の完了条件"));
             for seq in &t.covers {
                 let c = criteria.iter().find(|c| c.seq == *seq);
                 d = d.child(
                     div()
                         .flex()
                         .gap_2()
-                        .child(div().flex_1().child(format!(
+                        .child(div().flex_1().child(self.sel_text(format!(
                             "{seq}. {}",
                             c.map(|c| c.text.as_str()).unwrap_or("（見つかりません）")
-                        )))
+                        ))))
                         .when_some(c.filter(|c| c.state != CriterionState::Open), |d, c| {
                             d.child(chip(
                                 c.state.label(),
@@ -566,7 +570,7 @@ impl BoardApp {
             }
         }
         d = d
-            .child(section_title(if t.state == TaskState::Dropped {
+            .child(self.sel_title(if t.state == TaskState::Dropped {
                 "取り下げた理由"
             } else {
                 "結果（完了条件を確かめた結果）"
@@ -574,23 +578,19 @@ impl BoardApp {
             .child(if t.result.trim().is_empty() {
                 text_or(&t.result, "まだありません")
             } else {
-                div().text_color(theme::text()).child(self.ref_text(
-                    format!("task-result-{eid}-{n}"),
-                    &t.result,
-                    cx,
-                ))
+                div()
+                    .text_color(theme::text())
+                    .child(self.sel_ref(&t.result, LINE))
             });
         if !t.detail.trim().is_empty() {
-            d = d.child(section_title("内容")).child(self.ref_text(
-                format!("task-body-{eid}-{n}"),
-                &t.detail,
-                cx,
-            ));
+            d = d
+                .child(self.sel_title("内容"))
+                .child(self.sel_ref(&t.detail, LINE));
         }
         if !t.handoff.is_empty() {
             d = d
-                .child(section_title("再開のための情報"))
-                .child(self.handoff_view(&format!("task-detail-{eid}-{n}"), &t.handoff, cx));
+                .child(self.sel_title("再開のための情報"))
+                .child(self.handoff_view(&t.handoff));
         }
         let arts: Vec<&Artifact> = self
             .sel_artifacts
@@ -598,7 +598,7 @@ impl BoardApp {
             .filter(|a| a.task_seq == Some(n))
             .collect();
         if !arts.is_empty() {
-            d = d.child(section_title(&format!("成果物（{}）", arts.len())));
+            d = d.child(self.sel_title(&format!("成果物（{}）", arts.len())));
             for a in arts {
                 d = d.child(
                     div()
@@ -607,7 +607,7 @@ impl BoardApp {
                         .gap_2()
                         .text_xs()
                         .child(chip(a.kind.label(), theme::dim()))
-                        .child(div().min_w_0().truncate().child(a.location.clone()))
+                        .child(div().min_w_0().truncate().child(self.sel_text(&a.location)))
                         .when(!a.note.is_empty(), |d| {
                             d.child(
                                 div()
@@ -615,7 +615,7 @@ impl BoardApp {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(theme::dim())
-                                    .child(a.note.clone()),
+                                    .child(self.sel_cell(&a.note)),
                             )
                         }),
                 );
@@ -627,7 +627,7 @@ impl BoardApp {
             .filter(|r| r.task_seq == n)
             .collect();
         if !reviews.is_empty() {
-            d = d.child(section_title("レビュー依頼"));
+            d = d.child(self.sel_title("レビュー依頼"));
             for r in reviews {
                 d = d.child(
                     div()
@@ -636,8 +636,12 @@ impl BoardApp {
                         .gap_2()
                         .text_xs()
                         .child(chip(r.state.label(), theme::warn()))
-                        .child(div().min_w_0().truncate().child(r.target()))
-                        .child(div().text_color(theme::muted()).child(ago(r.created_at))),
+                        .child(div().min_w_0().truncate().child(self.sel_text(r.target())))
+                        .child(
+                            div()
+                                .text_color(theme::muted())
+                                .child(self.sel_cell(ago(r.created_at))),
+                        ),
                 );
             }
         }
@@ -648,13 +652,13 @@ impl BoardApp {
             .iter()
             .filter(|m| m.reference.as_deref() == Some(reference.as_str()))
             .collect();
-        d = d.child(section_title("この Task についてのやり取り"));
+        d = d.child(self.sel_title("この Task についてのやり取り"));
         if msgs.is_empty() {
             d = d.child(
                 div()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("まだありません"),
+                    .child(self.sel_text("まだありません")),
             );
         }
         for m in msgs {
@@ -673,11 +677,19 @@ impl BoardApp {
                             .gap_2()
                             .text_xs()
                             .child(chip(m.kind.label(), kind_color(m.kind)))
-                            .child(div().text_color(theme::dim()).child(m.author.clone()))
+                            .child(
+                                div()
+                                    .text_color(theme::dim())
+                                    .child(self.sel_text(&m.author)),
+                            )
                             .child(div().flex_1())
-                            .child(div().text_color(theme::muted()).child(ago(m.created_at))),
+                            .child(
+                                div()
+                                    .text_color(theme::muted())
+                                    .child(self.sel_cell(ago(m.created_at))),
+                            ),
                     )
-                    .child(self.ref_text(format!("msg-body-{}", m.id), &m.body, cx)),
+                    .child(self.sel_ref(&m.body, LINE)),
             );
         }
         d.into_any_element()
@@ -702,12 +714,14 @@ impl BoardApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(section_title(&format!(
-                "完了条件（{settled}/{}）",
-                list.len()
-            )));
+            .child(self.sel_title(&format!("完了条件（{settled}/{}）", list.len())));
         if list.is_empty() {
-            d = d.child(div().text_xs().text_color(theme::dim()).child("ありません"));
+            d = d.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child(self.sel_text("ありません")),
+            );
         }
         for c in list {
             let (mark, color) = match c.state {
@@ -724,8 +738,12 @@ impl BoardApp {
                         div()
                             .flex()
                             .gap_2()
-                            .child(div().text_color(color).child(mark))
-                            .child(div().flex_1().child(format!("{}. {}", c.seq, c.text)))
+                            .child(div().text_color(color).child(self.sel_text(mark)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(self.sel_cell(format!("{}. {}", c.seq, c.text))),
+                            )
                             .when(c.state != CriterionState::Open, |d| {
                                 d.child(chip(c.state.label(), color))
                             }),
@@ -736,7 +754,7 @@ impl BoardApp {
                                 .pl_5()
                                 .text_xs()
                                 .text_color(theme::dim())
-                                .child(c.note.clone()),
+                                .child(self.sel_text(&c.note)),
                         )
                     }),
             );
@@ -744,7 +762,7 @@ impl BoardApp {
         d.into_any_element()
     }
 
-    pub(super) fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn timeline(&self) -> AnyElement {
         let mut d = div().flex().flex_col().gap_2();
         let thread: Vec<&Message> = self
             .thread
@@ -756,7 +774,7 @@ impl BoardApp {
                 div()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("まだありません"),
+                    .child(self.sel_text("まだありません")),
             );
         }
         for m in thread {
@@ -781,16 +799,20 @@ impl BoardApp {
                             .gap_2()
                             .text_xs()
                             .child(chip(m.kind.label(), kind_color(m.kind)))
-                            .child(div().text_color(theme::dim()).child(who))
+                            .child(div().text_color(theme::dim()).child(self.sel_text(who)))
                             .child(
                                 div()
                                     .text_color(theme::muted())
-                                    .child(format!("msg #{}", m.id)),
+                                    .child(self.sel_cell(format!("msg #{}", m.id))),
                             )
                             .child(div().flex_1())
-                            .child(div().text_color(theme::muted()).child(ago(m.created_at))),
+                            .child(
+                                div()
+                                    .text_color(theme::muted())
+                                    .child(self.sel_cell(ago(m.created_at))),
+                            ),
                     )
-                    .child(self.ref_text(format!("msg-body-{}", m.id), &m.body, cx)),
+                    .child(self.sel_ref(&m.body, LINE)),
             );
         }
         d.into_any_element()
@@ -798,8 +820,8 @@ impl BoardApp {
 }
 
 impl BoardApp {
-    /// 再開の情報（書かれている欄だけ）。`id` は欄の文の部品の id の頭。
-    fn handoff_view(&self, id: &str, h: &Handoff, cx: &mut Context<Self>) -> AnyElement {
+    /// 再開の情報（書かれている欄だけ）。
+    fn handoff_view(&self, h: &Handoff) -> AnyElement {
         let mut d = div().flex().flex_col().gap(px(2.)).text_xs();
         for (k, v) in h.fields() {
             if v.trim().is_empty() {
@@ -814,13 +836,14 @@ impl BoardApp {
                             .w(px(84.))
                             .flex_none()
                             .text_color(theme::muted())
-                            .child(k),
+                            .child(self.sel_text(k)),
                     )
-                    .child(div().flex_1().text_color(theme::dim()).child(self.ref_text(
-                        format!("{id}-handoff-{k}"),
-                        v.trim(),
-                        cx,
-                    ))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(theme::dim())
+                            .child(self.sel_ref(v.trim(), CELL)),
+                    ),
             );
         }
         d.into_any_element()

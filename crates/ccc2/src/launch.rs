@@ -243,11 +243,46 @@ pub fn self_exe() -> String {
         .unwrap_or_else(|_| "ccc2".into())
 }
 
-/// 起動の前の準備: 設定を配り（書き換えられていれば戻す）、作業ディレクトリを信頼済みにする。
-pub fn prepare(paths: &Paths, cwd: &str) -> Result<crate::profile::Synced, String> {
+/// 起動の前の準備: 設定を配り（書き換えられていれば戻す）、作業ディレクトリと `trust`
+/// （`trusted_dirs` で決めた、人間が登録したディレクトリ）を信頼済みにする。
+pub fn prepare(
+    paths: &Paths,
+    cwd: &str,
+    trust: &[String],
+) -> Result<crate::profile::Synced, String> {
     let synced = crate::profile::sync(paths, &self_exe())?;
-    crate::profile::prepare_claude_json(paths, &[cwd])?;
+    crate::profile::prepare_claude_json(paths, &trust_list(cwd, trust))?;
     Ok(synced)
+}
+
+/// 信頼済みにするもの: 作業ディレクトリと `trust`（重なりは 1 つにする）。
+fn trust_list<'a>(cwd: &'a str, trust: &'a [String]) -> Vec<&'a str> {
+    let mut dirs = vec![cwd];
+    dirs.extend(trust.iter().map(String::as_str).filter(|d| *d != cwd));
+    dirs
+}
+
+/// Epic Agent の起動の前に信頼済みにするディレクトリ: 人間が登録した Project のディレクトリと、
+/// その「共有するディレクトリ」（`--add-dir` で渡すもの）だけ（実体のパス）。
+/// claude は `--add-dir` のディレクトリが信頼済み（そこか、リポジトリの根までの上のどこかに
+/// `projects[<パス>].hasTrustDialogAccepted`）でなければ、起動の直後に「Adding a new directory」の
+/// 確認を出して止まる。ccc2 が作る worktree は作業ディレクトリとして `prepare` が信頼済みにする。
+pub fn trusted_dirs(project: Option<&Project>) -> Vec<String> {
+    let Some(p) = project.filter(|p| !p.is_remote()) else {
+        return vec![];
+    };
+    let mut v: Vec<String> = std::fs::canonicalize(&p.dir)
+        .ok()
+        .filter(|d| d.is_dir())
+        .map(|d| d.display().to_string())
+        .into_iter()
+        .collect();
+    for d in shared_dirs(p) {
+        if !v.contains(&d) {
+            v.push(d);
+        }
+    }
+    v
 }
 
 /// `--mcp-config` に渡すファイル（ccc2 の Task Board と、profile のユーザー単位の MCP サーバー）。
@@ -1290,6 +1325,104 @@ mod tests {
         // 最初の入力（最後の引数）を --add-dir が取り込まない位置に置く
         let at = req.argv.iter().position(|x| x == "--add-dir").unwrap();
         assert_eq!(req.argv[at + 2], "--allowedTools");
+    }
+
+    /// 本物の claude で確かめるための準備（手で動かす。docs/ccc2-trust-prompts.md）。
+    /// `CCC2_TRUST_SELFTEST=<一時のディレクトリ>` の下の `repo`（git のリポジトリ。中に `experiments`）を
+    /// Project、`work` を作業ディレクトリとして、Epic Agent の起動の前と同じ記録を
+    /// `<一時のディレクトリ>/acct/claude/.claude.json` に書く。そのあと CLAUDE_CONFIG_DIR をそこに向けて
+    /// `claude --add-dir <repo/experiments>` を起動し、確認が出ないことを確かめる。
+    #[test]
+    #[ignore]
+    fn trust_selftest_prepare() {
+        let root = std::path::PathBuf::from(std::env::var("CCC2_TRUST_SELFTEST").unwrap());
+        let p = Paths {
+            dir: root.join("acct"),
+        };
+        let project = Project {
+            id: 1,
+            name: "p".into(),
+            host: None,
+            dir: root.join("repo").display().to_string(),
+            color: 0,
+            created_at: 0,
+            updated_at: 0,
+            shared: vec!["experiments".into()],
+            copied: vec![],
+            cleanup: vec![],
+        };
+        let cwd = std::fs::canonicalize(root.join("work")).unwrap();
+        let trust = trusted_dirs(Some(&project));
+        std::fs::create_dir_all(p.claude_dir()).unwrap();
+        crate::profile::prepare_claude_json(&p, &trust_list(&cwd.display().to_string(), &trust))
+            .unwrap();
+        let a = Account::new("acct", 0);
+        let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
+        let dirs: Vec<&String> = req
+            .argv
+            .windows(2)
+            .filter(|w| w[0] == "--add-dir")
+            .map(|w| &w[1])
+            .collect();
+        println!("trust={trust:?} add_dir={dirs:?}");
+    }
+
+    /// 起動の前に信頼済みにするのは、登録した Project のディレクトリと、--add-dir で渡す共有するディレクトリだけ。
+    /// 信頼の記録には、--add-dir で渡すのと同じ実体のパスを使う
+    #[test]
+    fn trusts_only_registered_directories_before_launch() {
+        let (t, p) = paths();
+        let a = Account::new("acct", 0);
+        let pdir = t.path().join("proj");
+        std::fs::create_dir_all(pdir.join("data/out")).unwrap();
+        std::fs::create_dir_all(t.path().join("other")).unwrap();
+        let mut project = Project {
+            id: 1,
+            name: "p".into(),
+            host: None,
+            dir: pdir.display().to_string(),
+            color: 0,
+            created_at: 0,
+            updated_at: 0,
+            shared: vec!["data/out".into(), "missing".into()],
+            copied: vec![],
+            cleanup: vec![],
+        };
+        let real = |d: &std::path::Path| std::fs::canonicalize(d).unwrap().display().to_string();
+        let trust = trusted_dirs(Some(&project));
+        assert_eq!(trust, [real(&pdir), real(&pdir.join("data/out"))]);
+        // --add-dir で渡すものはすべて信頼済みにする
+        let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
+        for w in req.argv.windows(2).filter(|w| w[0] == "--add-dir") {
+            assert!(trust.contains(&w[1]), "{}", w[1]);
+        }
+        // 登録の無い場所（Project の外・無いもの）は含まない
+        assert!(
+            !trust
+                .iter()
+                .any(|d| d.ends_with("/other") || d.ends_with("/missing"))
+        );
+        // Project が無い・リモートの Project なら何も信頼しない
+        assert!(trusted_dirs(None).is_empty());
+        project.host = Some("remote-host".into());
+        assert!(trusted_dirs(Some(&project)).is_empty());
+
+        // 準備で作業ディレクトリと合わせて .claude.json に記録する（重なりは 1 つにする）
+        let cwd = real(&t.path().join("other"));
+        let trust = trusted_dirs(Some(&Project {
+            host: None,
+            ..project
+        }));
+        std::fs::create_dir_all(p.claude_dir()).unwrap();
+        crate::profile::prepare_claude_json(&p, &trust_list(&cwd, &trust)).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(p.claude_dir().join(".claude.json")).unwrap())
+                .unwrap();
+        let keys: Vec<&String> = v["projects"].as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 3, "{keys:?}");
+        for k in [&cwd, &real(&pdir), &real(&pdir.join("data/out"))] {
+            assert_eq!(v["projects"][k]["hasTrustDialogAccepted"], true, "{k}");
+        }
     }
 
     /// 手動の Epic の Epic Agent は、役割の説明と最初の入力が分かれ、自分で作業を始めずに人間の指示を待つ

@@ -157,7 +157,7 @@ impl Orchestrator {
             return;
         }
         let cwd = launch::main_cwd(&self.account, &self.paths);
-        if self.prepare(&cwd, None).is_err() {
+        if self.prepare(&cwd, &[], None).is_err() {
             return;
         }
         // 終わった同名の端末が残っていると名前が使えないので消す
@@ -260,13 +260,15 @@ impl Orchestrator {
             ));
         }
         launch::check_secrets(&self.account)?;
-        self.prepare(epic.effective_dir(), Some(epic.id))?;
+        let project = epic.project_id.and_then(|p| self.board.get_project(p).ok());
+        // 共有するディレクトリ（--add-dir）の信頼の確認で止まらないよう、登録したディレクトリも信頼済みにする
+        let trust = launch::trusted_dirs(project.as_ref());
+        self.prepare(epic.effective_dir(), &trust, Some(epic.id))?;
         let name = epic.agent_name();
         let _ = c.rm(&name);
         // 開き直した Epic で、前の回の片付けの予定が残っていれば消す
         self.stop_at.remove(&epic.id);
         let resumed = launch::can_resume(&self.paths, &epic);
-        let project = epic.project_id.and_then(|p| self.board.get_project(p).ok());
         let req = launch::worker(&self.account, &self.paths, &epic, project.as_ref())
             .map_err(|e| e.to_string())?;
         let info = c.run(&req).map_err(|e| e.to_string())?;

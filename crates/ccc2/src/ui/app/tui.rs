@@ -877,7 +877,8 @@ impl BoardApp {
                 });
                 eprintln!("ccc2: tui-ime-rect {rect:?}");
             }
-            _ => return false,
+            // mouse-click / mouse-drag / mouse-right（text_select.rs の dev_mouse）
+            _ => return self.dev_mouse(cmd, arg, window, cx),
         }
         cx.notify();
         true

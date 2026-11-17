@@ -29,6 +29,7 @@ mod ref_links;
 mod review;
 mod side;
 mod stack_filter;
+mod text_select;
 mod tui;
 
 use super::components::{
@@ -50,7 +51,7 @@ use gpui::{
     Pixels, Point, Rgba, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
     rgb,
 };
-use side::side_frame;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -232,6 +233,18 @@ pub struct BoardApp {
     /// 会話の欄で選んでいる文字（マウスで選んで ⌘C でコピー）
     chat_select: crate::ui::selectable::Selection,
     chat_focus: gpui::FocusHandle,
+    /// 右の詳細の欄で選んでいる文字（マウスで選んで ⌘C・右クリックでコピー。text_select.rs）
+    detail_select: crate::ui::selectable::Selection,
+    detail_focus: gpui::FocusHandle,
+    /// 左のパネルの「最近の動き」「ccc2 の記録」「アカウント連携」で選んでいる文字と、
+    /// それを描いた左のパネル（切り替えたら選択を消す）
+    side_select: crate::ui::selectable::Selection,
+    side_focus: gpui::FocusHandle,
+    side_select_for: Option<Side>,
+    /// 文字を選べる欄を押す前にフォーカスがあったもの（入力欄が押されたかを見分ける）
+    focus_before_press: Option<gpui::FocusHandle>,
+    /// 文字の右クリックのメニュー（どの欄か・位置）
+    text_menu: Option<(text_select::TextArea, Point<Pixels>)>,
     /// 会話の欄で開いている「システム」の知らせ（折りたたみの鍵。初めはどれも閉じている）
     chat_open: std::collections::HashSet<i64>,
     /// 書いている途中の返答の受け取り
@@ -471,6 +484,13 @@ impl BoardApp {
             chat_scroll: ScrollHandle::new(),
             chat_select: Default::default(),
             chat_focus: cx.focus_handle(),
+            detail_select: Default::default(),
+            detail_focus: cx.focus_handle(),
+            side_select: Default::default(),
+            side_focus: cx.focus_handle(),
+            side_select_for: None,
+            focus_before_press: None,
+            text_menu: None,
             chat_open: Default::default(),
             streams: crate::ui::stream::Streams::new(paths.dir.clone()),
             preview: Default::default(),
@@ -704,8 +724,12 @@ impl BoardApp {
     }
 
     fn select(&mut self, sel: Sel, cx: &mut Context<Self>) {
+        if sel != self.sel {
+            self.detail_select.clear();
+        }
         self.sel = sel;
         self.menu = None;
+        self.text_menu = None;
         // 詳細のある要素を選んだら右のサイドバーの詳細を自動で開き、閉じたら選ぶ前の状態に戻す
         match sel {
             Sel::None => self.layout.end_detail(),
@@ -1206,12 +1230,17 @@ impl Render for BoardApp {
             (None, View::History, _) => self.history_view(cx).into_any_element(),
             (None, View::Stack, _) => self.stack_view(cx).into_any_element(),
         };
+        if self.side_select_for != Some(self.side) {
+            self.side_select_for = Some(self.side);
+            self.side_select.clear();
+        }
+        self.side_select.begin();
         let side: AnyElement = match self.side {
             Side::Main => self.main_panel(cx).into_any_element(),
             Side::Agent(id) => self.agent_panel(id, cx),
             Side::Activity => self.activity_panel(cx),
-            Side::Log => self.log_panel(),
-            Side::Links => self.links_panel(),
+            Side::Log => self.log_panel(cx),
+            Side::Links => self.links_panel(cx),
         };
         let (left_w, right_w) = self.layout.widths(f32::from(window.viewport_size().width));
         let right = (!self.layout.right_collapsed()).then(|| {
@@ -1270,6 +1299,7 @@ impl Render for BoardApp {
             .when_some(flash, |d, f| d.child(toast(f, px(16.))))
             .when(self.accounts_open, |d| d.child(self.accounts_menu(cx)))
             .children(self.context_menu(cx))
+            .children(self.text_menu_view(cx))
             .children(self.resize_overlay(cx))
             .children(self.clear_recall_dialog(cx))
     }
@@ -1279,6 +1309,7 @@ impl BoardApp {
     /// 右のサイドバーの「詳細」: 選んだ要素の詳細。何も選んでいなければ案内だけ出す。
     fn detail_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sel = self.sel;
+        self.detail_select.begin();
         let Some(d) = self.detail(cx) else {
             return div()
                 .p_4()
@@ -1321,35 +1352,24 @@ impl BoardApp {
                     )),
             )
             .child(
-                div()
-                    .id("detail")
-                    .flex_1()
-                    .min_h_0()
-                    .p_4()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.detail_scroll)
-                    .child(d),
+                self.selectable_frame(
+                    text_select::TextArea::Detail,
+                    div()
+                        .id("detail")
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.detail_scroll),
+                    cx,
+                )
+                .child(d),
             )
             .into_any_element()
     }
 }
 
 // ---- この画面だけの部品 --------------------------------------------------
-
-fn meta_row(label: &str, value: String) -> impl IntoElement {
-    div()
-        .flex()
-        .gap_2()
-        .text_xs()
-        .child(
-            div()
-                .w(px(70.))
-                .flex_shrink_0()
-                .text_color(theme::dim())
-                .child(label.to_string()),
-        )
-        .child(div().flex_1().min_w_0().child(value))
-}
 
 fn key_row(agent: &str, prefix: &str, cx: &mut Context<BoardApp>) -> impl IntoElement {
     let keys: [(&str, &str); 5] = [

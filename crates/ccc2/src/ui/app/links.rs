@@ -1,5 +1,6 @@
 //! アカウントをまたぐ連携の表示（Epic の詳細・カード・左のパネル）。自分から見える範囲だけを出す。
 
+use super::text_select::{LINE, TextArea};
 use super::*;
 
 impl BoardApp {
@@ -28,8 +29,11 @@ impl BoardApp {
             .collect()
     }
 
-    /// 連携 1 件の表示（自分から見える範囲だけ）。
-    pub(super) fn link_row(&self, l: &Link) -> AnyElement {
+    /// 連携 1 件の表示（自分から見える範囲だけ）。文字は置いた欄（`area`）で選べる（text_select.rs）。
+    pub(super) fn link_row(&self, l: &Link, area: TextArea) -> AnyElement {
+        let sel = self.selection_of(area);
+        let text =
+            |s: String, sep: &'static str| sel.auto(&crate::ui::markdown::Rich::plain(&s), sep);
         let v = LinkView::of(l, &self.account.id);
         let incoming = v.incoming;
         let (dir, other, epics, title) = (v.dir, v.other, v.epics, v.title);
@@ -55,45 +59,56 @@ impl BoardApp {
                     .child(
                         div()
                             .text_color(theme::muted())
-                            .child(format!("link #{}", l.id)),
+                            .child(text(format!("link #{}", l.id), "\n")),
                     )
                     .child(chip(l.state_label(), color))
-                    .child(div().text_color(theme::dim()).child(dir))
-                    .child(div().child(self.account_label(&other)))
+                    .child(div().text_color(theme::dim()).child(text(dir.into(), "\t")))
+                    .child(div().child(text(self.account_label(&other), "\t")))
                     .child(div().flex_1())
-                    .child(div().text_color(theme::muted()).child(ago(l.updated_at))),
+                    .child(
+                        div()
+                            .text_color(theme::muted())
+                            .child(text(ago(l.updated_at), "\t")),
+                    ),
             )
-            .when_some(title, |d, t| d.child(div().child(t)))
+            .when_some(title, |d, t| d.child(div().child(text(t, "\n"))))
             .when(!epics.is_empty(), |d| {
-                d.child(div().text_xs().text_color(theme::dim()).child(epics))
-            })
-            .when(!incoming, |d| {
                 d.child(
                     div()
                         .text_xs()
-                        .text_color(theme::muted())
-                        .child("相手の作業の内容は見えません（状態だけが届きます）"),
+                        .text_color(theme::dim())
+                        .child(text(epics, "\n")),
                 )
+            })
+            .when(!incoming, |d| {
+                d.child(div().text_xs().text_color(theme::muted()).child(text(
+                    "相手の作業の内容は見えません（状態だけが届きます）".into(),
+                    "\n",
+                )))
             })
             .into_any_element()
     }
 
     /// 左のパネル: アカウントをまたぐ連携。
-    pub(super) fn links_panel(&self) -> AnyElement {
+    pub(super) fn links_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut d = div().flex().flex_col().gap_2();
         let my_level = crate::levels::level_of(&self.account.id)
             .unwrap_or(self.account.level)
             .label();
-        d = d.child(div().text_xs().text_color(theme::dim()).child(format!(
+        d = d.child(div().text_xs().text_color(theme::dim()).child(self.side_text(format!(
             "このアカウントはレベル {my_level}。自分以下のレベルの Task Board は Main session が読めます。自分以上のレベルへは引き継げます（返ってくるのは状態だけ）。頼むときは Main session に「この Epic を〇〇のアカウントに引き継いで」と話しかけてください。"
-        )));
+        ), LINE, false)));
         if self.links.is_empty() {
-            d = d.child(div().text_color(theme::dim()).child("まだありません"));
+            d = d.child(div().text_color(theme::dim()).child(self.side_text(
+                "まだありません",
+                LINE,
+                false,
+            )));
         }
         for l in &self.links {
-            d = d.child(self.link_row(l));
+            d = d.child(self.link_row(l, TextArea::Side));
         }
-        side_frame("アカウント連携", d.into_any_element())
+        self.side_frame("アカウント連携", d.into_any_element(), cx)
     }
 }
 

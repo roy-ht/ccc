@@ -1,5 +1,6 @@
 //! 左のパネル: Main session との会話・最近の動き・ccc2 の記録。
 
+use super::text_select::{CELL, LINE, TextArea};
 use super::*;
 
 impl BoardApp {
@@ -7,7 +8,11 @@ impl BoardApp {
     pub(super) fn activity_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut d = div().flex().flex_col().gap_2();
         if self.recent.is_empty() {
-            d = d.child(div().text_color(theme::dim()).child("まだありません"));
+            d = d.child(div().text_color(theme::dim()).child(self.side_text(
+                "まだありません",
+                LINE,
+                false,
+            )));
         }
         for m in self.recent.iter().take(60) {
             let label = m.epic_id.map(|t| format!("#{t}")).unwrap_or_default();
@@ -22,8 +27,12 @@ impl BoardApp {
                     .when(epic.is_some(), |d| {
                         d.cursor_pointer().hover(|d| d.bg(theme::card_hover()))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(t) = epic {
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                        // なぞって文字を選んだとき・番号のリンクを押したときは、行を開かない
+                        // （リンクは欄の側で開く。text_select.rs）
+                        if let Some(t) = epic
+                            && !this.press_taken(TextArea::Side, e.position())
+                        {
                             this.select(Sel::Epic(t), cx)
                         }
                     }))
@@ -33,7 +42,7 @@ impl BoardApp {
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(theme::dim())
-                            .child(label),
+                            .child(self.side_text(label, LINE, false)),
                     )
                     .child(chip(m.kind.label(), kind_color(m.kind)))
                     .child(
@@ -42,25 +51,29 @@ impl BoardApp {
                             .min_w_0()
                             .text_xs()
                             .line_clamp(3)
-                            .child(self.ref_text(format!("recent-body-{}", m.id), &m.body, cx)),
+                            .child(self.side_text(&m.body, CELL, true)),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(theme::muted())
-                            .child(ago(m.created_at)),
+                            .child(self.side_text(ago(m.created_at), CELL, false)),
                     ),
             );
         }
-        side_frame("最近の動き", d.into_any_element())
+        self.side_frame("最近の動き", d.into_any_element(), cx)
     }
 
     /// 左のパネル: ccc2 自身の記録（エージェントの起動・送信など）。
-    pub(super) fn log_panel(&self) -> AnyElement {
+    pub(super) fn log_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut d = div().flex().flex_col().gap_1();
         if self.log.is_empty() {
-            d = d.child(div().text_color(theme::dim()).child("まだありません"));
+            d = d.child(div().text_color(theme::dim()).child(self.side_text(
+                "まだありません",
+                LINE,
+                false,
+            )));
         }
         for (t, s) in &self.log {
             d = d.child(
@@ -73,18 +86,18 @@ impl BoardApp {
                             .w(px(64.))
                             .flex_shrink_0()
                             .text_color(theme::muted())
-                            .child(ago(*t)),
+                            .child(self.side_text(ago(*t), LINE, false)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_color(theme::dim())
-                            .child(s.clone()),
+                            .child(self.side_text(s, CELL, false)),
                     ),
             );
         }
-        side_frame("ccc2 の記録", d.into_any_element())
+        self.side_frame("ccc2 の記録", d.into_any_element(), cx)
     }
 
     /// 左のパネル: Epic Agent に直接話す（その Epic Agent の画面と入力欄）。
@@ -402,29 +415,41 @@ pub(super) fn focus_chip(focus: Option<&(Project, i64)>) -> AnyElement {
 }
 
 /// 左のパネル（最近の動き・ccc2 の記録）の枠。
-pub(super) fn side_frame(title: &str, body: AnyElement) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .size_full()
-        .child(
-            div()
-                .px_3()
-                .py_2()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!("side-body-{title}")))
-                .flex_1()
-                .min_h_0()
-                .px_3()
-                .pb_3()
-                .overflow_y_scroll()
+impl BoardApp {
+    /// 左のパネルの枠（見出しと、スクロールする中身）。中身の文字は選んでコピーできる（text_select.rs）。
+    pub(super) fn side_frame(
+        &self,
+        title: &str,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_string()),
+            )
+            .child(
+                self.selectable_frame(
+                    TextArea::Side,
+                    div()
+                        .id(SharedString::from(format!("side-body-{title}")))
+                        .flex_1()
+                        .min_h_0()
+                        .px_3()
+                        .pb_3()
+                        .overflow_y_scroll(),
+                    cx,
+                )
                 .child(body),
-        )
-        .into_any_element()
+            )
+            .into_any_element()
+    }
 }
 
 impl BoardApp {
