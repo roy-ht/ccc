@@ -66,6 +66,8 @@ pub struct DiffReview {
     sel: Selection,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// 長い行を窓の幅で折り返すか（既定は折り返す。切ると横に送って読む）
+    wrap: bool,
     /// 返した結果（返した後はボタンを出さない）
     done: Option<String>,
     flash: Flash,
@@ -102,6 +104,7 @@ impl DiffReview {
             sel: Selection::default(),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            wrap: true,
             done: None,
             flash: Flash::default(),
             target,
@@ -258,6 +261,8 @@ impl DiffReview {
             "approve" => self.submit(true, cx),
             "changes" => self.submit(false, cx),
             "file" => self.scroll.scroll_to_top_of_item(b.parse().unwrap_or(0)),
+            // wrap: 長い行の折り返しを切り替える
+            "wrap" => self.wrap = !self.wrap,
             _ => eprintln!("ccc2: unknown diff command: {line}"),
         }
         cx.notify();
@@ -441,16 +446,19 @@ impl DiffReview {
                     .iter()
                     .any(|c| c.file == f.path && c.line == n && c.old == old)
             });
+            // 折り返すときは本文の欄だけを縮めて折り返す。行番号・印の欄は幅を固定し、
+            // 行の高さいっぱいに伸ばす（番号は 1 段目に出て、続きの段は空いたまま揃う）
             col = col.child(
                 div()
                     .flex()
-                    .whitespace_nowrap()
+                    .when(!self.wrap, |d| d.whitespace_nowrap())
                     .when_some(bg, |d, b| d.bg(b))
                     .child(
                         div()
                             .id(("gutter", fi * 1_000_000 + li))
                             .flex()
                             .flex_shrink_0()
+                            .whitespace_nowrap()
                             .when(commentable, |d| {
                                 d.cursor_pointer().hover(|d| d.bg(theme::card_selected()))
                             })
@@ -492,6 +500,7 @@ impl DiffReview {
                     )
                     .child(
                         div()
+                            .when(self.wrap, |d| d.flex_1().min_w_0())
                             .when(l.kind == LineKind::Hunk, |d| d.text_color(theme::dim()))
                             .child(self.sel.text(key, &rich, "\n", "")),
                     ),
@@ -607,6 +616,22 @@ impl Render for DiffReview {
                                     .text_xs()
                                     .text_color(theme::dim())
                                     .child(short_path(&self.target.workdir)),
+                            )
+                            .child(
+                                button(
+                                    "wrap",
+                                    if self.wrap {
+                                        "折り返す: 入"
+                                    } else {
+                                        "折り返す: 切"
+                                    },
+                                    theme::dim(),
+                                )
+                                .text_xs()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.wrap = !this.wrap;
+                                    cx.notify();
+                                })),
                             ),
                     )
                     .child(div().child(r.note.clone()))
@@ -641,7 +666,13 @@ impl Render for DiffReview {
                             .flex_1()
                             .min_w_0()
                             .p_3()
-                            .overflow_scroll()
+                            .map(|d| {
+                                if self.wrap {
+                                    d.overflow_y_scroll()
+                                } else {
+                                    d.overflow_scroll()
+                                }
+                            })
                             .track_scroll(&self.scroll)
                             .track_focus(&self.focus)
                             .key_context("Selectable")
