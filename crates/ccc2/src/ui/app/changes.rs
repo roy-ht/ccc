@@ -673,7 +673,7 @@ impl BoardApp {
                     .child(
                         div()
                             .text_color(theme::dim())
-                            .child(format!("Change #{}", c.id)),
+                            .child(self.sel_text(format!("Change #{}", c.id))),
                     )
                     .child(chip(
                         c.state.label(),
@@ -715,11 +715,11 @@ impl BoardApp {
                 div()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(c.title.clone()),
+                    .child(self.sel_text(&c.title)),
             )
-            .child(meta_row("リポジトリ", short_path(&c.repo)))
-            .child(meta_row("ブランチ", c.branch.clone()))
-            .child(meta_row(
+            .child(self.meta_row("リポジトリ", short_path(&c.repo)))
+            .child(self.meta_row("ブランチ", c.branch.clone()))
+            .child(self.meta_row(
                 "範囲",
                 format!(
                     "{}..{}",
@@ -727,7 +727,7 @@ impl BoardApp {
                     &c.head_rev[..c.head_rev.len().min(8)]
                 ),
             ))
-            .child(meta_row("Bundle", {
+            .child(self.meta_row("Bundle", {
                 let owners: Vec<String> = self
                     .stacks
                     .iter()
@@ -748,7 +748,7 @@ impl BoardApp {
                         .rounded_lg()
                         .border_1()
                         .border_color(theme::danger())
-                        .child(format!("基準のブランチ・先に積まれた変更と衝突しています: {f}（Main session の change_resolve で解消の Epic を作れます）")),
+                        .child(self.sel_text(format!("基準のブランチ・先に積まれた変更と衝突しています: {f}（Main session の change_resolve で解消の Epic を作れます）"))),
                 )
             })
             .when(c.state == ChangeState::Dropped, |d| {
@@ -756,16 +756,16 @@ impl BoardApp {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child("取り下げた Change です。統合ツリーには入りません。ブランチは残してあります（理由はやり取りの記録にあります）"),
+                        .child(self.sel_text("取り下げた Change です。統合ツリーには入りません。ブランチは残してあります（理由はやり取りの記録にあります）")),
                 )
             })
             .when_some(form, |d, reason| {
                 d.child(self.drop_section(id, reason, cx))
             })
-            .child(section_title("変更の量"))
+            .child(self.sel_title("変更の量"))
             .child(screen_box(&stat, 30))
-            .child(section_title("質問と回答"))
-            .child(self.timeline(cx))
+            .child(self.sel_title("質問と回答"))
+            .child(self.timeline())
             .into_any_element()
     }
 
@@ -779,12 +779,12 @@ impl BoardApp {
             .rounded_lg()
             .border_1()
             .border_color(theme::danger())
-            .child(section_title("取り下げる"))
+            .child(self.sel_title("取り下げる"))
             .child(
                 div()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("取り下げた Change は統合ツリーから外れ、後ろの Change の衝突がこれによるものなら解けます。ブランチは消しません。提案中の Bundle からは外します。"),
+                    .child(self.sel_text("取り下げた Change は統合ツリーから外れ、後ろの Change の衝突がこれによるものなら解けます。ブランチは消しません。提案中の Bundle からは外します。")),
             );
         match reason {
             None => {
@@ -802,12 +802,10 @@ impl BoardApp {
             }
             Some(r) => {
                 d = d
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Change #{id} を取り下げます。よろしいですか？")),
-                    )
-                    .child(meta_row("理由", r))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                        self.sel_text(format!("Change #{id} を取り下げます。よろしいですか？")),
+                    ))
+                    .child(self.meta_row("理由", r))
                     .child(
                         div()
                             .flex()
@@ -869,7 +867,7 @@ impl BoardApp {
                     .child(
                         div()
                             .text_color(theme::dim())
-                            .child(format!("Bundle #{id}")),
+                            .child(self.sel_text(format!("Bundle #{id}"))),
                     )
                     .child(chip(b.state.label(), bundle_color(b.state)))
                     .when_some(b.failure, |d, f| {
@@ -921,21 +919,21 @@ impl BoardApp {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(match b.failure {
+                        .child(self.sel_text(match b.failure {
                             Some(BundleFailure::Conflict) => "衝突した Change を解消してから（Main session の change_resolve）、同じ Bundle のまま再挑戦できます。衝突したままの Change があると再挑戦できません。",
                             Some(BundleFailure::Dirty) => "分岐元のブランチを開いている作業ディレクトリの未コミットの変更をコミットするか片付けてから、同じ Bundle のまま再挑戦できます。",
                             _ => "原因を取り除いてから、同じ Bundle のまま再挑戦できます（新しい Bundle は作りません）。",
-                        }),
+                        })),
                 )
             })
             .child(
                 div()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(b.title.clone()),
+                    .child(self.sel_text(&b.title)),
             )
-            .child(meta_row("リポジトリ", short_path(&b.repo)))
-            .child(section_title("含まれる Change"))
+            .child(self.meta_row("リポジトリ", short_path(&b.repo)))
+            .child(self.sel_title("含まれる Change"))
             .child({
                 let all: Vec<&Change> = self.stacks.iter().flat_map(|rs| rs.changes.iter()).collect();
                 let mut list = div().flex().flex_col().gap_1();
@@ -946,13 +944,13 @@ impl BoardApp {
                             div()
                                 .text_xs()
                                 .text_color(theme::dim())
-                                .child(format!("Change #{cid}（見つかりません）")),
+                                .child(self.sel_text(format!("Change #{cid}（見つかりません）"))),
                         ),
                     };
                 }
                 list
             })
-            .child(meta_row(
+            .child(self.meta_row(
                 "提案",
                 format!(
                     "{}（{}）{}",
@@ -961,7 +959,7 @@ impl BoardApp {
                     if b.auto { "・自動" } else { "" }
                 ),
             ))
-            .child(meta_row(
+            .child(self.meta_row(
                 "承認したら",
                 match b.mode {
                     BundleMode::Pr => "PR 用ブランチを作る（push と PR の作成は人間の許可を得て Main session が行う）".to_string(),
@@ -972,7 +970,7 @@ impl BoardApp {
                 },
             ))
             .when_some(b.branch.clone(), |d, br| {
-                d.child(meta_row(
+                d.child(self.meta_row(
                     if b.mode == BundleMode::Merge {
                         "マージ先"
                     } else {
@@ -982,21 +980,21 @@ impl BoardApp {
                 ))
             })
             .when(!b.note.is_empty(), |d| {
-                d.child(section_title("説明"))
-                    .child(div().child(b.note.clone()))
+                d.child(self.sel_title("説明"))
+                    .child(self.sel_text(&b.note))
             })
             .when_some(b.result.clone(), |d, r| {
-                d.child(section_title(
+                d.child(self.sel_title(
                     if b.failure.is_some() && !failed {
                         "前回の結果"
                     } else {
                         "結果"
                     },
                 ))
-                    .child(div().text_color(theme::dim()).child(r))
+                    .child(div().text_color(theme::dim()).child(self.sel_text(&r)))
             })
-            .child(section_title("質問と回答"))
-            .child(self.timeline(cx))
+            .child(self.sel_title("質問と回答"))
+            .child(self.timeline())
             .into_any_element()
     }
 }

@@ -57,6 +57,8 @@ struct Inner {
     head: Option<Pos>,
     dragging: bool,
     moved: bool,
+    /// `auto` で配る鍵の次の通し番号（描き始めに 0 へ戻す）
+    auto_seq: u32,
 }
 
 /// 選んでいる範囲と、選べる文字の一覧。
@@ -66,7 +68,21 @@ pub struct Selection(Rc<RefCell<Inner>>);
 impl Selection {
     /// 描き始めに呼ぶ（前回の一覧を捨てる）。
     pub fn begin(&self) {
-        self.0.borrow_mut().segs.clear();
+        let mut inner = self.0.borrow_mut();
+        inner.segs.clear();
+        inner.auto_seq = 0;
+    }
+
+    /// 鍵を描く順の通し番号で配る版（詳細の欄のように、まとまりに決まった番号が無い所で使う）。
+    /// 同じ並びで描き直せば鍵も同じになるので、描き直しても選んだ範囲は残る。
+    pub fn auto(&self, rich: &Rich, sep: &'static str) -> SelText {
+        let key = {
+            let mut inner = self.0.borrow_mut();
+            let n = inner.auto_seq;
+            inner.auto_seq += 1;
+            (0, n)
+        };
+        self.text(key, rich, sep, "")
     }
 
     /// 選べる文字のまとまりを作る（表示の順に呼ぶこと）。
@@ -182,6 +198,25 @@ impl Selection {
             .iter()
             .find(|(r, _)| r.start <= hit.idx && hit.idx < r.end)
             .map(|(_, u)| u.clone())
+    }
+
+    /// 最後に押してから離すまでの間に、なぞって範囲を選んだか（押した所の行を開く操作を、
+    /// なぞって選んだときには行わないために使う）。
+    pub fn dragged(&self) -> bool {
+        self.0.borrow().moved
+    }
+
+    /// その位置の文字がリンクなら、その行き先（文字の上にあるときだけ）。
+    pub fn link_at(&self, p: Point<Pixels>) -> Option<String> {
+        let inner = self.0.borrow();
+        inner.segs.iter().find_map(|seg| {
+            let layout = seg.slot.borrow().clone()?;
+            let idx = layout.index_for_position(p).ok()?;
+            seg.links
+                .iter()
+                .find(|(r, _)| r.start <= idx && idx < r.end)
+                .map(|(_, u)| u.clone())
+        })
     }
 
     /// 全部を選ぶ。
@@ -524,6 +559,52 @@ mod tests {
         // 描き方の並びも文字の境目で切れる（gpui の StyledText が受け付ける）
         let runs = to_runs(t.text.len(), &t.runs, t.sel.as_ref(), &TextStyle::default());
         let _ = StyledText::new(t.text).with_runs(runs);
+    }
+
+    #[test]
+    fn auto_keys_follow_draw_order() {
+        // 詳細の欄: 描く順の通し番号が鍵。描き直しても同じ並びなら、選んだ範囲は残る
+        let s = Selection::default();
+        let draw = |s: &Selection| {
+            s.begin();
+            let a = s.auto(&Rich::plain("Epic #45"), "\n");
+            let b = s.auto(&Rich::plain("目的"), "\n");
+            let c = s.auto(&Rich::plain("優先度"), "\n");
+            let d = s.auto(&Rich::plain("高"), "\t");
+            (a, b, c, d)
+        };
+        draw(&s);
+        s.set_range(
+            Pos {
+                key: (0, 0),
+                idx: 0,
+            },
+            Pos {
+                key: (0, 3),
+                idx: 3,
+            },
+        );
+        assert_eq!(
+            s.selected_text().as_deref(),
+            Some("Epic #45\n目的\n優先度\t高")
+        );
+        let (_, b, _, _) = draw(&s);
+        assert_eq!(b.sel, Some(0..6));
+        assert!(!s.dragged());
+    }
+
+    #[test]
+    fn links_are_copied_as_shown() {
+        // 番号のリンク（#45）は飾りと行き先だけで、写す文字は見えているとおり
+        let s = Selection::default();
+        s.begin();
+        let mut r = Rich::plain("Epic #45 を見て");
+        r.links.push((5..8, "ccc2:epic:45".into()));
+        let _ = s.auto(&r, "\n");
+        s.select_all();
+        assert_eq!(s.selected_text().as_deref(), Some("Epic #45 を見て"));
+        // 描いていない（形が無い）ときは、位置からリンクを引かない
+        assert_eq!(s.link_at(gpui::point(px(0.), px(0.))), None);
     }
 
     #[test]

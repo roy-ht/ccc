@@ -1,9 +1,8 @@
 //! 文の中の Epic・Task・レビュー・Bundle・Change の番号のリンク（見つけ方は ui/refs.rs）。
-//! 実在の判定に使う索引と、押したときに開く処理、Markdown でない文を描く部品。
+//! 実在の判定に使う索引と、押したときに開く処理（Markdown でない文の描き方は text_select.rs）。
 
 use super::*;
-use crate::ui::refs::{self, Ref};
-use gpui::{HighlightStyle, InteractiveText, StyledText, UnderlineStyle};
+use crate::ui::refs::Ref;
 
 /// このアカウントの Task Board にある、リンクにしてよい番号（reload で作り直す）。
 #[derive(Default)]
@@ -108,55 +107,5 @@ impl BoardApp {
     /// 実在の判定（`refs::find` などに渡す）。
     pub(super) fn ref_known(&self) -> impl Fn(Ref) -> bool + '_ {
         |r| self.refs.known(r)
-    }
-
-    /// 飾りの無い文（エージェントの文）を、番号のリンク付きで描く。リンクが無ければ文字のまま。
-    pub(super) fn ref_text(
-        &self,
-        id: impl Into<SharedString>,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let found = refs::find(text, &self.ref_known());
-        if found.is_empty() {
-            return div().child(text.to_string()).into_any_element();
-        }
-        let color = theme::accent();
-        let highlights: Vec<_> = found
-            .iter()
-            .map(|(r, _)| {
-                (
-                    r.clone(),
-                    HighlightStyle {
-                        color: Some(color.into()),
-                        underline: Some(UnderlineStyle {
-                            color: Some(color.into()),
-                            thickness: px(1.),
-                            wavy: false,
-                        }),
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect();
-        let ranges: Vec<_> = found.iter().map(|(r, _)| r.clone()).collect();
-        let targets: Vec<Ref> = found.into_iter().map(|(_, t)| t).collect();
-        let app = cx.entity().downgrade();
-        let id: SharedString = id.into();
-        div()
-            .child(
-                InteractiveText::new(
-                    id,
-                    StyledText::new(text.to_string()).with_highlights(highlights),
-                )
-                .on_click(ranges, move |ix, _, cx| {
-                    // 行全体を押したとき（最近の動きの行など）の動きより先に、リンクの行き先へ移る
-                    cx.stop_propagation();
-                    if let Some(&r) = targets.get(ix) {
-                        let _ = app.update(cx, |this, cx| this.open_ref(r, cx));
-                    }
-                }),
-            )
-            .into_any_element()
     }
 }

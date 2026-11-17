@@ -26,10 +26,7 @@ impl BoardApp {
             .flex()
             .flex_col()
             .gap_2()
-            .child(section_title(&format!(
-                "レビュー依頼（答えていないもの {}）",
-                open.len()
-            )));
+            .child(self.sel_title(&format!("レビュー依頼（答えていないもの {}）", open.len())));
         for r in &open {
             d = d.child(self.open_review_card(e, r, cx));
         }
@@ -58,25 +55,37 @@ impl BoardApp {
                     .items_center()
                     .gap_2()
                     .text_xs()
-                    .child(div().text_color(theme::muted()).child(format!("#{}", r.id)))
+                    .child(
+                        div()
+                            .text_color(theme::muted())
+                            .child(self.sel_text(format!("#{}", r.id))),
+                    )
                     .child(chip(r.state.label(), color))
-                    .child(div().text_color(theme::dim()).child(r.task_label()))
+                    .child(
+                        div()
+                            .text_color(theme::dim())
+                            .child(self.sel_cell(r.task_label())),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_color(theme::dim())
-                            .child(if r.response.is_empty() {
-                                r.note.clone()
+                            .child(self.sel_cell(if r.response.is_empty() {
+                                &r.note
                             } else {
-                                r.response.clone()
-                            }),
+                                &r.response
+                            })),
                     )
                     .when(!who.is_empty(), |d| {
-                        d.child(div().text_color(theme::muted()).child(who))
+                        d.child(div().text_color(theme::muted()).child(self.sel_cell(who)))
                     })
-                    .child(div().text_color(theme::muted()).child(ago(r.updated_at))),
+                    .child(
+                        div()
+                            .text_color(theme::muted())
+                            .child(self.sel_cell(ago(r.updated_at))),
+                    ),
             );
         }
         Some(d.into_any_element())
@@ -107,7 +116,7 @@ impl BoardApp {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(theme::accent())
-                                .child(format!("🌐 {url}")),
+                                .child(self.sel_text(format!("🌐 {url}"))),
                         )
                         .children(up.map(|ok| {
                             div()
@@ -137,18 +146,16 @@ impl BoardApp {
                         .unwrap_or_else(|| "作業ディレクトリ".into())
                 );
                 for f in &r.files {
-                    targets = targets.child(
-                        div()
-                            .truncate()
-                            .text_color(theme::accent())
-                            .child(format!("± {}", display_path(f, e.effective_dir()))),
-                    );
+                    targets =
+                        targets.child(div().truncate().text_color(theme::accent()).child(
+                            self.sel_text(format!("± {}", display_path(f, e.effective_dir()))),
+                        ));
                 }
                 targets = targets.child(
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(format!("比べる範囲: {range}")),
+                        .child(self.sel_text(format!("比べる範囲: {range}"))),
                 );
                 targets = targets.child(div().flex().child(button(
                     &format!("review-{id}-diff"),
@@ -177,7 +184,7 @@ impl BoardApp {
                                     } else {
                                         theme::dim()
                                     })
-                                    .child(format!(
+                                    .child(self.sel_text(format!(
                                         "📄 {}{}",
                                         display_path(f, e.effective_dir()),
                                         if exists {
@@ -185,7 +192,7 @@ impl BoardApp {
                                         } else {
                                             "（見つかりません）"
                                         }
-                                    )),
+                                    ))),
                             )
                             .when(exists, |d| {
                                 d.child(button(
@@ -224,12 +231,26 @@ impl BoardApp {
                     .gap_2()
                     .text_xs()
                     .child(chip("レビュー待ち", theme::warn()))
-                    .child(div().text_color(theme::dim()).child(format!("#{id}")))
+                    .child(
+                        div()
+                            .text_color(theme::dim())
+                            .child(self.sel_text(format!("#{id}"))),
+                    )
                     .child(chip(r.kind.label(), theme::dim()))
-                    .child(div().flex_1().min_w_0().truncate().child(task))
-                    .child(div().text_color(theme::muted()).child(ago(r.created_at))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.sel_cell(task)),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme::muted())
+                            .child(self.sel_cell(ago(r.created_at))),
+                    ),
             )
-            .child(div().child(r.note.clone()))
+            .child(self.sel_text(&r.note))
             .child(targets)
             .child(
                 div()
