@@ -51,10 +51,15 @@ impl Orchestrator {
         self.shared().profile_error.clone()
     }
 
-    /// 起動の前の準備（設定を配る・作業ディレクトリを信頼済みにする）。書き換えを見つけたら記録する。
-    pub(super) fn prepare(&mut self, cwd: &str, epic_id: Option<i64>) -> Result<(), String> {
+    /// 起動の前の準備（設定を配る・作業ディレクトリと `trust` を信頼済みにする）。書き換えを見つけたら記録する。
+    pub(super) fn prepare(
+        &mut self,
+        cwd: &str,
+        trust: &[String],
+        epic_id: Option<i64>,
+    ) -> Result<(), String> {
         self.last_profile_check = Some(Instant::now());
-        match launch::prepare(&self.paths, cwd) {
+        match launch::prepare(&self.paths, cwd, trust) {
             Ok(synced) => {
                 self.shared().profile_error = None;
                 self.report_restored(&synced, epic_id);

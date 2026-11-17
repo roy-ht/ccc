@@ -1,5 +1,6 @@
 //! 実行基盤への接続と、端末の出来事（作成・状態報告・終了）の反映。
 
+use super::alerts::Alerter;
 use super::*;
 
 impl Orchestrator {
@@ -132,6 +133,8 @@ impl Orchestrator {
                     }
                     a.status = status.clone();
                 }
+                // claude が状態を報告したら、画面の確認から作った「確認待ち」はその報告に任せる
+                self.screen_prompts.remove(&name);
                 self.on_status(&name, status.as_ref());
             }
             Event::Finished {
@@ -180,58 +183,54 @@ impl Orchestrator {
         let Some(epic_id) = launch::epic_id_of_agent(name) else {
             return;
         };
-        let Ok(epic) = self.board.get_epic(epic_id) else {
-            return;
+        // self.alerter() は self 全体を借りるので、使う所だけを分けて借りる
+        let alerter = Alerter {
+            board: &self.board,
+            account_id: &self.account.id,
+            account_label: self.account.label(),
         };
-        let state = status.map(|s| s.state.as_str()).unwrap_or("");
-        if state == "blocked" {
-            if epic.state == EpicState::Running {
-                let what = status.and_then(|s| s.msg.clone()).unwrap_or_else(|| {
-                    status
-                        .and_then(|s| s.kind.clone())
-                        .unwrap_or_else(|| "確認".into())
-                });
-                self.check(self.board.set_epic_state(epic_id, EpicState::NeedsDecision));
-                let question = status.and_then(|s| s.kind.as_deref()) == Some("question");
-                self.raise(
-                    format!("blocked:{epic_id}:{}", now_ms()),
-                    if question {
-                        ccc2_board::NotifyEvent::Question
-                    } else {
-                        ccc2_board::NotifyEvent::Permission
-                    },
-                    &self.epic_subject(epic_id),
-                    false,
-                );
-                let body = if question {
-                    format!("質問への答えを待っています: {what}")
-                } else {
-                    format!("権限の確認で止まっています: {what}")
-                };
-                self.post(ccc_msg(Some(epic_id), MessageKind::Decision, body));
-                self.blocked_epics.insert(epic_id);
-            }
-        } else if self.blocked_epics.remove(&epic_id) && epic.state == EpicState::NeedsDecision {
-            self.check(self.board.set_epic_state(epic_id, EpicState::Running));
-        }
+        let r = epic_status(
+            &self.board,
+            &alerter,
+            &mut self.blocked_epics,
+            epic_id,
+            status,
+        );
+        self.check(r);
     }
 
-    /// 新しい作業ディレクトリで claude が出す「フォルダを信頼するか」の確認に答える。
-    /// この確認は状態報告の対象外なので、状態の無いエージェントだけ画面を確かめる。
-    pub(super) fn handle_trust(&mut self, c: &Client) {
-        let candidates: Vec<String> = {
+    /// 状態の報告が無い・入力待ちのエージェントの画面を確かめ、Claude Code の確認で止まっていないかを見る。
+    /// - 作業ディレクトリを信頼するかの確認: ccc2 が渡した作業ディレクトリなので答える
+    /// - そのほかの確認（--add-dir の信頼など）: claude は状態を報告しないので、「確認待ち」の状態の報告を
+    ///   ccc2 が作り、権限の確認と同じ道（on_status）で人間と Main session に知らせ、画面にも出す
+    /// - 確認が消えたら、元の状態に戻す（claude が状態を報告したら、その報告に任せる）
+    pub(super) fn scan_prompts(&mut self, c: &Client) {
+        let candidates: Vec<(String, Duration)> = {
             let s = self.shared();
             s.agents
                 .iter()
-                .filter(|(_, a)| a.live && a.status.is_none())
-                .map(|(n, _)| n.clone())
+                .filter(|(n, a)| a.live && n.as_str() != launch::LOGIN)
+                .filter_map(|(n, a)| {
+                    let every = match a.status.as_ref() {
+                        None => Duration::from_secs(2),
+                        Some(st) if st.kind.as_deref() == Some(SCREEN_PROMPT_KIND) => {
+                            Duration::from_secs(2)
+                        }
+                        // 入力待ちの間に出る確認も拾う（作業中・claude が報告した確認待ちは見ない）
+                        Some(st) if st.state == "idle" || st.state == "done" => {
+                            Duration::from_secs(10)
+                        }
+                        Some(_) => return None,
+                    };
+                    Some((n.clone(), every))
+                })
                 .collect()
         };
-        for name in candidates {
+        for (name, every) in candidates {
             if self
                 .trust_checked
                 .get(&name)
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                .is_some_and(|t| t.elapsed() < every)
             {
                 continue;
             }
@@ -239,11 +238,113 @@ impl Orchestrator {
             let Ok(screen) = c.read(&name, 0) else {
                 continue;
             };
-            if is_trust_prompt(&screen) {
-                // 既定の選択肢は「No, exit」なので、下に移してから確定する
-                let _ = c.keys(&name, &["down", "enter"]);
-                self.log(format!("{name}: 作業ディレクトリを信頼済みにしました"));
+            match screen_prompt(&screen) {
+                Some(ScreenPrompt::Trust) => {
+                    // 既定の選択肢は「No, exit」なので、下に移してから確定する
+                    let _ = c.keys(&name, &["down", "enter"]);
+                    self.log(format!("{name}: 作業ディレクトリを信頼済みにしました"));
+                }
+                Some(ScreenPrompt::Waiting(what)) => self.mark_screen_prompt(&name, what),
+                None => self.clear_screen_prompt(&name),
             }
         }
     }
+
+    /// 画面の確認で止まっているエージェントを「確認待ち」にする（はじめて見つけたときだけ知らせる）。
+    fn mark_screen_prompt(&mut self, name: &str, what: String) {
+        let status = Status {
+            state: "blocked".into(),
+            kind: Some(SCREEN_PROMPT_KIND.into()),
+            msg: Some(what.clone()),
+            app: None,
+        };
+        let first = !self.screen_prompts.contains_key(name);
+        let prev = {
+            let mut s = self.shared();
+            let Some(a) = s.agents.get_mut(name) else {
+                return;
+            };
+            // 端末の一覧を読み直すと消えるので、見つけるたびに付け直す
+            let prev = a.status.replace(status.clone());
+            prev.filter(|st| st.kind.as_deref() != Some(SCREEN_PROMPT_KIND))
+        };
+        if first {
+            self.screen_prompts.insert(name.to_string(), prev);
+            self.log(format!(
+                "{name}: Claude Code の確認で止まっています（{what}）"
+            ));
+            self.on_status(name, Some(&status));
+        }
+    }
+
+    /// 画面から確認が消えたら、「確認待ち」を外して元の状態に戻す。
+    fn clear_screen_prompt(&mut self, name: &str) {
+        let Some(prev) = self.screen_prompts.remove(name) else {
+            return;
+        };
+        {
+            let mut s = self.shared();
+            if let Some(a) = s.agents.get_mut(name)
+                && a.status
+                    .as_ref()
+                    .is_some_and(|st| st.kind.as_deref() == Some(SCREEN_PROMPT_KIND))
+            {
+                a.status = prev.clone();
+            }
+        }
+        self.on_status(name, prev.as_ref());
+    }
+}
+
+/// Epic Agent の状態の報告を Epic に反映する（Task Board と通知の台帳だけを使う。テストのため切り離す）。
+/// - 確認待ちになったら: Epic を要判断にし、人間に知らせ（通知の台帳）、Main session にやり取りで知らせる
+/// - 確認待ちでなくなったら: 要判断にした Epic を実行中に戻す
+pub(super) fn epic_status(
+    board: &Board,
+    alerter: &Alerter<'_>,
+    blocked_epics: &mut HashSet<i64>,
+    epic_id: i64,
+    status: Option<&Status>,
+) -> Result<(), ccc2_board::Error> {
+    let Ok(epic) = board.get_epic(epic_id) else {
+        return Ok(());
+    };
+    let state = status.map(|s| s.state.as_str()).unwrap_or("");
+    if state == "blocked" {
+        if epic.state == EpicState::Running {
+            let kind = status.and_then(|s| s.kind.as_deref());
+            let what = status
+                .and_then(|s| s.msg.clone())
+                .unwrap_or_else(|| kind.map(str::to_string).unwrap_or_else(|| "確認".into()));
+            board.set_epic_state(epic_id, EpicState::NeedsDecision)?;
+            let question = kind == Some("question");
+            alerter.raise(
+                format!("blocked:{epic_id}:{}", now_ms()),
+                if question {
+                    ccc2_board::NotifyEvent::Question
+                } else {
+                    ccc2_board::NotifyEvent::Permission
+                },
+                &alerter.epic_subject(epic_id),
+                false,
+            );
+            let body = if question {
+                format!("質問への答えを待っています: {what}")
+            } else if kind == Some(SCREEN_PROMPT_KIND) {
+                format!(
+                    "Claude Code の確認の画面で止まっています（状態の報告が無いため、ccc2 が画面から見つけました。Epic Agent の画面を開いて答えてください）: {what}"
+                )
+            } else {
+                format!("権限の確認で止まっています: {what}")
+            };
+            // 画面から見つけた確認は、人間が画面を開くまで気づけないので Main session にも知らせる
+            let screen = kind == Some(SCREEN_PROMPT_KIND);
+            board
+                .add_message(&ccc_msg(Some(epic_id), MessageKind::Decision, body).notify(screen))?;
+            blocked_epics.insert(epic_id);
+        }
+    } else if blocked_epics.remove(&epic_id) && epic.state == EpicState::NeedsDecision {
+        board.set_epic_state(epic_id, EpicState::Running)?;
+    }
+    Ok(())
 }

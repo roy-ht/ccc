@@ -295,9 +295,27 @@ fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> 
 }
 
 /// `.claude.json` を整える: 初回の案内は済んだことにし、`dirs` を信頼済みにする。
+///
+/// claude は動いている間もこのファイルを書き換える。claude と同じロック（`.claude.json.lock` の
+/// ディレクトリ。proper-lockfile の形）を取ってから読み直して書き、claude の書き込みを消さないようにする。
+/// 直すことが無ければロックを取らず、書かない。
 pub fn prepare_claude_json(paths: &Paths, dirs: &[&str]) -> Result<(), String> {
     let path = paths.claude_dir().join(".claude.json");
-    let mut v: Value = std::fs::read_to_string(&path)
+    if claude_json_patch(&path, dirs).is_none() {
+        return Ok(());
+    }
+    let _lock = ConfigLock::acquire(&path)?;
+    let Some(v) = claude_json_patch(&path, dirs) else {
+        return Ok(());
+    };
+    let mut b = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+    b.push(b'\n');
+    write_atomic(&path, &b).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// 今の `.claude.json` に、初回の案内を済んだことにした印と `dirs` の信頼を足したもの。変わらなければ None。
+fn claude_json_patch(path: &Path, dirs: &[&str]) -> Option<Value> {
+    let mut v: Value = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({}));
@@ -313,12 +331,54 @@ pub fn prepare_claude_json(paths: &Paths, dirs: &[&str]) -> Result<(), String> {
         p.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
         p.insert("hasCompletedProjectOnboarding".into(), Value::Bool(true));
     }
-    if v == before {
-        return Ok(());
+    (v != before).then_some(v)
+}
+
+/// claude（proper-lockfile）と同じ形のロック: `<ファイル>.lock` のディレクトリを作れた者が持つ。
+/// claude は持っている間ロックの時刻を更新するので、古いまま（STALE より前）のロックは持ち主が
+/// いなくなったものとみなして消す。
+struct ConfigLock(PathBuf);
+
+impl ConfigLock {
+    const STALE: std::time::Duration = std::time::Duration::from_secs(10);
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+    fn acquire(file: &Path) -> Result<ConfigLock, String> {
+        let mut lock = file.as_os_str().to_owned();
+        lock.push(".lock");
+        let lock = PathBuf::from(lock);
+        let start = std::time::Instant::now();
+        loop {
+            match std::fs::create_dir(&lock) {
+                Ok(()) => return Ok(ConfigLock(lock)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(&lock)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > Self::STALE);
+                    if stale {
+                        let _ = std::fs::remove_dir(&lock);
+                        continue;
+                    }
+                }
+                Err(e) => return Err(format!("{}: {e}", lock.display())),
+            }
+            if start.elapsed() > Self::WAIT {
+                return Err(format!(
+                    "{} のロックを取れません（claude が書き込み中のまま）",
+                    file.display()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
-    let mut b = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
-    b.push(b'\n');
-    write_atomic(&path, &b).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+impl Drop for ConfigLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
 }
 
 /// profile/mcp.json（ユーザー単位の MCP サーバー）があれば、その場所。
@@ -361,6 +421,10 @@ fn write_atomic(path: &Path, body: &[u8]) -> std::io::Result<()> {
             .unwrap_or_default()
     ));
     std::fs::write(&tmp, body)?;
+    // 元のファイルの権限を引き継ぐ（.claude.json は本人だけが読める）
+    if let Ok(m) = std::fs::metadata(path) {
+        std::fs::set_permissions(&tmp, m.permissions())?;
+    }
     std::fs::rename(tmp, path)
 }
 
@@ -528,6 +592,63 @@ mod tests {
         assert_eq!(v["projects"]["/a"]["hasTrustDialogAccepted"], true);
         assert_eq!(v["projects"]["/a"]["allowedTools"], json!([]));
         assert_eq!(v["projects"]["/b"]["hasTrustDialogAccepted"], true);
+    }
+
+    /// claude と同じロックを取ってから書く: 持たれている間は待ち、古いロックは消して進む。
+    /// 直すことが無ければロックを待たずに終わる
+    #[test]
+    fn claude_json_is_written_under_claudes_lock() {
+        let (_t, p) = tmp_paths();
+        std::fs::create_dir_all(p.claude_dir()).unwrap();
+        let file = p.claude_dir().join(".claude.json");
+        let lock = p.claude_dir().join(".claude.json.lock");
+        std::fs::write(&file, r#"{"numStartups":1}"#).unwrap();
+        // claude が持っているロック: 外れるまで書かない。外れたら、その間の claude の書き込みを残して足す
+        std::fs::create_dir(&lock).unwrap();
+        let (f2, l2) = (file.clone(), lock.clone());
+        let claude = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::write(&f2, r#"{"numStartups":2}"#).unwrap();
+            std::fs::remove_dir(&l2).unwrap();
+        });
+        prepare_claude_json(&p, &["/a"]).unwrap();
+        claude.join().unwrap();
+        let v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(v["numStartups"], 2);
+        assert_eq!(v["projects"]["/a"]["hasTrustDialogAccepted"], true);
+        assert!(!lock.exists(), "ロックを外す");
+        // 持ち主のいない古いロックは消して進む
+        std::fs::create_dir(&lock).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::open(&lock)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        prepare_claude_json(&p, &["/b"]).unwrap();
+        let v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(v["projects"]["/b"]["hasTrustDialogAccepted"], true);
+        assert!(!lock.exists());
+        // 直すことが無ければ、ロックがあっても待たずに終わる
+        std::fs::create_dir(&lock).unwrap();
+        let start = std::time::Instant::now();
+        prepare_claude_json(&p, &["/a", "/b"]).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert!(lock.exists(), "ほかの者のロックには触らない");
+    }
+
+    /// 書き直しても、元のファイルの権限（本人だけ）を引き継ぐ
+    #[cfg(unix)]
+    #[test]
+    fn claude_json_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_t, p) = tmp_paths();
+        std::fs::create_dir_all(p.claude_dir()).unwrap();
+        let file = p.claude_dir().join(".claude.json");
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        prepare_claude_json(&p, &["/a"]).unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     /// オブジェクト・配列であるべき所がほかの形なら、空にしてから足す

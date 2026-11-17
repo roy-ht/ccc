@@ -158,8 +158,10 @@ pub struct Orchestrator {
     blocked_epics: HashSet<i64>,
     /// 前の tick で動いていたエージェント（止まったら利用量の起動を閉じる）
     live_agents: HashSet<String>,
-    /// 状態報告の無いエージェントの画面を最後に確かめた時刻
+    /// 状態報告の無い・入力待ちのエージェントの画面を最後に確かめた時刻
     trust_checked: HashMap<String, Instant>,
+    /// 画面に Claude Code の確認が出ていて「確認待ち」にしたエージェント → その前の状態の報告
+    screen_prompts: HashMap<String, Option<Status>>,
     /// 終わった Epic のエージェントを止める予定時刻
     stop_at: HashMap<i64, Instant>,
     main_started_at: Option<Instant>,
@@ -297,6 +299,7 @@ impl Orchestrator {
             blocked_epics: HashSet::new(),
             live_agents: HashSet::new(),
             trust_checked: HashMap::new(),
+            screen_prompts: HashMap::new(),
             stop_at: HashMap::new(),
             main_started_at: None,
             rules_seen: None,
@@ -474,7 +477,7 @@ impl Orchestrator {
         if !blocked {
             self.ensure_main(&c);
         }
-        self.handle_trust(&c);
+        self.scan_prompts(&c);
         if !blocked {
             self.start_ready_epics(&c);
         }
@@ -512,6 +515,45 @@ fn apply_info(a: &mut AgentView, t: &TerminalInfo) {
 
 pub fn is_trust_prompt(screen: &str) -> bool {
     screen.contains("trust this folder") && screen.contains("Yes, I trust")
+}
+
+/// 画面の確認から作る「確認待ち」の状態の報告の kind（claude 自身の報告と区別する）。
+pub const SCREEN_PROMPT_KIND: &str = "screen";
+
+/// 画面に出ている、人間の入力を待つ Claude Code の確認。
+#[derive(Debug, PartialEq)]
+pub enum ScreenPrompt {
+    /// 作業ディレクトリを信頼するかの確認（ccc2 が作業ディレクトリとして渡したものなので、ccc2 が答える）
+    Trust,
+    /// そのほかの確認（状態の報告が無いので、ccc2 が見つけて人間に知らせる）。中身は何の確認か
+    Waiting(String),
+}
+
+/// 画面に人間の入力を待つ確認が出ているか。claude は起動の直後の確認（--add-dir の信頼など）では
+/// 状態を報告しないので、画面の文字で見分ける（Claude Code 2.1.326 の文で確かめた）。
+pub fn screen_prompt(screen: &str) -> Option<ScreenPrompt> {
+    if is_trust_prompt(screen) {
+        return Some(ScreenPrompt::Trust);
+    }
+    const ADD_DIR: &str = "Adding a new directory:";
+    if let Some(i) = screen.find(ADD_DIR)
+        && screen.contains("Yes, add it")
+    {
+        let dir = screen[i + ADD_DIR.len()..]
+            .lines()
+            .map(|l| l.trim_matches(|c: char| c.is_whitespace() || "│|╭╮╰╯─".contains(c)))
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
+        return Some(ScreenPrompt::Waiting(format!(
+            "足すディレクトリ（--add-dir）を信頼するかの確認: {dir}"
+        )));
+    }
+    if screen.contains("Enter to confirm") && screen.contains("Esc to cancel") {
+        return Some(ScreenPrompt::Waiting(
+            "Claude Code の確認の画面（Enter で確定・Esc で取り消し）".into(),
+        ));
+    }
+    None
 }
 
 /// アカウントの Task Board を開く。開けなければ、落ちずに理由を返す（画面に出す）。
