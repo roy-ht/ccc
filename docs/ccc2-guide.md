@@ -86,7 +86,8 @@ PATH 以外の環境変数は、アカウントの `env`（secret でないも�
   （書き換えられていると 30 秒以内に戻し、書き換えられた内容を `logs/tampered-*` に残して Task Board に記録する）
 - settings.json の env に `ANTHROPIC_AUTH_TOKEN` などの認証の値を書かない（書いてあるとエージェントを起動しない）。secret で渡す
 - statusLine は ccc2 が使う（モデル・コンテキスト量・コスト・稼働時間・利用上限を受け取り、Main session と Epic の詳細に出す）
-- 初回の案内とフォルダの信頼の確認は出さない（ccc2 が済ませておく）
+- 初回の案内とフォルダの信頼の確認は出さない（ccc2 が済ませておく）。Epic Agent では、作業ディレクトリに加えて
+  登録した Project のディレクトリと共有するディレクトリ（`--add-dir` で渡すもの）も信頼済みにする（[ccc2-trust-prompts.md](ccc2-trust-prompts.md)）
 
 ### 認証
 
@@ -590,6 +591,8 @@ Change の詳細にも所属する Bundle、Bundle の詳細にも含まれる C
 - アプリを閉じても、エージェントは実行基盤の中で動き続ける。次に開くと続きから表示する
 - 回線が切れて送れなかった指示は「送信待ち」として溜め、届けられるようになってから送る
 - 新しい作業ディレクトリで claude が出す「フォルダを信頼するか」の確認には、ccc2 が自動で答える
+- エージェントが Claude Code のそのほかの確認の画面（`--add-dir` の信頼など、状態を報告しない確認）で止まっていたら、
+  ccc2 が画面から見つけて「確認待ち」にし、人間と Main session に知らせる（[ccc2-trust-prompts.md](ccc2-trust-prompts.md)）
 - ccc2 を起動したシェルの環境変数は、ほぼそのままエージェントに引き継ぐ。ただし `CLAUDE*` / `ANTHROPIC_*` / `TMUX` などは除く
   （claude の認証や接続先はアカウントの設定で決めるため）。実行基盤が既に動いているときは、実行基盤を止めて起動し直すと反映される
 - まだできないこと: リモートのホストでの実行、設定の同期（[specs/ccc2/overview.md](../specs/ccc2/overview.md) の進め方を参照）
