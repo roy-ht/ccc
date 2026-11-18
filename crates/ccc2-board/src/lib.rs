@@ -5,6 +5,7 @@
 //! `data_version` の変化で気づく（`Board::data_version`）。
 
 mod artifact;
+pub mod background;
 pub mod chat;
 mod cleanup;
 mod criteria;
@@ -28,6 +29,7 @@ mod task;
 pub mod text;
 mod usage;
 
+pub use background::{BgKind, BgTask};
 pub use chat::{
     ChatMessage, ChatRole, ChatStore, Part, SystemKind, split_reminders, without_reminders,
 };
