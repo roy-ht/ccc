@@ -592,7 +592,6 @@ fn background_box(id: &'static str, agent: Option<&AgentView>) -> Option<AnyElem
         d = d.child(
             div()
                 .text_color(theme::dim())
-                .truncate()
                 .child(format!("・{}", background_line(t, now))),
         );
     }
