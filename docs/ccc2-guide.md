@@ -503,6 +503,11 @@ Epic の詳細の「Explorer」で、その Epic の worktree を別ウィンド
 リポジトリの枠（「リポジトリ ~/mydocs/ccc」・基準のブランチ・統合ツリー）が続き、枠の中に Bundle と Change が並ぶ。
 Bundle はリポジトリごとに作るので、まとまりの中はリポジトリの枠のまま分けている。
 
+基準のブランチ（分岐元であり、マージ先）は Epic ごとに持つ。既定は Epic を作ったときの本体の今のブランチで、
+人間が指定したブランチにもできる。基準のブランチが違う Change は同じ Bundle に入れられない。
+取り込みが済んだ Epic のブランチと worktree は、3 日たつと ccc2 が自動で片付ける
+（[ccc2-epic-branch-cleanup.md](ccc2-epic-branch-cleanup.md)）。
+
 - リポジトリの Project は、そこに積まれた Change を作った Epic の Project で決める
 - 1 つのリポジトリを複数の Project が使っている（別の Project の Epic の Change が同じリポジトリに積まれている）ときは、
   「ccc ・ ccc-docs」のように Project 名を並べた見出しに、そのリポジトリを置く（同じリポジトリを 2 か所に分けて出さない）

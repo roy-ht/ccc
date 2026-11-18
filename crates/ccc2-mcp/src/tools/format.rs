@@ -84,6 +84,9 @@ pub(super) fn projects(board: &Board) -> Result<String, String> {
                 p.cleanup.join(", ")
             ));
         }
+        if p.auto_cleanup_off {
+            out.push_str("  - 取り込みが済んだ Epic のブランチと worktree の自動の片付け: 切っている（人間が画面の Project の設定で入れられる）\n");
+        }
         if let Some(first) = p.instructions.lines().find(|l| !l.trim().is_empty()) {
             out.push_str(&format!(
                 "  - 追加の指示（{} 文字。Epic Agent の役割の説明に足される。全文は project_focus で）: {}\n",
