@@ -134,7 +134,11 @@ pub(crate) enum Fact {
     /// 裏の作業が始まった
     Start(Started),
     /// 終わった・止めた
-    End { task_id: String, at: i64, why: String },
+    End {
+        task_id: String,
+        at: i64,
+        why: String,
+    },
     /// その種類の作業をすべて終わりにする（ScheduleWakeup の起き直し・止めた）
     EndKind { kind: BgKind, at: i64, why: String },
     /// 定時の実行が起きた（繰り返さないものは終わり）
@@ -300,7 +304,9 @@ fn call_label(kind: BgKind, input: &Value) -> String {
         BgKind::Shell => s("description").or_else(|| s("command")),
         BgKind::Agent => s("description").or_else(|| s("name")),
         BgKind::Monitor => s("description").or_else(|| s("command")),
-        BgKind::Workflow => s("name").or_else(|| s("scriptPath")).or_else(|| s("description")),
+        BgKind::Workflow => s("name")
+            .or_else(|| s("scriptPath"))
+            .or_else(|| s("description")),
         BgKind::Wakeup => s("reason").or_else(|| s("prompt")),
         BgKind::Cron => s("prompt").map(|p| match s("cron") {
             Some(c) => format!("{p}（{c}）"),
@@ -313,7 +319,11 @@ fn call_label(kind: BgKind, input: &Value) -> String {
 
 /// 説明は 1 行・200 文字まで。
 fn short(s: &str) -> String {
-    let line = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let line = s
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
     let mut out: String = line.chars().take(200).collect();
     if line.chars().count() > 200 || s.trim().lines().count() > 1 {
         out.push('…');
@@ -344,7 +354,11 @@ fn result_facts(r: &Value, tool_use_id: &str, at: i64) -> Vec<Fact> {
         Some("async_launched") | Some("remote_launched")
     ) && let Some(id) = s("agentId").or_else(|| s("taskId"))
     {
-        return vec![Fact::Start(start(id, Some(BgKind::Agent), s("description")))];
+        return vec![Fact::Start(start(
+            id,
+            Some(BgKind::Agent),
+            s("description"),
+        ))];
     }
     // ScheduleWakeup
     if let Some(when) = r["scheduledFor"].as_i64() {
@@ -647,7 +661,9 @@ mod tests {
             let path = dir.path().join("t.jsonl");
             std::fs::write(&path, "").unwrap();
             let store = ChatStore::open_in_memory().unwrap();
-            store.watch(path.to_str().unwrap(), "epic-1", Some(1)).unwrap();
+            store
+                .watch(path.to_str().unwrap(), "epic-1", Some(1))
+                .unwrap();
             Feed {
                 store,
                 _dir: dir,
@@ -665,7 +681,11 @@ mod tests {
                 .open(&self.path)
                 .unwrap();
             loop {
-                let line = self.lines.get(self.next).expect("合う行がありません").clone();
+                let line = self
+                    .lines
+                    .get(self.next)
+                    .expect("合う行がありません")
+                    .clone();
                 self.next += 1;
                 writeln!(f, "{line}").unwrap();
                 let v: Value = serde_json::from_str(&line).unwrap();
@@ -751,7 +771,9 @@ mod tests {
         f.until(|l| l.contains("Command running in background with ID: bpa30gvgd"));
         let p = f.pending();
         assert_eq!(
-            p.iter().map(|t| (t.kind, t.label.as_str())).collect::<Vec<_>>(),
+            p.iter()
+                .map(|t| (t.kind, t.label.as_str()))
+                .collect::<Vec<_>>(),
             vec![
                 (BgKind::Monitor, "epic63 sample monitor events"),
                 (
@@ -803,7 +825,10 @@ mod tests {
         assert!(s.background("epic-1", since, t0 + 2000).unwrap().is_empty());
         // 止まったのを見たら、次に動いたときが始まり
         s.agent_stopped("epic-1").unwrap();
-        assert_eq!(s.agent_live_since("epic-1", "t2", t0 + 5000).unwrap(), t0 + 5000);
+        assert_eq!(
+            s.agent_live_since("epic-1", "t2", t0 + 5000).unwrap(),
+            t0 + 5000
+        );
     }
 
     #[test]
@@ -854,5 +879,107 @@ mod tests {
         // 前景のサブエージェント（async でない）は数えない
         let fg = serde_json::json!({"type":"user","toolUseResult":{"status":"completed","agentId":"a1","content":[]}});
         assert!(facts(&fg).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    //! 本物の記録が手元に無い道具（Workflow・繰り返しの CronCreate）は、Claude Code 2.1.327 の実行ファイルにある
+    //! 結果の作り（`toolUseResult`）を写して確かめる。
+    use super::*;
+    use crate::ChatStore;
+    use serde_json::json;
+
+    fn ingest(lines: &[Value]) -> (ChatStore, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let body: String = lines.iter().map(|v| format!("{v}\n")).collect();
+        std::fs::write(&path, body).unwrap();
+        let s = ChatStore::open_in_memory().unwrap();
+        s.watch(path.to_str().unwrap(), "main", None).unwrap();
+        s.ingest_all().unwrap();
+        (s, dir)
+    }
+
+    fn call(id: &str, name: &str, input: Value) -> Value {
+        json!({"type":"assistant","timestamp":"2026-11-18T01:00:00.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":name,"input":input}]}})
+    }
+
+    fn result(id: &str, tur: Value) -> Value {
+        json!({"type":"user","timestamp":"2026-11-18T01:00:01.000Z","toolUseResult":tur,"message":{"role":"user","content":[{"tool_use_id":id,"type":"tool_result","content":"…"}]}})
+    }
+
+    const NOW: i64 = 1_794_963_700_000; // 2026-11-18T01:01:40Z
+
+    #[test]
+    fn a_workflow_waits_for_its_notice() {
+        let (s, _d) = ingest(&[
+            call(
+                "w1",
+                "Workflow",
+                json!({"name":"review-changes","script":"…"}),
+            ),
+            result(
+                "w1",
+                json!({"taskId":"wf_abc123","runId":"wf_abc123","summary":"Review changed files","scriptPath":"/tmp/x.js"}),
+            ),
+        ]);
+        let p = s.background("main", 0, NOW).unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(
+            (p[0].kind, p[0].label.as_str()),
+            (BgKind::Workflow, "review-changes")
+        );
+        let (s, _d) = ingest(&[
+            call("w1", "Workflow", json!({"name":"review-changes"})),
+            result(
+                "w1",
+                json!({"taskId":"wf_abc123","summary":"Review changed files"}),
+            ),
+            json!({"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-18T01:01:00.000Z","content":"<task-notification>\n<task-id>wf_abc123</task-id>\n<status>completed</status>\n<summary>Workflow finished</summary>\n</task-notification>"}),
+        ]);
+        assert!(s.background("main", 0, NOW).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_recurring_cron_stays_after_it_fires() {
+        let (s, _d) = ingest(&[
+            call(
+                "c1",
+                "CronCreate",
+                json!({"cron":"7 * * * *","prompt":"CI を見る"}),
+            ),
+            result(
+                "c1",
+                json!({"id":"9f8e7d6c","humanSchedule":"every hour at :07","recurring":true,"durable":false,"nextFireAt":1_794_964_020_000_i64}),
+            ),
+            json!({"type":"system","subtype":"scheduled_task_fire","timestamp":"2026-11-18T01:07:00.000Z","taskId":"9f8e7d6c","cron":"7 * * * *","taskKind":"cron"}),
+        ]);
+        let p = s.background("main", 0, NOW + 10 * 60_000).unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].kind, BgKind::Cron);
+        assert!(p[0].recurring && p[0].last_event_at.is_some() && p[0].wake_at.is_none());
+        // 7 日で自動で消える
+        assert!(
+            s.background("main", 0, NOW + 8 * 24 * 3_600_000)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_remote_agent_is_background_work() {
+        let (s, _d) = ingest(&[
+            call("r1", "Agent", json!({"description":"クラウドで調べる"})),
+            result(
+                "r1",
+                json!({"status":"remote_launched","taskId":"rt1","description":"クラウドで調べる","sessionUrl":"https://example.invalid"}),
+            ),
+        ]);
+        let p = s.background("main", 0, NOW).unwrap();
+        assert_eq!(
+            (p[0].kind, p[0].label.as_str()),
+            (BgKind::Agent, "クラウドで調べる")
+        );
     }
 }

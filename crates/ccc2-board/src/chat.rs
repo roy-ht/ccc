@@ -295,15 +295,6 @@ impl ChatStore {
     }
 }
 
-/// transcript の 1 行から、取り込む本文を取り出す。
-#[cfg(test)]
-fn parse_line(line: &[u8]) -> Vec<Entry> {
-    let Ok(v) = serde_json::from_slice::<Value>(line) else {
-        return vec![];
-    };
-    parse_value(&v)
-}
-
 /// transcript の 1 行（読んだもの）から、取り込む本文を取り出す。
 fn parse_value(v: &Value) -> Vec<Entry> {
     let kind = v["type"].as_str().unwrap_or("");

@@ -1599,7 +1599,12 @@ mod tests {
         assert_eq!(agent_state(&a).0, "入力待ち");
         a.background = vec![
             bg(BgKind::Shell, "テストを流す", now - 5 * 60_000, None),
-            bg(BgKind::Wakeup, "結果を見に戻る", now - 60_000, Some(now + 20 * 60_000 + 500)),
+            bg(
+                BgKind::Wakeup,
+                "結果を見に戻る",
+                now - 60_000,
+                Some(now + 20 * 60_000 + 500),
+            ),
         ];
         let (label, color) = agent_state(&a);
         assert_eq!(label, BG_WAIT);
@@ -1607,7 +1612,9 @@ mod tests {
         let running = epic(None, EpicState::Running);
         assert_eq!(
             agent_activity(Some(&a), &running).as_deref(),
-            Some("裏の作業待ち: コマンド「テストを流す」 ほか 1 件 · 5 分前から · 起き直し あと 20 分")
+            Some(
+                "裏の作業待ち: コマンド「テストを流す」 ほか 1 件 · 5 分前から · 起き直し あと 20 分"
+            )
         );
         assert_eq!(
             background_line(&a.background[1], now),

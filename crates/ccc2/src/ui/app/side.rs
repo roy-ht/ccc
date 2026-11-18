@@ -178,7 +178,9 @@ impl BoardApp {
                         .child(e.display_title()),
                 )
             })
-            .when_some(background_box("agent-bg", agent.as_ref()), |d, b| d.child(b))
+            .when_some(background_box("agent-bg", agent.as_ref()), |d, b| {
+                d.child(b)
+            })
             .child(
                 div()
                     .flex_1()
@@ -551,17 +553,6 @@ impl BoardApp {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::agent_title;
-
-    #[test]
-    fn agent_title_shows_project_and_epic() {
-        assert_eq!(agent_title(Some("ccc"), 18), "ccc / Epic #18");
-        assert_eq!(agent_title(None, 3), "Epic #3");
-    }
-}
-
 /// 会話欄の見出しの下に出す、待っている裏の作業の一覧（無ければ出さない）。
 /// ターンを終えて待っているときは「入力は要りません」と添え、入力待ちと見分けられるようにする。
 fn background_box(id: &'static str, agent: Option<&AgentView>) -> Option<AnyElement> {
@@ -596,4 +587,15 @@ fn background_box(id: &'static str, agent: Option<&AgentView>) -> Option<AnyElem
         );
     }
     Some(d.into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_title;
+
+    #[test]
+    fn agent_title_shows_project_and_epic() {
+        assert_eq!(agent_title(Some("ccc"), 18), "ccc / Epic #18");
+        assert_eq!(agent_title(None, 3), "Epic #3");
+    }
 }
