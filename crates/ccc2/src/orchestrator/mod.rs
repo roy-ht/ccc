@@ -84,6 +84,8 @@ pub struct AgentView {
     pub styled: Option<String>,
     /// statusLine から受け取った状態（モデル・コンテキスト量・コストなど）
     pub info: Option<AgentInfo>,
+    /// 待っている裏の作業（会話の記録から。古い順。docs/ccc2-background-wait.md）
+    pub background: Vec<BgTask>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

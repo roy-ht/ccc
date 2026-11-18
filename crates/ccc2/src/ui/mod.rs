@@ -68,6 +68,8 @@ pub mod theme {
         warn_bg: u32,
         danger: u32,
         violet: u32,
+        /// 裏の作業待ち（入力待ちの ok と見分ける色）
+        teal: u32,
         /// コードの色分け（keyword・string・comment・number・type・key・meta の順。highlight.rs の Tok）
         syntax: [u32; 7],
         /// Diff の足した行・消した行の背景
@@ -94,6 +96,7 @@ pub mod theme {
         warn_bg: 0xfdf3df,
         danger: 0xc2342c,
         violet: 0x6e44c2,
+        teal: 0x0b7285,
         syntax: [
             0xc0282f, 0x0a3069, 0x5c636c, 0x0550ae, 0x8a3500, 0x116329, 0x7140c9,
         ],
@@ -120,6 +123,7 @@ pub mod theme {
         warn_bg: 0x2e2614,
         danger: 0xe0605a,
         violet: 0xa98be8,
+        teal: 0x3bc9db,
         syntax: [
             0xff7b72, 0xa5d6ff, 0x939ba5, 0x79c0ff, 0xffa657, 0x7ee787, 0xd2a8ff,
         ],
@@ -225,6 +229,10 @@ pub mod theme {
     pub fn violet() -> Rgba {
         rgb(p().violet)
     }
+    /// 裏の作業待ちの色。
+    pub fn teal() -> Rgba {
+        rgb(p().teal)
+    }
     pub fn mono() -> &'static str {
         "Menlo"
     }
@@ -294,6 +302,7 @@ pub mod theme {
                     ("warn", t.warn),
                     ("danger", t.danger),
                     ("violet", t.violet),
+                    ("teal", t.teal),
                 ] {
                     assert!(contrast(fg, t.bg) >= 4.5, "{name} {fg_name}/bg");
                     assert!(contrast(fg, t.panel) >= 4.0, "{name} {fg_name}/panel");
@@ -371,13 +380,28 @@ pub fn ago(ms: i64) -> String {
 }
 
 /// `now`（ミリ秒）から見た `ms` の経過時間の表示（`ago` の中身。テストのため時刻を受け取る）。
-fn ago_at(now: i64, ms: i64) -> String {
+pub(crate) fn ago_at(now: i64, ms: i64) -> String {
     let d = (now - ms).max(0) / 1000;
     match d {
         0..=59 => format!("{d} 秒前"),
         60..=3599 => format!("{} 分前", d / 60),
         3600..=86399 => format!("{} 時間前", d / 3600),
         _ => format!("{} 日前", d / 86400),
+    }
+}
+
+/// `now`（ミリ秒）から見た、これからの時刻 `ms` までの長さの表示（「あと 12 分」。過ぎていれば「3 分過ぎ」）。
+pub(crate) fn until_at(now: i64, ms: i64) -> String {
+    let span = |d: i64| match d {
+        0..=59 => format!("{d} 秒"),
+        60..=3599 => format!("{} 分", d / 60),
+        3600..=86399 => format!("{} 時間", d / 3600),
+        _ => format!("{} 日", d / 86400),
+    };
+    if ms >= now {
+        format!("あと {}", span((ms - now) / 1000))
+    } else {
+        format!("{}過ぎ", span((now - ms) / 1000))
     }
 }
 
@@ -405,6 +429,13 @@ pub fn tail_lines(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn until_counts_down_and_past() {
+        assert_eq!(until_at(0, 12 * 60_000 + 5), "あと 12 分");
+        assert_eq!(until_at(3 * 60_000, 0), "3 分過ぎ");
+        assert_eq!(until_at(0, 2 * 3_600_000), "あと 2 時間");
+    }
 
     #[test]
     fn ago_picks_the_unit() {

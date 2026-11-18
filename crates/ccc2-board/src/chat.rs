@@ -18,6 +18,7 @@
 //!
 //! Task Board とは別のファイルにする（量が多く、Task Board の版の作り直しで消したくないため）。
 
+use crate::background::BgTask;
 use crate::db::query_list;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -29,7 +30,8 @@ pub(crate) const LAYOUT: crate::migrate::Layout = crate::migrate::Layout {
     name: "会話の履歴",
     base_version: 1,
     base: BASE,
-    steps: &[],
+    // 版 2: 裏の作業（background.rs）
+    steps: &[crate::background::STEP_TABLES],
 };
 
 /// 版 1 の表（**書き換えない**）。
@@ -182,7 +184,26 @@ impl ChatStore {
         for (path, agent, epic, offset) in files {
             n += self.ingest_file(&path, &agent, epic, offset)?;
         }
+        crate::background::prune(&self.conn, crate::now_ms())?;
         Ok(n)
+    }
+
+    /// エージェントが待っている裏の作業（`since` より後に始まり、まだ終わっていないもの）。
+    pub fn background(&self, agent: &str, since: i64, now: i64) -> crate::Result<Vec<BgTask>> {
+        Ok(crate::background::pending(&self.conn, agent, since, now)?)
+    }
+
+    /// 動いているエージェントの端末を覚え、その端末で動き始めた時刻（ミリ秒）を返す。
+    /// 端末が変わった（起動し直した）ら、今を新しい始まりにする（前のプロセスの裏の作業は数えない）。
+    pub fn agent_live_since(&self, agent: &str, address: &str, now: i64) -> crate::Result<i64> {
+        Ok(crate::background::live_since(
+            &self.conn, agent, address, now,
+        )?)
+    }
+
+    /// エージェントが止まったことを覚える（次に動いたときは、そこからを始まりにする）。
+    pub fn agent_stopped(&self, agent: &str) -> crate::Result<()> {
+        Ok(crate::background::forget_agent(&self.conn, agent)?)
     }
 
     fn ingest_file(
@@ -215,7 +236,14 @@ impl ChatStore {
         let tx = self.conn.unchecked_transaction()?;
         let mut n = 0;
         for line in buf[..=last_nl].split(|b| *b == b'\n') {
-            for e in parse_line(line) {
+            let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            let session = v["sessionId"].as_str();
+            for f in crate::background::facts(&v) {
+                crate::background::apply(&tx, agent, session, &f)?;
+            }
+            for e in parse_value(&v) {
                 n += tx.execute(
                     "INSERT OR IGNORE INTO chat_messages (agent, epic_id, session_id, uuid, role, text, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -267,11 +295,8 @@ impl ChatStore {
     }
 }
 
-/// transcript の 1 行から、取り込む本文を取り出す。
-fn parse_line(line: &[u8]) -> Vec<Entry> {
-    let Ok(v) = serde_json::from_slice::<Value>(line) else {
-        return vec![];
-    };
+/// transcript の 1 行（読んだもの）から、取り込む本文を取り出す。
+fn parse_value(v: &Value) -> Vec<Entry> {
     let kind = v["type"].as_str().unwrap_or("");
     if !matches!(kind, "user" | "assistant" | "attachment")
         || v["isSidechain"].as_bool() == Some(true)
@@ -479,7 +504,7 @@ fn is_internal(text: &str) -> bool {
 }
 
 /// `2026-11-09T01:14:29.123Z` をミリ秒に。
-fn parse_time(s: &str) -> Option<i64> {
+pub(crate) fn parse_time(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[10] != b'T' {
         return None;

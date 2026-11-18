@@ -1409,17 +1409,86 @@ fn agent_activity(agent: Option<&AgentView>, t: &Epic) -> Option<String> {
         };
     }
     let s = a.status.as_ref()?;
-    let base = match s.state.as_str() {
-        "working" => "作業中",
-        "blocked" => "確認待ち",
-        "done" | "idle" => "入力待ち",
-        "error" => "エラー",
-        other => other,
-    };
-    Some(match &s.msg {
-        Some(m) if !m.is_empty() => format!("{base}: {m}"),
-        _ => base.to_string(),
+    let (base, _) = agent_state(a);
+    let now = ccc2_board::now_ms();
+    Some(match (&s.msg, base) {
+        (_, BG_WAIT) => format!(
+            "{base}: {}",
+            background_summary(&a.background, now).unwrap_or_default()
+        ),
+        (Some(m), _) if !m.is_empty() => format!("{base}: {m}{}", background_count(a)),
+        _ => format!("{base}{}", background_count(a)),
     })
+}
+
+/// 裏の作業を待っている状態の名前（入力待ちと分ける）。
+pub(super) const BG_WAIT: &str = "裏の作業待ち";
+
+/// 動いているエージェントの状態の名前と色（一覧・詳細・会話欄の見出しで同じものを使う）。
+/// ターンを終えていても、裏の作業（shell・サブエージェント・Monitor・起き直しの予定など）が残っていれば
+/// 人間の入力ではなく、その終わりを待っている（docs/ccc2-background-wait.md）。
+pub(super) fn agent_state(a: &AgentView) -> (&'static str, Rgba) {
+    match a.status.as_ref().map(|s| s.state.as_str()) {
+        Some("working") => ("作業中", theme::accent()),
+        Some("blocked") => ("確認待ち", theme::warn()),
+        Some("idle") | Some("done") if !a.background.is_empty() => (BG_WAIT, theme::teal()),
+        Some("idle") | Some("done") => ("入力待ち", theme::ok()),
+        Some("error") => ("エラー", theme::danger()),
+        _ => ("起動中", theme::dim()),
+    }
+}
+
+/// 作業中・確認待ちのときに、残っている裏の作業の数を添える。
+fn background_count(a: &AgentView) -> String {
+    match a.background.len() {
+        0 => String::new(),
+        n => format!("（裏の作業 {n} 件）"),
+    }
+}
+
+/// 待っている裏の作業の 1 行の要約（最初のもの・ほかの件数・いつから・いちばん早い起き直しの予定）。
+pub(super) fn background_summary(bg: &[BgTask], now: i64) -> Option<String> {
+    let first = bg.first()?;
+    let mut s = background_what(first);
+    if bg.len() > 1 {
+        s.push_str(&format!(" ほか {} 件", bg.len() - 1));
+    }
+    s.push_str(&format!(" · {}から", super::ago_at(now, first.started_at)));
+    if let Some(w) = bg.iter().filter_map(|t| t.wake_at).min() {
+        s.push_str(&format!(" · 起き直し {}", super::until_at(now, w)));
+    }
+    Some(s)
+}
+
+/// 裏の作業 1 つの、種類と中身。
+fn background_what(t: &BgTask) -> String {
+    if t.label.is_empty() {
+        t.kind.title().to_string()
+    } else {
+        format!("{}「{}」", t.kind.title(), t.label)
+    }
+}
+
+/// 裏の作業 1 つの説明（詳細と会話欄の見出しの下に並べる）。
+pub(super) fn background_line(t: &BgTask, now: i64) -> String {
+    let mut s = format!(
+        "{} · {}から",
+        background_what(t),
+        super::ago_at(now, t.started_at)
+    );
+    if let Some(w) = t.wake_at {
+        s.push_str(&format!(" · 起き直し {}", super::until_at(now, w)));
+    }
+    if t.recurring {
+        s.push_str(" · 繰り返し");
+    }
+    if let Some(e) = t.last_event_at {
+        s.push_str(&format!(" · 最後の知らせ {}", super::ago_at(now, e)));
+    }
+    if let Some(n) = &t.note {
+        s.push_str(&format!(" · {n}"));
+    }
+    s
 }
 
 /// Main session の見出しに出す状態（モデル・コンテキスト量・コスト・利用上限）。
@@ -1497,5 +1566,68 @@ mod tests {
             agent_activity(Some(&agent(true, "blocked", Some(""))), &running).as_deref(),
             Some("確認待ち")
         );
+        assert_eq!(
+            agent_activity(Some(&agent(true, "idle", None)), &running).as_deref(),
+            Some("入力待ち")
+        );
+    }
+
+    fn bg(kind: BgKind, label: &str, started_at: i64, wake_at: Option<i64>) -> BgTask {
+        BgTask {
+            kind,
+            task_id: label.into(),
+            label: label.into(),
+            started_at,
+            wake_at,
+            recurring: false,
+            last_event_at: None,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn background_work_is_not_waiting_for_input() {
+        let now = ccc2_board::now_ms();
+        let mut a = AgentView {
+            live: true,
+            status: Some(ccc2_rt::Status {
+                state: "idle".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(agent_state(&a).0, "入力待ち");
+        a.background = vec![
+            bg(BgKind::Shell, "テストを流す", now - 5 * 60_000, None),
+            bg(
+                BgKind::Wakeup,
+                "結果を見に戻る",
+                now - 60_000,
+                Some(now + 20 * 60_000 + 500),
+            ),
+        ];
+        let (label, color) = agent_state(&a);
+        assert_eq!(label, BG_WAIT);
+        assert_ne!(color, agent_state(&AgentView::default()).1);
+        let running = epic(None, EpicState::Running);
+        assert_eq!(
+            agent_activity(Some(&a), &running).as_deref(),
+            Some(
+                "裏の作業待ち: コマンド「テストを流す」 ほか 1 件 · 5 分前から · 起き直し あと 20 分"
+            )
+        );
+        assert_eq!(
+            background_line(&a.background[1], now),
+            "起き直し（ScheduleWakeup）「結果を見に戻る」 · 1 分前から · 起き直し あと 20 分"
+        );
+        // 作業中は「作業中」のまま、残りの数を添える
+        a.status.as_mut().unwrap().state = "working".into();
+        assert_eq!(
+            agent_activity(Some(&a), &running).as_deref(),
+            Some("作業中（裏の作業 2 件）")
+        );
+        // 人間の確認が要るときは、裏の作業があっても確認待ち
+        a.status.as_mut().unwrap().state = "blocked".into();
+        assert_eq!(agent_state(&a).0, "確認待ち");
     }
 }

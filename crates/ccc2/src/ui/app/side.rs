@@ -106,13 +106,7 @@ impl BoardApp {
         let name = format!("epic-{epic_id}");
         let agent = self.agents.get(&name).cloned();
         let (label, color) = match &agent {
-            Some(a) if a.live => match a.status.as_ref().map(|s| s.state.as_str()) {
-                Some("working") => ("作業中", theme::accent()),
-                Some("blocked") => ("確認待ち", theme::warn()),
-                Some("idle") | Some("done") => ("入力待ち", theme::ok()),
-                Some("error") => ("エラー", theme::danger()),
-                _ => ("起動中", theme::dim()),
-            },
+            Some(a) if a.live => agent_state(a),
             Some(_) => ("停止", theme::danger()),
             None => ("未起動", theme::dim()),
         };
@@ -184,6 +178,9 @@ impl BoardApp {
                         .child(e.display_title()),
                 )
             })
+            .when_some(background_box("agent-bg", agent.as_ref()), |d, b| {
+                d.child(b)
+            })
             .child(
                 div()
                     .flex_1()
@@ -250,13 +247,7 @@ impl BoardApp {
     pub(super) fn main_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let main = self.agents.get(launch::MAIN).cloned();
         let (label, color) = match &main {
-            Some(a) if a.live => match a.status.as_ref().map(|s| s.state.as_str()) {
-                Some("working") => ("作業中", theme::accent()),
-                Some("blocked") => ("確認待ち", theme::warn()),
-                Some("idle") | Some("done") => ("待機中", theme::ok()),
-                Some("error") => ("エラー", theme::danger()),
-                _ => ("起動中", theme::dim()),
-            },
+            Some(a) if a.live => agent_state(a),
             Some(_) => ("停止", theme::danger()),
             None => ("未起動", theme::dim()),
         };
@@ -304,6 +295,7 @@ impl BoardApp {
                         .child(main_info_line(&i)),
                 )
             })
+            .when_some(background_box("main-bg", main.as_ref()), |d, b| d.child(b))
             .when_some(blocked, |d, s| {
                 // 答えるボタンは会話の欄の下に出す（answer.rs）
                 // 長い文は欄の幅で折り返して数行で省き、「全文を見る」で広げる（components::notice_text）
@@ -559,6 +551,42 @@ impl BoardApp {
             })
             .into_any_element()
     }
+}
+
+/// 会話欄の見出しの下に出す、待っている裏の作業の一覧（無ければ出さない）。
+/// ターンを終えて待っているときは「入力は要りません」と添え、入力待ちと見分けられるようにする。
+fn background_box(id: &'static str, agent: Option<&AgentView>) -> Option<AnyElement> {
+    let a = agent.filter(|a| a.live && !a.background.is_empty())?;
+    let waiting = agent_state(a).0 == BG_WAIT;
+    let now = ccc2_board::now_ms();
+    let title = if waiting {
+        format!(
+            "{BG_WAIT}（{} 件。終われば Claude Code が起こし直すので、入力は要りません）",
+            a.background.len()
+        )
+    } else {
+        format!("残っている裏の作業 {} 件", a.background.len())
+    };
+    let mut d = div()
+        .id(id)
+        .flex_shrink_0()
+        .min_w_0()
+        .mx_3()
+        .mb_2()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(theme::teal())
+        .text_xs()
+        .child(div().text_color(theme::teal()).child(title));
+    for t in &a.background {
+        d = d.child(
+            div()
+                .text_color(theme::dim())
+                .child(format!("・{}", background_line(t, now))),
+        );
+    }
+    Some(d.into_any_element())
 }
 
 #[cfg(test)]

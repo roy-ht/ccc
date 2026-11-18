@@ -271,6 +271,11 @@ impl BoardApp {
         let selected = self.sel == Sel::Epic(id);
         let agent = self.agents.get(&t.agent_name());
         let activity = agent_activity(agent, t);
+        // 裏の作業待ちは、入力待ちと見分けられるよう色を変える
+        let activity_color = match agent {
+            Some(a) if a.live && agent_state(a).0 == BG_WAIT => theme::teal(),
+            _ => theme::dim(),
+        };
         let open_q = self
             .thread_counts(id)
             .filter(|n| *n > 0)
@@ -375,7 +380,7 @@ impl BoardApp {
                                 .max_w(px(260.))
                                 .truncate()
                                 .text_xs()
-                                .text_color(theme::dim())
+                                .text_color(activity_color)
                                 .child(a),
                         )
                     })
