@@ -9,6 +9,7 @@
 mod alerts;
 mod answer;
 mod auth;
+mod branch_cleanup;
 mod cli;
 mod config;
 mod dev;

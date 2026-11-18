@@ -84,6 +84,9 @@ pub(super) fn projects(board: &Board) -> Result<String, String> {
                 p.cleanup.join(", ")
             ));
         }
+        if p.auto_cleanup_off {
+            out.push_str("  - 取り込みが済んだ Epic のブランチと worktree の自動の片付け: 切っている（人間が画面の Project の設定で入れられる）\n");
+        }
         if let Some(first) = p.instructions.lines().find(|l| !l.trim().is_empty()) {
             out.push_str(&format!(
                 "  - 追加の指示（{} 文字。Epic Agent の役割の説明に足される。全文は project_focus で）: {}\n",
@@ -237,6 +240,20 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
     if let Some(b) = &t.branch {
         out.push_str(&format!("- ブランチ: {b}\n"));
     }
+    match (t.known_base_branch(), t.machine.is_some()) {
+        (Some(b), _) => out.push_str(&format!(
+            "- 基準のブランチ: {b}（worktree の分岐元であり、mode=merge のマージ先）\n"
+        )),
+        (None, false) => out.push_str(
+            "- 基準のブランチ: まだ決めていません（ccc2 が本体の今のブランチに決めます）\n",
+        ),
+        (None, true) => {}
+    }
+    if let Some(head) = &t.branch_removed {
+        out.push_str(&format!(
+            "- ブランチと worktree は、取り込みが済んだので自動で片付けました（消したときの先頭 {head}）。開き直し・やり直しはできません\n"
+        ));
+    }
     if held_by_human(board, &t.agent_name()) {
         out.push_str("- 人間が Epic Agent を止めています（Esc）。人間が次の指示を送るか画面で解くまで、指示は送られずに保留されます\n");
     }
@@ -369,7 +386,7 @@ pub(super) fn stack(board: &Board) -> Result<String, String> {
             .map(|x| format!(" ⚠ 衝突: {x}"))
             .unwrap_or_default();
         format!(
-            "change #{} [{}] {} ({}repo {}, branch {}){}",
+            "change #{} [{}] {} ({}repo {}, branch {}, 基準 {}){}",
             c.id,
             c.state.label(),
             c.title,
@@ -378,6 +395,7 @@ pub(super) fn stack(board: &Board) -> Result<String, String> {
                 .unwrap_or_default(),
             c.repo,
             c.branch,
+            ccc2_board::branch_label(&c.base_branch),
             conflict
         )
     };
@@ -429,14 +447,23 @@ pub(super) fn stack(board: &Board) -> Result<String, String> {
     let mut repos: Vec<String> = changes.iter().map(|c| c.repo.clone()).collect();
     repos.sort();
     repos.dedup();
-    out.push_str("\n## 基準のブランチ（mode=merge のマージ先）\n");
+    out.push_str("\n## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）\n");
     for r in repos {
-        let base = board
-            .get_meta(&format!("stack.base:{r}"))
-            .map_err(e)?
-            .unwrap_or_else(|| "?".into());
-        out.push_str(&format!("- {r}: {base}\n"));
+        let mut bases: Vec<&str> = changes
+            .iter()
+            .filter(|c| c.repo == r && c.state.is_open())
+            .map(|c| ccc2_board::branch_label(&c.base_branch))
+            .collect();
+        bases.sort();
+        bases.dedup();
+        let list = if bases.is_empty() {
+            "（まだ片付いていない Change はありません）".to_string()
+        } else {
+            bases.join("・")
+        };
+        out.push_str(&format!("- {r}: {list}\n"));
     }
+    out.push_str("基準のブランチが違う Change は、同じ Bundle に入れられません。\n");
     Ok(out)
 }
 

@@ -31,6 +31,7 @@ impl BoardApp {
             editing,
             error: None,
             confirm_delete: false,
+            auto_cleanup: p.as_ref().is_none_or(|p| !p.auto_cleanup_off),
         });
         cx.notify();
     }
@@ -54,10 +55,15 @@ impl BoardApp {
             cx.notify();
             return;
         }
+        let off = !form.auto_cleanup;
         let res = match form.editing {
             Some(id) => self.board.update_project(id, &np),
             None => self.board.create_project(&np),
-        };
+        }
+        .and_then(|p| {
+            self.board.set_project_auto_cleanup_off(p.id, off)?;
+            self.board.get_project(p.id)
+        });
         match res {
             Ok(p) => {
                 let created = form.editing.is_none();
@@ -476,6 +482,31 @@ impl BoardApp {
                     .child(field("片付けで\n消してよい", self.pf_cleanup.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
                         "target/・node_modules/ などの再生成できる生成物（worktree の中のパターン。/ で終わるとディレクトリ、*.log のような * も使える）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を片付ける",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("自動の片付け"))
+                            .child(button(
+                                "pf-auto-cleanup",
+                                if f.auto_cleanup {
+                                    "☑ 取り込みが済んだ Epic のブランチと worktree を自動で片付ける"
+                                } else {
+                                    "☐ 取り込みが済んだ Epic のブランチと worktree を自動で片付ける"
+                                },
+                                theme::dim(),
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(f) = this.project_form.as_mut() {
+                                        f.auto_cleanup = !f.auto_cleanup;
+                                    }
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                        "Epic の Change が取り込み済み（または取り下げ）になり、Bundle も終わってから 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を消し、名前と先頭のコミットを Main session に知らせる。消した後は開き直し・やり直しはできない。コミットされていない変更などがあれば消さずに知らせる",
                     ))
                     .child(field("追加の指示", self.pf_instructions.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(

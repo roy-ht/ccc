@@ -141,6 +141,7 @@ fn bundles_require_same_repo() {
         head_rev: "c".into(),
         change_id: id.into(),
         title: id.into(),
+        base_branch: "main".into(),
     };
     let c1 = b.add_change(&mk("/r1", "x1")).unwrap();
     let c2 = b.add_change(&mk("/r2", "x2")).unwrap();
@@ -194,6 +195,7 @@ fn human_creates_an_approved_bundle_from_selected_changes() {
         head_rev: "c".into(),
         change_id: id.into(),
         title: id.into(),
+        base_branch: "main".into(),
     };
     let c1 = b.add_change(&mk("/r1", "x1")).unwrap();
     let c2 = b.add_change(&mk("/r1", "x2")).unwrap();
@@ -289,6 +291,7 @@ fn dropping_a_change_needs_a_reason_and_leaves_a_record() {
         head_rev: "c".into(),
         change_id: id.into(),
         title: id.into(),
+        base_branch: "main".into(),
     };
     let c1 = b.add_change(&mk("x1")).unwrap();
     let c2 = b.add_change(&mk("x2")).unwrap();
@@ -373,6 +376,7 @@ fn a_change_being_resolved_cannot_be_dropped() {
             head_rev: "c".into(),
             change_id: "x".into(),
             title: "x".into(),
+            base_branch: "main".into(),
         })
         .unwrap();
     let r = b
@@ -796,6 +800,7 @@ fn reopen_a_done_epic() {
         head_rev: head.into(),
         change_id: cid.into(),
         title: "t".into(),
+        base_branch: "main".into(),
     };
     let c = b.add_change(&change("c1", "abc123")).unwrap();
     // 前の Change がまだ積み上げ中なら、同じ Change に足す
@@ -1364,6 +1369,7 @@ fn open_changes_exclude_merged_and_dropped() {
         head_rev: "c".into(),
         change_id: id.into(),
         title: id.into(),
+        base_branch: "main".into(),
     };
     let c1 = b.add_change(&mk("x1")).unwrap();
     let c2 = b.add_change(&mk("x2")).unwrap();
@@ -1400,6 +1406,7 @@ fn failed_bundle_is_retried_as_the_same_bundle() {
             head_rev: "c".into(),
             change_id: "x".into(),
             title: "x".into(),
+            base_branch: "main".into(),
         })
         .unwrap();
     let bundle = b
@@ -1473,6 +1480,7 @@ fn drop_change_writes_the_same_text() {
         head_rev: "c".into(),
         change_id: id.into(),
         title: id.into(),
+        base_branch: "main".into(),
     };
     let c1 = b.add_change(&mk("x1")).unwrap();
     let c2 = b.add_change(&mk("x2")).unwrap();

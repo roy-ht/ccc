@@ -120,6 +120,8 @@ struct ProjectForm {
     editing: Option<i64>,
     error: Option<String>,
     confirm_delete: bool,
+    /// 取り込み済みの Epic のブランチと worktree を自動で片付ける（既定は入れる）
+    auto_cleanup: bool,
 }
 
 /// 左のパネルに出すもの。

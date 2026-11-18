@@ -726,7 +726,20 @@ impl Repo {
         own: Option<&str>,
         keep: &[&str],
     ) -> Result<Vec<Commit>> {
+        self.commits_only_in_except(head, own, &[], keep)
+    }
+
+    /// `commits_only_in` と同じだが、`also` のコミット（Change の先頭など）からたどれるものも失われないものとして除く。
+    /// `also` のうちリポジトリに無いものは使わない。
+    pub fn commits_only_in_except(
+        &self,
+        head: &str,
+        own: Option<&str>,
+        also: &[String],
+        keep: &[&str],
+    ) -> Result<Vec<Commit>> {
         let mut args = vec!["rev-list".to_string(), head.to_string(), "--not".into()];
+        args.extend(also.iter().filter_map(|r| self.try_rev(r)));
         if let Some(b) = own {
             args.push(format!("--exclude={b}"));
         }
@@ -870,6 +883,34 @@ impl Repo {
             }
         }
         Ok(Some(BranchMerge::Squashed))
+    }
+
+    /// `prefix`（`ccc/<board>/epic-` など）で始まるローカルのブランチと、その先頭のコミット。
+    pub fn branches_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let pattern = format!("refs/heads/{prefix}*");
+        Ok(self
+            .git(&[
+                "for-each-ref",
+                "--format=%(objectname) %(refname)",
+                &pattern,
+            ])?
+            .lines()
+            .filter_map(|l| {
+                let (rev, name) = l.split_once(' ')?;
+                let name = name.strip_prefix("refs/heads/")?;
+                name.starts_with(prefix)
+                    .then(|| (name.to_string(), rev.to_string()))
+            })
+            .collect())
+    }
+
+    /// コミットの時刻（コミッターの時刻。ミリ秒）。
+    pub fn commit_time_ms(&self, rev: &str) -> Result<i64> {
+        let out = self.git(&["log", "-1", "--format=%ct", rev])?;
+        out.trim()
+            .parse::<i64>()
+            .map(|s| s * 1000)
+            .map_err(|e| GitError(format!("コミットの時刻を読めません: {e}")))
     }
 
     /// ローカルのブランチを消す（中身がほかに入ったと確かめてから使う。`-D` で消す）。

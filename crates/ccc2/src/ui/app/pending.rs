@@ -125,6 +125,7 @@ mod tests {
             copied: vec![],
             cleanup: vec![],
             instructions: String::new(),
+            auto_cleanup_off: false,
         }
     }
 
@@ -142,13 +143,14 @@ mod tests {
             conflict: None,
             created_at: 0,
             updated_at: 0,
+            base_branch: "main".into(),
         }
     }
 
     fn repo(path: &str, changes: Vec<Change>) -> RepoStack {
         RepoStack {
             repo: path.into(),
-            base: "main".into(),
+            bases: vec!["main".into()],
             changes,
             bundles: vec![],
         }

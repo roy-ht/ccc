@@ -1,7 +1,11 @@
 //! Task Board と変更スタック（ccc2-stack）をつなぐ。
 //!
-//! リポジトリごとに「基準のブランチ」を持つ（`meta` の `stack.base:<repo>`）。
-//! 最初に Change を積んだときの、本体リポジトリの現在のブランチを使う。
+//! Epic ごとに「基準のブランチ」を持つ（`epics.base_branch`。Change も積んだ Epic のものを持つ）。
+//! 基準のブランチは worktree の分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元・統合ツリーの土台でもある。
+//! - 既定は、Epic を作ったときの本体の今のブランチ（ccc2 が作られた直後に決めて覚える）
+//! - 人間が指定したら、そのブランチ（epic_create の `branch`）
+//! - `base=epic:<番号>` なら、その Epic の基準のブランチを受け継ぐ
+//! - 前からある Epic・Change は、前のリポジトリごとの基準のブランチ（`meta` の `stack.base:<repo>`）を受け継ぐ
 
 use crate::config::Paths;
 use crate::msg::{CccMsg, ccc_msg};
@@ -9,38 +13,153 @@ use ccc2_board::*;
 use ccc2_stack::{Repo, StackItem};
 use std::path::{Path, PathBuf};
 
-fn base_key(repo: &str) -> String {
+/// 前の版の、リポジトリごとの基準のブランチ（前からある Epic・Change が受け継ぐ）。
+fn legacy_base_key(repo: &str) -> String {
     format!("stack.base:{repo}")
 }
 
-/// 統合ツリーを作ったときの基準のブランチの commit（基準のブランチが進んだかを見るため）。
-fn integ_base_key(repo: &str) -> String {
-    format!("stack.integ_base:{repo}")
+/// 統合ツリーを作ったときの基準のブランチの commit（基準のブランチが進んだかを見るため。リポジトリ・基準のブランチごと）。
+fn integ_base_key(repo: &str, base: &str) -> String {
+    format!("stack.integ_base:{repo}#{base}")
 }
 
-/// リポジトリの基準のブランチ（無ければ今のブランチを記録する）。
-pub fn base_of(board: &Board, repo: &Repo) -> Result<String, String> {
-    let root = repo.root.display().to_string();
-    if let Some(b) = board
-        .get_meta(&base_key(&root))
-        .map_err(|e| e.to_string())?
-    {
-        return Ok(b);
-    }
-    let b = repo.current_branch().unwrap_or_else(|| "HEAD".into());
+/// 基準のブランチが無いことを知らせた印（リポジトリ・基準のブランチごと。あれば知らせない）。
+fn missing_key(repo: &str, base: &str) -> String {
+    format!("stack.base_missing:{repo}#{base}")
+}
+
+/// 前の版の、リポジトリの基準のブランチ。
+fn legacy_base(board: &Board, repo: &str) -> Option<String> {
     board
-        .set_meta(&base_key(&root), &b)
+        .get_meta(&legacy_base_key(repo))
+        .ok()
+        .flatten()
+        .filter(|b| !b.is_empty())
+}
+
+/// ブランチ（`refs/heads/<b>`）があるか。
+fn branch_exists(repo: &Repo, b: &str) -> bool {
+    repo.try_rev(&format!("refs/heads/{b}")).is_some()
+}
+
+/// Epic の基準のブランチ。まだ決めていなければ決めて覚える（Epic を作った直後に ccc2 が呼ぶ）。
+/// - 人間が指定した（作ったときに `base_branch` がある）ならそれ
+/// - 競合の解消の Epic は、元の Change の基準のブランチ
+/// - `epic:<番号>` は、その Epic の基準のブランチ
+/// - `base` にブランチの名前が書いてあれば、そのブランチ
+/// - それ以外は、本体の今のブランチ（ブランチを開いていなければ `HEAD`）
+/// - 前からある Epic（`Some("")`）は、前のリポジトリごとの基準のブランチを受け継ぐ
+pub fn epic_base_branch(board: &Board, epic: &Epic) -> Result<String, String> {
+    if let Some(b) = epic.known_base_branch() {
+        return Ok(b.to_string());
+    }
+    let cwd = canonical(Path::new(&epic.cwd));
+    let repo = Repo::discover(&cwd).map_err(|e| e.to_string())?;
+    let main = Repo {
+        root: repo.main_root().map_err(|e| e.to_string())?,
+    };
+    let current = || repo.current_branch().unwrap_or_else(|| "HEAD".into());
+    let legacy = epic.base_branch.as_deref() == Some("");
+    let b = if let Some(c) = resolves_change(epic).and_then(|id| board.get_change(id).ok()) {
+        change_base(board, &c)
+    } else if let Some(parent) = epic
+        .base
+        .as_deref()
+        .and_then(|b| b.strip_prefix("epic:"))
+        .and_then(|n| n.parse::<i64>().ok())
+        .filter(|n| *n != epic.id)
+    {
+        let p = board.get_epic(parent).map_err(|e| e.to_string())?;
+        epic_base_branch(board, &p)?
+    } else if legacy {
+        legacy_base(board, &main.root.display().to_string()).unwrap_or_else(current)
+    } else if let Some(b) = epic
+        .base
+        .as_deref()
+        .filter(|b| !b.is_empty() && branch_exists(&main, b))
+    {
+        b.to_string()
+    } else {
+        current()
+    };
+    board
+        .set_epic_base_branch(epic.id, &b)
         .map_err(|e| e.to_string())?;
     Ok(b)
 }
 
-/// 画面に出す、リポジトリの基準のブランチの名前（まだ決まっていなければ「?」）。
-pub fn base_name(board: &Board, repo: &str) -> String {
-    board
-        .get_meta(&base_key(repo))
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "?".into())
+/// Change の基準のブランチ（前からある Change で分からなければ、前のリポジトリごとのもの。それも無ければ `HEAD`）。
+pub fn change_base(board: &Board, c: &Change) -> String {
+    if !c.base_branch.is_empty() {
+        return c.base_branch.clone();
+    }
+    legacy_base(board, &c.repo).unwrap_or_else(|| "HEAD".into())
+}
+
+/// Bundle の基準のブランチ（Change はすべて同じ基準のブランチ。違えば理由を返す）。
+pub fn bundle_base(board: &Board, b: &Bundle) -> Result<String, String> {
+    let all = board.list_changes().map_err(|e| e.to_string())?;
+    let mut bases: Vec<String> = b
+        .change_ids
+        .iter()
+        .filter_map(|id| all.iter().find(|c| c.id == *id))
+        .map(|c| change_base(board, c))
+        .collect();
+    bases.sort();
+    bases.dedup();
+    match bases.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(format!("Bundle #{} には Change がありません", b.id)),
+        many => Err(format!(
+            "Bundle #{} の Change の基準のブランチが 1 つではありません（{}）。基準のブランチごとに Bundle を分けてください",
+            b.id,
+            many.join("・")
+        )),
+    }
+}
+
+/// 画面に出す、Bundle の基準のブランチの名前（分からなければ「?」）。
+pub fn bundle_base_name(board: &Board, b: &Bundle) -> String {
+    bundle_base(board, b).unwrap_or_else(|_| "?".into())
+}
+
+/// 基準のブランチが無いときの説明。
+pub fn missing_base_text(base: &str, repo: &str) -> String {
+    format!(
+        "基準のブランチ {base} がリポジトリ {repo} にありません（PR のマージの後に消されたなど）"
+    )
+}
+
+/// 基準のブランチがあるか確かめる。無ければ、そのことを Main session に 1 度だけ知らせて false を返す
+/// （あれば知らせた印を消し、また無くなったら知らせる）。`changes` はその基準のブランチの、まだ片付いていない Change。
+fn check_base(board: &Board, repo: &Repo, base: &str, changes: &[&Change]) -> Result<bool, String> {
+    let root = repo.root.display().to_string();
+    let key = missing_key(&root, base);
+    if base == "HEAD" || branch_exists(repo, base) {
+        if board.get_meta(&key).map_err(|e| e.to_string())?.is_some() {
+            board.delete_meta(&key).map_err(|e| e.to_string())?;
+        }
+        return Ok(true);
+    }
+    if board.get_meta(&key).map_err(|e| e.to_string())?.is_none() {
+        board.set_meta(&key, "1").map_err(|e| e.to_string())?;
+        let ids: Vec<String> = changes.iter().map(|c| format!("#{}", c.id)).collect();
+        board
+            .add_message(
+                &ccc_msg(
+                    None,
+                    MessageKind::Decision,
+                    format!(
+                        "{}。この基準のブランチの Change {} は、統合ツリーに入れず、Bundle（PR 用ブランチ・マージ）も作れません。ブランチを戻す（本体のリポジトリで git branch {base} <コミット>）か、Change を取り下げて、今のブランチを基準にした新しい Epic でやり直してください。",
+                        missing_base_text(base, &root),
+                        if ids.is_empty() { "-".into() } else { ids.join("・") }
+                    ),
+                )
+                .notify(true),
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(false)
 }
 
 /// Epic の作業場所（worktree）を用意した結果。
@@ -78,9 +197,26 @@ pub fn prepare_worktree(
     let resolve = resolves_change(epic)
         .map(|id| board.get_change(id).map_err(|e| e.to_string()))
         .transpose()?;
+    // 基準のブランチ（分岐元であり、マージ先）
+    let base_branch = epic_base_branch(board, epic)?;
+    let path = paths.worktree_for(&main.root, epic.id);
+    let fresh = !path.join(".git").exists();
+    let branch_missing = base_branch != "HEAD" && !branch_exists(&main, &base_branch);
+    let own_branch = epic_branch(board, epic.id)?;
     let base = match epic.base.as_deref() {
-        _ if resolve.is_some() => integration_ref(board),
-        None | Some("") => "HEAD".to_string(),
+        _ if resolve.is_some() => integration_ref(board, &base_branch),
+        // 基準のブランチが消されていても、worktree か Epic のブランチが残っていれば、それで続けられる
+        // （開き直し・やり直し。分岐元は使わない）
+        None | Some("") if branch_missing && (!fresh || branch_exists(&main, &own_branch)) => {
+            own_branch.clone()
+        }
+        None | Some("") if branch_missing => {
+            return Err(format!(
+                "{}。worktree を作れません（ブランチを戻すか、別のブランチを指定した新しい Epic を作ってください）",
+                missing_base_text(&base_branch, &main.root.display().to_string())
+            ));
+        }
+        None | Some("") => base_branch.clone(),
         Some(b) if b.starts_with("epic:") => {
             let id: i64 = b[5..]
                 .parse()
@@ -91,10 +227,6 @@ pub fn prepare_worktree(
         }
         Some(b) => b.to_string(),
     };
-    // 基準のブランチを先に決めておく（最初の Epic を作った時点のブランチ）
-    let base_branch = base_of(board, &main)?;
-    let path = paths.worktree_for(&main.root, epic.id);
-    let fresh = !path.join(".git").exists();
     if resolve.is_some() && fresh {
         // 基準のブランチが進んでいれば、その上で衝突を再現させる（古い統合ツリーから始めない）
         rebuild_repo(board, &main.root)?;
@@ -108,7 +240,7 @@ pub fn prepare_worktree(
         base
     };
     let wt = main
-        .create_worktree(&path, &epic_branch(board, epic.id)?, &start)
+        .create_worktree(&path, &own_branch, &start)
         .map_err(|e| e.to_string())?;
     let rel_cwd = cwd.strip_prefix(&repo.root).unwrap_or(Path::new(""));
     let mut place = Workplace {
@@ -339,8 +471,12 @@ pub fn epic_branch(board: &Board, epic_id: i64) -> Result<String, String> {
     ))
 }
 
-pub fn integration_ref(board: &Board) -> String {
-    ccc2_stack::integration_ref(&board.board_id().unwrap_or_else(|_| "board".into()))
+/// 基準のブランチごとの統合ツリーの参照名（`refs/ccc/<board-id>/integ/<基準のブランチ>`）。
+pub fn integration_ref(board: &Board, base: &str) -> String {
+    format!(
+        "refs/ccc/{}/integ/{base}",
+        board.board_id().unwrap_or_else(|_| "board".into())
+    )
 }
 
 fn repo_head(repo: &Repo) -> String {
@@ -442,6 +578,8 @@ fn commit_and_stack(
     title: String,
 ) -> Result<Option<Stacked>, String> {
     let (workdir, branch, base_rev) = at;
+    // 競合の解消の Epic は元の Change の基準のブランチを受け継いでいる（Change の基準のブランチは変えない）
+    let base_branch = epic_base_branch(board, epic)?;
     let wt = Repo::discover(Path::new(workdir)).map_err(|e| e.to_string())?;
     wt.commit_all(message, &epic.worktree_extras)
         .map_err(|e| e.to_string())?;
@@ -462,6 +600,7 @@ fn commit_and_stack(
             head_rev: head.clone(),
             change_id: cid,
             title,
+            base_branch,
         })
         .map_err(|e| e.to_string())?;
     record_change_artifact(board, epic.id, &change)?;
@@ -555,7 +694,8 @@ pub fn rebuild_for_epic(board: &Board, epic: &Epic) -> Result<(), String> {
     rebuild_repo(board, &wt.main_root().map_err(|e| e.to_string())?)
 }
 
-/// リポジトリの統合ツリーを作り直し、衝突の有無を Change に記録する。
+/// リポジトリの統合ツリーを、基準のブランチごとに作り直し、衝突の有無を Change に記録する。
+/// 基準のブランチが無ければ、その基準のブランチの Change は飛ばして Main session に知らせる（`check_base`）。
 pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
     let repo = Repo {
         root: root.to_path_buf(),
@@ -566,14 +706,36 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
         .iter()
         .filter(|c| c.repo == root_s && c.state.is_open())
         .collect();
-    let base = base_of(board, &repo)?;
-    let integ = repo
-        .build_integration(&base, &items(&active), &integration_ref(board))
-        .map_err(|e| e.to_string())?;
-    board
-        .set_meta(&integ_base_key(&root_s), &integ.base_rev)
-        .map_err(|e| e.to_string())?;
-    for (id, res) in integ.results {
+    let mut bases: Vec<String> = active.iter().map(|c| change_base(board, c)).collect();
+    bases.sort();
+    bases.dedup();
+    for base in bases {
+        let group: Vec<&Change> = active
+            .iter()
+            .copied()
+            .filter(|c| change_base(board, c) == base)
+            .collect();
+        if !check_base(board, &repo, &base, &group)? {
+            continue;
+        }
+        let integ = repo
+            .build_integration(&base, &items(&group), &integration_ref(board, &base))
+            .map_err(|e| e.to_string())?;
+        board
+            .set_meta(&integ_base_key(&root_s, &base), &integ.base_rev)
+            .map_err(|e| e.to_string())?;
+        record_conflicts(board, &all, integ.results)?;
+    }
+    Ok(())
+}
+
+/// 統合ツリーを作った結果（衝突したか）を Change に記録し、変わったものを知らせる。
+fn record_conflicts(
+    board: &Board,
+    all: &[Change],
+    results: Vec<(i64, std::result::Result<(), Vec<String>>)>,
+) -> Result<(), String> {
+    for (id, res) in results {
         let before = all
             .iter()
             .find(|c| c.id == id)
@@ -616,32 +778,45 @@ pub fn rebuild_repo(board: &Board, root: &Path) -> Result<(), String> {
 
 /// 基準のブランチが、統合ツリーを作ったときより進んでいたら作り直す。作り直したリポジトリを返す。
 /// （あとからコミットされた分を反映しないと、統合ツリーでは衝突しないのにマージで衝突する、という食い違いが起きる）
+/// 基準のブランチが無くなっていれば、作り直して知らせる（`rebuild_repo` が 1 度だけ知らせる）。
 pub fn rebuild_if_base_moved(board: &Board) -> Result<Vec<String>, String> {
-    let mut repos: Vec<String> = board
+    let mut pairs: Vec<(String, String)> = board
         .list_changes()
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|c| c.state.is_open())
-        .map(|c| c.repo)
+        .map(|c| (c.repo.clone(), change_base(board, &c)))
         .collect();
-    repos.sort();
-    repos.dedup();
-    let mut out = Vec::new();
-    for r in repos {
+    pairs.sort();
+    pairs.dedup();
+    let mut out: Vec<String> = Vec::new();
+    for (r, base) in pairs {
+        if out.contains(&r) {
+            continue;
+        }
         let repo = Repo {
             root: PathBuf::from(&r),
         };
         if !repo.root.is_dir() {
             continue;
         }
-        let base = base_of(board, &repo)?;
-        let Some(now) = repo.try_rev(&base) else {
-            continue;
+        let now = if base == "HEAD" || branch_exists(&repo, &base) {
+            repo.try_rev(&base)
+        } else {
+            None
         };
         let built = board
-            .get_meta(&integ_base_key(&r))
+            .get_meta(&integ_base_key(&r, &base))
             .map_err(|e| e.to_string())?;
-        if built.as_deref() != Some(now.as_str()) {
+        let missing_noted = board
+            .get_meta(&missing_key(&r, &base))
+            .map_err(|e| e.to_string())?
+            .is_some();
+        let changed = match &now {
+            Some(now) => built.as_deref() != Some(now.as_str()) || missing_noted,
+            None => !missing_noted,
+        };
+        if changed {
             rebuild_repo(board, &repo.root)?;
             out.push(r);
         }
@@ -740,7 +915,13 @@ pub fn build_bundle(board: &Board, b: &Bundle) -> Result<String, BundleError> {
     let repo = Repo {
         root: PathBuf::from(&b.repo),
     };
-    let base = base_of(board, &repo).map_err(BundleError::other)?;
+    let base = bundle_base(board, b).map_err(BundleError::other)?;
+    if base != "HEAD" && !branch_exists(&repo, &base) {
+        return Err(BundleError::other(format!(
+            "{}。PR 用ブランチを作れません",
+            missing_base_text(&base, &b.repo)
+        )));
+    }
     rebuild_repo(board, &repo.root).map_err(BundleError::other)?;
     let chosen = bundle_changes(board, b).map_err(BundleError::other)?;
     let chosen_items = items(&chosen.iter().collect::<Vec<_>>());
@@ -782,11 +963,17 @@ pub fn merge_bundle(board: &Board, b: &Bundle) -> Result<(String, String), Bundl
     let repo = Repo {
         root: PathBuf::from(&b.repo),
     };
-    let base = base_of(board, &repo).map_err(BundleError::other)?;
+    let base = bundle_base(board, b).map_err(BundleError::other)?;
     if base == "HEAD" {
         return Err(BundleError::other(
             "基準のブランチが分からない（ブランチを開いていない状態で始めた）ため、マージできません",
         ));
+    }
+    if !branch_exists(&repo, &base) {
+        return Err(BundleError::other(format!(
+            "{}。マージできません（何も変えていません）",
+            missing_base_text(&base, &b.repo)
+        )));
     }
     rebuild_repo(board, &repo.root).map_err(BundleError::other)?;
     let chosen = bundle_changes(board, b).map_err(BundleError::other)?;
@@ -868,7 +1055,10 @@ pub fn refresh_merged(board: &Board) -> Result<Vec<String>, String> {
         if !repo.root.is_dir() {
             continue;
         }
-        let base = base_of(board, &repo)?;
+        let base = change_base(board, c);
+        if base != "HEAD" && !branch_exists(&repo, &base) {
+            continue; // 基準のブランチが無い（rebuild_repo が知らせる）
+        }
         let item = &items(&[c])[0];
         if repo.is_merged_into(&base, item).unwrap_or(false) {
             board
@@ -923,8 +1113,10 @@ pub fn refresh_merged_bundles(board: &Board) -> Result<MergedBundles, String> {
         if !repo.root.is_dir() || repo.try_rev(&format!("refs/heads/{branch}")).is_none() {
             continue;
         }
-        let base = base_of(board, &repo)?;
-        if base == "HEAD" || base == branch {
+        let Ok(base) = bundle_base(board, b) else {
+            continue;
+        };
+        if base == "HEAD" || base == branch || !branch_exists(&repo, &base) {
             continue;
         }
         let how = match repo.branch_merged_into(&base, branch) {
@@ -976,7 +1168,8 @@ pub struct MergedBundles {
 /// 画面に出すための、リポジトリごとのまとめ。
 pub struct RepoStack {
     pub repo: String,
-    pub base: String,
+    /// まだ片付いていない Change の基準のブランチ（無ければ、すべての Change のもの）
+    pub bases: Vec<String>,
     pub changes: Vec<Change>,
     pub bundles: Vec<Bundle>,
 }
@@ -991,7 +1184,18 @@ pub fn overview(board: &Board) -> Vec<RepoStack> {
     repos
         .into_iter()
         .map(|r| RepoStack {
-            base: base_name(board, &r),
+            bases: {
+                let mine: Vec<&Change> = changes.iter().filter(|c| c.repo == r).collect();
+                let open: Vec<&Change> =
+                    mine.iter().copied().filter(|c| c.state.is_open()).collect();
+                let mut v: Vec<String> = (if open.is_empty() { mine } else { open })
+                    .iter()
+                    .map(|c| change_base(board, c))
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            },
             changes: changes.iter().filter(|c| c.repo == r).cloned().collect(),
             bundles: bundles.iter().filter(|b| b.repo == r).cloned().collect(),
             repo: r,
@@ -1074,7 +1278,7 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert!(changes[0].conflict.is_none());
         let ov = overview(&board);
-        assert_eq!(ov[0].base, "main");
+        assert_eq!(ov[0].bases, vec!["main".to_string()]);
 
         let b = board
             .propose_bundle(&NewBundle {
@@ -1708,7 +1912,7 @@ mod tests {
             "古い Change と同じ行を変えたので衝突する"
         );
         let show = |r: &str| git(&repo, &["show", &format!("{r}:a.txt")]);
-        assert_eq!(show(&integration_ref(&board)), "old\n");
+        assert_eq!(show(&integration_ref(&board, "main")), "old\n");
 
         board
             .drop_change(old.id, "新しい Change に含まれる", "main")
@@ -1722,7 +1926,7 @@ mod tests {
         assert!(new.conflict.is_none(), "{:?}", new.conflict);
         assert_eq!(new.state, ChangeState::Stacked);
         assert_eq!(
-            show(&integration_ref(&board)),
+            show(&integration_ref(&board, "main")),
             "new\n",
             "取り下げた Change は統合ツリーに入らない"
         );
@@ -1928,5 +2132,290 @@ mod tests {
             std::fs::read_to_string(repo.join("a.txt")).unwrap(),
             "1\n2\n"
         );
+    }
+
+    fn merge_bundle_of(board: &Board, c: &Change) -> Result<(String, String), BundleError> {
+        let b = board
+            .propose_bundle(&NewBundle {
+                repo: c.repo.clone(),
+                title: "取り込み".into(),
+                note: String::new(),
+                change_ids: vec![c.id],
+                mode: BundleMode::Merge,
+                auto: false,
+                created_by: "main".into(),
+            })
+            .unwrap();
+        merge_bundle(board, &b)
+    }
+
+    /// 作ったときの本体のブランチを覚え、本体のブランチを途中で切り替えても、分岐元とマージ先は同じブランチのまま。
+    #[test]
+    fn base_branch_is_remembered_even_if_the_main_checkout_switches() {
+        let (_t, repo, board, paths) = setup();
+        let t = board
+            .create_epic(&NewEpic {
+                cwd: repo.display().to_string(),
+                ..NewEpic::new("main の上で", "g")
+            })
+            .unwrap();
+        assert_eq!(t.base_branch, None, "作った直後はまだ決めていない");
+        // ccc2 が作られた直後に決める（本体の今のブランチ）
+        assert_eq!(epic_base_branch(&board, &t).unwrap(), "main");
+        // 人間が本体のブランチを切り替え、そこにコミットする
+        git(&repo, &["checkout", "-q", "-b", "feat/other"]);
+        std::fs::write(repo.join("other.txt"), "o\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "other"]);
+        // worktree の分岐元は main（今の HEAD の feat/other ではない）
+        let t = board.get_epic(t.id).unwrap();
+        assign_worktree(&board, &paths, &t, None).unwrap();
+        let t = board.get_epic(t.id).unwrap();
+        let wd = PathBuf::from(t.workdir.clone().unwrap());
+        assert!(
+            !wd.join("other.txt").exists(),
+            "feat/other から分岐していない"
+        );
+        assert_eq!(
+            t.base_rev.as_deref().unwrap(),
+            git(&repo, &["rev-parse", "main"]).trim()
+        );
+        std::fs::write(wd.join("a.txt"), "1\n2\n").unwrap();
+        board.set_epic_state(t.id, EpicState::Done).unwrap();
+        register_change(&board, &board.get_epic(t.id).unwrap()).unwrap();
+        let c = board.list_changes().unwrap()[0].clone();
+        assert_eq!(c.base_branch, "main");
+        // マージ先も main（本体で開いている feat/other ではない）
+        let other = git(&repo, &["rev-parse", "feat/other"]);
+        let (branch, _) = merge_bundle_of(&board, &c).unwrap();
+        assert_eq!(branch, "main");
+        assert_eq!(git(&repo, &["rev-parse", "feat/other"]), other);
+        assert_eq!(git(&repo, &["show", "main:a.txt"]), "1\n2\n");
+    }
+
+    /// 人間が指定したブランチは、分岐元にもマージ先にもなる。epic:<番号> は基準のブランチを受け継ぐ。
+    #[test]
+    fn specified_branch_is_both_the_start_and_the_merge_target() {
+        let (_t, repo, board, paths) = setup();
+        git(&repo, &["branch", "feat/x"]);
+        git(&repo, &["checkout", "-q", "feat/x"]);
+        std::fs::write(repo.join("x.txt"), "x\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "x"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        let new = NewEpic {
+            cwd: repo.display().to_string(),
+            base_branch: Some("feat/x".into()),
+            ..NewEpic::new("feat/x の上で", "g")
+        };
+        let parent = run_epic(&board, &paths, new, None, |wd| {
+            assert!(wd.join("x.txt").exists(), "feat/x から分岐している");
+            std::fs::write(wd.join("a.txt"), "1\nx\n").unwrap()
+        });
+        assert_eq!(
+            board.get_epic(parent.id).unwrap().base_branch.as_deref(),
+            Some("feat/x")
+        );
+        // base=epic:<番号> は、その Epic の基準のブランチを受け継ぐ（本体は main を開いている）
+        let child = board
+            .create_epic(&NewEpic {
+                cwd: repo.display().to_string(),
+                base: Some(format!("epic:{}", parent.id)),
+                ..NewEpic::new("続き", "g")
+            })
+            .unwrap();
+        assert_eq!(epic_base_branch(&board, &child).unwrap(), "feat/x");
+        // base にブランチの名前を書いても、そのブランチが基準のブランチになる
+        let named = board
+            .create_epic(&NewEpic {
+                cwd: repo.display().to_string(),
+                base: Some("feat/x".into()),
+                ..NewEpic::new("名前で", "g")
+            })
+            .unwrap();
+        assert_eq!(epic_base_branch(&board, &named).unwrap(), "feat/x");
+
+        let main_before = git(&repo, &["rev-parse", "main"]);
+        let c = board.list_changes().unwrap()[0].clone();
+        assert_eq!(c.base_branch, "feat/x");
+        let (branch, _) = merge_bundle_of(&board, &c).unwrap();
+        assert_eq!(branch, "feat/x");
+        assert_eq!(git(&repo, &["show", "feat/x:a.txt"]), "1\nx\n");
+        assert_eq!(
+            git(&repo, &["rev-parse", "main"]),
+            main_before,
+            "main は変えない"
+        );
+        // 統合ツリーも基準のブランチごと
+        assert!(
+            Repo { root: repo.clone() }
+                .try_rev(&integration_ref(&board, "feat/x"))
+                .is_some()
+        );
+        // 使えないブランチの名前は断る
+        let bad = board.create_epic(&NewEpic {
+            cwd: repo.display().to_string(),
+            base_branch: Some("feat x".into()),
+            ..NewEpic::new("x", "g")
+        });
+        assert!(bad.is_err());
+    }
+
+    /// 基準のブランチが違う Change は、同じ Bundle に入れられない。
+    #[test]
+    fn changes_on_different_base_branches_cannot_share_a_bundle() {
+        let (_t, repo, board, paths) = setup();
+        git(&repo, &["branch", "feat/y"]);
+        let on = |branch: &str, file: &'static str| {
+            let new = NewEpic {
+                cwd: repo.display().to_string(),
+                base_branch: Some(branch.into()),
+                ..NewEpic::new(branch, "g")
+            };
+            run_epic(&board, &paths, new, None, move |wd| {
+                std::fs::write(wd.join(file), "z\n").unwrap()
+            });
+            board.list_changes().unwrap().last().unwrap().clone()
+        };
+        let a = on("main", "m.txt");
+        let b = on("feat/y", "y.txt");
+        let err = board
+            .propose_bundle(&NewBundle {
+                repo: a.repo.clone(),
+                title: "まとめ".into(),
+                note: String::new(),
+                change_ids: vec![a.id, b.id],
+                mode: BundleMode::Merge,
+                auto: false,
+                created_by: "main".into(),
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("基準のブランチ") && err.contains("feat/y"),
+            "{err}"
+        );
+        assert!(board.list_bundles().unwrap().is_empty());
+        // 基準のブランチごとの統合ツリーで、どちらも衝突しない
+        assert!(
+            board
+                .list_changes()
+                .unwrap()
+                .iter()
+                .all(|c| c.conflict.is_none())
+        );
+    }
+
+    /// 基準のブランチが消されていたら、黙って壊れずに理由を付けて知らせる（統合ツリー・マージ・worktree）。
+    #[test]
+    fn missing_base_branch_is_reported_with_a_reason() {
+        let (_t, repo, board, paths) = setup();
+        git(&repo, &["branch", "feat/gone"]);
+        let new = NewEpic {
+            cwd: repo.display().to_string(),
+            base_branch: Some("feat/gone".into()),
+            ..NewEpic::new("消えるブランチの上で", "g")
+        };
+        run_epic(&board, &paths, new, None, |wd| {
+            std::fs::write(wd.join("a.txt"), "1\ng\n").unwrap()
+        });
+        let c = board.list_changes().unwrap()[0].clone();
+        // PR のマージの後に消されたことにする
+        git(&repo, &["branch", "-D", "feat/gone"]);
+        let notices = |board: &Board| {
+            board
+                .recent_messages(500)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.body.contains("基準のブランチ feat/gone がリポジトリ"))
+                .count()
+        };
+        assert_eq!(rebuild_if_base_moved(&board).unwrap().len(), 1);
+        assert_eq!(notices(&board), 1);
+        // 何度見ても知らせは 1 度だけ
+        rebuild_if_base_moved(&board).unwrap();
+        rebuild_repo(&board, &repo).unwrap();
+        assert_eq!(notices(&board), 1);
+        let m = board
+            .recent_messages(500)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body.contains("feat/gone"))
+            .unwrap();
+        assert!(m.notify_main != 0, "Main session に知らせる");
+        assert!(m.body.contains(&format!("#{}", c.id)), "{}", m.body);
+        // マージは理由を付けて断る（何も変えない）
+        let e = merge_bundle_of(&board, &c).unwrap_err();
+        assert!(
+            e.text.contains("feat/gone") && e.text.contains("ありません"),
+            "{}",
+            e.text
+        );
+        // 同じブランチを基準にした新しい Epic は worktree を作れず、理由を返す
+        let t = board
+            .create_epic(&NewEpic {
+                cwd: repo.display().to_string(),
+                base_branch: Some("feat/gone".into()),
+                ..NewEpic::new("x", "g")
+            })
+            .unwrap();
+        let e = assign_worktree(&board, &paths, &t, None).unwrap_err();
+        assert!(e.contains("feat/gone") && e.contains("ありません"), "{e}");
+        // 前からある Epic は、worktree を片付けた後でも、自分のブランチから作り直せる（開き直し）
+        let first = board.get_epic(c.epic_id.unwrap()).unwrap();
+        finish_worktree(&first, &[], true).unwrap();
+        assign_worktree(&board, &paths, &first, None).unwrap();
+        let wd = board.get_epic(first.id).unwrap().workdir.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&wd).join("a.txt")).unwrap(),
+            "1\ng\n"
+        );
+        // ブランチが戻れば、また統合ツリーに入る
+        git(&repo, &["branch", "feat/gone", "main"]);
+        assert_eq!(rebuild_if_base_moved(&board).unwrap().len(), 1);
+        assert!(
+            Repo { root: repo }
+                .try_rev(&integration_ref(&board, "feat/gone"))
+                .is_some()
+        );
+    }
+
+    /// 前からある Epic・Change は、前のリポジトリごとの基準のブランチ（stack.base:<repo>）を受け継ぐ。
+    #[test]
+    fn existing_epics_inherit_the_repository_base_branch() {
+        let (_t, repo, board, _paths) = setup();
+        git(&repo, &["branch", "release"]);
+        board
+            .set_meta(&format!("stack.base:{}", repo.display()), "release")
+            .unwrap();
+        let t = board
+            .create_epic(&NewEpic {
+                cwd: repo.display().to_string(),
+                ..NewEpic::new("前からある", "g")
+            })
+            .unwrap();
+        // 移行で '' になった Epic（前からある Epic）
+        board.set_epic_base_branch(t.id, "").unwrap();
+        let t = board.get_epic(t.id).unwrap();
+        assert_eq!(epic_base_branch(&board, &t).unwrap(), "release");
+        assert_eq!(
+            board.get_epic(t.id).unwrap().base_branch.as_deref(),
+            Some("release"),
+            "決めたら覚える"
+        );
+        // 基準のブランチが分からない前からある Change も、リポジトリのものを使う
+        let c = board
+            .add_change(&NewChange {
+                epic_id: None,
+                repo: repo.display().to_string(),
+                branch: "x".into(),
+                base_rev: "a".into(),
+                head_rev: "b".into(),
+                change_id: "old".into(),
+                title: "古い".into(),
+                base_branch: String::new(),
+            })
+            .unwrap();
+        assert_eq!(change_base(&board, &c), "release");
     }
 }

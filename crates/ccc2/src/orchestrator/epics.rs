@@ -107,7 +107,33 @@ impl Orchestrator {
         self.patrol_strays();
     }
 
-    /// ccc2 の外の worktree を見回る（起動のとき・1 時間ごと・Epic の後始末のあと・Main session に消すよう頼まれたとき）。
+    /// 基準のブランチをまだ決めていない Epic（作られた直後・前からある Epic）について決めて覚える。
+    /// 作られた直後の Epic は、本体の今のブランチ（人間が指定していればそれ）を基準のブランチにする。
+    pub(super) fn settle_base_branches(&mut self) {
+        let Ok(epics) = self.board.list_epics() else {
+            return;
+        };
+        let todo: Vec<&Epic> = epics
+            .iter()
+            .filter(|e| {
+                e.known_base_branch().is_none()
+                    && e.machine.is_none()
+                    && !self.base_tried.contains(&e.id)
+            })
+            .collect();
+        for e in todo {
+            match stack::epic_base_branch(&self.board, e) {
+                Ok(b) => self.log(format!("Epic #{}: 基準のブランチを {b} にしました", e.id)),
+                Err(_) => {
+                    // git で管理していない Project など（worktree を作らないので基準のブランチは要らない）
+                    self.base_tried.insert(e.id);
+                }
+            }
+        }
+    }
+
+    /// ccc2 の外の worktree と、取り込みが済んだ Epic のブランチを見回る
+    /// （起動のとき・1 時間ごと・Epic の後始末のあと・Main session に消すよう頼まれたとき）。
     /// 大きさを測る・消すのに時間がかかるので、別のスレッドで行う。
     fn patrol_strays(&mut self) {
         use std::sync::atomic::Ordering;
@@ -139,6 +165,22 @@ impl Orchestrator {
                 Ok(board) => {
                     let out = crate::strays::patrol(&board, &paths, &live);
                     crate::strays::record(&board, &out);
+                    // 取り込みが済んだ Epic のブランチと worktree の自動の片付けも、同じ時に見回る
+                    let out =
+                        crate::branch_cleanup::patrol(&board, &paths, &live, ccc2_board::now_ms());
+                    crate::branch_cleanup::record(&board, &out);
+                    if !out.errors.is_empty() || !out.removed.is_empty() {
+                        let mut s = shared.lock().unwrap();
+                        for r in &out.removed {
+                            s.log(format!(
+                                "ブランチ {} を片付けました（{}）",
+                                r.branch, r.head
+                            ));
+                        }
+                        for e in &out.errors {
+                            s.log(format!("ブランチの片付け: {e}"));
+                        }
+                    }
                 }
                 Err(e) => shared
                     .lock()

@@ -151,6 +151,62 @@ mod tests {
         );
     }
 
+    /// 版 17: 前からある Change はリポジトリの基準のブランチ（stack.base:<repo>）を、Epic はその Change のものを受け継ぐ。
+    /// Change の無い Epic は ''（ccc2 が後でリポジトリのものを受け継ぐ）。新しく作る Epic は NULL（まだ決めていない）。
+    #[test]
+    fn base_branches_are_inherited_from_the_repository() {
+        let layout = &crate::schema::LAYOUT;
+        let before = Layout {
+            steps: &layout.steps[..10],
+            ..*layout
+        };
+        assert_eq!(before.latest(), 16);
+        let c = Connection::open_in_memory().unwrap();
+        before.apply(&c).unwrap();
+        c.execute_batch(
+            "INSERT INTO meta (key, value) VALUES ('stack.base:/r', 'feat/old');
+             INSERT INTO epics (id, title, goal, state, priority, cwd, depends_on, created_by, created_at, updated_at)
+                 VALUES (1, 'a', '', 'done', 'normal', '/r', '[]', 'main', 0, 0),
+                        (2, 'b', '', 'pending', 'normal', '/r', '[]', 'main', 0, 0);
+             INSERT INTO changes (epic_id, repo, branch, base_rev, head_rev, change_id, title, state, created_at, updated_at)
+                 VALUES (1, '/r', 'ccc/b/epic-1', 'x', 'y', 'c1', 'a', 'stacked', 0, 0),
+                        (NULL, '/other', 'z', 'x', 'y', 'c2', 'z', 'stacked', 0, 0);",
+        )
+        .unwrap();
+        layout.apply(&c).unwrap();
+        let change = |id: &str| -> String {
+            c.query_row(
+                "SELECT base_branch FROM changes WHERE change_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let epic = |id: i64| -> Option<String> {
+            c.query_row("SELECT base_branch FROM epics WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(change("c1"), "feat/old");
+        assert_eq!(change("c2"), "", "リポジトリの基準のブランチが無いもの");
+        assert_eq!(epic(1).as_deref(), Some("feat/old"));
+        assert_eq!(epic(2).as_deref(), Some(""));
+        c.execute(
+            "INSERT INTO epics (id, title, goal, state, priority, cwd, depends_on, created_by, created_at, updated_at)
+             VALUES (3, 'c', '', 'pending', 'normal', '/r', '[]', 'main', 0, 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(epic(3), None, "新しい Epic はまだ決めていない");
+        let off: i64 = c
+            .query_row("SELECT auto_cleanup_off FROM projects LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
+        assert_eq!(off, 0);
+    }
+
     #[test]
     fn newer_database_is_not_touched() {
         let c = Connection::open_in_memory().unwrap();

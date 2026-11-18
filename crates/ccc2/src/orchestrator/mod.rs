@@ -192,6 +192,8 @@ pub struct Orchestrator {
     stray_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 中に別の worktree があって、片付けを待っている Epic
     nested_waiting: HashSet<i64>,
+    /// 基準のブランチを決められなかった Epic（git で管理していないなど。何度も試さない）
+    base_tried: HashSet<i64>,
     last_connect_try: Option<Instant>,
     auth: AuthState,
     auth_checked_at: Option<Instant>,
@@ -323,6 +325,7 @@ impl Orchestrator {
             last_stray_patrol: Instant::now().checked_sub(Duration::from_secs(3600 - 60)),
             stray_wanted: false,
             stray_busy: Default::default(),
+            base_tried: HashSet::new(),
             nested_waiting: HashSet::new(),
             last_connect_try: None,
             auth: AuthState::Unknown,
@@ -474,6 +477,8 @@ impl Orchestrator {
         self.ingest_chat();
         self.watch_config();
         self.watch_rules();
+        // 作られた Epic の基準のブランチを決める（作ったときの本体のブランチを覚えるため、すぐに行う）
+        self.settle_base_branches();
         // 統合ツリーの作り直しは実行基盤を使わないので、つながっていなくても行う
         self.rebuild_requested();
         // 人間への通知は Task Board だけを使うので、実行基盤につながっていなくても行う

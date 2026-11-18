@@ -6,16 +6,17 @@ Bundle #1 を提案しました。人間の承認を待ちます（承認され�
 --> ok
 ## Bundle（PR・マージの単位。含まれる Change を下に並べる）
 - bundle #1 [提案中] まとめ mode=merge branch=-
-  - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1)
-  - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2)
+  - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main)
+  - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main)
 
 ## Change（Epic の成果。所属する Bundle を bundles= に示す）
-- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1) bundles=#1
-- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2) bundles=#1
-- change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3) bundles=なし
+- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main) bundles=#1
+- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main) bundles=#1
+- change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3, 基準 main) bundles=なし
 
-## 基準のブランチ（mode=merge のマージ先）
-- /src/web: ?
+## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
+- /src/web: main
+基準のブランチが違う Change は、同じ Bundle に入れられません。
 
 =====
 [main] bundle_retry {"bundle_id":1}
@@ -26,17 +27,18 @@ invalid: Bundle #1 は提案中です（再挑戦できるのは失敗した Bun
 --> ok
 ## Bundle（PR・マージの単位。含まれる Change を下に並べる）
 - bundle #1 [失敗] まとめ mode=merge branch=- 失敗の理由=未コミットの変更
-  - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1)
-  - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2)
+  - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main)
+  - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main)
   結果: 未コミットの変更で中止
 
 ## Change（Epic の成果。所属する Bundle を bundles= に示す）
-- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1) bundles=#1
-- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2) bundles=#1
-- change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3) bundles=なし
+- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main) bundles=#1
+- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main) bundles=#1
+- change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3, 基準 main) bundles=なし
 
-## 基準のブランチ（mode=merge のマージ先）
-- /src/web: ?
+## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
+- /src/web: main
+基準のブランチが違う Change は、同じ Bundle に入れられません。
 
 =====
 [main] bundle_retry {"bundle_id":1}
@@ -49,16 +51,17 @@ Main session が Bundle #1 を承認待ちに戻しました（再挑戦）（�
 --> ok
 ## Bundle（PR・マージの単位。含まれる Change を下に並べる）
 - bundle #1 [提案中] まとめ mode=merge branch=- 前回の失敗の理由=未コミットの変更
-  - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1)
-  - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2)
+  - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main)
+  - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main)
 
 ## Change（Epic の成果。所属する Bundle を bundles= に示す）
-- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1) bundles=#1
-- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2) bundles=#1
-- change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3) bundles=なし
+- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main) bundles=#1
+- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main) bundles=#1
+- change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3, 基準 main) bundles=なし
 
-## 基準のブランチ（mode=merge のマージ先）
-- /src/web: ?
+## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
+- /src/web: main
+基準のブランチが違う Change は、同じ Bundle に入れられません。
 
 =====
 [main] bundle_retry {"bundle_id":1}

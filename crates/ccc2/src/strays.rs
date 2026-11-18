@@ -179,13 +179,11 @@ fn judge(
     }
     // ほかのブランチ・タグに無く、基準のブランチ・Epic のブランチにも同じ内容が無いコミット
     if let Some(head) = e.branch.as_deref().or(e.head.as_deref()) {
-        // 基準のブランチ（まだ決まっていなければ本体の今のブランチ）
-        let base = Some(crate::stack::base_name(
-            board,
-            &main.root.display().to_string(),
-        ))
-        .filter(|b| b != "?")
-        .or_else(|| main.current_branch());
+        // 基準のブランチ（結び付いた Epic のもの。無ければ本体の今のブランチ）
+        let base = epic
+            .and_then(|t| crate::stack::epic_base_branch(board, t).ok())
+            .filter(|b| b != "HEAD")
+            .or_else(|| main.current_branch());
         let mut keep: Vec<&str> = vec![];
         if let Some(b) = base.as_deref() {
             keep.push(b);

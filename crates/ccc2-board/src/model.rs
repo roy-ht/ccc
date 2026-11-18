@@ -400,6 +400,10 @@ pub struct NewEpic {
     /// 手動の Epic（タイトル・目的・完了条件は空でよい。Epic Agent が人間と対話して決める）
     #[serde(default)]
     pub manual: bool,
+    /// 基準のブランチ（人間が指定したもの）。`None` なら、作ったときの本体の今のブランチ
+    /// （`epic:<id>` ならその Epic の基準のブランチ）を ccc2 が決める
+    #[serde(default)]
+    pub base_branch: Option<String>,
 }
 
 fn default_creator() -> String {
@@ -427,6 +431,7 @@ impl NewEpic {
             project_id: None,
             origin: None,
             manual: false,
+            base_branch: None,
         }
     }
 
@@ -497,6 +502,11 @@ pub struct Epic {
     pub retry_brief: Option<String>,
     /// 手動の Epic（人間が画面で作った白紙の Epic。goal・完了条件は Epic Agent が人間と決めて書く）
     pub manual: bool,
+    /// 基準のブランチ（分岐元であり、mode=merge のマージ先）。`None` = まだ決めていない、
+    /// `Some("")` = 前からある Epic（リポジトリの基準のブランチを受け継ぐ）、`Some("HEAD")` = ブランチが無い
+    pub base_branch: Option<String>,
+    /// 自動の片付けで消したブランチの先頭のコミット（消していなければ `None`）
+    pub branch_removed: Option<String>,
 }
 
 impl Epic {
@@ -504,7 +514,8 @@ impl Epic {
         machine, cwd, base, depends_on, permission_mode, workdir, branch, base_rev, summary, result_path,
         handoff, origin_account, origin_epic_id, origin_link_id, worktree_extras, worktree_done,
         cleanup_requested, change_registered, checkpoint_request, checkpoint_count, change_round,
-        remote_notified, created_by, created_at, updated_at, finished_at, retry_brief, manual";
+        remote_notified, created_by, created_at, updated_at, finished_at, retry_brief, manual,
+        base_branch, branch_removed";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(3)?;
@@ -556,6 +567,8 @@ impl Epic {
             finished_at: r.get(33)?,
             retry_brief: r.get(34)?,
             manual: r.get::<_, i64>(35)? != 0,
+            base_branch: r.get(36)?,
+            branch_removed: r.get(37)?,
         })
     }
 
@@ -576,6 +589,11 @@ impl Epic {
     /// 実行基盤上のエージェント名。
     pub fn agent_name(&self) -> String {
         format!("epic-{}", self.id)
+    }
+
+    /// 決まっている基準のブランチ（まだ決めていない・前からある Epic で受け継いでいないときは `None`）。
+    pub fn known_base_branch(&self) -> Option<&str> {
+        self.base_branch.as_deref().filter(|b| !b.is_empty())
     }
 }
 
@@ -816,6 +834,8 @@ pub struct NewChange {
     pub head_rev: String,
     pub change_id: String,
     pub title: String,
+    /// 基準のブランチ（Epic のもの。積み直しても変えない）
+    pub base_branch: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -832,10 +852,12 @@ pub struct Change {
     pub conflict: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 基準のブランチ（取り込む先。'' は分からないもの）
+    pub base_branch: String,
 }
 
 impl Change {
-    pub(crate) const COLUMNS: &'static str = "id, epic_id, repo, branch, base_rev, head_rev, change_id, title, state, conflict, created_at, updated_at";
+    pub(crate) const COLUMNS: &'static str = "id, epic_id, repo, branch, base_rev, head_rev, change_id, title, state, conflict, created_at, updated_at, base_branch";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(8)?;
@@ -852,6 +874,7 @@ impl Change {
             conflict: r.get(9)?,
             created_at: r.get(10)?,
             updated_at: r.get(11)?,
+            base_branch: r.get(12)?,
         })
     }
 }
@@ -965,11 +988,13 @@ pub struct Project {
     /// 追加の指示（Markdown）。この Project で起動する Epic Agent の役割の説明（--append-system-prompt）に足す
     #[serde(default)]
     pub instructions: String,
+    /// 取り込み済みの Epic のブランチと worktree を自動で片付けない（既定は片付ける）
+    #[serde(default)]
+    pub auto_cleanup_off: bool,
 }
 
 impl Project {
-    pub(crate) const COLUMNS: &'static str =
-        "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions";
+    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Project {
@@ -984,6 +1009,7 @@ impl Project {
             copied: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
             cleanup: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
             instructions: r.get(10)?,
+            auto_cleanup_off: r.get::<_, i64>(11)? != 0,
         })
     }
 
