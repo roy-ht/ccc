@@ -267,6 +267,8 @@ impl BoardApp {
                 .layout
                 .set_width(layout::Edge::Right, b.parse().unwrap_or(0.)),
             ("detail-bottom", _) => self.detail_scroll.scroll_to_bottom(),
+            // pf-bottom: Project の作成・編集の欄を下まで送る
+            ("pf-bottom", _) => self.pf_scroll.scroll_to_bottom(),
             ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),
             ("settings", _) => self.open_settings(cx),
             (cmd, _) if cmd.starts_with("settings-") => {

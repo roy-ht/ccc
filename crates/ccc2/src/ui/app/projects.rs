@@ -26,6 +26,7 @@ impl BoardApp {
         self.pf_cleanup.update(cx, |i, cx| i.set_text(&cleanup, cx));
         self.pf_instructions
             .update(cx, |i, cx| i.set_text(&instructions, cx));
+        self.pf_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.project_form = Some(ProjectForm {
             editing,
             error: None,
@@ -428,102 +429,132 @@ impl BoardApp {
                 )
                 .child(div().flex_1().flex().child(input))
         };
+        // 窓が低くても保存・やめるに届くよう、見出しとボタンの並びは固定し、欄の部分だけをスクロールする
+        let fields = div()
+            .id("pf-fields")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.pf_scroll)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .gap_3()
+                    .pr_2()
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "ローカルならディレクトリだけ、リモートなら接続先とディレクトリを決めます。リモートでの Epic の実行はまだ対応していません（登録だけできます）。",
+                    ))
+                    .child(field("名前", self.pf_name.clone()))
+                    .child(field("接続先", self.pf_host.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().child(field("ディレクトリ", self.pf_dir.clone())))
+                            .child(button(
+                                "pf-pick",
+                                "選ぶ…",
+                                theme::dim(),
+                                cx.listener(|this, _, _, cx| this.pick_dir(cx)),
+                            )),
+                    )
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "Epic は worktree（リポジトリの別の作業場所）で動きます。git で管理していないものは worktree に入らないので、必要なものをここに書きます（Project のディレクトリからの相対パス。../ で外も指せる）。",
+                    ))
+                    .child(field("共有する\nディレクトリ", self.pf_shared.clone()))
+                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                        "生成物の出力先・依存（node_modules など）。worktree には本来の場所へのリンクを置くので、相対パスで書いた出力も本来の場所に出る",
+                    ))
+                    .child(field("複製する\nファイル", self.pf_copied.clone()))
+                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                        ".env などの設定。worktree を作るときに複製する（Epic の中で書き換えても元は変わらない）",
+                    ))
+                    .child(field("片付けで\n消してよい", self.pf_cleanup.clone()))
+                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                        "target/・node_modules/ などの再生成できる生成物（worktree の中のパターン。/ で終わるとディレクトリ、*.log のような * も使える）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を片付ける",
+                    ))
+                    .child(field("追加の指示", self.pf_instructions.clone()))
+                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                        "この Project の Epic Agent だけに渡す指示（Markdown）。役割の説明（--append-system-prompt）の後ろに足すので、worktree にファイルは作らない。直すと次に起動する（やり直す・開き直す）Epic Agent から効き、動いている Epic Agent には効かない。Main session には project_focus の結果で見える",
+                    ))
+            );
+        let card = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .max_w(px(640.))
+            .max_h_full()
+            .min_h_0()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::panel())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .child(if editing.is_some() {
+                        "Project を編集"
+                    } else {
+                        "Project を作る"
+                    }),
+            )
+            .child(fields)
+            .when_some(f.error.clone(), |d, e| {
+                d.child(div().flex_shrink_0().text_color(theme::danger()).child(e))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_2()
+                    .child(button(
+                        "pf-save",
+                        if editing.is_some() {
+                            "保存"
+                        } else {
+                            "作る"
+                        },
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.save_project(cx)),
+                    ))
+                    .child(button(
+                        "pf-cancel",
+                        "やめる",
+                        theme::dim(),
+                        cx.listener(|this, _, _, cx| {
+                            this.project_form = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .when(editing.is_some(), |d| {
+                        d.child(button(
+                            "pf-delete",
+                            if f.confirm_delete {
+                                "もう一度押すと消します"
+                            } else {
+                                "この Project を消す"
+                            },
+                            theme::danger(),
+                            cx.listener(|this, _, _, cx| this.delete_project(cx)),
+                        ))
+                    }),
+            );
         Some(
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .m_4()
+                .size_full()
                 .p_4()
-                .max_w(px(640.))
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::panel())
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15.))
-                        .child(if editing.is_some() {
-                            "Project を編集"
-                        } else {
-                            "Project を作る"
-                        }),
-                )
-                .child(div().text_xs().text_color(theme::dim()).child(
-                    "ローカルならディレクトリだけ、リモートなら接続先とディレクトリを決めます。リモートでの Epic の実行はまだ対応していません（登録だけできます）。",
-                ))
-                .child(field("名前", self.pf_name.clone()))
-                .child(field("接続先", self.pf_host.clone()))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().child(field("ディレクトリ", self.pf_dir.clone())))
-                        .child(button(
-                            "pf-pick",
-                            "選ぶ…",
-                            theme::dim(),
-                            cx.listener(|this, _, _, cx| this.pick_dir(cx)),
-                        )),
-                )
-                .child(div().text_xs().text_color(theme::dim()).child(
-                    "Epic は worktree（リポジトリの別の作業場所）で動きます。git で管理していないものは worktree に入らないので、必要なものをここに書きます（Project のディレクトリからの相対パス。../ で外も指せる）。",
-                ))
-                .child(field("共有する\nディレクトリ", self.pf_shared.clone()))
-                .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                    "生成物の出力先・依存（node_modules など）。worktree には本来の場所へのリンクを置くので、相対パスで書いた出力も本来の場所に出る",
-                ))
-                .child(field("複製する\nファイル", self.pf_copied.clone()))
-                .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                    ".env などの設定。worktree を作るときに複製する（Epic の中で書き換えても元は変わらない）",
-                ))
-                .child(field("片付けで\n消してよい", self.pf_cleanup.clone()))
-                .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                    "target/・node_modules/ などの再生成できる生成物（worktree の中のパターン。/ で終わるとディレクトリ、*.log のような * も使える）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を片付ける",
-                ))
-                .child(field("追加の指示", self.pf_instructions.clone()))
-                .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                    "この Project の Epic Agent だけに渡す指示（Markdown）。役割の説明（--append-system-prompt）の後ろに足すので、worktree にファイルは作らない。直すと次に起動する（やり直す・開き直す）Epic Agent から効き、動いている Epic Agent には効かない。Main session には project_focus の結果で見える",
-                ))
-                .when_some(f.error.clone(), |d, e| {
-                    d.child(div().text_color(theme::danger()).child(e))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(button(
-                            "pf-save",
-                            if editing.is_some() { "保存" } else { "作る" },
-                            theme::accent(),
-                            cx.listener(|this, _, _, cx| this.save_project(cx)),
-                        ))
-                        .child(button(
-                            "pf-cancel",
-                            "やめる",
-                            theme::dim(),
-                            cx.listener(|this, _, _, cx| {
-                                this.project_form = None;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(div().flex_1())
-                        .when(editing.is_some(), |d| {
-                            d.child(button(
-                                "pf-delete",
-                                if f.confirm_delete {
-                                    "もう一度押すと消します"
-                                } else {
-                                    "この Project を消す"
-                                },
-                                theme::danger(),
-                                cx.listener(|this, _, _, cx| this.delete_project(cx)),
-                            ))
-                        }),
-                )
+                .child(card)
                 .into_any_element(),
         )
     }
