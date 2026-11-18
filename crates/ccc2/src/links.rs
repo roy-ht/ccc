@@ -146,6 +146,7 @@ mod tests {
                 shared: vec![],
                 copied: vec![],
                 cleanup: vec![],
+                instructions: String::new(),
             })
             .unwrap();
         let t = b

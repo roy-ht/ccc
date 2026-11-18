@@ -28,6 +28,7 @@ fn manual_epics_start_at_once_outside_max_workers() {
             shared: vec![],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         })
         .unwrap();
     let running = board.create_epic(&NewEpic::new("動いている", "g")).unwrap();
@@ -187,6 +188,7 @@ fn notification_names_the_project_and_the_question_target() {
             shared: vec![],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         })
         .unwrap();
     let t = b
@@ -381,6 +383,7 @@ mod alert_flow {
                 shared: vec![],
                 copied: vec![],
                 cleanup: vec![],
+                instructions: String::new(),
             })
             .unwrap();
         let e = board

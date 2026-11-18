@@ -1,0 +1,43 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"x"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: x
+=====
+[main] epic_get {"epic_id":1}
+--> ok
+# Epic #1 x
+- Project: web
+- 状態: 待機
+- 優先度: 通常
+- 作業ディレクトリ: /src/web
+- 担当: （未起動）
+- 人間が Epic Agent を止めています（Esc）。人間が次の指示を送るか画面で解くまで、指示は送られずに保留されます
+
+## 目的
+g
+
+## 完了条件
+- 1. [未確認] c
+
+## Task（0 件）
+
+## やり取り
+- msg #1 [記録] main: Epic を作成しました: x
+
+=====
+[main] epic_instruct {"epic_id":1,"text":"続けて"}
+--> ok
+指示を送信待ちに入れました。ただし人間が Epic Agent を止めているので、人間が次の指示を送るか画面で解くまで届きません（急ぐなら人間に確かめてください）。
+--- message epic=Some(1) kind=Instruction author=main ref=None notify=0
+続けて
+--- outbox to=epic-1
+[ccc] Main session からの指示: 続けて
+=====
+[main] epic_instruct {"epic_id":1,"text":"続けて"}
+--> ok
+指示を送りました。
+--- message epic=Some(1) kind=Instruction author=main ref=None notify=0
+続けて
+--- outbox to=epic-1
+[ccc] Main session からの指示: 続けて

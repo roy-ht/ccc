@@ -470,6 +470,7 @@ mod tests {
                 shared: vec![],
                 copied: vec![],
                 cleanup: vec!["target/".into()],
+                instructions: String::new(),
             })
             .unwrap();
         let paths = Paths {

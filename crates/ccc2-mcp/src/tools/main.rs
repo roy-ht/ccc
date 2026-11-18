@@ -13,9 +13,10 @@ pub(super) fn project_focus(board: &Board, args: &Value) -> Result<String, Strin
     let p = find_project(board, arg_str(args, "project")?)?;
     board.set_main_focus(p.id).map_err(e)?;
     Ok(format!(
-        "Project「{}」（{}）を対象にしました。",
+        "Project「{}」（{}）を対象にしました。{}",
         p.name,
-        p.location()
+        p.location(),
+        project_instructions(&p)
     ))
 }
 
@@ -47,14 +48,19 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
         args["cwd"].as_str().unwrap_or(""),
         new,
     )?;
+    let extra = if p.instructions.trim().is_empty() {
+        ""
+    } else {
+        "\nこの Project の追加の指示（project_focus で全文を読めます）も Epic Agent に渡ります。"
+    };
     Ok(if p.is_remote() {
         format!(
-            "{} の Epic #{} を作成しました。リモートでの実行はまだ対応していないため、Epic Agent は起動せず待機のままになります。",
+            "{} の Epic #{} を作成しました。リモートでの実行はまだ対応していないため、Epic Agent は起動せず待機のままになります。{extra}",
             p.name, epic.id
         )
     } else {
         format!(
-            "{} の Epic #{} を作成しました。ccc2 が Epic Agent を起動します。",
+            "{} の Epic #{} を作成しました。ccc2 が Epic Agent を起動します。{extra}",
             p.name, epic.id
         )
     })
@@ -130,6 +136,9 @@ pub(super) fn epic_instruct(board: &Board, args: &Value, author: &str) -> Result
         &epic,
         &format!("[ccc] Main session からの指示{about}: {text}"),
     )?;
+    if held_by_human(board, &epic.agent_name()) {
+        return Ok("指示を送信待ちに入れました。ただし人間が Epic Agent を止めているので、人間が次の指示を送るか画面で解くまで届きません（急ぐなら人間に確かめてください）。".into());
+    }
     Ok("指示を送りました。".into())
 }
 

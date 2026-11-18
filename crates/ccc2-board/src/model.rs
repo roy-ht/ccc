@@ -941,6 +941,9 @@ pub struct NewProject {
     /// 片付けで消してよいもの（worktree の中のパターン。cleanup.rs）
     #[serde(default)]
     pub cleanup: Vec<String>,
+    /// 追加の指示（Markdown。その Project の Epic Agent に渡す）
+    #[serde(default)]
+    pub instructions: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -959,11 +962,14 @@ pub struct Project {
     /// 片付けで消してよいもの（target/ など再生成できる生成物のパターン）。
     /// 終わった Epic の worktree に残ったファイルがすべてこれに当たれば、知らせずに片付ける
     pub cleanup: Vec<String>,
+    /// 追加の指示（Markdown）。この Project で起動する Epic Agent の役割の説明（--append-system-prompt）に足す
+    #[serde(default)]
+    pub instructions: String,
 }
 
 impl Project {
     pub(crate) const COLUMNS: &'static str =
-        "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup";
+        "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Project {
@@ -977,6 +983,7 @@ impl Project {
             shared: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
             copied: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
             cleanup: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
+            instructions: r.get(10)?,
         })
     }
 

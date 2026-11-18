@@ -1411,6 +1411,7 @@ mod tests {
                 shared: vec!["data".into(), "../out".into()],
                 copied: vec![".env".into(), "missing.txt".into()],
                 cleanup: vec![],
+                instructions: String::new(),
             })
             .unwrap();
         let new = NewEpic {
@@ -1547,6 +1548,7 @@ mod tests {
                 shared: vec![],
                 copied: vec![],
                 cleanup: vec![],
+                instructions: String::new(),
             })
             .unwrap();
         let e = board.create_manual_epic(p.id).unwrap();
@@ -1765,6 +1767,7 @@ mod tests {
                 shared: vec![],
                 copied: vec![],
                 cleanup: vec![],
+                instructions: String::new(),
             })
             .unwrap();
         let new = NewEpic {

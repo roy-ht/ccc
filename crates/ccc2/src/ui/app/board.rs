@@ -270,10 +270,11 @@ impl BoardApp {
         let id = t.id;
         let selected = self.sel == Sel::Epic(id);
         let agent = self.agents.get(&t.agent_name());
-        let activity = agent_activity(agent, t);
+        let held = self.held.contains_key(&t.agent_name());
+        let activity = agent_activity(agent, t, held);
         // 裏の作業待ちは、入力待ちと見分けられるよう色を変える
         let activity_color = match agent {
-            Some(a) if a.live && agent_state(a).0 == BG_WAIT => theme::teal(),
+            Some(a) if a.live && agent_state(a, held).0 == BG_WAIT => theme::teal(),
             _ => theme::dim(),
         };
         let open_q = self

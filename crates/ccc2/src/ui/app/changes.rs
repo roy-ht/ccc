@@ -1126,6 +1126,7 @@ mod tests {
             shared: vec![],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         };
         let projects = vec![
             project(1, "zeta", "/z"),

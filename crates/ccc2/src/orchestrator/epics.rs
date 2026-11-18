@@ -179,6 +179,8 @@ impl Orchestrator {
                 let mut s = self.shared();
                 apply_info(s.agents.entry(launch::MAIN.into()).or_default(), &info);
                 s.log("Main session を起動しました");
+                drop(s);
+                self.release_agent(launch::MAIN, "Main session を起動し直した");
             }
             Err(e) => self.log(format!("Main session を起動できません: {e}")),
         }
@@ -279,6 +281,7 @@ impl Orchestrator {
             apply_info(s.agents.entry(name.clone()).or_default(), &info);
             s.log(format!("Epic #{} の Epic Agent を起動しました", epic.id));
         }
+        self.release_agent(&name, "Epic Agent を起動し直した");
         self.board
             .set_epic_agent(epic.id, Some(&name))
             .map_err(|e| e.to_string())?;

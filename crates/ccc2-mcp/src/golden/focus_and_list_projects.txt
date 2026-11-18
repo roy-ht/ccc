@@ -6,9 +6,31 @@ Project「infra」（dev:~/infra）を対象にしました。
 --> ok
 ## Project
 - web: /src/web（ローカル、進行中の Epic 0 件）
+  - 追加の指示（52 文字。Epic Agent の役割の説明に足される。全文は project_focus で）: - CLAUDE_CONDUCT.md を置いて管理する
 - infra（今の対象）: dev:~/infra（リモート・実行は未対応、進行中の Epic 0 件）
 
 =====
 [main] project_focus {"project":"zzz"}
 --> error
 Project「zzz」はありません。あるのは web, infra です。
+=====
+[main] project_focus {"project":"web"}
+--> ok
+Project「web」（/src/web）を対象にしました。
+
+## この Project の追加の指示
+この Project で起動する Epic Agent には、次の文が役割の説明に足されて渡ります（人間が ccc2 の画面の Project の設定で書いたもの。Main session からは直せません）。Epic の goal に同じことを書き写す必要はありません。
+
+- CLAUDE_CONDUCT.md を置いて管理する
+- 変更のあとに just fmt を実行する
+=====
+[main] project_focus {"project":"infra"}
+--> ok
+Project「infra」（dev:~/infra）を対象にしました。
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"x"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+この Project の追加の指示（project_focus で全文を読めます）も Epic Agent に渡ります。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: x

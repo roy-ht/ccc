@@ -156,6 +156,27 @@ impl BoardApp {
                 self.review_input.update(cx, |i, cx| i.set_text(&t, cx));
             }
             ("tui", _) => self.show_tui = !self.show_tui,
+            // pf <name|dir|instructions> <文>: Project の欄に書く（\n は改行）。pf-save: 保存（作る）を押す
+            ("pf", _) => {
+                let t = c.replace("\\n", "\n");
+                let field = match b {
+                    "name" => Some(&self.pf_name),
+                    "dir" => Some(&self.pf_dir),
+                    "instructions" => Some(&self.pf_instructions),
+                    _ => None,
+                };
+                if let Some(f) = field.cloned() {
+                    f.update(cx, |i, cx| i.set_text(&t, cx));
+                }
+            }
+            ("pf-save", _) => self.save_project(cx),
+            // stop <エージェント>: 「止める」を押す（main / epic-<番号>）。release <エージェント>: 「止めた状態を解く」
+            ("stop", _) => self.stop_agent(b, cx),
+            ("release", _) => self.release_agent(b, cx),
+            // cancel-outbox <送信待ちの番号>: 送信待ちの「取り消す」を押す
+            ("cancel-outbox", _) => self.cancel_outbox(b.parse().unwrap_or(0), cx),
+            // agent-say <文>: 左の Epic Agent の欄の入力欄から送る
+            ("agent-say", _) => self.submit_agent(format!("{b} {c}").trim().to_string(), cx),
             // manual <Project 名>: その Project に手動の Epic を作る（Project の画面の「＋ 手動の Epic」）
             ("manual", name) => {
                 if let Some(id) = self.projects.iter().find(|p| p.name == name).map(|p| p.id) {

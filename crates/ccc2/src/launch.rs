@@ -579,12 +579,7 @@ pub fn worker(
         "--allowedTools".into(),
         "mcp__ccc2".into(),
         "--append-system-prompt".into(),
-        // 手動の Epic は人間と対話して進めるので、役割の説明を分ける
-        if epic.manual {
-            MANUAL_WORKER_PROMPT.into()
-        } else {
-            WORKER_PROMPT.into()
-        },
+        worker_system_prompt(epic, project),
     ]);
     if let Some(m) = &account.worker_model {
         argv.extend(["--model".into(), m.clone()]);
@@ -626,6 +621,33 @@ pub fn worker(
         argv,
         "worker",
     ))
+}
+
+/// Epic Agent の役割の説明（`--append-system-prompt`）。Project の追加の指示があれば後ろに足す。
+/// 起動のたび（起こし直し・開き直しの `--resume` を含む）に今の Project の設定から作るので、
+/// 追加の指示を直すと次に起動する Epic Agent から効く。worktree にはファイルを作らない
+pub fn worker_system_prompt(epic: &Epic, project: Option<&Project>) -> String {
+    // 手動の Epic は人間と対話して進めるので、役割の説明を分ける
+    let mut s = if epic.manual {
+        MANUAL_WORKER_PROMPT.to_string()
+    } else {
+        WORKER_PROMPT.to_string()
+    };
+    if let Some(extra) = project
+        .map(|p| (p, p.instructions.trim()))
+        .filter(|(_, t)| !t.is_empty())
+    {
+        s.push_str(&project_instructions_section(&extra.0.name, extra.1));
+    }
+    s
+}
+
+/// 役割の説明に足す「Project の追加の指示」の節。
+pub fn project_instructions_section(name: &str, text: &str) -> String {
+    format!(
+        "\n# Project「{name}」の追加の指示\n\n\
+         人間が ccc2 の Project の設定に書いた、この Project での作業の決まりです。ほかの指示（ユーザーの設定の CLAUDE.md など）と食い違うときは、この Project ではこちらに従います（ただし ccc2 の Epic Agent の役割の説明と食い違うときは、ask で相談します）。\n\n{text}\n"
+    )
 }
 
 /// Project の「共有するディレクトリ」の本来の場所（実体のパス）。
@@ -789,6 +811,7 @@ Epic の中の作業（Task）への分け方と進め方は Epic Agent が決�
   - 中身を確かめ、要らなければ worktree_cleanup(path=…) でブランチごと消します。どの Epic のものか分からないもの（人間が作ったものかもしれません）は、人間に確かめてから消します。worktree_cleanup を引数なしで呼ぶと、今残っている一覧が見られます。
 - 終わった Epic の成果は変更スタック（stack_status）に Change として積まれます。先に積まれた変更と衝突したら、change_resolve で解消の Epic を作ります（意味の判断が要るなら、先に人間に確かめます）。取り込む単位は bundle_propose で提案し、人間の承認を待ちます。人間が画面で Change を選んで Bundle を作ることもあります（承認済みで作られ、すぐに PR 用ブランチの作成かマージが行われます。作られたことは知らせで届きます）。mode=pr なら PR 用のブランチを作り、mode=merge なら PR を作らずに worktree の分岐元のブランチへ直接マージします（人間が「マージで」と言ったときに merge にします。人間は承認するときにも選べます）。失敗したら何も変わらずに、理由（衝突 / 未コミットの変更 / その他）付きの知らせが来ます。衝突なら change_resolve で解消し、未コミットの変更なら人間に作業ディレクトリの片付けを頼んでから、bundle_retry で同じ Bundle のまま再挑戦します（新しく提案し直しません）。人間が事前に許可したときだけ auto=true にします。
 - git push や PR の作成など外部に出す操作は、人間の許可を得てから行います。
+- 人間は作業の途中であなたを止めることがあります（ccc2 の画面の「止める」。Esc と同じで、会話には中断の印が残ります）。止められたら、それまでの作業の続きを自分から始めず、人間の次の指示を待ちます。止めている間、ccc2 は Task Board からの知らせを送りません。人間が Epic Agent を止めていると、epic_get に出て、その Epic への指示は人間が解くまで届きません。
 
 ## ほかのアカウントとの連携
 - アカウントには情報のレベル（低い順に B → A → S）があります。accounts_list で関係を確かめます。
@@ -830,6 +853,7 @@ const WORKER_PROMPT: &str = "\
 - 完了条件そのものがおかしい・変えたいと思ったら、ask で相談します（条件を変えられるのは Main session だけです）。
 - 続けられないときは report_failed(reason) を使います。
 - 判断に迷ったら ask(question) で相談し、答えを待ちます。
+- 人間は作業の途中であなたを止めることがあります（Esc。会話には中断の印が残ります）。止められたら、それまでの作業の続きを自分から始めず、人間の次の指示を待ちます。止められた後に裏の作業（バックグラウンドの shell など）の知らせが届いても、結果を handoff に書き留めるだけにして、新しい作業は始めません。
 - [ccc] で始まる入力は Task Board からの指示や答えです。人間が直接話しかけることもあります。
 - git push や PR の作成はしません。
 ";
@@ -848,6 +872,7 @@ const MANUAL_WORKER_PROMPT: &str = "\
 - 人間が「終わり」と言ったら、Task をすべて done か dropped にして report_done で報告します。タイトル・目的・完了条件が決まっていないと report_done はできません（その前に人間と決めて epic_define で書きます）。閉じるのは Main session で、閉じると成果が変更スタックに積まれます。
 - 人間に聞けば済むことは人間に聞きます。ask（Main session への相談）は、人間がいないときや Task Board の扱いに迷ったときだけ使います。
 - 続けられないときは report_failed(reason) を使います。
+- 人間は作業の途中であなたを止めることがあります（Esc。会話には中断の印が残ります）。止められたら、それまでの作業の続きを自分から始めず、人間の次の指示を待ちます。止められた後に裏の作業（バックグラウンドの shell など）の知らせが届いても、結果を handoff に書き留めるだけにして、新しい作業は始めません。
 - [ccc] で始まる入力は Task Board からの指示や答えです。
 - git push や PR の作成はしません。
 ";
@@ -936,7 +961,7 @@ mod tests {
     }
 
     use super::*;
-    use ccc2_board::{Board, NewEpic};
+    use ccc2_board::{Board, NewEpic, NewProject};
 
     fn empty_memory() -> MainMemory {
         MainMemory {
@@ -1312,6 +1337,7 @@ mod tests {
             shared: vec!["data/out".into(), "missing".into()],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         };
         let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
         let real = std::fs::canonicalize(pdir.join("data/out")).unwrap();
@@ -1350,6 +1376,7 @@ mod tests {
             shared: vec!["experiments".into()],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         };
         let cwd = std::fs::canonicalize(root.join("work")).unwrap();
         let trust = trusted_dirs(Some(&project));
@@ -1387,6 +1414,7 @@ mod tests {
             shared: vec!["data/out".into(), "missing".into()],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         };
         let real = |d: &std::path::Path| std::fs::canonicalize(d).unwrap().display().to_string();
         let trust = trusted_dirs(Some(&project));
@@ -1503,6 +1531,88 @@ mod tests {
         let last = req.argv.last().unwrap();
         assert!(last.contains("目的") && last.contains("my_epic"));
         assert_eq!(req.cwd.as_deref(), Some("/w"));
+    }
+
+    /// Project の追加の指示は、その Project の Epic Agent の役割の説明にだけ入る。
+    /// 起こし直し（--resume）でも今の設定から入り、worktree にファイルを作らない
+    #[test]
+    fn project_instructions_reach_only_that_projects_epic_agents() {
+        let (t, p) = paths();
+        let a = Account::new("acct", 0);
+        let b = Board::open_in_memory().unwrap();
+        let mine = b
+            .create_project(&NewProject {
+                name: "mine".into(),
+                dir: "/w".into(),
+                instructions: "  - CLAUDE_CONDUCT.md を置いて管理する\n".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let other = b
+            .create_project(&NewProject {
+                name: "other".into(),
+                dir: "/o".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(mine.instructions, "- CLAUDE_CONDUCT.md を置いて管理する");
+        let wt = t.path().join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        let e = |pid: i64| {
+            b.create_epic(&NewEpic {
+                cwd: wt.display().to_string(),
+                project_id: Some(pid),
+                ..NewEpic::new("調べる", "目的")
+            })
+            .unwrap()
+        };
+        let req = worker(&a, &p, &e(mine.id), Some(&mine)).unwrap();
+        let sp = flag(&req.argv, "--append-system-prompt").unwrap();
+        assert!(sp.starts_with(WORKER_PROMPT), "役割の説明が先");
+        assert!(sp.contains("# Project「mine」の追加の指示"));
+        assert!(sp.contains("- CLAUDE_CONDUCT.md を置いて管理する"));
+        // 最初の入力（最後の引数）には入れない（役割の説明に 1 度だけ）
+        assert!(!req.argv.last().unwrap().contains("CLAUDE_CONDUCT"));
+
+        let req = worker(&a, &p, &e(other.id), Some(&other)).unwrap();
+        let sp = flag(&req.argv, "--append-system-prompt").unwrap();
+        assert_eq!(sp, WORKER_PROMPT);
+        let req = worker(&a, &p, &e(mine.id), None).unwrap();
+        assert_eq!(
+            flag(&req.argv, "--append-system-prompt").unwrap(),
+            WORKER_PROMPT
+        );
+
+        // 手動の Epic にも入る
+        let mut manual = e(mine.id);
+        manual.manual = true;
+        let sp = worker_system_prompt(&manual, Some(&mine));
+        assert!(sp.starts_with(MANUAL_WORKER_PROMPT) && sp.contains("CLAUDE_CONDUCT.md"));
+
+        // 直したら次の起動（前の会話を続ける --resume）から効く
+        let mine = b
+            .update_project(
+                mine.id,
+                &NewProject {
+                    name: "mine".into(),
+                    dir: "/w".into(),
+                    instructions: "直した指示".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut resumed = e(mine.id);
+        resumed.session_id = Some("sid-1".into());
+        let conv = p.claude_dir().join("projects").join("x");
+        std::fs::create_dir_all(&conv).unwrap();
+        std::fs::write(conv.join("sid-1.jsonl"), "{}").unwrap();
+        let req = worker(&a, &p, &resumed, Some(&mine)).unwrap();
+        assert_eq!(flag(&req.argv, "--resume").as_deref(), Some("sid-1"));
+        let sp = flag(&req.argv, "--append-system-prompt").unwrap();
+        assert!(sp.contains("直した指示") && !sp.contains("CLAUDE_CONDUCT"));
+
+        // worktree には何も作らない
+        assert_eq!(std::fs::read_dir(&wt).unwrap().count(), 0);
     }
 
     #[test]

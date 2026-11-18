@@ -166,6 +166,48 @@ impl Board {
         Ok(())
     }
 
+    /// まだ送っていない 1 件を取り消す（人間が画面で取り消したとき）。取り消したらその中身、
+    /// 送った後・無いものなら None。
+    pub fn outbox_cancel(&self, id: i64) -> Result<Option<OutboxItem>> {
+        let item = self.pending_outbox()?.into_iter().find(|i| i.id == id);
+        if item.is_some() {
+            self.conn.execute(
+                "UPDATE outbox SET dropped = 1 WHERE id = ?1 AND sent_at IS NULL",
+                [id],
+            )?;
+        }
+        Ok(item)
+    }
+
+    // ---- 止めた宛先（送信待ちの保留） ------------------------------------
+
+    /// 人間がエージェントを止めた（Esc）。解くまで、その宛先への送信待ちを送らない
+    /// （Main session なら Task Board からの知らせも）。すでに止めていれば時刻はそのまま。
+    pub fn hold_agent(&self, agent: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
+            params![format!("{HELD_PREFIX}{agent}"), now_ms().to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// 止めた状態を解く。止めていたなら true。
+    pub fn release_agent(&self, agent: &str) -> Result<bool> {
+        Ok(self.conn.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            [format!("{HELD_PREFIX}{agent}")],
+        )? > 0)
+    }
+
+    /// 止めている宛先と、止めた時刻。
+    pub fn held_agents(&self) -> Result<std::collections::HashMap<String, i64>> {
+        Ok(self
+            .list_meta(HELD_PREFIX)?
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix(HELD_PREFIX)?.to_string(), v.parse().ok()?)))
+            .collect())
+    }
+
     /// 宛先が無くなった（Epic が終わった）ものは捨てる。
     pub fn outbox_drop_target(&self, target: &str) -> Result<usize> {
         Ok(self.conn.execute(
@@ -174,3 +216,6 @@ impl Board {
         )?)
     }
 }
+
+/// 止めた宛先を記録する meta のキーの先頭。
+const HELD_PREFIX: &str = "held:";

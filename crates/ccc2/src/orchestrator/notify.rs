@@ -7,7 +7,12 @@ impl Orchestrator {
         let Ok(items) = self.board.pending_outbox() else {
             return;
         };
-        let mut busy: HashSet<String> = HashSet::new();
+        // 人間が止めた宛先には送らない（解くまで保留。stop.rs）
+        let mut busy: HashSet<String> = self
+            .board
+            .held_agents()
+            .map(|h| h.into_keys().collect())
+            .unwrap_or_default();
         for item in items {
             if busy.contains(&item.target) {
                 continue; // 宛先ごとに順番を守る
@@ -51,7 +56,12 @@ impl Orchestrator {
             return;
         };
         let ready = main.live && main.status.as_ref().is_some_and(|s| s.state != "blocked");
-        if !ready {
+        // 人間が止めている間は知らせない（知らせで Main が動き出さないように。stop.rs）
+        let held = self
+            .board
+            .held_agents()
+            .is_ok_and(|h| h.contains_key(launch::MAIN));
+        if !ready || held {
             return;
         }
         let Ok(pending) = self.board.pending_main_notifications() else {
