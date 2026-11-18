@@ -255,6 +255,11 @@ impl Orchestrator {
         for epic in start {
             if let Err(e) = self.start_epic(c, epic.clone()) {
                 self.check(self.board.set_epic_state(epic.id, EpicState::Failed));
+                // 起動に失敗しても同じ名前の Epic Agent が動いていれば、その名前を記録して見張りの対象にする
+                // （記録しないと、動いているのに「失敗」のまま見張られず、閉じても成果が積まれない）
+                if c.get(&epic.agent_name()).is_ok_and(|t| t.is_live()) {
+                    self.check(self.board.set_epic_agent(epic.id, Some(&epic.agent_name())));
+                }
                 self.post(
                     ccc_msg(
                         Some(epic.id),
@@ -309,9 +314,34 @@ impl Orchestrator {
         let trust = launch::trusted_dirs(project.as_ref());
         self.prepare(epic.effective_dir(), &trust, Some(epic.id))?;
         let name = epic.agent_name();
-        let _ = c.rm(&name);
         // 開き直した Epic で、前の回の片付けの予定が残っていれば消す
         self.stop_at.remove(&epic.id);
+        // 閉じた・失敗した後も前の回の Epic Agent が動いていることがある（閉じてから片付けるまでの猶予の間、
+        // 作業中のあいだ、report_failed の後）。同じ名前では新しく作れない（name_taken）ので、引き継ぐか止める
+        let prev = c.get(&name).ok();
+        match previous_terminal(prev.as_ref(), epic.effective_dir()) {
+            Previous::Adopt => {
+                let info = prev.expect("Adopt は生きた端末があるときだけ");
+                self.names.insert(info.address.clone(), name.clone());
+                apply_info(self.shared().agents.entry(name.clone()).or_default(), &info);
+                adopt_live_agent(&self.board, &self.paths, &epic, &name)?;
+                self.log(format!(
+                    "Epic #{} の前の Epic Agent が動いていたので引き継ぎました",
+                    epic.id
+                ));
+                return Ok(());
+            }
+            Previous::Replace => {
+                self.save_screen(c, &epic);
+                let _ = c.kill(&name);
+                self.log(format!(
+                    "Epic #{} の前の Epic Agent は別の作業ディレクトリで動いていたので止めました",
+                    epic.id
+                ));
+            }
+            Previous::None => {}
+        }
+        let _ = c.rm(&name);
         let resumed = launch::can_resume(&self.paths, &epic);
         let req = launch::worker(&self.account, &self.paths, &epic, project.as_ref())
             .map_err(|e| e.to_string())?;
@@ -360,6 +390,11 @@ impl Orchestrator {
             return;
         };
         for t in epics {
+            // 閉じた Epic の成果は、Epic Agent の名前が記録されていなくても積む（起動に失敗した扱いの後で
+            // 前の回の Epic Agent が完了を報告し、そのまま閉じられた場合など）。積むのは 1 回だけ
+            if needs_change(&t) {
+                self.register_change(&t);
+            }
             let Some(name) = t.agent.clone() else {
                 continue;
             };
@@ -390,9 +425,6 @@ impl Orchestrator {
                     self.check(self.board.outbox_drop_target(&name));
                 }
                 EpicState::Done | EpicState::Failed => {
-                    if t.state == EpicState::Done {
-                        self.register_change(&t);
-                    }
                     if live {
                         let grace = Duration::from_secs(self.account.finished_agent_grace_secs);
                         let due = *self
@@ -417,8 +449,9 @@ impl Orchestrator {
     }
 
     pub(super) fn save_screen(&self, c: &Client, t: &Epic) {
-        let Some(name) = &t.agent else { return };
-        if let Ok(text) = c.read(name, 2000) {
+        // 開き直した直後は agent が空なので、Epic Agent の名前で読む
+        let name = t.agent.clone().unwrap_or_else(|| t.agent_name());
+        if let Ok(text) = c.read(&name, 2000) {
             let dir = self.paths.logs();
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(self.paths.screen_log(t.id), text);
@@ -455,6 +488,86 @@ impl Orchestrator {
         }
         self.shared().stack_rev += 1;
     }
+}
+
+/// 閉じた Epic で、成果をまだ変更スタックに積んでいないか。
+/// Epic Agent の名前が記録されていない Epic（開き直した後、起動に失敗した扱いのまま閉じたなど）は、
+/// worktree が残っているものだけ（積む前に片付いたものを、積めないと知らせ続けないため）。
+pub(super) fn needs_change(t: &Epic) -> bool {
+    t.state == EpicState::Done
+        && !t.change_registered
+        && (t.agent.is_some()
+            || (!t.worktree_done
+                && t.workdir
+                    .as_deref()
+                    .is_some_and(|w| std::path::Path::new(w).is_dir())))
+}
+
+/// Epic Agent を起こすとき、同じ名前の前の端末をどうするか。
+#[derive(Debug, PartialEq)]
+pub(super) enum Previous {
+    /// 無い・終わっている（終わった端末は消してから新しく起動する）
+    None,
+    /// 同じ作業ディレクトリで動いている: 新しく作らずに引き継ぐ（前の会話をそのまま続ける）
+    Adopt,
+    /// 別の作業ディレクトリで動いている（worktree を作り直したなど）: 止めてから新しく起動する
+    Replace,
+}
+
+/// 前の端末（`prev`）と、これから使う作業ディレクトリ（`dir`）から、[`Previous`] を決める。
+pub(super) fn previous_terminal(prev: Option<&TerminalInfo>, dir: &str) -> Previous {
+    let Some(t) = prev.filter(|t| t.is_live()) else {
+        return Previous::None;
+    };
+    let same = |a: &str| {
+        a == dir
+            || std::fs::canonicalize(a)
+                .ok()
+                .is_some_and(|a| std::fs::canonicalize(dir).is_ok_and(|d| a == d))
+    };
+    match t.cwd.as_deref() {
+        Some(c) if !same(c) => Previous::Replace,
+        _ => Previous::Adopt,
+    }
+}
+
+/// 動いている前の回の Epic Agent（`name`）を、開き直し・やり直した Epic の Epic Agent として引き継ぐ。
+/// 新しく起動しないので、前の会話がそのまま続く（開き直しの「前の会話を続ける」と同じ）。
+/// - Epic Agent の名前を記録して「実行中」にする（見張りの対象になり、状態が実際と合う）
+/// - 開き直しの指示は開き直したときに送信待ちに入っているので、そのまま届く
+/// - やり直しの説明（起動時の入力で渡すもの）は、送信待ちに入れて届ける
+pub(super) fn adopt_live_agent(
+    board: &Board,
+    paths: &Paths,
+    epic: &Epic,
+    name: &str,
+) -> Result<(), String> {
+    let s = |e: ccc2_board::Error| e.to_string();
+    board.set_epic_agent(epic.id, Some(name)).map_err(s)?;
+    board
+        .set_epic_state(epic.id, EpicState::Running)
+        .map_err(s)?;
+    if let Some(brief) = epic.retry_brief.as_deref() {
+        let note = launch::retry_note(paths, epic, brief, true);
+        board
+            .enqueue(
+                name,
+                &format!("[ccc] Epic #{} をやり直します。\n\n{note}", epic.id),
+            )
+            .map_err(s)?;
+        board.clear_retry_brief(epic.id).map_err(s)?;
+    }
+    board
+        .add_message(&ccc_msg(
+            Some(epic.id),
+            MessageKind::System,
+            format!(
+                "前の回の Epic Agent（{name}）がまだ動いていたので、新しく起動せずに引き継ぎました。前の会話を続けます。作業ディレクトリ: {}",
+                epic.effective_dir()
+            ),
+        ))
+        .map_err(s)?;
+    Ok(())
 }
 
 /// ファイルの一覧を短く（多ければ先頭だけ）。

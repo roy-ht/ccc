@@ -30,6 +30,8 @@ mod runtime;
 pub mod stop;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_reopen;
 mod watch;
 
 /// GUI から頼む操作（実行基盤を触るもの）。Task Board への書き込みは GUI が直接行う。
