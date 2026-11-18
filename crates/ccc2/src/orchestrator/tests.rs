@@ -510,6 +510,7 @@ mod alert_flow {
                 head_rev: "c".into(),
                 change_id: "x1".into(),
                 title: format!("Change {SECRET}"),
+                base_branch: "main".into(),
             })
             .unwrap();
         let b = board

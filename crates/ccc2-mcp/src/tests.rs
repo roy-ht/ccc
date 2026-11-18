@@ -516,6 +516,7 @@ fn change_resolve_and_worktree_cleanup() {
             head_rev: "b".into(),
             change_id: "cid".into(),
             title: "x".into(),
+            base_branch: "main".into(),
         })
         .unwrap();
     let (err, _) = call(&s, "change_resolve", json!({"change_id": c.id}));
@@ -560,6 +561,7 @@ fn main_drops_a_change_with_a_reason() {
             head_rev: "b".into(),
             change_id: "cid".into(),
             title: "会話欄".into(),
+            base_branch: "main".into(),
         })
         .unwrap();
     s.board.set_change_conflict(c.id, Some("a.txt")).unwrap();
@@ -1181,6 +1183,7 @@ fn bundle_propose_chooses_pr_or_merge() {
             head_rev: "b".into(),
             change_id: "cid".into(),
             title: "x".into(),
+            base_branch: "main".into(),
         })
         .unwrap();
     s.board.set_meta("stack.base:/src/web", "main").unwrap();
@@ -1318,6 +1321,7 @@ fn stack_status_nests_changes_under_bundles_and_retries_failed_bundles() {
                 head_rev: "b".into(),
                 change_id: id.into(),
                 title: title.into(),
+                base_branch: "main".into(),
             })
             .unwrap()
     };
@@ -1341,11 +1345,11 @@ fn stack_status_nests_changes_under_bundles_and_retries_failed_bundles() {
         "{text}"
     );
     assert!(
-        text.contains("一つ目 (repo /src/web, branch ccc/b/c1) bundles=#1"),
+        text.contains("一つ目 (repo /src/web, branch ccc/b/c1, 基準 main) bundles=#1"),
         "{text}"
     );
     assert!(
-        text.contains("三つ目 (repo /src/web, branch ccc/b/c3) bundles=なし"),
+        text.contains("三つ目 (repo /src/web, branch ccc/b/c3, 基準 main) bundles=なし"),
         "{text}"
     );
 

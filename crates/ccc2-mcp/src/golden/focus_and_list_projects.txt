@@ -30,7 +30,7 @@ Project「infra」（dev:~/infra）を対象にしました。
 =====
 [main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"x"}
 --> ok
-web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
 この Project の追加の指示（project_focus で全文を読めます）も Epic Agent に渡ります。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Epic を作成しました: x

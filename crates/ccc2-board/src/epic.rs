@@ -14,13 +14,20 @@ impl Board {
         if let Some(p) = t.project_id {
             self.get_project(p)?;
         }
+        if let Some(b) = t.base_branch.as_deref().map(str::trim)
+            && let Some(why) = bad_branch_name(b)
+        {
+            return Err(Error::Invalid(format!(
+                "基準のブランチ「{b}」は使えません（{why}）"
+            )));
+        }
         let now = now_ms();
         let tx = self.tx()?;
         tx.execute(
             "INSERT INTO epics (title, goal, state, priority, machine, cwd, base, depends_on,
                                 permission_mode, created_by, created_at, updated_at, project_id,
-                                origin_account, origin_epic_id, origin_link_id, manual)
-             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15)",
+                                origin_account, origin_epic_id, origin_link_id, manual, base_branch)
+             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 t.title.trim(),
                 t.goal,
@@ -37,6 +44,10 @@ impl Board {
                 t.origin.as_ref().and_then(|o| o.epic_id),
                 t.origin.as_ref().map(|o| o.link_id),
                 t.manual,
+                t.base_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty()),
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -219,6 +230,25 @@ impl Board {
         Ok(())
     }
 
+    /// Epic の基準のブランチを決める（分岐元であり、mode=merge のマージ先）。
+    pub fn set_epic_base_branch(&self, id: i64, branch: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET base_branch = ?2 WHERE id = ?1",
+            params![id, branch],
+        )?;
+        Ok(())
+    }
+
+    /// 自動の片付けでブランチを消した（`head` は消したときの先頭のコミット）。
+    /// worktree も片付けたものとして扱う。
+    pub fn set_branch_removed(&self, id: i64, head: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET branch_removed = ?2, worktree_done = 1 WHERE id = ?1",
+            params![id, head],
+        )?;
+        Ok(())
+    }
+
     /// 成果を変更スタックに積んだか。
     pub fn set_change_registered(&self, id: i64, registered: bool) -> Result<()> {
         self.conn.execute(
@@ -292,6 +322,9 @@ impl Board {
                 "Epic #{id} は{}です（開き直せるのは完了した Epic だけ。失敗・中止の Epic はやり直せます）",
                 e.state.label()
             )));
+        }
+        if let Some(head) = &e.branch_removed {
+            return Err(Error::Invalid(removed_branch_text(&e, head, "開き直せません")));
         }
         self.reset_to_pending(id)?;
         self.get_epic(id)
@@ -401,6 +434,9 @@ impl Board {
                 )));
             }
         };
+        if let Some(head) = &e.branch_removed {
+            return Err(Error::Invalid(removed_branch_text(&e, head, "やり直せません")));
+        }
         if let Some(w) = e.workdir.as_deref()
             && (e.worktree_done || !Path::new(w).is_dir())
         {
@@ -462,4 +498,30 @@ impl Board {
         ready.sort_by_key(|t| (t.priority.rank(), t.id));
         Ok(ready)
     }
+}
+
+/// 自動の片付けでブランチを消した Epic を、開き直す・やり直すことはできない理由。
+fn removed_branch_text(e: &Epic, head: &str, what: &str) -> String {
+    let branch = e.branch.as_deref().unwrap_or("-");
+    format!(
+        "Epic #{} のブランチ {branch} と worktree は、取り込みが済んだ後に自動で片付けたため、{what}（消したときの先頭は {head}）。続けるなら新しい Epic を作ってください。前の成果が要るなら、本体のリポジトリで `git branch {branch} {head}` で戻してから、それを base にします",
+        e.id
+    )
+}
+
+/// ブランチの名前として使えないなら、その理由（git の決まりのうち、よく当たるもの）。
+pub fn bad_branch_name(b: &str) -> Option<&'static str> {
+    if b.is_empty() {
+        return None; // 指定なし
+    }
+    if b.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c)) {
+        return Some("空白や ~ ^ : ? * [ \\ は使えません");
+    }
+    if b.starts_with('-') || b.starts_with('/') || b.ends_with('/') || b.ends_with('.') {
+        return Some("- や / で始まる・/ や . で終わる名前は使えません");
+    }
+    if b.contains("..") || b.contains("//") || b.contains("@{") || b.ends_with(".lock") || b == "HEAD" {
+        return Some("git のブランチの名前の決まりに合いません");
+    }
+    None
 }

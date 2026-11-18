@@ -32,6 +32,11 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        base_branch: args["branch"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         depends_on: arg_i64_list(args, "depends_on"),
         permission_mode: args["permission_mode"]
             .as_str()
@@ -60,8 +65,16 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
         )
     } else {
         format!(
-            "{} の Epic #{} を作成しました。ccc2 が Epic Agent を起動します。{extra}",
-            p.name, epic.id
+            "{} の Epic #{} を作成しました。ccc2 が Epic Agent を起動します。{}{extra}",
+            p.name,
+            epic.id,
+            match epic.known_base_branch() {
+                Some(b) => format!("基準のブランチ（分岐元・マージ先）は {b} です。"),
+                None => match epic.base.as_deref().and_then(|b| b.strip_prefix("epic:")) {
+                    Some(n) => format!("基準のブランチ（分岐元・マージ先）は Epic #{n} のものを受け継ぎます。"),
+                    None => "基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。".into(),
+                },
+            }
         )
     })
 }

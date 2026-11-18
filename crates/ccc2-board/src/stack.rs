@@ -9,10 +9,10 @@ impl Board {
     pub fn add_change(&self, c: &NewChange) -> Result<Change> {
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO changes (epic_id, repo, branch, base_rev, head_rev, change_id, title, state, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'stacked', ?8, ?8)
+            "INSERT INTO changes (epic_id, repo, branch, base_rev, head_rev, change_id, title, state, created_at, updated_at, base_branch)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'stacked', ?8, ?8, ?9)
              ON CONFLICT(change_id) DO UPDATE SET head_rev = ?5, base_rev = ?4, branch = ?3, updated_at = ?8",
-            params![c.epic_id, c.repo, c.branch, c.base_rev, c.head_rev, c.change_id, c.title, now],
+            params![c.epic_id, c.repo, c.branch, c.base_rev, c.head_rev, c.change_id, c.title, now, c.base_branch],
         )?;
         self.conn
             .query_row(
@@ -186,6 +186,7 @@ impl Board {
     /// - 1 件以上で、同じ Change が重なっていない
     /// - すべて Bundle と同じリポジトリ（Bundle はリポジトリごと）
     /// - 取り込み済み・取り下げた Change を含まない（`ChangeState::unbundlable_reason`）
+    /// - すべて同じ基準のブランチの Change（Bundle は 1 つのブランチへ取り込む）
     pub fn check_bundle_changes(&self, repo: &str, ids: &[i64]) -> Result<Vec<Change>> {
         if ids.is_empty() {
             return Err(Error::Invalid(
@@ -206,6 +207,16 @@ impl Board {
             }
             if let Some(why) = c.state.unbundlable_reason() {
                 return Err(Error::Invalid(format!("Change #{id} は{why}")));
+            }
+            if let Some(first) = out.first()
+                && first.base_branch != c.base_branch
+            {
+                return Err(Error::Invalid(format!(
+                    "Change #{id} の基準のブランチ（{}）が Change #{} のもの（{}）と違います。基準のブランチが違う Change は同じ Bundle に入れられません（基準のブランチごとに Bundle を分けてください）",
+                    branch_label(&c.base_branch),
+                    first.id,
+                    branch_label(&first.base_branch)
+                )));
             }
             out.push(c);
         }
@@ -406,4 +417,9 @@ impl Board {
         })?;
         self.get_bundle(id)
     }
+}
+
+/// 基準のブランチの表示（分からないものは「?」）。
+pub fn branch_label(b: &str) -> &str {
+    if b.is_empty() { "?" } else { b }
 }

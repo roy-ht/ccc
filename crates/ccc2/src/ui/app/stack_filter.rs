@@ -186,6 +186,7 @@ mod tests {
             conflict: None,
             created_at: 0,
             updated_at: 0,
+            base_branch: "main".into(),
         }
     }
 
@@ -213,7 +214,7 @@ mod tests {
         conflicted.conflict = Some("a.rs".into());
         RepoStack {
             repo: "/r".into(),
-            base: "main".into(),
+            bases: vec!["main".into()],
             changes: vec![
                 change(1, ChangeState::Stacked),
                 conflicted,

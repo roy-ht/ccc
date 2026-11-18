@@ -1338,6 +1338,7 @@ mod tests {
             copied: vec![],
             cleanup: vec![],
             instructions: String::new(),
+            auto_cleanup_off: false,
         };
         let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
         let real = std::fs::canonicalize(pdir.join("data/out")).unwrap();
@@ -1377,6 +1378,7 @@ mod tests {
             copied: vec![],
             cleanup: vec![],
             instructions: String::new(),
+            auto_cleanup_off: false,
         };
         let cwd = std::fs::canonicalize(root.join("work")).unwrap();
         let trust = trusted_dirs(Some(&project));
@@ -1415,6 +1417,7 @@ mod tests {
             copied: vec![],
             cleanup: vec![],
             instructions: String::new(),
+            auto_cleanup_off: false,
         };
         let real = |d: &std::path::Path| std::fs::canonicalize(d).unwrap().display().to_string();
         let trust = trusted_dirs(Some(&project));

@@ -1,6 +1,6 @@
 [main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"x"}
 --> ok
-web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Epic を作成しました: x
 =====
@@ -12,6 +12,7 @@ Epic を作成しました: x
 - 優先度: 通常
 - 作業ディレクトリ: /src/web
 - 担当: （未起動）
+- 基準のブランチ: まだ決めていません（ccc2 が本体の今のブランチに決めます）
 - 人間が Epic Agent を止めています（Esc）。人間が次の指示を送るか画面で解くまで、指示は送られずに保留されます
 
 ## 目的

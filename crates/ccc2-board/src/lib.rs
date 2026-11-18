@@ -34,6 +34,8 @@ pub use chat::{
     ChatMessage, ChatRole, ChatStore, Part, SystemKind, split_reminders, without_reminders,
 };
 pub use cleanup::{bad_cleanup_pattern, cleanup_matches, cleanup_matches_any};
+pub use epic::bad_branch_name;
+pub use stack::branch_label;
 pub use exchange::{Exchange, Link, LinkOrigin};
 pub use level::Level;
 pub use memory::{CommonRules, MemoryItem, RuleScope};

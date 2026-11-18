@@ -107,10 +107,20 @@ impl BoardApp {
                                         .text_color(theme::dim())
                                         .child(format!("リポジトリ {}", short_path(&rs.repo))),
                                 )
-                                .child(chip(&format!("基準 {}", rs.base), theme::dim()))
+                                .child(chip(
+                                    &format!(
+                                        "基準 {}",
+                                        if rs.bases.is_empty() {
+                                            "?".to_string()
+                                        } else {
+                                            rs.bases.join("・")
+                                        }
+                                    ),
+                                    theme::dim(),
+                                ))
                                 .child(div().text_xs().text_color(theme::muted()).child(format!(
                                     "統合ツリー {}",
-                                    stack::integration_ref(&self.board)
+                                    stack::integration_ref(&self.board, "<基準のブランチ>")
                                 ))),
                         )
                         .child(section_title(
@@ -965,7 +975,7 @@ impl BoardApp {
                     BundleMode::Pr => "PR 用ブランチを作る（push と PR の作成は人間の許可を得て Main session が行う）".to_string(),
                     BundleMode::Merge => format!(
                         "分岐元のブランチ（{}）へ直接マージする。衝突したら何も変えずに中止する",
-                        stack::base_name(&self.board, &b.repo)
+                        stack::bundle_base_name(&self.board, b)
                     ),
                 },
             ))
@@ -1110,6 +1120,7 @@ mod tests {
             conflict: None,
             created_at: 0,
             updated_at: 0,
+            base_branch: "main".into(),
         }
     }
 
@@ -1127,6 +1138,7 @@ mod tests {
             copied: vec![],
             cleanup: vec![],
             instructions: String::new(),
+            auto_cleanup_off: false,
         };
         let projects = vec![
             project(1, "zeta", "/z"),
@@ -1143,7 +1155,7 @@ mod tests {
         let epics = vec![epic(10, 1), epic(11, 2), epic(12, 1)];
         let with = |repo: &str, eids: &[i64]| RepoStack {
             repo: repo.into(),
-            base: "main".into(),
+            bases: vec!["main".into()],
             changes: eids
                 .iter()
                 .map(|e| Change {

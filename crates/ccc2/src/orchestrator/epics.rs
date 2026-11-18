@@ -107,6 +107,31 @@ impl Orchestrator {
         self.patrol_strays();
     }
 
+    /// 基準のブランチをまだ決めていない Epic（作られた直後・前からある Epic）について決めて覚える。
+    /// 作られた直後の Epic は、本体の今のブランチ（人間が指定していればそれ）を基準のブランチにする。
+    pub(super) fn settle_base_branches(&mut self) {
+        let Ok(epics) = self.board.list_epics() else {
+            return;
+        };
+        let todo: Vec<&Epic> = epics
+            .iter()
+            .filter(|e| {
+                e.known_base_branch().is_none()
+                    && e.machine.is_none()
+                    && !self.base_tried.contains(&e.id)
+            })
+            .collect();
+        for e in todo {
+            match stack::epic_base_branch(&self.board, e) {
+                Ok(b) => self.log(format!("Epic #{}: 基準のブランチを {b} にしました", e.id)),
+                Err(_) => {
+                    // git で管理していない Project など（worktree を作らないので基準のブランチは要らない）
+                    self.base_tried.insert(e.id);
+                }
+            }
+        }
+    }
+
     /// ccc2 の外の worktree を見回る（起動のとき・1 時間ごと・Epic の後始末のあと・Main session に消すよう頼まれたとき）。
     /// 大きさを測る・消すのに時間がかかるので、別のスレッドで行う。
     fn patrol_strays(&mut self) {

@@ -56,6 +56,22 @@ pub(crate) const LAYOUT: Layout = Layout {
          CREATE UNIQUE INDEX notifications_open_key ON notifications(key) WHERE resolved_at IS NULL;",
         // 16: Project の「追加の指示」（Markdown。その Project の Epic Agent の役割の説明に足す。既定は空）
         "ALTER TABLE projects ADD COLUMN instructions TEXT NOT NULL DEFAULT '';",
+        // 17: Epic・Change ごとの基準のブランチ（分岐元であり、mode=merge のマージ先）。
+        //     epics.base_branch: NULL = まだ決めていない（作った直後）/ '' = 前からある Epic（リポジトリの
+        //     stack.base:<repo> を受け継ぐ。リポジトリの場所は git で調べるので ccc2 が後で埋める）/ 'HEAD' = ブランチが無い
+        //     changes.base_branch: リポジトリの stack.base:<repo> を受け継ぐ（無ければ ''）
+        "ALTER TABLE epics ADD COLUMN base_branch TEXT;
+         ALTER TABLE changes ADD COLUMN base_branch TEXT NOT NULL DEFAULT '';
+         UPDATE changes SET base_branch =
+             COALESCE((SELECT value FROM meta WHERE key = 'stack.base:' || changes.repo), '');
+         UPDATE epics SET base_branch =
+             COALESCE((SELECT c.base_branch FROM changes c
+                       WHERE c.epic_id = epics.id AND c.base_branch <> '' ORDER BY c.id LIMIT 1), '');",
+        // 18: 取り込み済みの Epic のブランチと worktree の自動の片付け。
+        //     epics.branch_removed: 片付けで消したブランチの先頭のコミット（戻すため。消していなければ NULL）
+        //     projects.auto_cleanup_off: その Project では自動で片付けない（既定は片付ける）
+        "ALTER TABLE epics ADD COLUMN branch_removed TEXT;
+         ALTER TABLE projects ADD COLUMN auto_cleanup_off INTEGER NOT NULL DEFAULT 0;",
     ],
 };
 

@@ -14,13 +14,14 @@ mode は pr か merge です（push）
 --> ok
 ## Bundle（PR・マージの単位。含まれる Change を下に並べる）
 - bundle #1 [提案中] t mode=pr branch=-
-  - change #1 [積み上げ中] x (repo /src/web, branch ccc/b/epic-1)
+  - change #1 [積み上げ中] x (repo /src/web, branch ccc/b/epic-1, 基準 main)
 - bundle #2 [提案中] t mode=merge branch=-
-  - change #1 [積み上げ中] x (repo /src/web, branch ccc/b/epic-1)
+  - change #1 [積み上げ中] x (repo /src/web, branch ccc/b/epic-1, 基準 main)
 
 ## Change（Epic の成果。所属する Bundle を bundles= に示す）
-- change #1 [積み上げ中] x (repo /src/web, branch ccc/b/epic-1) bundles=#1,#2
+- change #1 [積み上げ中] x (repo /src/web, branch ccc/b/epic-1, 基準 main) bundles=#1,#2
 
-## 基準のブランチ（mode=merge のマージ先）
+## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
 - /src/web: main
+基準のブランチが違う Change は、同じ Bundle に入れられません。
 

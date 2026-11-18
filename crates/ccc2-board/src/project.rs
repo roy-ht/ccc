@@ -160,6 +160,16 @@ impl Board {
         self.get_project(id)
     }
 
+    /// 取り込み済みの Epic のブランチと worktree の自動の片付けを、この Project で切る（`off`）か入れるか。
+    pub fn set_project_auto_cleanup_off(&self, id: i64, off: bool) -> Result<()> {
+        self.get_project(id)?;
+        self.conn.execute(
+            "UPDATE projects SET auto_cleanup_off = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, off as i64, now_ms()],
+        )?;
+        Ok(())
+    }
+
     /// 「片付けで消してよいもの」にパターンを足す。足したら true（すでにあれば false）。
     pub fn add_project_cleanup(&self, id: i64, pattern: &str) -> Result<bool> {
         let p = self.get_project(id)?;
