@@ -35,7 +35,6 @@ pub use chat::{
 };
 pub use cleanup::{bad_cleanup_pattern, cleanup_matches, cleanup_matches_any};
 pub use epic::bad_branch_name;
-pub use stack::branch_label;
 pub use exchange::{Exchange, Link, LinkOrigin};
 pub use level::Level;
 pub use memory::{CommonRules, MemoryItem, RuleScope};
@@ -43,6 +42,7 @@ pub use model::*;
 pub use notification::{DISMISSED, Dest, NewNotification, Notification, NotifyEvent, SKIPPED};
 pub use project::INSTRUCTIONS_MAX_CHARS;
 pub use review::{line_comments_text, valid_review_url};
+pub use stack::branch_label;
 
 use db::{query_list, query_one};
 use rusqlite::{Connection, OptionalExtension, params};

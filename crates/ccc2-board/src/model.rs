@@ -994,8 +994,7 @@ pub struct Project {
 }
 
 impl Project {
-    pub(crate) const COLUMNS: &'static str =
-        "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off";
+    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Project {

@@ -71,8 +71,11 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
             match epic.known_base_branch() {
                 Some(b) => format!("基準のブランチ（分岐元・マージ先）は {b} です。"),
                 None => match epic.base.as_deref().and_then(|b| b.strip_prefix("epic:")) {
-                    Some(n) => format!("基準のブランチ（分岐元・マージ先）は Epic #{n} のものを受け継ぎます。"),
-                    None => "基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。".into(),
+                    Some(n) => format!(
+                        "基準のブランチ（分岐元・マージ先）は Epic #{n} のものを受け継ぎます。"
+                    ),
+                    None =>
+                        "基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。".into(),
                 },
             }
         )

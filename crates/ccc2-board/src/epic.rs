@@ -324,7 +324,11 @@ impl Board {
             )));
         }
         if let Some(head) = &e.branch_removed {
-            return Err(Error::Invalid(removed_branch_text(&e, head, "開き直せません")));
+            return Err(Error::Invalid(removed_branch_text(
+                &e,
+                head,
+                "開き直せません",
+            )));
         }
         self.reset_to_pending(id)?;
         self.get_epic(id)
@@ -435,7 +439,11 @@ impl Board {
             }
         };
         if let Some(head) = &e.branch_removed {
-            return Err(Error::Invalid(removed_branch_text(&e, head, "やり直せません")));
+            return Err(Error::Invalid(removed_branch_text(
+                &e,
+                head,
+                "やり直せません",
+            )));
         }
         if let Some(w) = e.workdir.as_deref()
             && (e.worktree_done || !Path::new(w).is_dir())
@@ -514,13 +522,20 @@ pub fn bad_branch_name(b: &str) -> Option<&'static str> {
     if b.is_empty() {
         return None; // 指定なし
     }
-    if b.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c)) {
+    if b.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+    {
         return Some("空白や ~ ^ : ? * [ \\ は使えません");
     }
     if b.starts_with('-') || b.starts_with('/') || b.ends_with('/') || b.ends_with('.') {
         return Some("- や / で始まる・/ や . で終わる名前は使えません");
     }
-    if b.contains("..") || b.contains("//") || b.contains("@{") || b.ends_with(".lock") || b == "HEAD" {
+    if b.contains("..")
+        || b.contains("//")
+        || b.contains("@{")
+        || b.ends_with(".lock")
+        || b == "HEAD"
+    {
         return Some("git のブランチの名前の決まりに合いません");
     }
     None

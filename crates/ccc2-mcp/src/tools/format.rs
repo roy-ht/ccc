@@ -241,7 +241,9 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
         (Some(b), _) => out.push_str(&format!(
             "- 基準のブランチ: {b}（worktree の分岐元であり、mode=merge のマージ先）\n"
         )),
-        (None, false) => out.push_str("- 基準のブランチ: まだ決めていません（ccc2 が本体の今のブランチに決めます）\n"),
+        (None, false) => out.push_str(
+            "- 基準のブランチ: まだ決めていません（ccc2 が本体の今のブランチに決めます）\n",
+        ),
         (None, true) => {}
     }
     if let Some(head) = &t.branch_removed {

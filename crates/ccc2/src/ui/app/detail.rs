@@ -251,6 +251,18 @@ impl BoardApp {
                     }),
             )
         })
+        .when_some(t.known_base_branch().map(str::to_string), |d, b| {
+            d.child(self.meta_row("基準のブランチ", format!("{b}（分岐元・マージ先）")))
+        })
+        .when_some(t.branch_removed.clone(), |d, h| {
+            d.child(self.meta_row(
+                "片付け",
+                format!(
+                    "取り込みが済んだので、ブランチと worktree を自動で片付けました（先頭 {}）",
+                    &h[..h.len().min(12)]
+                ),
+            ))
+        })
         .when_some(t.branch.clone(), |d, b| {
             d.child(self.meta_row("ブランチ", b))
         })
