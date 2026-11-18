@@ -277,6 +277,16 @@ impl BoardApp {
                 None => "まだ起動していません".into(),
             },
         ))
+        .when_some(
+            agent.filter(|a| a.live && !a.background.is_empty()),
+            |mut d, a| {
+                let now = ccc2_board::now_ms();
+                for b in &a.background {
+                    d = d.child(self.meta_row("裏の作業", background_line(b, now)));
+                }
+                d
+            },
+        )
         .child(self.meta_row("作成", format!("{}（{}）", ago(t.created_at), t.created_by)))
         .when_some(agent.and_then(|a| a.info.clone()), |d, i| {
             d.child(self.meta_row("状態", i.summary()))

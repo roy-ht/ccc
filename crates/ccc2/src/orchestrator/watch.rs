@@ -154,6 +154,35 @@ impl Orchestrator {
         {
             self.shared().chat_rev += 1;
         }
+        self.track_background();
+    }
+
+    /// エージェントが待っている裏の作業を、共有の状態に入れる（docs/ccc2-background-wait.md）。
+    /// 起動し直したエージェント（端末が変わった）は、前のプロセスの作業を数えない。止まったエージェントは空にする。
+    fn track_background(&mut self) {
+        let Some(c) = &self.chat else { return };
+        let agents: Vec<(String, bool, String)> = {
+            let s = self.shared();
+            s.agents
+                .iter()
+                .filter(|(n, _)| Self::usage_owner(n).is_some())
+                .map(|(n, a)| (n.clone(), a.live, a.address.clone()))
+                .collect()
+        };
+        let now = now_ms();
+        for (name, live, address) in agents {
+            let bg = if live && !address.is_empty() {
+                c.agent_live_since(&name, &address, now)
+                    .and_then(|since| c.background(&name, since, now))
+                    .unwrap_or_default()
+            } else {
+                let _ = c.agent_stopped(&name);
+                vec![]
+            };
+            if let Some(a) = self.shared().agents.get_mut(&name) {
+                a.background = bg;
+            }
+        }
     }
 
     /// 決まりごと（共通・このアカウント）が変わったら、起動中の Main session に最新の一覧を知らせる（2 秒ごと）。
