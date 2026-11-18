@@ -2359,7 +2359,7 @@ mod tests {
         git(&repo, &["branch", "feat/gone", "main"]);
         assert_eq!(rebuild_if_base_moved(&board).unwrap().len(), 1);
         assert!(
-            Repo { root: repo.clone() }
+            Repo { root: repo }
                 .try_rev(&integration_ref(&board, "feat/gone"))
                 .is_some()
         );

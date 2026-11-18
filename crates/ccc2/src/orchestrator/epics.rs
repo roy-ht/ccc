@@ -132,7 +132,8 @@ impl Orchestrator {
         }
     }
 
-    /// ccc2 の外の worktree を見回る（起動のとき・1 時間ごと・Epic の後始末のあと・Main session に消すよう頼まれたとき）。
+    /// ccc2 の外の worktree と、取り込みが済んだ Epic のブランチを見回る
+    /// （起動のとき・1 時間ごと・Epic の後始末のあと・Main session に消すよう頼まれたとき）。
     /// 大きさを測る・消すのに時間がかかるので、別のスレッドで行う。
     fn patrol_strays(&mut self) {
         use std::sync::atomic::Ordering;
@@ -164,6 +165,22 @@ impl Orchestrator {
                 Ok(board) => {
                     let out = crate::strays::patrol(&board, &paths, &live);
                     crate::strays::record(&board, &out);
+                    // 取り込みが済んだ Epic のブランチと worktree の自動の片付けも、同じ時に見回る
+                    let out =
+                        crate::branch_cleanup::patrol(&board, &paths, &live, ccc2_board::now_ms());
+                    crate::branch_cleanup::record(&board, &out);
+                    if !out.errors.is_empty() || !out.removed.is_empty() {
+                        let mut s = shared.lock().unwrap();
+                        for r in &out.removed {
+                            s.log(format!(
+                                "ブランチ {} を片付けました（{}）",
+                                r.branch, r.head
+                            ));
+                        }
+                        for e in &out.errors {
+                            s.log(format!("ブランチの片付け: {e}"));
+                        }
+                    }
                 }
                 Err(e) => shared
                     .lock()
