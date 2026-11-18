@@ -8,8 +8,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    ScrollWheelEvent, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
+    Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
 
@@ -115,6 +115,11 @@ pub struct TextInput {
     scroll_row: usize,
     /// 前回描いたときの行数（折り返しを含む）
     visual_rows: usize,
+    /// 前回描いたときのカーソルの位置（表示上）。動いたときだけ、カーソルが見えるように送る
+    /// （ホイールで送った位置を、カーソルが動くまで保つため）
+    last_cursor: Option<usize>,
+    /// ホイールで送った量のうち、まだ 1 行に満たない分
+    wheel_rest: Pixels,
     is_selecting: bool,
     /// 伏せ字で表示する（secret の値）。コピー・切り取りはしない
     masked: bool,
@@ -174,6 +179,8 @@ impl TextInput {
             last_line_height: px(20.),
             scroll_row: 0,
             visual_rows: 1,
+            last_cursor: None,
+            wheel_rest: px(0.),
             is_selecting: false,
             masked: false,
             multiline: false,
@@ -239,6 +246,7 @@ impl TextInput {
         self.marked_range = None;
         self.scroll_row = 0;
         self.visual_rows = 1;
+        self.last_cursor = None;
         cx.notify();
     }
 
@@ -658,6 +666,8 @@ struct PrepaintState {
     /// 文字を描く左上（スクロール分ずらした位置）
     origin: Point<Pixels>,
     scroll_row: usize,
+    /// カーソルの位置（表示上）
+    cursor_at: usize,
 }
 
 impl IntoElement for TextElement {
@@ -809,16 +819,19 @@ impl Element for TextElement {
         };
         let visible = input.rows().max(1);
         let mut scroll_row = input.scroll_row.min(lines.len().saturating_sub(visible));
-        if row < scroll_row {
-            scroll_row = row;
-        } else if row >= scroll_row + visible {
-            scroll_row = row + 1 - visible;
+        if input.last_cursor != Some(cursor) {
+            if row < scroll_row {
+                scroll_row = row;
+            } else if row >= scroll_row + visible {
+                scroll_row = row + 1 - visible;
+            }
         }
         let origin = point(
             bounds.left() - scroll_x,
             bounds.top() - line_height * scroll_row as f32,
         );
 
+        let cursor_at = cursor;
         let mut selections = vec![];
         if !selected.is_empty() {
             for (i, l) in lines.iter().enumerate() {
@@ -853,6 +866,7 @@ impl Element for TextElement {
             )
         });
         PrepaintState {
+            cursor_at,
             lines,
             cursor,
             selections,
@@ -907,6 +921,7 @@ impl Element for TextElement {
             .fold(bounds.size.width, |a, b| a.max(b));
         let text_bounds = Bounds::new(origin, size(width, line_height * lines.len() as f32));
         let scroll_row = prepaint.scroll_row;
+        let cursor_at = prepaint.cursor_at;
         self.input.update(cx, |input, cx| {
             if input.visual_rows != lines.len() {
                 // 折り返しで行数が変わったら、欄の高さを合わせて描き直す
@@ -917,6 +932,7 @@ impl Element for TextElement {
             input.last_bounds = Some(text_bounds);
             input.last_line_height = line_height;
             input.scroll_row = scroll_row;
+            input.last_cursor = Some(cursor_at);
         });
     }
 }
@@ -955,6 +971,7 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .px_2()
             .py_1()
             .rounded_md()
@@ -970,6 +987,40 @@ impl Render for TextInput {
             .text_size(px(13.))
             .overflow_hidden()
             .child(TextElement { input: cx.entity() })
+    }
+}
+
+impl TextInput {
+    /// 複数行の欄で、上限を超えて隠れている行をホイールで送る。
+    /// 端まで送ってそれ以上動かないときは、外（欄を並べたスクロールの枠）へ回す。
+    fn on_scroll_wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let total = self.last_lines.len();
+        let visible = self.rows().max(1);
+        if !self.multiline || total <= visible {
+            return;
+        }
+        let lh = self.last_line_height.max(px(1.));
+        // 下へ送る（中身を上へ動かす）と y は負
+        let dy = -e.delta.pixel_delta(lh).y;
+        let dir = if dy > px(0.) { 1 } else { -1 };
+        if dy == px(0.)
+            || edit::scrolled_row(self.scroll_row, dir, total, visible) == self.scroll_row
+        {
+            // 端に着いている: 外の枠に送らせる
+            self.wheel_rest = px(0.);
+            return;
+        }
+        cx.stop_propagation();
+        self.wheel_rest += dy;
+        let step = (f32::from(self.wheel_rest) / f32::from(lh)).trunc() as isize;
+        if step == 0 {
+            return;
+        }
+        self.wheel_rest -= lh * step as f32;
+        let next = edit::scrolled_row(self.scroll_row, step, total, visible);
+        self.scroll_row = next;
+        cx.stop_propagation();
+        cx.notify();
     }
 }
 
@@ -1048,6 +1099,12 @@ mod edit {
 
     /// 欄の幅 `width` で折り返したときの各行の始まり（先頭の 0 を含む）。
     /// `x_of(i)` は先頭から i バイト目までの幅。空白があればその後ろで、無ければ文字の間で折る。
+    /// 一番上に見えている行 `row` を `step` 行送ったときの行（`total` 行のうち `visible` 行が見える）。
+    pub fn scrolled_row(row: usize, step: isize, total: usize, visible: usize) -> usize {
+        let max = total.saturating_sub(visible);
+        row.saturating_add_signed(step).min(max)
+    }
+
     pub fn wrap_starts(text: &str, width: f32, x_of: impl Fn(usize) -> f32) -> Vec<usize> {
         let mut starts = vec![0];
         let mut row = 0;
@@ -1177,6 +1234,15 @@ mod edit {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn wheel_scroll_stays_inside_hidden_rows() {
+            // 20 行のうち 10 行が見える: 一番上に来られるのは 0〜10 行目
+            assert_eq!(scrolled_row(0, 3, 20, 10), 3);
+            assert_eq!(scrolled_row(8, 5, 20, 10), 10, "下の端で止まる");
+            assert_eq!(scrolled_row(2, -5, 20, 10), 0, "上の端で止まる");
+            assert_eq!(scrolled_row(0, 4, 5, 10), 0, "隠れた行が無ければ動かない");
+        }
 
         #[test]
         fn ranges_are_kept_inside_the_text() {

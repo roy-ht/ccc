@@ -841,6 +841,13 @@ impl BoardApp {
             // 「直近の会話の記憶を消す」の確認の窓を開く（窓にキーの向き先を移す。`tui-key enter` で本物のキーを試せる）
             "clear-recall" if arg.is_empty() => self.open_clear_recall(window, cx),
             "tui-focus" => window.focus(&focus, cx),
+            // window-size 900 480: 窓の大きさを変える（狭い窓での見た目を確かめる）
+            "window-size" => {
+                let mut it = arg.split_whitespace().filter_map(|n| n.parse::<f32>().ok());
+                if let (Some(w), Some(h)) = (it.next(), it.next()) {
+                    window.resize(gpui::size(px(w), px(h)));
+                }
+            }
             "tui-blur" => window.blur(cx),
             "tui-key" => {
                 for k in arg.split_whitespace() {

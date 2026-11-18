@@ -156,6 +156,8 @@ pub struct BoardApp {
     pf_cleanup: Entity<TextInput>,
     /// Project の追加の指示（Markdown。Epic Agent に渡す）
     pf_instructions: Entity<TextInput>,
+    /// Project の欄のスクロール（見出しとボタンの並びの間の、欄の部分）
+    pf_scroll: ScrollHandle,
     recent: Vec<Message>,
     /// このアカウントが関わる、アカウントをまたぐ連携
     links: Vec<Link>,
@@ -350,7 +352,7 @@ impl BoardApp {
                 "例: - 作業の決まりは CLAUDE_CONDUCT.md に書く（Markdown。Enter で改行・Shift+Enter で保存）",
             )
             .multiline()
-            .max_rows(14)
+            .max_rows(10)
         });
         let tui_scroll = ScrollHandle::new();
         let term = cx.new(|cx| tui::TermKeys::new(shared.clone(), tui_scroll.clone(), cx));
@@ -450,6 +452,7 @@ impl BoardApp {
             pf_copied,
             pf_cleanup,
             pf_instructions,
+            pf_scroll: ScrollHandle::new(),
             recent: vec![],
             links: vec![],
             main_outbox: 0,
