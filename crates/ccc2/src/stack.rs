@@ -202,9 +202,15 @@ pub fn prepare_worktree(
     let path = paths.worktree_for(&main.root, epic.id);
     let fresh = !path.join(".git").exists();
     let branch_missing = base_branch != "HEAD" && !branch_exists(&main, &base_branch);
+    let own_branch = epic_branch(board, epic.id)?;
     let base = match epic.base.as_deref() {
         _ if resolve.is_some() => integration_ref(board, &base_branch),
-        None | Some("") if fresh && branch_missing => {
+        // 基準のブランチが消されていても、worktree か Epic のブランチが残っていれば、それで続けられる
+        // （開き直し・やり直し。分岐元は使わない）
+        None | Some("") if branch_missing && (!fresh || branch_exists(&main, &own_branch)) => {
+            own_branch.clone()
+        }
+        None | Some("") if branch_missing => {
             return Err(format!(
                 "{}。worktree を作れません（ブランチを戻すか、別のブランチを指定した新しい Epic を作ってください）",
                 missing_base_text(&base_branch, &main.root.display().to_string())
@@ -234,7 +240,7 @@ pub fn prepare_worktree(
         base
     };
     let wt = main
-        .create_worktree(&path, &epic_branch(board, epic.id)?, &start)
+        .create_worktree(&path, &own_branch, &start)
         .map_err(|e| e.to_string())?;
     let rel_cwd = cwd.strip_prefix(&repo.root).unwrap_or(Path::new(""));
     let mut place = Workplace {
@@ -2355,6 +2361,15 @@ mod tests {
             .unwrap();
         let e = assign_worktree(&board, &paths, &t, None).unwrap_err();
         assert!(e.contains("feat/gone") && e.contains("ありません"), "{e}");
+        // 前からある Epic は、worktree を片付けた後でも、自分のブランチから作り直せる（開き直し）
+        let first = board.get_epic(c.epic_id.unwrap()).unwrap();
+        finish_worktree(&first, &[], true).unwrap();
+        assign_worktree(&board, &paths, &first, None).unwrap();
+        let wd = board.get_epic(first.id).unwrap().workdir.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&wd).join("a.txt")).unwrap(),
+            "1\ng\n"
+        );
         // ブランチが戻れば、また統合ツリーに入る
         git(&repo, &["branch", "feat/gone", "main"]);
         assert_eq!(rebuild_if_base_moved(&board).unwrap().len(), 1);
