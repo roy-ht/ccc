@@ -43,7 +43,7 @@ use crate::auth::AuthState;
 use crate::config::{Account, Paths};
 use crate::launch;
 use crate::msg::{CccMsg, human_msg};
-use crate::orchestrator::{AgentView, Cmd, RtState, SharedRef};
+use crate::orchestrator::{AgentView, Cmd, RtState, SharedRef, stop};
 use crate::stack::{self, RepoStack};
 use ccc2_board::*;
 use gpui::{
@@ -154,11 +154,17 @@ pub struct BoardApp {
     pf_shared: Entity<TextInput>,
     pf_copied: Entity<TextInput>,
     pf_cleanup: Entity<TextInput>,
+    /// Project の追加の指示（Markdown。Epic Agent に渡す）
+    pf_instructions: Entity<TextInput>,
     recent: Vec<Message>,
     /// このアカウントが関わる、アカウントをまたぐ連携
     links: Vec<Link>,
     /// Main session への送信待ちの数（描画のたびに DB を読まないよう reload で数える）
     main_outbox: usize,
+    /// まだ送っていない送信待ち（宛先ごとに古い順）
+    outbox: HashMap<String, Vec<ccc2_board::OutboxItem>>,
+    /// 人間が止めている宛先と、止めた時刻（orchestrator/stop.rs）
+    held: HashMap<String, i64>,
     /// 「全文を見る」で広げている知らせ（部品の id → 広げたときの文。文が変わったら省いた表示に戻す）
     notice_open: HashMap<String, String>,
     level_alert_seen: u64,
@@ -338,6 +344,14 @@ impl BoardApp {
             cx,
             "例: target/（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
         );
+        let pf_instructions = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                "例: - 作業の決まりは CLAUDE_CONDUCT.md に書く（Markdown。Enter で改行・Shift+Enter で保存）",
+            )
+            .multiline()
+            .max_rows(14)
+        });
         let tui_scroll = ScrollHandle::new();
         let term = cx.new(|cx| tui::TermKeys::new(shared.clone(), tui_scroll.clone(), cx));
         let mut subs = vec![];
@@ -348,6 +362,7 @@ impl BoardApp {
             &pf_shared,
             &pf_copied,
             &pf_cleanup,
+            &pf_instructions,
         ] {
             subs.push(cx.subscribe(i, |this, _, _: &Submitted, cx| this.save_project(cx)));
         }
@@ -434,9 +449,12 @@ impl BoardApp {
             pf_shared,
             pf_copied,
             pf_cleanup,
+            pf_instructions,
             recent: vec![],
             links: vec![],
             main_outbox: 0,
+            outbox: HashMap::new(),
+            held: HashMap::new(),
             notice_open: HashMap::new(),
             level_alert_seen: 0,
             thread: vec![],
@@ -546,11 +564,12 @@ impl BoardApp {
             self.scope = Scope::Summary;
         }
         self.recent = self.board.recent_messages(60).unwrap_or_default();
-        self.main_outbox = self
-            .board
-            .pending_outbox()
-            .map(|o| o.iter().filter(|i| i.target == launch::MAIN).count())
-            .unwrap_or(0);
+        self.outbox = HashMap::new();
+        for i in self.board.pending_outbox().unwrap_or_default() {
+            self.outbox.entry(i.target.clone()).or_default().push(i);
+        }
+        self.main_outbox = self.outbox.get(launch::MAIN).map_or(0, Vec::len);
+        self.held = self.board.held_agents().unwrap_or_default();
         self.links = Exchange::open(&crate::config::root().join("exchange.db"))
             .and_then(|x| x.for_account(&self.account.id))
             .unwrap_or_default();
@@ -794,6 +813,7 @@ impl BoardApp {
             .as_ref()
             .map(|t| format!("（Task {}「{}」について）", t.label(), t.title))
             .unwrap_or_default();
+        self.release_on_send(&e.agent_name());
         let _ = self.board.add_message(&NewMessage {
             reference: task
                 .as_ref()
@@ -853,6 +873,7 @@ impl BoardApp {
         if t.state.is_finished() {
             return;
         }
+        self.release_on_send(&t.agent_name());
         let sent = self
             .board
             .add_message(&human_msg(Some(id), MessageKind::Instruction, text.clone()))
@@ -876,10 +897,56 @@ impl BoardApp {
             cx.notify();
             return;
         }
+        self.release_on_send(launch::MAIN);
         match self.board.enqueue(launch::MAIN, &text) {
             Ok(_) => self.flash("Main session に送りました"),
             Err(e) => self.flash(format!("送れませんでした: {e}")),
         }
+        cx.notify();
+    }
+
+    /// 人間が入力欄から次の指示を送るときは、止めた状態を解く（保留していた指示も順に送る）。
+    fn release_on_send(&mut self, agent: &str) {
+        if self.held.contains_key(agent) {
+            let _ = stop::release(&self.board, agent, "人間が次の指示を送った");
+            self.held.remove(agent);
+        }
+    }
+
+    /// 作業中のエージェントを途中で止める（Esc。会話と Epic は続く。orchestrator/stop.rs）。
+    fn stop_agent(&mut self, agent: &str, cx: &mut Context<Self>) {
+        let _ = self.tx.send(Cmd::Stop {
+            agent: agent.into(),
+        });
+        self.flash(format!(
+            "{} を止めます（次の指示を送るまで、送信待ちは保留します）",
+            stop::agent_label(agent)
+        ));
+        cx.notify();
+    }
+
+    /// 止めた状態を解く（保留していた送信待ちを送る）。
+    fn release_agent(&mut self, agent: &str, cx: &mut Context<Self>) {
+        match stop::release(&self.board, agent, "人間が「止めた状態を解く」を押した")
+        {
+            Ok(_) => self.flash(format!(
+                "{} を止めた状態を解きました",
+                stop::agent_label(agent)
+            )),
+            Err(e) => self.flash(format!("解けませんでした: {e}")),
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// まだ送っていない指示を取り消す。
+    fn cancel_outbox(&mut self, id: i64, cx: &mut Context<Self>) {
+        match stop::cancel(&self.board, id) {
+            Ok(Some(_)) => self.flash("送信待ちの指示を取り消しました"),
+            Ok(None) => self.flash("もう送った後なので取り消せませんでした"),
+            Err(e) => self.flash(format!("取り消せませんでした: {e}")),
+        }
+        self.reload();
         cx.notify();
     }
 
@@ -1399,7 +1466,10 @@ fn key_row(agent: &str, prefix: &str, cx: &mut Context<BoardApp>) -> impl IntoEl
     row
 }
 
-fn agent_activity(agent: Option<&AgentView>, t: &Epic) -> Option<String> {
+/// 人間が止めたエージェントの状態の表示（入力待ち・確認待ちなどと並べて出す）。
+const STOPPED_LABEL: &str = "止めた（指示待ち）";
+
+fn agent_activity(agent: Option<&AgentView>, t: &Epic, held: bool) -> Option<String> {
     let a = agent?;
     if !a.live {
         return if t.state.is_finished() {
@@ -1409,13 +1479,15 @@ fn agent_activity(agent: Option<&AgentView>, t: &Epic) -> Option<String> {
         };
     }
     let s = a.status.as_ref()?;
-    let (base, _) = agent_state(a);
+    let (base, _) = agent_state(a, held);
     let now = ccc2_board::now_ms();
     Some(match (&s.msg, base) {
         (_, BG_WAIT) => format!(
             "{base}: {}",
             background_summary(&a.background, now).unwrap_or_default()
         ),
+        // 人間が止めた後（次の指示を待っている。送信待ちは保留中）は、ターンの最後の一言を出さない
+        (_, STOPPED_LABEL) => format!("{base}{}", background_count(a)),
         (Some(m), _) if !m.is_empty() => format!("{base}: {m}{}", background_count(a)),
         _ => format!("{base}{}", background_count(a)),
     })
@@ -1427,10 +1499,13 @@ pub(super) const BG_WAIT: &str = "裏の作業待ち";
 /// 動いているエージェントの状態の名前と色（一覧・詳細・会話欄の見出しで同じものを使う）。
 /// ターンを終えていても、裏の作業（shell・サブエージェント・Monitor・起き直しの予定など）が残っていれば
 /// 人間の入力ではなく、その終わりを待っている（docs/ccc2-background-wait.md）。
-pub(super) fn agent_state(a: &AgentView) -> (&'static str, Rgba) {
+/// ただし人間が止めた後（`held`。次の指示を待っている）は、裏の作業が残っていても「止めた」を優先する
+/// （残っている裏の作業は、一覧では数を添え、会話欄の見出しの下に並べる）。
+pub(super) fn agent_state(a: &AgentView, held: bool) -> (&'static str, Rgba) {
     match a.status.as_ref().map(|s| s.state.as_str()) {
         Some("working") => ("作業中", theme::accent()),
         Some("blocked") => ("確認待ち", theme::warn()),
+        Some("idle") | Some("done") if held => (STOPPED_LABEL, theme::warn()),
         Some("idle") | Some("done") if !a.background.is_empty() => (BG_WAIT, theme::teal()),
         Some("idle") | Some("done") => ("入力待ち", theme::ok()),
         Some("error") => ("エラー", theme::danger()),
@@ -1548,26 +1623,36 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(agent_activity(None, &running), None);
+        assert_eq!(agent_activity(None, &running, false), None);
         // 終わったエージェントは、Epic が終わっていなければ「終了」と出す
         assert_eq!(
-            agent_activity(Some(&agent(false, "done", None)), &running).as_deref(),
+            agent_activity(Some(&agent(false, "done", None)), &running, false).as_deref(),
             Some("終了")
         );
         assert_eq!(
-            agent_activity(Some(&agent(false, "done", None)), &done),
+            agent_activity(Some(&agent(false, "done", None)), &done, true),
             None
         );
         assert_eq!(
-            agent_activity(Some(&agent(true, "working", Some("テスト中"))), &running).as_deref(),
+            agent_activity(
+                Some(&agent(true, "working", Some("テスト中"))),
+                &running,
+                true
+            )
+            .as_deref(),
             Some("作業中: テスト中")
         );
         assert_eq!(
-            agent_activity(Some(&agent(true, "blocked", Some(""))), &running).as_deref(),
+            agent_activity(Some(&agent(true, "blocked", Some(""))), &running, false).as_deref(),
             Some("確認待ち")
         );
+        // 人間が止めた後は、入力待ちの代わりに「止めた」と出す（作業中なら作業中のまま）
         assert_eq!(
-            agent_activity(Some(&agent(true, "idle", None)), &running).as_deref(),
+            agent_activity(Some(&agent(true, "idle", Some("x"))), &running, true).as_deref(),
+            Some(STOPPED_LABEL)
+        );
+        assert_eq!(
+            agent_activity(Some(&agent(true, "idle", None)), &running, false).as_deref(),
             Some("入力待ち")
         );
     }
@@ -1596,7 +1681,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(agent_state(&a).0, "入力待ち");
+        assert_eq!(agent_state(&a, false).0, "入力待ち");
         a.background = vec![
             bg(BgKind::Shell, "テストを流す", now - 5 * 60_000, None),
             bg(
@@ -1606,12 +1691,12 @@ mod tests {
                 Some(now + 20 * 60_000 + 500),
             ),
         ];
-        let (label, color) = agent_state(&a);
+        let (label, color) = agent_state(&a, false);
         assert_eq!(label, BG_WAIT);
-        assert_ne!(color, agent_state(&AgentView::default()).1);
+        assert_ne!(color, agent_state(&AgentView::default(), false).1);
         let running = epic(None, EpicState::Running);
         assert_eq!(
-            agent_activity(Some(&a), &running).as_deref(),
+            agent_activity(Some(&a), &running, false).as_deref(),
             Some(
                 "裏の作業待ち: コマンド「テストを流す」 ほか 1 件 · 5 分前から · 起き直し あと 20 分"
             )
@@ -1623,11 +1708,18 @@ mod tests {
         // 作業中は「作業中」のまま、残りの数を添える
         a.status.as_mut().unwrap().state = "working".into();
         assert_eq!(
-            agent_activity(Some(&a), &running).as_deref(),
+            agent_activity(Some(&a), &running, false).as_deref(),
             Some("作業中（裏の作業 2 件）")
         );
         // 人間の確認が要るときは、裏の作業があっても確認待ち
         a.status.as_mut().unwrap().state = "blocked".into();
-        assert_eq!(agent_state(&a).0, "確認待ち");
+        assert_eq!(agent_state(&a, false).0, "確認待ち");
+        // 人間が止めた後は、裏の作業が残っていても「止めた」を優先し、残りの数を添える
+        a.status.as_mut().unwrap().state = "idle".into();
+        assert_eq!(agent_state(&a, true).0, STOPPED_LABEL);
+        assert_eq!(
+            agent_activity(Some(&a), &running, true).as_deref(),
+            Some("止めた（指示待ち）（裏の作業 2 件）")
+        );
     }
 }

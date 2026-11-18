@@ -60,6 +60,7 @@ fn main_creates_worker_reports_main_is_notified() {
             shared: vec![],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         })
         .unwrap();
     let (err, text) = call(
@@ -120,6 +121,11 @@ fn ask_and_answer_round_trip() {
 }
 
 fn with_projects() -> Server {
+    with_projects_instructed("")
+}
+
+/// web に追加の指示を書いた Project の組。
+fn with_projects_instructed(web_instructions: &str) -> Server {
     let board = Board::open_in_memory().unwrap();
     board
         .create_project(&NewProject {
@@ -129,6 +135,7 @@ fn with_projects() -> Server {
             shared: vec![],
             copied: vec![],
             cleanup: vec![],
+            instructions: web_instructions.into(),
         })
         .unwrap();
     board
@@ -139,6 +146,7 @@ fn with_projects() -> Server {
             shared: vec![],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         })
         .unwrap();
     server(board, Role::Main)
@@ -192,13 +200,31 @@ fn epic_create_needs_a_project_and_stays_inside_it() {
 
 #[test]
 fn focus_and_list_projects() {
-    let s = with_projects();
+    let s = with_projects_instructed(
+        "- CLAUDE_CONDUCT.md を置いて管理する\n- 変更のあとに just fmt を実行する",
+    );
     let (err, text) = call(&s, "project_focus", json!({"project":"infra"}));
     assert!(!err, "{text}");
     let (_, text) = call(&s, "project_list", json!({}));
     assert!(text.contains("infra（今の対象）"), "{text}");
     let (err, _) = call(&s, "project_focus", json!({"project":"zzz"}));
     assert!(err);
+    // 追加の指示: 一覧には先頭の行、対象にしたときは全文。無い Project には何も出ない
+    assert!(text.contains("追加の指示（") && text.contains("CLAUDE_CONDUCT.md を置いて管理する"));
+    assert!(!text.contains("just fmt"), "{text}");
+    let (_, text) = call(&s, "project_focus", json!({"project":"web"}));
+    assert!(
+        text.contains("## この Project の追加の指示") && text.contains("just fmt"),
+        "{text}"
+    );
+    let (_, text) = call(&s, "project_focus", json!({"project":"infra"}));
+    assert!(!text.contains("追加の指示"), "{text}");
+    let (err, text) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"g","criteria":["c"]}),
+    );
+    assert!(!err && text.contains("追加の指示"), "{text}");
 }
 
 #[test]
@@ -235,6 +261,7 @@ fn peer_root() -> tempfile::TempDir {
             shared: vec![],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         })
         .unwrap();
     }
@@ -1670,4 +1697,26 @@ fn stray_worktree_cleanup_by_path() {
         s.board.stray_removal_requests().unwrap(),
         vec!["/src/web/.claude/worktrees/agent-1".to_string()]
     );
+}
+
+/// 人間が Epic Agent を止めている間、Main の指示は保留されることが Main に伝わる
+#[test]
+fn instructions_to_a_stopped_epic_agent_are_held() {
+    let s = with_projects();
+    let (err, _) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"g","criteria":["c"]}),
+    );
+    assert!(!err);
+    let id = s.board.list_epics().unwrap()[0].id;
+    let agent = s.board.get_epic(id).unwrap().agent_name();
+    s.board.hold_agent(&agent).unwrap();
+    let (_, text) = call(&s, "epic_get", json!({"epic_id": id}));
+    assert!(text.contains("人間が Epic Agent を止めています"), "{text}");
+    let (err, text) = call(&s, "epic_instruct", json!({"epic_id": id, "text":"続けて"}));
+    assert!(!err && text.contains("届きません"), "{text}");
+    s.board.release_agent(&agent).unwrap();
+    let (_, text) = call(&s, "epic_instruct", json!({"epic_id": id, "text":"続けて"}));
+    assert_eq!(text, "指示を送りました。");
 }

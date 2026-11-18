@@ -124,6 +124,7 @@ mod tests {
             shared: vec![],
             copied: vec![],
             cleanup: vec![],
+            instructions: String::new(),
         }
     }
 

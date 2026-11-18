@@ -6,7 +6,7 @@ impl BoardApp {
     pub(super) fn open_project_form(&mut self, editing: Option<i64>, cx: &mut Context<Self>) {
         self.menu = None;
         let p = editing.and_then(|id| self.project(id).cloned());
-        let (name, host, dir, shared, copied, cleanup) = match &p {
+        let (name, host, dir, shared, copied, cleanup, instructions) = match &p {
             Some(p) => (
                 p.name.clone(),
                 p.host.clone().unwrap_or_default(),
@@ -14,6 +14,7 @@ impl BoardApp {
                 p.shared.join("\n"),
                 p.copied.join("\n"),
                 p.cleanup.join("\n"),
+                p.instructions.clone(),
             ),
             None => Default::default(),
         };
@@ -23,6 +24,8 @@ impl BoardApp {
         self.pf_shared.update(cx, |i, cx| i.set_text(&shared, cx));
         self.pf_copied.update(cx, |i, cx| i.set_text(&copied, cx));
         self.pf_cleanup.update(cx, |i, cx| i.set_text(&cleanup, cx));
+        self.pf_instructions
+            .update(cx, |i, cx| i.set_text(&instructions, cx));
         self.project_form = Some(ProjectForm {
             editing,
             error: None,
@@ -43,6 +46,7 @@ impl BoardApp {
             shared: lines(&self.pf_shared.read(cx).text()),
             copied: lines(&self.pf_copied.read(cx).text()),
             cleanup: lines(&self.pf_cleanup.read(cx).text()),
+            instructions: self.pf_instructions.read(cx).text(),
         };
         if np.host.is_none() && !np.dir.is_empty() && !std::path::Path::new(&np.dir).is_dir() {
             form.error = Some(format!("ディレクトリがありません: {}", np.dir));
@@ -478,6 +482,10 @@ impl BoardApp {
                 .child(field("片付けで\n消してよい", self.pf_cleanup.clone()))
                 .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
                     "target/・node_modules/ などの再生成できる生成物（worktree の中のパターン。/ で終わるとディレクトリ、*.log のような * も使える）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を片付ける",
+                ))
+                .child(field("追加の指示", self.pf_instructions.clone()))
+                .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    "この Project の Epic Agent だけに渡す指示（Markdown）。役割の説明（--append-system-prompt）の後ろに足すので、worktree にファイルは作らない。直すと次に起動する（やり直す・開き直す）Epic Agent から効き、動いている Epic Agent には効かない。Main session には project_focus の結果で見える",
                 ))
                 .when_some(f.error.clone(), |d, e| {
                     d.child(div().text_color(theme::danger()).child(e))

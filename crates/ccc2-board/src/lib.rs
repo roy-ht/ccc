@@ -39,6 +39,7 @@ pub use level::Level;
 pub use memory::{CommonRules, MemoryItem, RuleScope};
 pub use model::*;
 pub use notification::{DISMISSED, Dest, NewNotification, Notification, NotifyEvent, SKIPPED};
+pub use project::INSTRUCTIONS_MAX_CHARS;
 pub use review::{line_comments_text, valid_review_url};
 
 use db::{query_list, query_one};

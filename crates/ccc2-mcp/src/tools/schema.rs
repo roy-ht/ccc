@@ -19,13 +19,13 @@ pub fn list(role: &Role) -> Vec<Value> {
         Role::Main => vec![
             tool(
                 "project_list",
-                "Project（作業の対象）の一覧と、それぞれの進行中の Epic の数を読む。",
+                "Project（作業の対象）の一覧と、それぞれの進行中の Epic の数・設定（追加の指示の有無など）を読む。",
                 json!({}),
                 &[],
             ),
             tool(
                 "project_focus",
-                "これからどの Project について作業するかを宣言する（人間の画面に表示される）。依頼を受けたら最初に使う。",
+                "これからどの Project について作業するかを宣言する（人間の画面に表示される）。依頼を受けたら最初に使う。結果に、その Project の追加の指示（Epic Agent に渡る文）があれば全文が出る。",
                 json!({"project": s("Project の名前")}),
                 &["project"],
             ),

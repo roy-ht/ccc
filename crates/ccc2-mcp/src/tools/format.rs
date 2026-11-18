@@ -84,8 +84,35 @@ pub(super) fn projects(board: &Board) -> Result<String, String> {
                 p.cleanup.join(", ")
             ));
         }
+        if let Some(first) = p.instructions.lines().find(|l| !l.trim().is_empty()) {
+            out.push_str(&format!(
+                "  - 追加の指示（{} 文字。Epic Agent の役割の説明に足される。全文は project_focus で）: {}\n",
+                p.instructions.chars().count(),
+                one_line_head(first, 60)
+            ));
+        }
     }
     Ok(out)
+}
+
+/// 1 行の先頭 `n` 文字（長ければ … を付ける）。
+fn one_line_head(s: &str, n: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    format!("{}…", s.chars().take(n).collect::<String>())
+}
+
+/// Project の追加の指示の全文（Main session が Epic を作るときに知るため）。無ければ空。
+pub(crate) fn project_instructions(p: &ccc2_board::Project) -> String {
+    let t = p.instructions.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n## この Project の追加の指示\nこの Project で起動する Epic Agent には、次の文が役割の説明に足されて渡ります（人間が ccc2 の画面の Project の設定で書いたもの。Main session からは直せません）。Epic の goal に同じことを書き写す必要はありません。\n\n{t}"
+    )
 }
 
 pub(crate) fn overview(board: &Board) -> Result<String, String> {
@@ -209,6 +236,9 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
     );
     if let Some(b) = &t.branch {
         out.push_str(&format!("- ブランチ: {b}\n"));
+    }
+    if held_by_human(board, &t.agent_name()) {
+        out.push_str("- 人間が Epic Agent を止めています（Esc）。人間が次の指示を送るか画面で解くまで、指示は送られずに保留されます\n");
     }
     if t.manual {
         out.push_str("- 種類: 手動の Epic（人間が画面で作った。Epic Agent が人間と対話して目的・完了条件を決め、epic_define で書く）\n");
@@ -408,4 +438,9 @@ pub(super) fn stack(board: &Board) -> Result<String, String> {
         out.push_str(&format!("- {r}: {base}\n"));
     }
     Ok(out)
+}
+
+/// 人間が画面でそのエージェントを止めているか（ccc2 の orchestrator/stop.rs）。
+pub(crate) fn held_by_human(board: &Board, agent: &str) -> bool {
+    board.held_agents().is_ok_and(|h| h.contains_key(agent))
 }

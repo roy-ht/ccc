@@ -271,7 +271,8 @@ impl BoardApp {
             match agent {
                 Some(a) if a.live => format!(
                     "{agent_name}（{}）",
-                    agent_activity(Some(a), t).unwrap_or_else(|| "起動中".into())
+                    agent_activity(Some(a), t, self.held.contains_key(&t.agent_name()))
+                        .unwrap_or_else(|| "起動中".into())
                 ),
                 Some(_) => format!("{agent_name}（終了）"),
                 None => "まだ起動していません".into(),

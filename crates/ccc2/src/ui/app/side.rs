@@ -105,8 +105,9 @@ impl BoardApp {
         let epic = self.epic(epic_id).cloned();
         let name = format!("epic-{epic_id}");
         let agent = self.agents.get(&name).cloned();
+        let held = self.held.contains_key(&name);
         let (label, color) = match &agent {
-            Some(a) if a.live => agent_state(a),
+            Some(a) if a.live => agent_state(a, held),
             Some(_) => ("停止", theme::danger()),
             None => ("未起動", theme::dim()),
         };
@@ -146,16 +147,7 @@ impl BoardApp {
                     .child(chip(label, color))
                     .child(div().flex_1())
                     .child(self.tui_toggle("agent-tui", cx))
-                    .child(button(
-                        "agent-esc",
-                        "中断（Esc）",
-                        theme::dim(),
-                        cx.listener(move |this, _, _, _| {
-                            let _ = this.tx.send(Cmd::Interrupt {
-                                agent: format!("epic-{epic_id}"),
-                            });
-                        }),
-                    ))
+                    .child(self.stop_button(&name, "agent", agent.as_ref(), cx))
                     .child(button(
                         "agent-back",
                         "Main に戻る",
@@ -178,7 +170,7 @@ impl BoardApp {
                         .child(e.display_title()),
                 )
             })
-            .when_some(background_box("agent-bg", agent.as_ref()), |d, b| {
+            .when_some(background_box("agent-bg", agent.as_ref(), held), |d, b| {
                 d.child(b)
             })
             .child(
@@ -198,6 +190,7 @@ impl BoardApp {
             .when(self.show_tui, |d| {
                 d.child(div().px_3().pt_2().child(key_row(&name, "agent", cx)))
             })
+            .when_some(self.stop_bar(&name, "agent", cx), |d, b| d.child(b))
             .child(
                 div()
                     .flex()
@@ -228,6 +221,114 @@ impl BoardApp {
             .into_any_element()
     }
 
+    /// 「止める」ボタン（作業中・確認待ちのときに Esc を送り、送信待ちを保留する）。
+    /// 止めた後は「止めた状態を解く」になる。
+    fn stop_button(
+        &self,
+        agent: &str,
+        prefix: &str,
+        view: Option<&AgentView>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = agent.to_string();
+        if self.held.contains_key(agent) {
+            return button(
+                &format!("{prefix}-release"),
+                "止めた状態を解く",
+                theme::accent(),
+                cx.listener(move |this, _, _, cx| this.release_agent(&name, cx)),
+            )
+            .into_any_element();
+        }
+        let live = view.is_some_and(|a| a.live);
+        button(
+            &format!("{prefix}-stop"),
+            "止める",
+            if live { theme::warn() } else { theme::dim() },
+            cx.listener(move |this, _, _, cx| {
+                if live {
+                    this.stop_agent(&name, cx)
+                }
+            }),
+        )
+        .into_any_element()
+    }
+
+    /// 止めているとき・送信待ちがあるときに、入力欄の上に出す欄。
+    /// 送信待ちの指示を 1 件ずつ取り消せる（エージェントにまだ届いていないものだけ）。
+    fn stop_bar(&self, agent: &str, prefix: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let held = self.held.get(agent).copied();
+        let items = self.outbox.get(agent).cloned().unwrap_or_default();
+        if held.is_none() && items.is_empty() {
+            return None;
+        }
+        let head = match held {
+            Some(at) => format!(
+                "止めています（{}）。次の指示を送るか「止めた状態を解く」を押すまで、送信待ちは送りません。裏で動いている作業は止めていません",
+                ago(at)
+            ),
+            None => {
+                "まだエージェントに届いていない指示（確認待ち・起動中などで送れていない）".into()
+            }
+        };
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .mx_3()
+            .mt_2()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(if held.is_some() {
+                theme::warn()
+            } else {
+                theme::border()
+            })
+            .text_xs()
+            .child(
+                div()
+                    .text_color(if held.is_some() {
+                        theme::warn()
+                    } else {
+                        theme::dim()
+                    })
+                    .child(head),
+            );
+        for i in items.iter().take(5) {
+            let id = i.id;
+            d = d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(chip("送信待ち", theme::warn()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme::text())
+                            .child(ccc2_board::text::flatten(&i.text, 120)),
+                    )
+                    .child(button(
+                        &format!("{prefix}-cancel-{id}"),
+                        "取り消す",
+                        theme::danger(),
+                        cx.listener(move |this, _, _, cx| this.cancel_outbox(id, cx)),
+                    )),
+            );
+        }
+        if items.len() > 5 {
+            d = d.child(
+                div()
+                    .text_color(theme::muted())
+                    .child(format!("ほか {} 件", items.len() - 5)),
+            );
+        }
+        Some(d.into_any_element())
+    }
+
     /// 会話と TUI の画面の切り替え。
     fn tui_toggle(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let show = self.show_tui;
@@ -246,8 +347,9 @@ impl BoardApp {
 
     pub(super) fn main_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let main = self.agents.get(launch::MAIN).cloned();
+        let held = self.held.contains_key(launch::MAIN);
         let (label, color) = match &main {
-            Some(a) if a.live => agent_state(a),
+            Some(a) if a.live => agent_state(a, held),
             Some(_) => ("停止", theme::danger()),
             None => ("未起動", theme::dim()),
         };
@@ -280,7 +382,8 @@ impl BoardApp {
                         d.child(chip(&format!("送信待ち {pending_out}"), theme::warn()))
                     })
                     .child(div().flex_1())
-                    // TUI・中断・再起動はあまり使わないので、1 つのメニュー（☰）にまとめる
+                    .child(self.stop_button(launch::MAIN, "main", main.as_ref(), cx))
+                    // TUI・再起動はあまり使わないので、1 つのメニュー（☰）にまとめる
                     .child(self.main_menu(cx)),
             )
             .when_some(main.as_ref().and_then(|a| a.info.clone()), |d, i| {
@@ -295,7 +398,9 @@ impl BoardApp {
                         .child(main_info_line(&i)),
                 )
             })
-            .when_some(background_box("main-bg", main.as_ref()), |d, b| d.child(b))
+            .when_some(background_box("main-bg", main.as_ref(), held), |d, b| {
+                d.child(b)
+            })
             .when_some(blocked, |d, s| {
                 // 答えるボタンは会話の欄の下に出す（answer.rs）
                 // 長い文は欄の幅で折り返して数行で省き、「全文を見る」で広げる（components::notice_text）
@@ -339,6 +444,7 @@ impl BoardApp {
             .when(self.show_tui, |d| {
                 d.child(div().px_3().pt_2().child(key_row(launch::MAIN, "main", cx)))
             })
+            .when_some(self.stop_bar(launch::MAIN, "main", cx), |d, b| d.child(b))
             .child(
                 div()
                     .flex()
@@ -518,15 +624,6 @@ impl BoardApp {
                                     },
                                 )),
                             )
-                            .child(entry("main-menu-esc", "中断（Esc を送る）").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.main_menu_open = false;
-                                    let _ = this.tx.send(Cmd::Interrupt {
-                                        agent: launch::MAIN.into(),
-                                    });
-                                    cx.notify();
-                                }),
-                            ))
                             .child(entry("main-menu-restart", "再起動").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.main_menu_open = false;
@@ -555,9 +652,9 @@ impl BoardApp {
 
 /// 会話欄の見出しの下に出す、待っている裏の作業の一覧（無ければ出さない）。
 /// ターンを終えて待っているときは「入力は要りません」と添え、入力待ちと見分けられるようにする。
-fn background_box(id: &'static str, agent: Option<&AgentView>) -> Option<AnyElement> {
+fn background_box(id: &'static str, agent: Option<&AgentView>, held: bool) -> Option<AnyElement> {
     let a = agent.filter(|a| a.live && !a.background.is_empty())?;
-    let waiting = agent_state(a).0 == BG_WAIT;
+    let waiting = agent_state(a, held).0 == BG_WAIT;
     let now = ccc2_board::now_ms();
     let title = if waiting {
         format!(

@@ -120,6 +120,8 @@ pub struct TextInput {
     masked: bool,
     /// 複数行を受け付ける
     multiline: bool,
+    /// 複数行のとき、欄を広げる上限の行数（既定 MAX_ROWS）
+    max_rows: usize,
 }
 
 struct LaidLine {
@@ -175,6 +177,7 @@ impl TextInput {
             is_selecting: false,
             masked: false,
             multiline: false,
+            max_rows: MAX_ROWS,
         }
     }
 
@@ -185,6 +188,12 @@ impl TextInput {
 
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
+        self
+    }
+
+    /// 複数行の欄を広げる上限の行数を変える（長い文を書く欄）。
+    pub fn max_rows(mut self, n: usize) -> Self {
+        self.max_rows = n.max(1);
         self
     }
 
@@ -206,10 +215,10 @@ impl TextInput {
     }
 
     fn rows(&self) -> usize {
-        let rows = edit::rows(&self.content, self.multiline);
+        let rows = edit::rows(&self.content, self.multiline).min(self.max_rows);
         if self.multiline {
             // 折り返した行も数える（前回描いたときの行数。変わったら描き直す）
-            rows.max(self.visual_rows.min(MAX_ROWS))
+            rows.max(self.visual_rows.min(self.max_rows))
         } else {
             rows
         }
@@ -973,7 +982,7 @@ impl Focusable for TextInput {
 /// 入力欄の編集の計算（描画に依存しない部分。テストできるように分けてある）。
 /// 位置はすべて `content` の中のバイト位置。表示上の位置は、伏せ字なら 1 文字が MASK 1 つ（改行はそのまま）。
 mod edit {
-    use super::{MASK, MAX_ROWS};
+    use super::MASK;
     use gpui::TextRun;
     use unicode_segmentation::UnicodeSegmentation;
 
@@ -1060,10 +1069,10 @@ mod edit {
         starts
     }
 
-    /// 欄の高さに使う行数（複数行なら最大 MAX_ROWS）。
+    /// 欄の高さに使う行数（複数行なら、改行の数 + 1。上限は呼び出し側で決める）。
     pub fn rows(content: &str, multiline: bool) -> usize {
         if multiline {
-            (content.matches('\n').count() + 1).min(MAX_ROWS)
+            content.matches('\n').count() + 1
         } else {
             1
         }
@@ -1289,7 +1298,7 @@ mod edit {
             assert_eq!(line_bounds(s, 4, false), (0, s.len()));
             assert_eq!(rows(s, true), 3);
             assert_eq!(rows(s, false), 1);
-            assert_eq!(rows(&"\n".repeat(20), true), MAX_ROWS);
+            assert_eq!(rows(&"\n".repeat(20), true), 21);
         }
 
         #[test]

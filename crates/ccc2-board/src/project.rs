@@ -14,6 +14,14 @@ fn json_list(v: &[String]) -> String {
     serde_json::to_string(&v).unwrap()
 }
 
+/// 追加の指示の上限（文字数）。毎回の起動で役割の説明に入るので、長すぎるものは断る
+pub const INSTRUCTIONS_MAX_CHARS: usize = 20_000;
+
+/// 追加の指示を保存する形にする（前後の空白を除く）。
+fn instructions_text(s: &str) -> &str {
+    s.trim()
+}
+
 /// Project のディレクトリからの相対パスとして使えないなら、その理由。
 /// `..` で外を指すのはよい（リポジトリの外のデータの置き場など）。
 fn bad_relative(p: &str) -> Option<&'static str> {
@@ -70,6 +78,12 @@ impl Board {
                 }
             }
         }
+        let n = p.instructions.trim().chars().count();
+        if n > INSTRUCTIONS_MAX_CHARS {
+            return Err(Error::Invalid(format!(
+                "追加の指示は {INSTRUCTIONS_MAX_CHARS} 文字までにしてください（今は {n} 文字）"
+            )));
+        }
         for e in p.cleanup.iter().filter(|e| !e.trim().is_empty()) {
             if let Some(why) = bad_cleanup_pattern(e) {
                 return Err(Error::Invalid(format!(
@@ -104,8 +118,8 @@ impl Board {
         let color = PROJECT_COLORS[n as usize % PROJECT_COLORS.len()];
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO projects (name, host, dir, color, created_at, updated_at, shared, copied, cleanup)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)",
+            "INSERT INTO projects (name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9)",
             params![
                 name,
                 p.host.as_deref().map(str::trim),
@@ -114,7 +128,8 @@ impl Board {
                 now,
                 json_list(&p.shared),
                 json_list(&p.copied),
-                json_list(&p.cleanup)
+                json_list(&p.cleanup),
+                instructions_text(&p.instructions)
             ],
         )?;
         self.get_project(self.conn.last_insert_rowid())
@@ -129,7 +144,7 @@ impl Board {
         }
         self.conn.execute(
             "UPDATE projects SET name = ?2, host = ?3, dir = ?4, updated_at = ?5, shared = ?6, copied = ?7,
-             cleanup = ?8 WHERE id = ?1",
+             cleanup = ?8, instructions = ?9 WHERE id = ?1",
             params![
                 id,
                 name,
@@ -138,7 +153,8 @@ impl Board {
                 now_ms(),
                 json_list(&p.shared),
                 json_list(&p.copied),
-                json_list(&p.cleanup)
+                json_list(&p.cleanup),
+                instructions_text(&p.instructions)
             ],
         )?;
         self.get_project(id)

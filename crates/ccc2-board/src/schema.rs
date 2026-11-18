@@ -54,6 +54,8 @@ pub(crate) const LAYOUT: Layout = Layout {
              resolved_at INTEGER
          );
          CREATE UNIQUE INDEX notifications_open_key ON notifications(key) WHERE resolved_at IS NULL;",
+        // 16: Project の「追加の指示」（Markdown。その Project の Epic Agent の役割の説明に足す。既定は空）
+        "ALTER TABLE projects ADD COLUMN instructions TEXT NOT NULL DEFAULT '';",
     ],
 };
 

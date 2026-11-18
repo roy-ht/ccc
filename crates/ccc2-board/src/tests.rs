@@ -71,6 +71,37 @@ fn outbox_retries_and_drops() {
     assert!(b.pending_outbox().unwrap().is_empty());
 }
 
+/// 人間が止めた宛先は覚えておき、送っていない指示は 1 件ずつ取り消せる
+#[test]
+fn held_agents_and_cancelled_outbox() {
+    let b = Board::open_in_memory().unwrap();
+    assert!(b.held_agents().unwrap().is_empty());
+    b.hold_agent("epic-1").unwrap();
+    let at = b.held_agents().unwrap()["epic-1"];
+    b.hold_agent("epic-1").unwrap(); // 2 度目は時刻を変えない
+    assert_eq!(b.held_agents().unwrap()["epic-1"], at);
+    b.hold_agent("main").unwrap();
+    assert_eq!(b.held_agents().unwrap().len(), 2);
+    assert!(b.release_agent("epic-1").unwrap());
+    assert!(!b.release_agent("epic-1").unwrap());
+    assert_eq!(
+        b.held_agents().unwrap().keys().collect::<Vec<_>>(),
+        ["main"]
+    );
+
+    let a = b.enqueue("epic-1", "やっぱり別の方法で").unwrap();
+    let c = b.enqueue("epic-1", "続けて").unwrap();
+    let got = b.outbox_cancel(a).unwrap().unwrap();
+    assert_eq!(got.text, "やっぱり別の方法で");
+    assert!(b.outbox_cancel(a).unwrap().is_none(), "2 度は取り消せない");
+    b.outbox_sent(c).unwrap();
+    assert!(
+        b.outbox_cancel(c).unwrap().is_none(),
+        "送った後は取り消せない"
+    );
+    assert!(b.pending_outbox().unwrap().is_empty());
+}
+
 #[test]
 fn questions_and_answers_follow_reference() {
     let b = Board::open_in_memory().unwrap();
@@ -376,6 +407,7 @@ fn projects_and_focus() {
         shared: vec![],
         copied: vec![],
         cleanup: vec![],
+        instructions: String::new(),
     };
     let web = b.create_project(&np("web", None, "/src/web")).unwrap();
     let infra = b
@@ -444,6 +476,7 @@ fn project_shared_and_copied_are_kept_and_checked() {
         shared: shared.into_iter().map(String::from).collect(),
         copied: copied.into_iter().map(String::from).collect(),
         cleanup: vec![],
+        instructions: String::new(),
     };
     let p = b
         .create_project(&np(vec!["data", " ../out ", ""], vec![".env"]))

@@ -27,6 +27,7 @@ mod epics;
 mod login;
 mod notify;
 mod runtime;
+pub mod stop;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -39,9 +40,15 @@ pub enum Cmd {
         agent: String,
         keys: Vec<String>,
     },
+    /// Esc（なければ ctrl+c）を送る（ログインをやめるとき）
     Interrupt {
         agent: String,
     },
+    /// 人間が作業中のエージェントを途中で止める（Esc を送り、解くまで送信待ちを保留する。stop.rs）
+    Stop {
+        agent: String,
+    },
+
     /// 画面を読み直して共有状態に入れる
     Read {
         agent: String,
@@ -404,6 +411,7 @@ impl Orchestrator {
                     self.log(format!("{agent} を止められません: {e}"));
                 }
             }
+            Cmd::Stop { agent } => self.stop_agent(&agent),
             Cmd::Read { agent } => self.screens.request(&agent),
             Cmd::RestartMain => {
                 if let Some(c) = self.connect() {
