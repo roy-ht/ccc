@@ -264,7 +264,7 @@ pub fn open_settings(focus: Option<String>, cx: &mut App) {
     {
         return;
     }
-    let bounds = Bounds::centered(None, size(px(800.), px(860.)), cx);
+    let bounds = Bounds::centered(None, size(px(980.), px(860.)), cx);
     let h = cx
         .open_window(
             WindowOptions {

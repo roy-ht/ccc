@@ -116,7 +116,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 | `~/.ccc2/accounts/<ID>/board.db` | Task Board（このアカウントの決まりごと・Main session の短期の記憶・直近の会話の記憶を消した時刻を含む） |
 | `~/.ccc2/ui-theme` | 画面の配色（Light / Dark。すべてのウィンドウで共通） |
 | `~/.ccc2/logs/panic.log` | ccc2 が落ちたときの内容（6 章） |
-| `~/.ccc2/rules.db` | アカウント共通の決まりごと（全アカウントの Main session が読む。書くのは設定の画面だけ） |
+| `~/.ccc2/rules.db` | アカウント共通の決まりごと（1 件ごとの渡す先に応じて、全アカウントの Main session・Epic Agent が読む。書くのは設定の画面だけ） |
 | `~/.ccc2/accounts/<ID>/ui.json` | 画面の配置（左右のサイドバーの幅・左のサイドバーをたたんだか） |
 | `~/.ccc2/accounts/<ID>/rt/` | 実行基盤の状態と socket |
 | `~/.ccc2/accounts/<ID>/worktrees/` | Epic 用の git worktree |
