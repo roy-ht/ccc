@@ -70,7 +70,7 @@ impl Section {
     fn detail(self) -> &'static str {
         match self {
             Section::Accounts => "認証・環境変数・profile",
-            Section::Rules => "Main・Epic Agent に渡す約束",
+            Section::Rules => "渡す先・短期の記憶",
             Section::Secrets => "Keychain・割り当て",
             Section::Notify => "macOS・Slack",
             Section::Environment => "PATH・追加の CA",

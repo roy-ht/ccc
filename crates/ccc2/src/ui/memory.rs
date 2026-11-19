@@ -49,7 +49,7 @@ impl MemoryEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let new_common = multiline_input(
             cx,
-            "全アカウントの Main session が守る約束（Shift+Enter で追加）",
+            "全アカウントで守る約束（渡す先は右で選ぶ。Shift+Enter で追加）",
         );
         let new_rule = multiline_input(
             cx,
