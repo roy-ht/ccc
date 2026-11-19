@@ -2,28 +2,48 @@
 
 use super::args::*;
 use super::format::*;
-use super::{atomic, e, record, record_ref};
+use super::{Seen, atomic, e, record, record_ref};
 use ccc2_board::{
     Board, BundleMode, Epic, EpicState, MessageKind, NewBundle, NewEpic, NewTask, Priority,
     Project, TaskState,
 };
 use serde_json::Value;
 
-pub(super) fn project_focus(board: &Board, args: &Value) -> Result<String, String> {
+pub(super) fn project_focus(board: &Board, seen: &Seen, args: &Value) -> Result<String, String> {
     let p = find_project(board, arg_str(args, "project")?)?;
     board.set_main_focus(p.id).map_err(e)?;
+    // 追加の指示の全文は、この会話で初めてか、前に返した後に変わったときだけ返す
+    let extra = if p.instructions.trim().is_empty() {
+        String::new()
+    } else if seen.instructions_changed(p.id, p.instructions.trim()) {
+        project_instructions(&p)
+    } else {
+        format!(
+            "この Project の追加の指示（{} 文字）は、この会話で前に返したものから変わっていません。",
+            p.instructions.trim().chars().count()
+        )
+    };
     Ok(format!(
-        "Project「{}」（{}）を対象にしました。{}",
+        "Project「{}」（{}）を対象にしました。{extra}",
         p.name,
         p.location(),
-        project_instructions(&p)
     ))
 }
 
-pub(super) fn epic_get(board: &Board, args: &Value) -> Result<String, String> {
+pub(super) fn epic_get(board: &Board, seen: &Seen, args: &Value) -> Result<String, String> {
     let id = arg_i64(args, "epic_id")?;
+    let view = View::parse(args)?;
     focus_epic(board, id);
-    epic_detail(board, id)
+    // 確認用の形では、この会話で前に epic_get で返したやり取りを省く
+    let last = board
+        .messages_for_epic(id)
+        .map_err(e)?
+        .iter()
+        .map(|m| m.id)
+        .max()
+        .unwrap_or(0);
+    let since = seen.swap_epic_messages(id, last);
+    epic_detail(board, id, view, since)
 }
 
 pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<String, String> {
@@ -115,7 +135,7 @@ pub(super) fn criterion_add(board: &Board, args: &Value, author: &str) -> Result
         board,
         &epic,
         &format!(
-            "[ccc] Main session が完了条件 {}「{}」を足しました。my_epic で確認してください。",
+            "[ccc] Main session が完了条件 {}「{}」を足しました。この条件を満たす Task を足すか、既にある Task の covers に入れてください（ほかに変わったものはありません）。",
             c.seq, c.text
         ),
     )?;
@@ -265,8 +285,9 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
         Ok(())
     })?;
     Ok(format!(
-        "Epic #{} を閉じました。成果は変更スタックに積まれ、Epic Agent は止まります。",
-        epic.id
+        "Epic #{id} を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を Change として変更スタックに積み、知らせます。\
+         積んだ後は bundle_propose(epic_ids=[{id}], title=…) で PR・マージの単位にできます（Change の番号を stack_status で調べなくてよい）。",
+        id = epic.id
     ))
 }
 
@@ -316,15 +337,29 @@ pub(super) fn task_add(board: &Board, args: &Value, author: &str) -> Result<Stri
             },
         )
         .map_err(e)?;
-    notify_agent(
-        board,
-        &epic,
-        &format!(
-            "[ccc] Main session が Task {}「{}」を足しました。my_epic で確認してください。",
-            task.label(),
-            task.title
-        ),
-    )?;
+    // 足した Task の中身を知らせに入れる（1 件を知るために my_epic の全部を読まなくてよいように）
+    let mut text = format!(
+        "[ccc] Main session が Task {}「{}」を足しました。",
+        task.label(),
+        task.title
+    );
+    if !task.goal.is_empty() {
+        text.push_str(&format!("\n- 完了条件: {}", task.goal));
+    }
+    if !task.covers.is_empty() {
+        text.push_str(&format!(
+            "\n- 満たす Epic の完了条件: {}",
+            task.covers
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !task.detail.is_empty() {
+        text.push_str(&format!("\n- 内容: {}", task.detail));
+    }
+    notify_agent(board, &epic, &text)?;
     Ok(format!(
         "Task {} を足し、Epic Agent に知らせました。",
         task.label()
@@ -552,12 +587,13 @@ pub(super) fn bundle_retry(board: &Board, args: &Value, author: &str) -> Result<
 }
 
 pub(super) fn bundle_propose(board: &Board, args: &Value, author: &str) -> Result<String, String> {
+    let (repo, change_ids) = bundle_changes(board, args)?;
     let b = board
         .propose_bundle(&NewBundle {
-            repo: arg_str(args, "repo")?.into(),
+            repo,
             title: arg_str(args, "title")?.into(),
             note: args["note"].as_str().unwrap_or("").into(),
-            change_ids: arg_i64_list(args, "change_ids"),
+            change_ids,
             mode: match args["mode"].as_str() {
                 None => BundleMode::Pr,
                 Some(m) => BundleMode::parse(m)
@@ -579,6 +615,59 @@ pub(super) fn bundle_propose(board: &Board, args: &Value, author: &str) -> Resul
             b.id
         )
     })
+}
+
+/// bundle_propose の Change の組とリポジトリ。change_ids に、epic_ids の Epic の積み上げ中の Change を足す。
+/// repo を省いたら、選んだ Change のリポジトリにする。
+fn bundle_changes(board: &Board, args: &Value) -> Result<(String, Vec<i64>), String> {
+    let mut ids = arg_i64_list(args, "change_ids");
+    let epic_ids = arg_i64_list(args, "epic_ids");
+    let changes = if epic_ids.is_empty() {
+        vec![]
+    } else {
+        board.list_changes().map_err(e)?
+    };
+    for n in &epic_ids {
+        let epic = board.get_epic(*n).map_err(e)?;
+        let mine: Vec<&ccc2_board::Change> =
+            changes.iter().filter(|c| c.epic_id == Some(*n)).collect();
+        let stacked: Vec<i64> = mine
+            .iter()
+            .filter(|c| c.state == ccc2_board::ChangeState::Stacked)
+            .map(|c| c.id)
+            .collect();
+        if stacked.is_empty() {
+            return Err(if !epic.state.is_finished() {
+                format!(
+                    "Epic #{n} はまだ{}です。閉じた後に ccc2 が Change を積みます",
+                    epic.state.label()
+                )
+            } else if mine.is_empty() {
+                format!(
+                    "Epic #{n} の Change はまだ積んでいません（閉じてから数秒で ccc2 が積み、知らせます。変更が無い Epic は積みません）。積んだ知らせが来てから呼んでください"
+                )
+            } else {
+                format!(
+                    "Epic #{n} には積み上げ中の Change がありません（{}）",
+                    mine.iter()
+                        .map(|c| format!("Change #{} は{}", c.id, c.state.label()))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                )
+            });
+        }
+        ids.extend(stacked);
+    }
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    if ids.is_empty() {
+        return Err("change_ids か epic_ids で Change を選んでください".into());
+    }
+    let repo = match opt_str(args, "repo") {
+        Some(r) => r.to_string(),
+        None => board.get_change(ids[0]).map_err(e)?.repo,
+    };
+    Ok((repo, ids))
 }
 
 pub(crate) fn find_project(board: &Board, name: &str) -> Result<Project, String> {

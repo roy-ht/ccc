@@ -31,14 +31,17 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "board_overview",
-                "Task Board の全体（Epic の一覧と状態、要判断、変更スタック）を読む。",
-                json!({}),
+                "Task Board の全体（Epic の一覧と状態、要判断、変更スタック）を読む。終わった Epic は既定で新しい 5 件まで（finished で増やせる）。",
+                json!({"finished": int("終わった Epic を新しい順に何件まで並べるか（既定 5）")}),
                 &[],
             ),
             tool(
                 "epic_get",
-                "Epic の詳細と、やり取りの履歴を読む。",
-                json!({"epic_id": int("Epic 番号")}),
+                "Epic の詳細と、やり取りの履歴を読む。view=full（既定）は全部。完了の報告を確かめるときは view=review（goal・再開の情報・この会話で前に読んだやり取り・Main 自身の書いたものの本文を省き、完了条件ごとの状態と根拠・Task の結果・成果物・新しいやり取りを返す）。",
+                json!({
+                    "epic_id": int("Epic 番号"),
+                    "view": {"type": "string", "enum": ["full", "review"], "description": "full（全部。既定）/ review（完了の確認用の短い形）"},
+                }),
                 &["epic_id"],
             ),
             tool(
@@ -183,8 +186,11 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "stack_status",
-                "変更スタック（Epic の成果の Change と、PR・マージの単位の Bundle）と、リポジトリごとの基準のブランチ（worktree の分岐元）を読む。",
-                json!({}),
+                "変更スタック（Epic の成果の Change と、PR・マージの単位の Bundle）と、リポジトリごとの基準のブランチ（worktree の分岐元）を読む。既定は片付いていないもの（提案中・承認済み・失敗・ブランチ作成済みで片付いていない Bundle と、積み上げ中・PR 準備済み・衝突の Change）だけで、終わったものは件数だけ。全部は state=all。",
+                json!({
+                    "state": s("open（片付いていないもの。既定）/ all（全部）/ 状態の名前（Bundle: proposed / approved / created / merged / rejected / failed、Change: stacked / bundled / merged / dropped）"),
+                    "limit": int("Bundle・Change をそれぞれ新しい順に何件まで並べるか（既定は制限なし）"),
+                }),
                 &[],
             ),
             tool(
@@ -197,14 +203,15 @@ pub fn list(role: &Role) -> Vec<Value> {
                 "bundle_propose",
                 "Change の組を 1 つの単位（Bundle）として提案する。人間が承認すると、mode=pr なら PR 用のブランチが作られ、mode=merge なら PR を作らずに worktree の分岐元のブランチ（基準のブランチ）へ直接マージされる。どちらにするかは人間の指示に従う（指示が無ければ pr）。人間は承認するときに変えられる。マージで衝突したとき・分岐元のブランチを開いている作業ディレクトリに未コミットの変更があるときは、何も変えずに失敗として知らせが届く（理由は衝突 / 未コミットの変更 / その他で区別される）。直したら bundle_retry で同じ Bundle のまま再挑戦する（新しく提案し直さない）。人間が事前に許可している場合だけ auto=true にしてよい。",
                 json!({
-                    "repo": s("リポジトリ（stack_status の repo）"),
-                    "change_ids": {"type": "array", "items": {"type": "integer"}},
+                    "repo": s("リポジトリ（stack_status の repo。省くと選んだ Change のリポジトリ）"),
+                    "change_ids": {"type": "array", "items": {"type": "integer"}, "description": "入れる Change の番号（epic_ids と合わせて使える）"},
+                    "epic_ids": {"type": "array", "items": {"type": "integer"}, "description": "入れる Epic の番号。その Epic の積み上げ中の Change を入れる（Change の番号を調べなくてよい）"},
                     "title": s("PR のタイトル（マージのときはマージの commit の見出し）"),
                     "note": s("PR の説明"),
                     "mode": {"type": "string", "enum": ["pr", "merge"], "description": "pr（PR 用ブランチを作る。既定）/ merge（分岐元のブランチへ直接マージする）"},
                     "auto": {"type": "boolean"},
                 }),
-                &["repo", "change_ids", "title"],
+                &["title"],
             ),
         ],
         Role::Worker { .. } => vec![

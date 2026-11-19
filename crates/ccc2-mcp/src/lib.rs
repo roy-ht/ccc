@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
 pub use peers::Peers;
-pub use tools::Role;
+pub use tools::{Role, Seen};
 
 const PROTOCOL: &str = "2025-06-18";
 
@@ -24,6 +24,8 @@ pub struct Server {
     pub peers: Option<Peers>,
     /// ccc2 の保存場所の根（`~/.ccc2`。アカウント共通の決まりごとを読む。Main session だけ）
     pub root: Option<std::path::PathBuf>,
+    /// この会話で既に返したもの（同じ内容を何度も返さないため。会話ごとに空から始まる）
+    pub seen: Seen,
 }
 
 impl Server {
@@ -76,7 +78,7 @@ impl Server {
                         self.peers()
                             .and_then(|p| peers::call(&self.board, p, name, &args))
                     })
-                    .unwrap_or_else(|| tools::call(&self.board, &self.role, name, &args));
+                    .unwrap_or_else(|| tools::call(&self.board, &self.seen, &self.role, name, &args));
                 Ok(match r {
                     Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
                     Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),

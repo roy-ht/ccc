@@ -8,7 +8,7 @@ Epic を作成しました: 目標
 --> ok
 Epic #1 に完了条件 3 を足し、Epic Agent に知らせました。
 --- outbox to=epic-1
-[ccc] Main session が完了条件 3「速くなる」を足しました。my_epic で確認してください。
+[ccc] Main session が完了条件 3「速くなる」を足しました。この条件を満たす Task を足すか、既にある Task の covers に入れてください（ほかに変わったものはありません）。
 =====
 [worker#1] report_done {"criteria":[{"criterion":1,"met":true,"note":"通った"},{"criterion":2,"met":false,"note":"時間切れ"}],"summary":"x"}
 --> error
@@ -35,7 +35,7 @@ x
 =====
 [main] epic_close {"epic_id":1,"waive":[{"criterion":2,"reason":"別の Epic でやる"}]}
 --> ok
-Epic #1 を閉じました。成果は変更スタックに積まれ、Epic Agent は止まります。
+Epic #1 を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を Change として変更スタックに積み、知らせます。積んだ後は bundle_propose(epic_ids=[1], title=…) で PR・マージの単位にできます（Change の番号を stack_status で調べなくてよい）。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Main session が Epic を閉じました。（完了条件 2 を見送り: 別の Epic でやる）
 =====

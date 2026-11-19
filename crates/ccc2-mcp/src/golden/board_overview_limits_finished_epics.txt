@@ -1,0 +1,79 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"済み0"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 済み0
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"済み1"}
+--> ok
+web の Epic #2 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(2) kind=System author=main ref=None notify=0
+Epic を作成しました: 済み1
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"済み2"}
+--> ok
+web の Epic #3 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(3) kind=System author=main ref=None notify=0
+Epic を作成しました: 済み2
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"済み3"}
+--> ok
+web の Epic #4 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(4) kind=System author=main ref=None notify=0
+Epic を作成しました: 済み3
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"済み4"}
+--> ok
+web の Epic #5 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(5) kind=System author=main ref=None notify=0
+Epic を作成しました: 済み4
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"済み5"}
+--> ok
+web の Epic #6 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(6) kind=System author=main ref=None notify=0
+Epic を作成しました: 済み5
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"済み6"}
+--> ok
+web の Epic #7 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(7) kind=System author=main ref=None notify=0
+Epic を作成しました: 済み6
+=====
+[main] board_overview {}
+--> ok
+今の対象の Project: web（/src/web）
+
+## 進行中の Epic （0 件）
+
+## 終わった Epic （新しい順に 5 件。ほか 2 件は省略。board_overview(finished=件数) で増やせます）
+- web #7 [完了] 済み6 — 
+- web #6 [完了] 済み5 — 
+- web #5 [完了] 済み4 — 
+- web #4 [完了] 済み3 — 
+- web #3 [完了] 済み2 — 
+
+## 変更スタック: 片付いていない Change 0 件（積み上げ中・PR 準備済み。詳細は stack_status）
+
+=====
+[main] board_overview {"finished":10}
+--> ok
+今の対象の Project: web（/src/web）
+
+## 進行中の Epic （0 件）
+
+## 終わった Epic （新しい順に 7 件）
+- web #7 [完了] 済み6 — 
+- web #6 [完了] 済み5 — 
+- web #5 [完了] 済み4 — 
+- web #4 [完了] 済み3 — 
+- web #3 [完了] 済み2 — 
+- web #2 [完了] 済み1 — 
+- web #1 [完了] 済み0 — 
+
+## 変更スタック: 片付いていない Change 0 件（積み上げ中・PR 準備済み。詳細は stack_status）
+
+=====
+[main] board_overview {"finished":"many"}
+--> error
+finished は 0 以上の整数です

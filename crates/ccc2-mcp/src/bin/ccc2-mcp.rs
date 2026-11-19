@@ -46,6 +46,7 @@ fn main() {
         role,
         peers,
         root,
+        seen: Default::default(),
     };
     let stdin = std::io::stdin();
     if let Err(e) = server.serve(stdin.lock(), std::io::stdout()) {

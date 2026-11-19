@@ -1,7 +1,7 @@
 //! 道具が返す読みもの（Epic の詳細・全体・変更スタック・Project の一覧）。
 
 use super::e;
-use ccc2_board::{Board, BundleState, Change, Epic, Priority};
+use ccc2_board::{Board, BundleState, Change, Epic, MessageKind, Priority};
 
 /// レビュー依頼 1 件の行（Main session・Epic Agent 向け）。
 pub(super) fn review_line(r: &ccc2_board::Review) -> String {
@@ -118,7 +118,31 @@ pub(crate) fn project_instructions(p: &ccc2_board::Project) -> String {
     )
 }
 
+/// 終わった Epic を既定で何件まで並べるか（board_overview の finished で増やせる）。
+const FINISHED_DEFAULT: usize = 5;
+
+/// ほかのアカウントの Task Board の全体（peer_overview。終わった Epic は今までどおり 20 件まで）。
 pub(crate) fn overview(board: &Board) -> Result<String, String> {
+    overview_limited(board, 20, false)
+}
+
+/// board_overview（引数 finished で、終わった Epic を何件まで並べるかを決める）。
+pub(super) fn overview_with(board: &Board, args: &serde_json::Value) -> Result<String, String> {
+    let n = match &args["finished"] {
+        serde_json::Value::Null => FINISHED_DEFAULT,
+        v => v
+            .as_u64()
+            .ok_or("finished は 0 以上の整数です")? as usize,
+    };
+    overview_limited(board, n, true)
+}
+
+/// `more_hint` が真なら、省いた終わった Epic を board_overview の finished で読めると書く。
+fn overview_limited(
+    board: &Board,
+    finished_limit: usize,
+    more_hint: bool,
+) -> Result<String, String> {
     let epics = board.list_epics().map_err(e)?;
     let mut out = String::new();
     if let Some((p, _)) = board.main_focus().map_err(e)? {
@@ -155,12 +179,29 @@ pub(crate) fn overview(board: &Board) -> Result<String, String> {
             t.effective_dir()
         ));
     }
+    let all_finished = epics.iter().filter(|t| t.state.is_finished()).count();
     let finished: Vec<_> = epics
         .iter()
         .filter(|t| t.state.is_finished())
-        .take(20)
+        .take(finished_limit)
         .collect();
-    out.push_str("\n## 終わった Epic （新しい順に最大 20 件）\n");
+    out.push_str(&format!(
+        "\n## 終わった Epic （新しい順に {} 件{}）\n",
+        finished.len(),
+        if all_finished > finished.len() {
+            format!(
+                "。ほか {} 件は省略{}",
+                all_finished - finished.len(),
+                if more_hint {
+                    "。board_overview(finished=件数) で増やせます"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            String::new()
+        }
+    ));
     for t in &finished {
         let s = t
             .summary
@@ -221,7 +262,12 @@ pub(super) fn manual_missing(board: &Board, t: &Epic) -> Result<Vec<&'static str
     Ok(out)
 }
 
-pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
+pub(crate) fn epic_detail(
+    board: &Board,
+    id: i64,
+    view: View,
+    since: Option<i64>,
+) -> Result<String, String> {
     let t = board.get_epic(id).map_err(e)?;
     let mut out = format!(
         "# Epic #{} {}\n- Project: {}\n- 状態: {}\n- 優先度: {}\n- 作業ディレクトリ: {}{}\n- 担当: {}\n",
@@ -279,14 +325,27 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
             u.runs
         ));
     }
-    out.push_str(&format!("\n## 目的\n{}\n", t.goal));
+    let review = view == View::Review;
+    // goal の先頭が「## 目的」なら見出しを足さない（Main が見出しから書くことが多い）
+    let goal = t.goal.trim_end();
+    if review {
+        out.push_str(&format!(
+            "\n## 目的\n（確認用の形なので省略。{} 文字。epic_get(view=full) で読めます）\n",
+            goal.chars().count()
+        ));
+    } else if goal.trim_start().starts_with("## 目的") {
+        out.push_str(&format!("\n{}\n", goal.trim_start()));
+    } else {
+        out.push_str(&format!("\n## 目的\n{goal}\n"));
+    }
+    let tasks = board.list_tasks(id).map_err(e)?;
     let criteria = board.list_criteria(id).map_err(e)?;
     if !criteria.is_empty() {
         out.push_str("\n## 完了条件\n");
         for c in &criteria {
             out.push_str(&format!("- {}. [{}] {}", c.seq, c.state.label(), c.text));
             if !c.note.is_empty() {
-                out.push_str(&format!(" — {}", c.note.replace('\n', " ")));
+                out.push_str(&format!(" — {}", criterion_note(c, &tasks)));
             }
             out.push('\n');
         }
@@ -294,7 +353,6 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
     if let Some(s) = &t.summary {
         out.push_str(&format!("\n## 結果\n{s}\n"));
     }
-    let tasks = board.list_tasks(id).map_err(e)?;
     out.push_str(&format!("\n## Task（{} 件）\n", tasks.len()));
     for x in &tasks {
         out.push_str(&format!(
@@ -325,6 +383,10 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
         }
         if !x.result.is_empty() {
             out.push_str(&format!("  - 結果: {}\n", x.result.replace('\n', " ")));
+        }
+        // 確認用の形では、内容と再開の情報（Epic Agent が続けるためのもの）は省く
+        if review {
+            continue;
         }
         if !x.detail.is_empty() {
             out.push_str(&format!("  - 内容: {}\n", x.detail.replace('\n', " ")));
@@ -357,28 +419,134 @@ pub(crate) fn epic_detail(board: &Board, id: i64) -> Result<String, String> {
         }
     }
     if !t.handoff.is_empty() {
-        out.push_str(&format!(
-            "\n## 再開のための情報（handoff）\n{}\n",
-            t.handoff.render()
-        ));
+        if review {
+            out.push_str("\n## 再開のための情報（handoff）\n（確認用の形なので省略。epic_get(view=full) で読めます）\n");
+        } else {
+            out.push_str(&format!(
+                "\n## 再開のための情報（handoff）\n{}\n",
+                t.handoff.render()
+            ));
+        }
     }
-    out.push_str("\n## やり取り\n");
-    for m in board.messages_for_epic(id).map_err(e)? {
+    let msgs = board.messages_for_epic(id).map_err(e)?;
+    let skipped = match (review, since) {
+        (true, Some(last)) => msgs.iter().filter(|m| m.id <= last).count(),
+        _ => 0,
+    };
+    if skipped > 0 {
+        out.push_str(&format!(
+            "\n## やり取り（前に epic_get で読んだ msg #{} までの {skipped} 件は省略。全部は epic_get(view=full)）\n",
+            since.unwrap_or(0)
+        ));
+    } else {
+        out.push_str("\n## やり取り\n");
+    }
+    let summary = t.summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    for m in msgs.iter().filter(|m| !(review && since.is_some_and(|l| m.id <= l))) {
+        let body = match summary {
+            // 完了の報告の本文の頭は「結果」の節と同じ文なので、繰り返さない
+            Some(s) if m.kind == MessageKind::Report && m.body.starts_with(s) => {
+                format!("（要約は「結果」の節と同じ）{}", &m.body[s.len()..])
+            }
+            // 確認用の形では、Main session 自身が書いた指示・回答・記録は 1 行だけ
+            _ if review && m.author == "main" => {
+                ccc2_board::text::flatten(&m.body, 60)
+            }
+            _ => m.body.clone(),
+        };
         out.push_str(&format!(
             "- msg #{} [{}] {}: {}\n",
             m.id,
             m.kind.label(),
             m.author,
-            m.body
+            body
         ));
     }
     Ok(out)
 }
 
-pub(super) fn stack(board: &Board) -> Result<String, String> {
+/// epic_get・my_epic の形。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum View {
+    /// 全部（goal・Task の内容と再開の情報・やり取りの全部）
+    Full,
+    /// 完了の確認用（goal・再開の情報・前に読んだやり取り・Main 自身の書いたものの本文を省く）
+    Review,
+}
+
+impl View {
+    pub(crate) fn parse(args: &serde_json::Value) -> Result<View, String> {
+        match args["view"].as_str() {
+            None | Some("full") => Ok(View::Full),
+            Some("review") => Ok(View::Review),
+            Some(v) => Err(format!("view は full / review のどちらかです（{v}）")),
+        }
+    }
+}
+
+/// 完了条件の根拠。覆う Task の結果を写しただけのもの（criteria_from_tasks が書く形）なら、
+/// 同じ文が Task の節にあるので、参照だけにする。
+fn criterion_note(c: &ccc2_board::Criterion, tasks: &[ccc2_board::Task]) -> String {
+    let by: Vec<&ccc2_board::Task> = tasks
+        .iter()
+        .filter(|x| x.state != ccc2_board::TaskState::Dropped && x.covers.contains(&c.seq))
+        .collect();
+    if !by.is_empty() && c.note == ccc2_board::Task::results_note(&by) {
+        return format!(
+            "Task {} の結果で満たした（結果は下の Task の節）",
+            by.iter().map(|x| x.label()).collect::<Vec<_>>().join("・")
+        );
+    }
+    c.note.replace('\n', " ")
+}
+
+/// stack_status の既定の形で並べる Bundle か（まだ人間・ccc2 の手が要るもの）。
+/// 提案中・承認済み・失敗と、ブランチ作成済みで片付いていない Change を含むもの。
+fn bundle_is_open(b: &ccc2_board::Bundle, changes: &[Change]) -> bool {
+    match b.state {
+        BundleState::Proposed | BundleState::Approved | BundleState::Failed => true,
+        BundleState::Created => b
+            .change_ids
+            .iter()
+            .any(|id| changes.iter().any(|c| c.id == *id && c.state.is_open())),
+        BundleState::Merged | BundleState::Rejected => false,
+    }
+}
+
+/// stack_status。既定（state=open）は片付いていないものだけ、state=all で全部、
+/// state=<状態の名前>（merged など）でその状態の Bundle・Change だけ。limit は Bundle・Change をそれぞれ新しい順に何件まで並べるか。
+pub(super) fn stack(board: &Board, args: &serde_json::Value) -> Result<String, String> {
+    let filter = args["state"].as_str().unwrap_or("open");
+    let limit = match &args["limit"] {
+        serde_json::Value::Null => usize::MAX,
+        v => v.as_u64().ok_or("limit は 0 以上の整数です")? as usize,
+    };
     let changes = board.list_changes().map_err(e)?;
     let mut bundles = board.list_bundles().map_err(e)?;
     bundles.sort_by_key(|b| b.id);
+    let (show_bundle, show_change): (Box<dyn Fn(&ccc2_board::Bundle) -> bool>, Box<dyn Fn(&Change) -> bool>) =
+        match filter {
+            "open" => (
+                Box::new(|b| bundle_is_open(b, &changes)),
+                Box::new(|c| c.state.is_open() || c.conflict.is_some()),
+            ),
+            "all" => (Box::new(|_| true), Box::new(|_| true)),
+            other => {
+                let bs = BundleState::parse(other);
+                let cs = ccc2_board::ChangeState::parse(other);
+                if bs.is_none() && cs.is_none() {
+                    return Err(format!(
+                        "state は open / all か、Bundle（{}）・Change（{}）の状態の名前です（{other}）",
+                        BundleState::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" / "),
+                        ccc2_board::ChangeState::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" / "),
+                    ));
+                }
+                (
+                    Box::new(move |b| Some(b.state) == bs),
+                    Box::new(move |c| Some(c.state) == cs),
+                )
+            }
+        };
     let change_line = |c: &Change| {
         let conflict = c
             .conflict
@@ -399,12 +567,25 @@ pub(super) fn stack(board: &Board) -> Result<String, String> {
             conflict
         )
     };
-    // Bundle を先に、含まれる Change をその下に入れ子にして並べる
-    let mut out = String::from("## Bundle（PR・マージの単位。含まれる Change を下に並べる）\n");
-    if bundles.is_empty() {
-        out.push_str("- （まだありません）\n");
+    // 新しい順に limit 件まで選び、古い順に並べる
+    let mut shown_bundles: Vec<&ccc2_board::Bundle> =
+        bundles.iter().rev().filter(|b| show_bundle(b)).take(limit).collect();
+    shown_bundles.reverse();
+    let mut out = String::new();
+    if filter != "all" {
+        out.push_str(&omitted_line(&bundles, &changes, &show_bundle, &show_change));
     }
-    for b in &bundles {
+    // Bundle を先に、含まれる Change をその下に入れ子にして並べる（Change の行は 1 回だけ）
+    out.push_str("## Bundle（PR・マージの単位。含まれる Change を下に並べる）\n");
+    if shown_bundles.is_empty() {
+        out.push_str(if bundles.is_empty() {
+            "- （まだありません）\n"
+        } else {
+            "- （この条件に当たるものはありません）\n"
+        });
+    }
+    let mut nested = std::collections::HashSet::new();
+    for b in &shown_bundles {
         let failure = match (b.state, b.failure) {
             (BundleState::Failed, Some(f)) => format!(" 失敗の理由={}", f.label()),
             (_, Some(f)) => format!(" 前回の失敗の理由={}", f.label()),
@@ -419,6 +600,7 @@ pub(super) fn stack(board: &Board) -> Result<String, String> {
             b.branch.as_deref().unwrap_or("-"),
         ));
         for id in &b.change_ids {
+            nested.insert(*id);
             match changes.iter().find(|c| c.id == *id) {
                 Some(c) => out.push_str(&format!("  - {}\n", change_line(c))),
                 None => out.push_str(&format!("  - change #{id}（見つかりません）\n")),
@@ -428,20 +610,32 @@ pub(super) fn stack(board: &Board) -> Result<String, String> {
             out.push_str(&format!("  結果: {r}\n"));
         }
     }
-    out.push_str("\n## Change（Epic の成果。所属する Bundle を bundles= に示す）\n");
-    for c in &changes {
-        let mut in_bundles: Vec<String> = bundles
+    // 上の Bundle に入っていない Change（どの Bundle にも入っていないか、並べていない Bundle にだけ入っているもの）
+    let mut rest: Vec<&Change> = changes
+        .iter()
+        .rev()
+        .filter(|c| show_change(c) && !nested.contains(&c.id))
+        .take(limit)
+        .collect();
+    rest.reverse();
+    out.push_str("\n## 上の Bundle に入っていない Change（bundles= は入っている Bundle）\n");
+    if rest.is_empty() {
+        out.push_str("- （ありません）\n");
+    }
+    for c in rest {
+        let in_bundles: Vec<String> = bundles
             .iter()
             .filter(|b| b.change_ids.contains(&c.id))
-            .map(|b| format!("#{}", b.id))
+            .map(|b| format!("#{}[{}]", b.id, b.state.label()))
             .collect();
-        if in_bundles.is_empty() {
-            in_bundles.push("なし".into());
-        }
         out.push_str(&format!(
             "- {} bundles={}\n",
             change_line(c),
-            in_bundles.join(",")
+            if in_bundles.is_empty() {
+                "なし".to_string()
+            } else {
+                in_bundles.join(",")
+            }
         ));
     }
     let mut repos: Vec<String> = changes.iter().map(|c| c.repo.clone()).collect();
@@ -465,6 +659,52 @@ pub(super) fn stack(board: &Board) -> Result<String, String> {
     }
     out.push_str("基準のブランチが違う Change は、同じ Bundle に入れられません。\n");
     Ok(out)
+}
+
+/// 並べなかった Bundle・Change の件数を状態ごとに数えた行（無ければ空）。
+fn omitted_line(
+    bundles: &[ccc2_board::Bundle],
+    changes: &[Change],
+    show_bundle: &dyn Fn(&ccc2_board::Bundle) -> bool,
+    show_change: &dyn Fn(&Change) -> bool,
+) -> String {
+    fn counts<T, S: Copy + PartialEq>(
+        items: &[T],
+        all: &[S],
+        state: impl Fn(&T) -> S,
+        label: impl Fn(S) -> &'static str,
+    ) -> Vec<String> {
+        all.iter()
+            .filter_map(|s| {
+                let n = items.iter().filter(|x| state(x) == *s).count();
+                (n > 0).then(|| format!("{} {n} 件", label(*s)))
+            })
+            .collect()
+    }
+    let hidden_b: Vec<ccc2_board::Bundle> =
+        bundles.iter().filter(|b| !show_bundle(b)).cloned().collect();
+    let hidden_c: Vec<Change> = changes.iter().filter(|c| !show_change(c)).cloned().collect();
+    let b = counts(&hidden_b, BundleState::ALL, |b| b.state, BundleState::label);
+    let c = counts(
+        &hidden_c,
+        ccc2_board::ChangeState::ALL,
+        |c| c.state,
+        ccc2_board::ChangeState::label,
+    );
+    if b.is_empty() && c.is_empty() {
+        return String::new();
+    }
+    let mut parts = vec![];
+    if !b.is_empty() {
+        parts.push(format!("Bundle（{}）", b.join("・")));
+    }
+    if !c.is_empty() {
+        parts.push(format!("Change（{}）", c.join("・")));
+    }
+    format!(
+        "省略したもの: {}。全部は stack_status(state=all) で、状態ごとは state=<状態の名前> で見られます。\n\n",
+        parts.join("、")
+    )
 }
 
 /// 人間が画面でそのエージェントを止めているか（ccc2 の orchestrator/stop.rs）。

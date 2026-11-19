@@ -35,12 +35,13 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "memo",
-            "短期の記憶（まだ終わっていない約束・作業の続き。例: 「起動し直した後に X をする」）を一覧する・足す・消す。\
-             自分で書き、終わったら remove で消す。残っているものは、起動し直したときに渡される。",
+            "短期の記憶（まだ終わっていない約束・作業の続き。例: 「起動し直した後に X をする」）を一覧する・足す・直す・消す。\
+             自分で書き、終わったら remove で消す。直すときは edit（消して足し直さない）。add・edit・remove の結果は変えた 1 件と件数だけで、一覧は list で見る。\
+             残っているものは、起動し直したときに渡される。",
             json!({
-                "action": {"type": "string", "enum": ["list", "add", "remove"], "description": "list（一覧）/ add（足す）/ remove（消す）"},
-                "id": s("remove のときの番号（例: m2）"),
-                "text": s("add のときの本文"),
+                "action": {"type": "string", "enum": ["list", "add", "edit", "remove"], "description": "list（一覧）/ add（足す）/ edit（直す）/ remove（消す）"},
+                "id": s("edit / remove のときの番号（例: m2）"),
+                "text": s("add / edit のときの本文"),
             }),
             &["action"],
         ),
@@ -116,26 +117,37 @@ pub fn call(
             ))
         })(),
         "memo" => (|| {
+            // add・edit・remove は変えた 1 件と件数だけ返す（一覧は list）
             let msg = match arg_str(args, "action")? {
-                "list" => String::new(),
+                "list" => {
+                    return Ok(format!(
+                        "## 短期の記憶\n{}",
+                        memory::format_memos(&board.list_memos().map_err(e)?)
+                    ));
+                }
                 "add" => {
                     let m = board.add_memo(arg_str(args, "text")?).map_err(e)?;
-                    format!("短期の記憶 m{} を足しました。\n", m.id)
+                    format!("短期の記憶 m{} を足しました: {}", m.id, m.text)
+                }
+                "edit" => {
+                    let id = item_id(args, 'm')?;
+                    let m = board.edit_memo(id, arg_str(args, "text")?).map_err(e)?;
+                    format!("短期の記憶 m{id} を直しました: {}", m.text)
                 }
                 "remove" => {
                     let id = item_id(args, 'm')?;
                     board.remove_memo(id).map_err(e)?;
-                    format!("短期の記憶 m{id} を消しました。\n")
+                    format!("短期の記憶 m{id} を消しました。")
                 }
                 other => {
                     return Err(format!(
-                        "action は list / add / remove のどれかです（{other}）"
+                        "action は list / add / edit / remove のどれかです（{other}）"
                     ));
                 }
             };
             Ok(format!(
-                "{msg}## 短期の記憶\n{}",
-                memory::format_memos(&board.list_memos().map_err(e)?)
+                "{msg}（短期の記憶は今 {} 件。一覧は memo の list で）",
+                board.list_memos().map_err(e)?.len()
             ))
         })(),
         _ => return None,

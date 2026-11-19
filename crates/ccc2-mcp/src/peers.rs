@@ -6,7 +6,7 @@
 //!   （相手への知らせと状態の反映は、それぞれのアカウントの ccc2 が行う）
 
 use crate::tools::{
-    arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail, opt_str,
+    arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail, opt_str, View,
     overview, tool,
 };
 use ccc2_board::files::{exchange_path, read_levels};
@@ -300,7 +300,7 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
             Ok(format!(
                 "（アカウント {} の Epic。読むだけ）\n{}",
                 label(&a),
-                epic_detail(&b, arg_i64(args, "epic_id")?)?
+                epic_detail(&b, arg_i64(args, "epic_id")?, View::Full, None)?
             ))
         })(),
         "link_handoff" => (|| {

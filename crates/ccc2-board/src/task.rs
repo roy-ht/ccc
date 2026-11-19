@@ -84,18 +84,7 @@ impl Board {
             if by.is_empty() || by.iter().any(|t| t.state != TaskState::Done) {
                 continue;
             }
-            let note = by
-                .iter()
-                .map(|t| {
-                    let r = if t.result.is_empty() {
-                        "完了"
-                    } else {
-                        t.result.as_str()
-                    };
-                    format!("Task {}「{}」: {r}", t.label(), t.title)
-                })
-                .collect::<Vec<_>>()
-                .join(" / ");
+            let note = Task::results_note(&by);
             out.push(CriterionResult {
                 seq: c.seq,
                 met: true,
@@ -229,5 +218,23 @@ impl Board {
             params![id, session_id],
         )?;
         Ok(())
+    }
+}
+
+impl Task {
+    /// 完了条件を覆う Task の結果をまとめた根拠の文（`criteria_from_tasks` が完了条件の根拠に書く形）。
+    /// `epic_get` はこの文と同じ根拠を Task の参照に置き換える（同じ結果が Task の節にもあるため）。
+    pub fn results_note(by: &[&Task]) -> String {
+        by.iter()
+            .map(|t| {
+                let r = if t.result.is_empty() {
+                    "完了"
+                } else {
+                    t.result.as_str()
+                };
+                format!("Task {}「{}」: {r}", t.label(), t.title)
+            })
+            .collect::<Vec<_>>()
+            .join(" / ")
     }
 }

@@ -7,13 +7,44 @@ mod schema;
 mod worker;
 
 pub(crate) use args::{arg_criteria, arg_i64, arg_str, opt_str};
-pub(crate) use format::{epic_detail, overview};
+pub(crate) use format::{View, epic_detail, overview};
 pub(crate) use main::create_in_project;
 pub use schema::list;
 pub(crate) use schema::{criteria_schema, tool};
 
 use ccc2_board::{Board, Message, MessageKind, NewMessage};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// この会話（MCP サーバーの起動 1 回）で Main session に既に返したもの。
+/// 同じ内容を何度も返さないために使う（サーバーは会話ごとに起動するので、起動し直すと空から始まる）。
+#[derive(Default)]
+pub struct Seen {
+    /// Epic ごとに、epic_get で返したやり取りの最後の番号
+    epic_messages: Mutex<HashMap<i64, i64>>,
+    /// Project ごとに、project_focus で全文を返した追加の指示の指紋
+    instructions: Mutex<HashMap<i64, u64>>,
+}
+
+impl Seen {
+    /// 前に epic_get で返したやり取りの最後の番号を返し、`last` に置き換える。
+    pub(crate) fn swap_epic_messages(&self, epic_id: i64, last: i64) -> Option<i64> {
+        let mut m = self.epic_messages.lock().unwrap();
+        let prev = m.get(&epic_id).copied();
+        m.insert(epic_id, last.max(prev.unwrap_or(0)));
+        prev
+    }
+
+    /// Project の追加の指示を、この会話で初めて返すか前に返した後に変わったなら true（覚え直す）。
+    pub(crate) fn instructions_changed(&self, project_id: i64, text: &str) -> bool {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        let fp = h.finish();
+        self.instructions.lock().unwrap().insert(project_id, fp) != Some(fp)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Role {
@@ -132,14 +163,20 @@ fn report_to_main(
         .map_err(e)
 }
 
-pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<String, String> {
+pub fn call(
+    board: &Board,
+    seen: &Seen,
+    role: &Role,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
     let author = role.author();
     let author = author.as_str();
     match (role, name) {
         (Role::Main, "project_list") => format::projects(board),
-        (Role::Main, "project_focus") => main::project_focus(board, args),
-        (Role::Main, "board_overview") => format::overview(board),
-        (Role::Main, "epic_get") => main::epic_get(board, args),
+        (Role::Main, "project_focus") => main::project_focus(board, seen, args),
+        (Role::Main, "board_overview") => format::overview_with(board, args),
+        (Role::Main, "epic_get") => main::epic_get(board, seen, args),
         (Role::Main, "epic_create") => main::epic_create(board, args, author),
         (Role::Main, "epic_update") => main::epic_update(board, args, author),
         (Role::Main, "criterion_add") => main::criterion_add(board, args, author),
@@ -152,14 +189,16 @@ pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Result<Stri
         (Role::Main, "answer") => main::answer(board, args, author),
         (Role::Main, "note") => main::note(board, args, author),
         (Role::Main, "review_resolve") => main::review_resolve(board, args, author),
-        (Role::Main, "stack_status") => format::stack(board),
+        (Role::Main, "stack_status") => format::stack(board, args),
         (Role::Main, "change_resolve") => main::change_resolve(board, args, author),
         (Role::Main, "change_drop") => main::change_drop(board, args, author),
         (Role::Main, "project_cleanup") => main::project_cleanup(board, args),
         (Role::Main, "worktree_cleanup") => main::worktree_cleanup(board, args),
         (Role::Main, "bundle_retry") => main::bundle_retry(board, args, author),
         (Role::Main, "bundle_propose") => main::bundle_propose(board, args, author),
-        (Role::Worker { epic_id }, "my_epic") => format::epic_detail(board, *epic_id),
+        (Role::Worker { epic_id }, "my_epic") => {
+            format::epic_detail(board, *epic_id, format::View::Full, None)
+        }
         (Role::Worker { epic_id }, "task_add") => worker::task_add(board, *epic_id, args, author),
         (Role::Worker { epic_id }, "task_update") => worker::task_update(board, *epic_id, args),
         (Role::Worker { epic_id }, "epic_handoff") => worker::epic_handoff(board, *epic_id, args),
