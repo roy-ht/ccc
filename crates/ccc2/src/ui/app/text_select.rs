@@ -227,6 +227,7 @@ impl BoardApp {
     /// - `mouse-click x y`: 左で押して離す（ボタン・リンク・行を押す）
     /// - `mouse-drag x1 y1 x2 y2`: 左で押したまま動かして離す（文字をなぞって選ぶ）
     /// - `mouse-right x y`: 右で押す（右クリックのメニュー）
+    /// - `mouse-wheel x y dy`: その位置でホイールを回す（dy > 0 で上へ。ピクセル）
     ///
     /// 座標はウィンドウの左上からの論理ピクセル（`CCC2_SNAPSHOT` の画像は倍率の分だけ大きい）。
     pub(super) fn dev_mouse(
@@ -283,7 +284,16 @@ impl BoardApp {
                 down(at(0), MouseButton::Right),
                 up(at(0), MouseButton::Right),
             ],
-            ("mouse-click" | "mouse-drag" | "mouse-right", _) => {
+            ("mouse-wheel", 3) => vec![
+                mv(at(0), None),
+                PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                    position: at(0),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(v[2]))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: gpui::TouchPhase::Moved,
+                }),
+            ],
+            ("mouse-click" | "mouse-drag" | "mouse-right" | "mouse-wheel", _) => {
                 eprintln!("ccc2: {cmd}: 座標が足りません: {arg}");
                 return true;
             }

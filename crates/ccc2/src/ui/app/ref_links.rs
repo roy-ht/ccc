@@ -98,10 +98,18 @@ impl BoardApp {
     /// 会話の欄などのリンク（`Rich.links` の行き先）を押したとき。画面の中の行き先なら移り、
     /// それ以外は http(s) の URL としてブラウザで開く。
     pub(super) fn follow_link(&mut self, url: &str, cx: &mut Context<Self>) {
-        match Ref::parse_url(url) {
-            Some(r) => self.open_ref(r, cx),
-            None => self.open_review_url(url),
+        if let Some(r) = Ref::parse_url(url) {
+            return self.open_ref(r, cx);
         }
+        // 会話の欄の画像のファイルへのリンクは、読んでよい場所の中なら原寸の窓で開く
+        if crate::ui::image_view::is_image_path(url)
+            && let Some(ctx) = self.side_agent().and_then(|a| self.chat_images(&a))
+            && let Some(p) = ctx.resolve(url)
+        {
+            crate::ui::image_view::open(p, cx);
+            return;
+        }
+        self.open_review_url(url)
     }
 
     /// 実在の判定（`refs::find` などに渡す）。

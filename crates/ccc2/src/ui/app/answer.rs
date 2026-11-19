@@ -21,6 +21,8 @@ pub(super) struct PromptView {
     others: Vec<Entity<TextInput>>,
     /// 答えを送ると決めた（オーケストレーターが受け取る前に、もう一度押されないように）
     sent: bool,
+    /// 自由入力の欄の Enter（`Submitted`）の受け口
+    _subs: Vec<gpui::Subscription>,
 }
 
 impl BoardApp {
@@ -93,7 +95,28 @@ impl BoardApp {
                 Found::Questions(qs) => qs.len(),
                 _ => 0,
             };
-            let others = (0..n).map(|_| input(cx, "自由に答える")).collect();
+            // 自由入力は 1 行の欄（改行は入れない。長い文は左右のカーソルで送る）。
+            // Enter では何もしない（書きかけで答えを送らない・文を消さない）。Shift+Enter は「答える」を押したのと同じ
+            // （会話の入力欄の Shift+Enter で送るのと揃える）。送れなかったときも書いた文は残す
+            let others: Vec<Entity<TextInput>> = (0..n)
+                .map(|_| {
+                    cx.new(|cx| {
+                        TextInput::new(cx, "自由に答える（Shift+Enter で答える）")
+                            .keep_after_submit()
+                            .shift_enter_only()
+                    })
+                })
+                .collect();
+            let epic_id = agent.strip_prefix("epic-").and_then(|n| n.parse().ok());
+            let subs = others
+                .iter()
+                .map(|o| {
+                    let a = agent.clone();
+                    cx.subscribe(o, move |this, _, _: &Submitted, cx| {
+                        this.send_answers(&a, epic_id, cx)
+                    })
+                })
+                .collect();
             self.prompts.insert(
                 agent,
                 PromptView {
@@ -102,9 +125,15 @@ impl BoardApp {
                     picks: vec![BTreeSet::new(); n],
                     others,
                     sent: false,
+                    _subs: subs,
                 },
             );
         }
+    }
+
+    /// 答える欄の高さの上限（ウィンドウの高さの半分。超えたら欄の中の文がスクロールする）。
+    pub(super) fn prompt_max_h(&self) -> Pixels {
+        px((self.win_h * 0.5).max(160.))
     }
 
     /// 送っている・送れなかった答え（今の確認についてのもの）。
@@ -511,6 +540,42 @@ impl BoardApp {
 
     pub(super) fn dev_pick(&mut self, agent: &str, q: usize, i: usize, cx: &mut Context<Self>) {
         self.pick(agent, q, i, cx);
+    }
+
+    /// 画面確認用: 自由入力の欄にフォーカスを入れて文字を入れる（`mark` なら日本語の変換中にする）。
+    /// 空なら今の文字を標準エラーに出す。続けて `tui-key enter` などで本物のキーを配れる。
+    pub(super) fn dev_other(
+        &mut self,
+        agent: &str,
+        k: usize,
+        text: &str,
+        mark: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(o) = self
+            .prompts
+            .get(agent)
+            .and_then(|v| v.others.get(k))
+            .cloned()
+        else {
+            eprintln!("ccc2: answer-other: 自由入力の欄がありません");
+            return;
+        };
+        if text.is_empty() {
+            eprintln!("ccc2: answer-other: {:?}", o.read(cx).text());
+            return;
+        }
+        window.focus(&o.focus_handle(cx), cx);
+        o.update(cx, |i, cx| {
+            if mark {
+                gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                    i, None, text, None, window, cx,
+                );
+            } else {
+                i.set_text(text, cx);
+            }
+        });
     }
 
     /// 画面確認用: エージェントが確認・質問で止まったことにする（実行基盤と中継の代わりに中身を入れる）。

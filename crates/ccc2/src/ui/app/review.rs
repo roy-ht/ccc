@@ -211,6 +211,15 @@ impl BoardApp {
                                 ))
                             }),
                     );
+                    // 画像はその場で見せる（押すと原寸の窓）
+                    if exists && crate::ui::image_view::is_image_path(f) {
+                        targets = targets.child(crate::ui::image_view::thumb(
+                            format!("review-{id}-img-{i}"),
+                            Path::new(f),
+                            "",
+                            crate::ui::image_view::THUMB_MAX_H,
+                        ));
+                    }
                 }
             }
         }

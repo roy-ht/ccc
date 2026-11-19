@@ -265,9 +265,13 @@ impl ChatStore {
                (SELECT * FROM chat_messages WHERE agent = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2)
              ORDER BY created_at, id", params![agent, limit], |r| {
             let text: String = r.get(4)?;
-            let role = match ChatRole::parse(&r.get::<_, String>(3)?) {
-                ChatRole::Human => legacy_system(&text).map_or(ChatRole::Human, ChatRole::System),
-                role => role,
+            let (role, text) = match ChatRole::parse(&r.get::<_, String>(3)?) {
+                // 貼り付けの包みを見分けていなかった頃に人間の発言として取り込んだ知らせも ccc2 からにする
+                ChatRole::Human => match legacy_system(&text) {
+                    Some(kind) => (ChatRole::System(kind), text),
+                    None => input_role_text(&text),
+                },
+                role => (role, text),
             };
             Ok(ChatMessage {
                 id: r.get(0)?,
@@ -330,25 +334,25 @@ fn parse_value(v: &Value) -> Vec<Entry> {
         if text.is_empty() || is_internal(text) {
             return vec![];
         }
-        out.push(entry(
-            0,
-            system.unwrap_or_else(|| input_role(text)),
-            text.to_string(),
-        ));
+        let (role, text) = match system {
+            Some(r) => (r, text.to_string()),
+            None => input_role_text(text),
+        };
+        out.push(entry(0, role, text));
     } else if kind == "user" {
         let text = input_text(content);
         let text = text.trim();
         if text.is_empty() || is_internal(text) {
             return vec![];
         }
-        let role = if v["isCompactSummary"].as_bool() == Some(true) {
-            ChatRole::System(SystemKind::Summary)
+        let (role, text) = if v["isCompactSummary"].as_bool() == Some(true) {
+            (ChatRole::System(SystemKind::Summary), text.to_string())
         } else if v["origin"]["kind"] == "task-notification" {
-            ChatRole::System(SystemKind::TaskNotice)
+            (ChatRole::System(SystemKind::TaskNotice), text.to_string())
         } else {
-            input_role(text)
+            input_role_text(text)
         };
-        out.push(entry(0, role, text.to_string()));
+        out.push(entry(0, role, text));
     } else if let Value::Array(a) = content {
         for (i, b) in a.iter().enumerate() {
             match b["type"].as_str() {
@@ -383,13 +387,35 @@ fn input_text(content: &Value) -> String {
     }
 }
 
-/// 入力が ccc2 からか人間からか（`[ccc]` で始まれば ccc2）。
-fn input_role(text: &str) -> ChatRole {
+/// 入力が ccc2 からか人間からか（`[ccc]` で始まれば ccc2）と、取り込む本文。
+/// 長い知らせは claude の入力欄に貼り付けとして入り、記録では全体が `<pasted_content id="…">` で包まれる。
+/// 包みの中身が `[ccc]` で始まるものも ccc2 からとし、本文は包みを外したものにする。
+fn input_role_text(text: &str) -> (ChatRole, String) {
     if text.starts_with("[ccc]") {
-        ChatRole::Ccc
-    } else {
-        ChatRole::Human
+        return (ChatRole::Ccc, text.to_string());
     }
+    match unwrap_pasted(text) {
+        Some(inner) if inner.starts_with("[ccc]") => (ChatRole::Ccc, inner.to_string()),
+        _ => (ChatRole::Human, text.to_string()),
+    }
+}
+
+/// 全体が 1 つの貼り付け（`<pasted_content id="…">…</pasted_content id="…">`）の入力なら、その中身（前後の空白を除く）。
+/// 前後に別の文があるもの・貼り付けが 2 つ以上あるものは None。
+pub fn unwrap_pasted(text: &str) -> Option<&str> {
+    const OPEN: &str = "<pasted_content";
+    let rest = text.trim().strip_prefix(OPEN)?;
+    let end = rest.find('>')?;
+    let attrs = &rest[..end];
+    if attrs.contains(['\n', '<']) {
+        return None;
+    }
+    let close = format!("</pasted_content{attrs}>");
+    let inner = rest[end + 1..].strip_suffix(close.as_str())?;
+    if inner.contains(OPEN) || inner.contains("</pasted_content") {
+        return None;
+    }
+    Some(inner.trim())
 }
 
 /// 作業中に送られた入力の attachment（`queued_command`）から本文と、知らせならその種類を取り出す。
@@ -680,6 +706,94 @@ mod tests {
         assert!(s.last_id("epic-3").unwrap() > 0);
         assert_eq!(s.last_id("main").unwrap(), 0);
     }
+    /// 長い [ccc] の知らせは claude の入力欄に貼り付けとして入り、記録では `<pasted_content>` に包まれる
+    /// （2026-11-19 の Main session の記録の実際の形）。包みを外して ccc2 からの知らせとして取り込む
+    #[test]
+    fn pasted_ccc_notices_are_from_ccc() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let long = "\n\n<pasted_content id=\"4fac\">\n[ccc] Task Board からの知らせ（1 件）\n- ccc の Epic #86「色の「ソフト」テーマを足す」から人間へのレビュー依頼: レビュー #10（Task #86.1）: 候補 3 つです。 ファイル /a/soft-candidates.md を見てください → 人間に伝えてください\n</pasted_content id=\"4fac\">\n";
+        let human_paste = "\n\n<pasted_content id=\"4fac\">\n別件で、以前の知らせが\n```\n[ccc] Task Board からの知らせ（1 件）\n```\nこれはなんですかね？\n</pasted_content id=\"4fac\">\n";
+        let mixed = "これを見て\n<pasted_content id=\"9a\">\n[ccc] Epic #1 が完了しました\n</pasted_content id=\"9a\">";
+        let human = serde_json::json!({"origin": {"kind": "human"}, "promptSource": "typed"});
+        let body = [
+            user("u1", serde_json::json!(long), human.clone()),
+            user("u2", serde_json::json!("[ccc] Epic #46 が完了しました"), human.clone()),
+            user("u3", serde_json::json!(human_paste), human.clone()),
+            user("u4", serde_json::json!(mixed), human.clone()),
+            user(
+                "u5",
+                serde_json::json!([{"type": "text", "text": "<pasted_content id=\"1\">\n[ccc] 短い知らせ\n</pasted_content id=\"1\">"}]),
+                human,
+            ),
+        ]
+        .concat();
+        std::fs::write(&path, body).unwrap();
+        let s = ChatStore::open_in_memory().unwrap();
+        s.watch(path.to_str().unwrap(), "main", None).unwrap();
+        assert_eq!(s.ingest_all().unwrap(), 5);
+        let m = s.messages("main", 100).unwrap();
+        let roles: Vec<ChatRole> = m.iter().map(|x| x.role).collect();
+        assert_eq!(
+            roles,
+            vec![
+                ChatRole::Ccc,
+                ChatRole::Ccc,
+                ChatRole::Human,
+                ChatRole::Human,
+                ChatRole::Ccc
+            ]
+        );
+        assert!(
+            m[0].text
+                .starts_with("[ccc] Task Board からの知らせ（1 件）\n- ccc の Epic #86")
+        );
+        assert!(m[0].text.ends_with("人間に伝えてください"));
+        assert_eq!(m[4].text, "[ccc] 短い知らせ");
+        // 人間の貼り付けは包みごとそのまま
+        assert_eq!(m[2].text, human_paste.trim());
+
+        // 包みを見分けていなかった頃に人間の発言として取り込んだ行も、読み出すときに ccc2 からにする
+        s.conn
+            .execute(
+                "INSERT INTO chat_messages (agent, uuid, role, text, created_at) VALUES ('main', 'old', 'human', ?1, 9999999999999)",
+                params![long.trim()],
+            )
+            .unwrap();
+        let last = s.messages("main", 100).unwrap().pop().unwrap();
+        assert_eq!(last.role, ChatRole::Ccc);
+        assert!(last.text.starts_with("[ccc] Task Board からの知らせ"));
+    }
+
+    #[test]
+    fn unwrap_pasted_only_whole_single_blocks() {
+        assert_eq!(
+            unwrap_pasted("<pasted_content id=\"a\">\nx\n</pasted_content id=\"a\">"),
+            Some("x")
+        );
+        // 閉じの印が開きと合わない・前後に文がある・2 つある・閉じていない
+        assert_eq!(
+            unwrap_pasted("<pasted_content id=\"a\">\nx\n</pasted_content id=\"b\">"),
+            None
+        );
+        assert_eq!(
+            unwrap_pasted("前\n<pasted_content id=\"a\">x</pasted_content id=\"a\">"),
+            None
+        );
+        assert_eq!(
+            unwrap_pasted("<pasted_content id=\"a\">x</pasted_content id=\"a\">後"),
+            None
+        );
+        assert_eq!(
+            unwrap_pasted(
+                "<pasted_content id=\"a\">x</pasted_content id=\"a\">\n<pasted_content id=\"a\">y</pasted_content id=\"a\">"
+            ),
+            None
+        );
+        assert_eq!(unwrap_pasted("<pasted_content id=\"a\">x"), None);
+        assert_eq!(unwrap_pasted("[ccc] x"), None);
+    }
+
     /// claude が user の発言として差し込む知らせは、行の印で「システム」として取り込む
     #[test]
     fn injected_notices_are_system_by_their_marks() {

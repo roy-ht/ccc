@@ -127,6 +127,16 @@ pub struct TextInput {
     multiline: bool,
     /// 複数行のとき、欄を広げる上限の行数（既定 MAX_ROWS）
     max_rows: usize,
+    /// 複数行のとき、欄を広げる上限をウィンドウの高さの割合で決める（会話の入力欄。`max_rows` より優先）
+    max_height_frac: Option<f32>,
+    /// 送信（`Submitted`）の後も文を残す（受け取った側が送れなかったときに書き直させないため）
+    keep_after_submit: bool,
+    /// 1 行の欄でも Enter では送らず、Shift+Enter だけで送る（書きかけで送ってしまわないため）
+    shift_enter_only: bool,
+    /// `max_height_frac` から求めた、今のウィンドウでの上限の行数（描くたびに求め直す）
+    window_rows: Option<usize>,
+    /// 前回描いたときに見えていた行数（窓が小さくなって欄が縮んだら、カーソルが見えるように送り直す）
+    last_visible: usize,
 }
 
 struct LaidLine {
@@ -137,8 +147,12 @@ struct LaidLine {
 }
 
 const MASK: char = '•';
+/// 複数行の欄の右端に、スクロールバーのために空けておく幅
+const SCROLLBAR_ROOM: Pixels = px(8.);
 /// 複数行のとき、欄を広げる上限の行数（超えた分はスクロール）
 const MAX_ROWS: usize = 6;
+/// 1 行の高さ（px）
+const LINE_HEIGHT: f32 = 20.;
 
 /// 表示上の位置 `idx` を含む行の番号。
 fn row_of(lines: &[LaidLine], idx: usize) -> usize {
@@ -185,6 +199,11 @@ impl TextInput {
             masked: false,
             multiline: false,
             max_rows: MAX_ROWS,
+            max_height_frac: None,
+            keep_after_submit: false,
+            shift_enter_only: false,
+            window_rows: None,
+            last_visible: 0,
         }
     }
 
@@ -202,6 +221,29 @@ impl TextInput {
     pub fn max_rows(mut self, n: usize) -> Self {
         self.max_rows = n.max(1);
         self
+    }
+
+    /// 送信の後も文を残す（消すのは受け取った側）。
+    pub fn keep_after_submit(mut self) -> Self {
+        self.keep_after_submit = true;
+        self
+    }
+
+    /// 1 行の欄でも Enter では何もせず（改行も入れない）、Shift+Enter で送る。
+    pub fn shift_enter_only(mut self) -> Self {
+        self.shift_enter_only = true;
+        self
+    }
+
+    /// 複数行の欄を広げる上限を、ウィンドウの高さの割合（0.5 で半分）にする。ウィンドウの大きさに追従する。
+    pub fn max_height_of_window(mut self, frac: f32) -> Self {
+        self.max_height_frac = Some(frac);
+        self
+    }
+
+    /// 今の上限の行数。
+    fn row_cap(&self) -> usize {
+        self.window_rows.unwrap_or(self.max_rows)
     }
 
     /// 入力中の文字列（確定前）。
@@ -222,10 +264,11 @@ impl TextInput {
     }
 
     fn rows(&self) -> usize {
-        let rows = edit::rows(&self.content, self.multiline).min(self.max_rows);
+        let cap = self.row_cap();
+        let rows = edit::rows(&self.content, self.multiline).min(cap);
         if self.multiline {
             // 折り返した行も数える（前回描いたときの行数。変わったら描き直す）
-            rows.max(self.visual_rows.min(self.max_rows))
+            rows.max(self.visual_rows.min(cap))
         } else {
             rows
         }
@@ -254,7 +297,7 @@ impl TextInput {
     fn enter_key(&mut self, _: &EnterKey, window: &mut Window, cx: &mut Context<Self>) {
         if self.multiline {
             self.newline(&Newline, window, cx);
-        } else {
+        } else if !self.shift_enter_only {
             self.submit(&Submit, window, cx);
         }
     }
@@ -328,7 +371,9 @@ impl TextInput {
             return;
         };
         cx.emit(Submitted(text));
-        self.clear(cx);
+        if !self.keep_after_submit {
+            self.clear(cx);
+        }
     }
 
     fn on_clear(&mut self, _: &Clear, _: &mut Window, cx: &mut Context<Self>) {
@@ -741,7 +786,7 @@ impl Element for TextElement {
 
         // 改行ごとに 1 行として形を整える。複数行の欄では、欄の幅で折り返して別の行にする
         let wrap_width = (input.multiline && bounds.size.width > px(24.))
-            .then(|| f32::from(bounds.size.width - px(4.)));
+            .then(|| f32::from(bounds.size.width - px(4.) - SCROLLBAR_ROOM));
         let mut lines = vec![];
         let mut start = 0;
         for seg in text.split('\n') {
@@ -819,7 +864,7 @@ impl Element for TextElement {
         };
         let visible = input.rows().max(1);
         let mut scroll_row = input.scroll_row.min(lines.len().saturating_sub(visible));
-        if input.last_cursor != Some(cursor) {
+        if input.last_cursor != Some(cursor) || input.last_visible != visible {
             if row < scroll_row {
                 scroll_row = row;
             } else if row >= scroll_row + visible {
@@ -915,6 +960,30 @@ impl Element for TextElement {
                 window.paint_quad(cursor);
             }
         });
+        // 上限を超えて隠れている行があれば、右端にスクロールバーを描く（ホイールで送れる）
+        let visible = self.input.read(cx).rows().max(1);
+        if let Some((top, h)) = edit::scrollbar(
+            lines.len(),
+            visible,
+            prepaint.scroll_row,
+            f32::from(bounds.size.height),
+        ) {
+            let x = bounds.right() - px(4.);
+            window.paint_quad(
+                fill(
+                    Bounds::new(point(x, bounds.top()), size(px(4.), bounds.size.height)),
+                    theme::card(),
+                )
+                .corner_radii(px(2.)),
+            );
+            window.paint_quad(
+                fill(
+                    Bounds::new(point(x, bounds.top() + px(top)), size(px(4.), px(h))),
+                    theme::muted(),
+                )
+                .corner_radii(px(2.)),
+            );
+        }
         let width = lines
             .iter()
             .map(|l| l.line.width)
@@ -922,6 +991,7 @@ impl Element for TextElement {
         let text_bounds = Bounds::new(origin, size(width, line_height * lines.len() as f32));
         let scroll_row = prepaint.scroll_row;
         let cursor_at = prepaint.cursor_at;
+        let shown_rows = self.input.read(cx).rows().max(1);
         self.input.update(cx, |input, cx| {
             if input.visual_rows != lines.len() {
                 // 折り返しで行数が変わったら、欄の高さを合わせて描き直す
@@ -933,6 +1003,7 @@ impl Element for TextElement {
             input.last_line_height = line_height;
             input.scroll_row = scroll_row;
             input.last_cursor = Some(cursor_at);
+            input.last_visible = shown_rows;
         });
     }
 }
@@ -940,6 +1011,10 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
+        if let Some(frac) = self.max_height_frac {
+            let h = f32::from(window.viewport_size().height) * frac;
+            self.window_rows = Some(edit::rows_for_height(h, LINE_HEIGHT, self.max_rows));
+        }
         div()
             .flex()
             .flex_1()
@@ -983,7 +1058,7 @@ impl Render for TextInput {
             })
             .bg(theme::input_bg())
             .text_color(theme::text())
-            .line_height(px(20.))
+            .line_height(px(LINE_HEIGHT))
             .text_size(px(13.))
             .overflow_hidden()
             .child(TextElement { input: cx.entity() })
@@ -1127,6 +1202,26 @@ mod edit {
     }
 
     /// 欄の高さに使う行数（複数行なら、改行の数 + 1。上限は呼び出し側で決める）。
+    /// 高さ `h`（px）に入る行数。少なくとも `min` 行（窓が小さくても今までの上限は保つ）。
+    pub fn rows_for_height(h: f32, line_height: f32, min: usize) -> usize {
+        ((h / line_height).floor() as usize).max(min)
+    }
+
+    /// スクロールバーのつまみの位置と高さ（px）。全部見えているときは None。
+    pub fn scrollbar(
+        total: usize,
+        visible: usize,
+        scroll_row: usize,
+        height: f32,
+    ) -> Option<(f32, f32)> {
+        if total <= visible || total == 0 {
+            return None;
+        }
+        let h = (height * visible as f32 / total as f32).max(12.0_f32.min(height));
+        let top = (height - h) * scroll_row.min(total - visible) as f32 / (total - visible) as f32;
+        Some((top, h))
+    }
+
     pub fn rows(content: &str, multiline: bool) -> usize {
         if multiline {
             content.matches('\n').count() + 1
@@ -1234,6 +1329,23 @@ mod edit {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn rows_follow_window_height() {
+            // 窓の高さの半分（900px なら 450px）に入る行数。小さい窓でも今までの上限は保つ
+            assert_eq!(rows_for_height(450., 20., 6), 22);
+            assert_eq!(rows_for_height(80., 20., 6), 6);
+        }
+
+        #[test]
+        fn scrollbar_thumb() {
+            assert_eq!(scrollbar(5, 6, 0, 120.), None);
+            assert_eq!(scrollbar(20, 10, 0, 200.), Some((0., 100.)));
+            assert_eq!(scrollbar(20, 10, 10, 200.), Some((100., 100.)));
+            // つまみは小さくなりすぎない
+            let (_, h) = scrollbar(1000, 10, 0, 200.).unwrap();
+            assert_eq!(h, 12.);
+        }
 
         #[test]
         fn wheel_scroll_stays_inside_hidden_rows() {

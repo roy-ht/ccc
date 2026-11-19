@@ -57,12 +57,17 @@ impl BoardApp {
         if blocked.is_some()
             && let Some(card) = self.prompt_card(&agent_name, Some(id), "detail", cx)
         {
-            d = d.child(card).child(div().flex().child(button(
-                "peek",
-                "会話と画面を見る（直接話す）",
-                theme::dim(),
-                cx.listener(move |this, _, window, cx| this.talk_to_agent(id, None, window, cx)),
-            )));
+            let max_h = self.prompt_max_h();
+            d = d
+                .child(div().flex().flex_col().max_h(max_h).child(card))
+                .child(div().flex().child(button(
+                    "peek",
+                    "会話と画面を見る（直接話す）",
+                    theme::dim(),
+                    cx.listener(move |this, _, window, cx| {
+                        this.talk_to_agent(id, None, window, cx)
+                    }),
+                )));
         }
 
         // 人間の番のもの（レビュー依頼）は、目的より上に出す

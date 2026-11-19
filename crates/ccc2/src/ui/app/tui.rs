@@ -849,6 +849,17 @@ impl BoardApp {
                 }
             }
             "tui-blur" => window.blur(cx),
+            // answer-other main 0 文字 / answer-other-mark main 0 にほんご / answer-other main 0（今の文字を出す）:
+            // 答える欄の自由入力（answer.rs の dev_other）
+            "answer-other" | "answer-other-mark" => {
+                let mut it = arg.splitn(3, ' ');
+                let (a, k, t) = (
+                    it.next().unwrap_or(""),
+                    it.next().and_then(|k| k.parse().ok()).unwrap_or(0),
+                    it.next().unwrap_or(""),
+                );
+                self.dev_other(a, k, t, cmd == "answer-other-mark", window, cx);
+            }
             "tui-key" => {
                 for k in arg.split_whitespace() {
                     match Keystroke::parse(k) {

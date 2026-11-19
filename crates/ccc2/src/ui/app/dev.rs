@@ -75,6 +75,8 @@ impl BoardApp {
             ("instruct", _) => self.submit_instruction(format!("{b} {c}").trim().to_string(), cx),
             ("main", _) => self.submit_main(format!("{b} {c}").trim().to_string(), cx),
             ("accounts", _) => self.accounts_open = !self.accounts_open,
+            // theme-menu: 見出しのテーマのメニューを開く・閉じる
+            ("theme-menu", _) => self.theme_open = !self.theme_open,
             // main-menu: Main の欄のメニュー（☰）を開く・閉じる
             ("main-menu", _) => self.main_menu_open = !self.main_menu_open,
             // clear-recall（確認の窓を開く。tui.rs の dev_window_command）/ clear-recall key enter|escape（キーを押す）
@@ -185,6 +187,8 @@ impl BoardApp {
             }
             // chat-fold open|close: 会話の欄の「システム」の知らせと Main session の Task Board からの知らせ（[ccc]）をすべて開く・閉じる
             ("chat-fold", _) => self.toggle_all_system_folds(b == "open", cx),
+            // chat-reload: 会話の履歴を読み直す（chat.db に外から足した発言を出す。追いかけの確かめ用）
+            ("chat-reload", _) => self.chat_rev = self.chat_rev.wrapping_sub(1),
             // 会話の欄をマウスでなぞったことにして、選んだ文字を標準エラーに出す（chat-drag x1 y1 x2 y2）
             ("chat-drag", _) => {
                 let v: Vec<f32> = format!("{b} {c}")

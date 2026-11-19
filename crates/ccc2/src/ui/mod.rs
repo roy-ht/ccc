@@ -4,6 +4,7 @@ mod components;
 pub mod diff_review;
 pub mod explorer;
 pub mod highlight;
+pub mod image_view;
 pub mod markdown;
 pub mod memory;
 pub mod notify_editor;
@@ -15,37 +16,72 @@ pub mod stream;
 pub mod text_input;
 pub mod workspace;
 
-/// 配色。Light（白背景・既定）と Dark の 2 つを持ち、各部品はここの関数だけで色を決める
+/// 配色。Light（白背景・既定）・Dark・Soft（白に近い暖色）と Catppuccin の 4 つ（Latte・Frappé・Macchiato・Mocha）を持ち、各部品はここの関数だけで色を決める
 /// （部品の中に色を直接書かない）。選んだテーマは `~/.ccc2/ui-theme` に保存する。
 pub mod theme {
     use gpui::{App, Hsla, Rgba, rgb, rgba};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicU8, Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Mode {
         Light,
         Dark,
+        Soft,
+        /// Catppuccin（https://github.com/catppuccin/catppuccin 。MIT。docs/ccc2-themes.md）
+        Latte,
+        Frappe,
+        Macchiato,
+        Mocha,
     }
 
     impl Mode {
+        /// 選べる順（テーマのメニューの並び）。
+        pub const ALL: [Mode; 7] = [
+            Mode::Light,
+            Mode::Dark,
+            Mode::Soft,
+            Mode::Latte,
+            Mode::Frappe,
+            Mode::Macchiato,
+            Mode::Mocha,
+        ];
+
         pub fn parse(s: &str) -> Option<Mode> {
-            match s.trim() {
-                "light" => Some(Mode::Light),
-                "dark" => Some(Mode::Dark),
-                _ => None,
-            }
+            Mode::ALL.into_iter().find(|m| m.as_str() == s.trim())
         }
+        /// 保存する名前（`~/.ccc2/ui-theme`）。
         pub fn as_str(self) -> &'static str {
             match self {
                 Mode::Light => "light",
                 Mode::Dark => "dark",
+                Mode::Soft => "soft",
+                Mode::Latte => "catppuccin-latte",
+                Mode::Frappe => "catppuccin-frappe",
+                Mode::Macchiato => "catppuccin-macchiato",
+                Mode::Mocha => "catppuccin-mocha",
             }
         }
-        pub fn toggled(self) -> Mode {
+        /// 画面に出す名前。
+        pub fn label(self) -> &'static str {
             match self {
-                Mode::Light => Mode::Dark,
-                Mode::Dark => Mode::Light,
+                Mode::Light => "ライト",
+                Mode::Dark => "ダーク",
+                Mode::Soft => "ソフト",
+                Mode::Latte => "Catppuccin Latte",
+                Mode::Frappe => "Catppuccin Frappé",
+                Mode::Macchiato => "Catppuccin Macchiato",
+                Mode::Mocha => "Catppuccin Mocha",
             }
+        }
+        /// 次のテーマ（メニューの並びの順。最後の次は最初）。
+        pub fn next(self) -> Mode {
+            Mode::ALL[(self.index() as usize + 1) % Mode::ALL.len()]
+        }
+        fn index(self) -> u8 {
+            Mode::ALL.iter().position(|m| *m == self).unwrap_or(0) as u8
+        }
+        fn from_index(i: u8) -> Mode {
+            Mode::ALL.get(i as usize).copied().unwrap_or(Mode::Light)
         }
     }
 
@@ -131,18 +167,150 @@ pub mod theme {
         diff_del: 0x3d2124,
     };
 
-    static DARK_ON: AtomicBool = AtomicBool::new(false);
+    /// ライトとほとんど同じ白さで、地・横の欄・カード・枠線・文字にほんのり暖色を足したもの
+    /// （紙のような背景・黒すぎない墨色の文字。人間が候補 3 つから選んだもの）。
+    const SOFT: Palette = Palette {
+        bg: 0xfffdfb,
+        panel: 0xf8f6f2,
+        card: 0xf4f1ec,
+        card_hover: 0xebe7e0,
+        card_selected: 0xece5d8,
+        input_bg: 0xfffffe,
+        border: 0xddd9d0,
+        text: 0x33302c,
+        dim: 0x57524b,
+        muted: 0x69635b,
+        accent: 0x2b62a3,
+        selection: 0x2b62a333,
+        ok: 0x2f6d3a,
+        warn: 0x8a5600,
+        warn_bg: 0xfbf1dc,
+        danger: 0xb03a2e,
+        violet: 0x6e47a6,
+        teal: 0x1f6d73,
+        syntax: [
+            0xb03a2e, 0x24507a, 0x69635b, 0x2b62a3, 0x8a4a14, 0x2f6d3a, 0x6e47a6,
+        ],
+        diff_add: 0xe7f2e2,
+        diff_del: 0xfbe7e2,
+    };
+
+    /// Catppuccin Latte（docs/ccc2-themes.md）
+    const LATTE: Palette = Palette {
+        bg: 0xeff1f5,
+        panel: 0xe6e9ef,
+        card: 0xccd0da,
+        card_hover: 0xc4c8d3,
+        card_selected: 0xd2d4dc,
+        input_bg: 0xdce0e8,
+        border: 0xbcc0cc,
+        text: 0x4c4f69,
+        dim: 0x5c5f77,
+        muted: 0x6c6f85,
+        accent: 0x1e66f5,
+        selection: 0x7c7f934c,
+        ok: 0x40a02b,
+        warn: 0xdf8e1d,
+        warn_bg: 0xecdfce,
+        danger: 0xd20f39,
+        violet: 0x8839ef,
+        teal: 0x179299,
+        syntax: [
+            0x8839ef, 0x40a02b, 0x7c7f93, 0xfe640b, 0xdf8e1d, 0x1e66f5, 0xea76cb,
+        ],
+        diff_add: 0xd0e2d1,
+        diff_del: 0xeac8d3,
+    };
+
+    /// Catppuccin Frappé（docs/ccc2-themes.md）
+    const FRAPPE: Palette = Palette {
+        bg: 0x303446,
+        panel: 0x292c3c,
+        card: 0x414559,
+        card_hover: 0x494e63,
+        card_selected: 0x494e63,
+        input_bg: 0x232634,
+        border: 0x51576d,
+        text: 0xc6d0f5,
+        dim: 0xb5bfe2,
+        muted: 0xa5adce,
+        accent: 0x8caaee,
+        selection: 0x949cbb4c,
+        ok: 0xa6d189,
+        warn: 0xe5c890,
+        warn_bg: 0x514f53,
+        danger: 0xe78284,
+        violet: 0xca9ee6,
+        teal: 0x81c8be,
+        syntax: [
+            0xca9ee6, 0xa6d189, 0x949cbb, 0xef9f76, 0xe5c890, 0x8caaee, 0xf4b8e4,
+        ],
+        diff_add: 0x455052,
+        diff_del: 0x514251,
+    };
+
+    /// Catppuccin Macchiato（docs/ccc2-themes.md）
+    const MACCHIATO: Palette = Palette {
+        bg: 0x24273a,
+        panel: 0x1e2030,
+        card: 0x363a4f,
+        card_hover: 0x40445a,
+        card_selected: 0x404459,
+        input_bg: 0x181926,
+        border: 0x494d64,
+        text: 0xcad3f5,
+        dim: 0xb8c0e0,
+        muted: 0xa5adcb,
+        accent: 0x8aadf4,
+        selection: 0x939ab74c,
+        ok: 0xa6da95,
+        warn: 0xeed49f,
+        warn_bg: 0x48464c,
+        danger: 0xed8796,
+        violet: 0xc6a0f6,
+        teal: 0x8bd5ca,
+        syntax: [
+            0xc6a0f6, 0xa6da95, 0x939ab7, 0xf5a97f, 0xeed49f, 0x8aadf4, 0xf5bde6,
+        ],
+        diff_add: 0x3b474a,
+        diff_del: 0x48384b,
+    };
+
+    /// Catppuccin Mocha（docs/ccc2-themes.md）
+    const MOCHA: Palette = Palette {
+        bg: 0x1e1e2e,
+        panel: 0x181825,
+        card: 0x313244,
+        card_hover: 0x3b3c4f,
+        card_selected: 0x3b3d4f,
+        input_bg: 0x11111b,
+        border: 0x45475a,
+        text: 0xcdd6f4,
+        dim: 0xbac2de,
+        muted: 0xa6adc8,
+        accent: 0x89b4fa,
+        selection: 0x9399b24c,
+        ok: 0xa6e3a1,
+        warn: 0xf9e2af,
+        warn_bg: 0x454145,
+        danger: 0xf38ba8,
+        violet: 0xcba6f7,
+        teal: 0x94e2d5,
+        syntax: [
+            0xcba6f7, 0xa6e3a1, 0x9399b2, 0xfab387, 0xf9e2af, 0x89b4fa, 0xf5c2e7,
+        ],
+        diff_add: 0x364143,
+        diff_del: 0x443244,
+    };
+
+    static MODE: AtomicU8 = AtomicU8::new(0);
 
     pub fn mode() -> Mode {
-        if DARK_ON.load(Ordering::Relaxed) {
-            Mode::Dark
-        } else {
-            Mode::Light
-        }
+        Mode::from_index(MODE.load(Ordering::Relaxed))
     }
 
     fn set_mode(m: Mode) {
-        DARK_ON.store(m == Mode::Dark, Ordering::Relaxed);
+        MODE.store(m.index(), Ordering::Relaxed);
     }
 
     fn file() -> std::path::PathBuf {
@@ -158,9 +326,8 @@ pub mod theme {
         set_mode(m);
     }
 
-    /// テーマを切り替えて保存し、開いているすべてのウィンドウを描き直す。
-    pub fn toggle(cx: &mut App) {
-        let m = mode().toggled();
+    /// テーマを選んで保存し、開いているすべてのウィンドウを描き直す。
+    pub fn select(m: Mode, cx: &mut App) {
         set_mode(m);
         let f = file();
         if let Some(dir) = f.parent() {
@@ -170,10 +337,20 @@ pub mod theme {
         cx.refresh_windows();
     }
 
+    /// 次のテーマへ切り替える（Light → Dark → Soft）。
+    pub fn cycle(cx: &mut App) {
+        select(mode().next(), cx);
+    }
+
     fn p() -> &'static Palette {
         match mode() {
             Mode::Light => &LIGHT,
             Mode::Dark => &DARK,
+            Mode::Soft => &SOFT,
+            Mode::Latte => &LATTE,
+            Mode::Frappe => &FRAPPE,
+            Mode::Macchiato => &MACCHIATO,
+            Mode::Mocha => &MOCHA,
         }
     }
 
@@ -282,8 +459,8 @@ pub mod theme {
         }
 
         #[test]
-        fn text_is_readable_in_both_themes() {
-            for (name, t) in [("light", &LIGHT), ("dark", &DARK)] {
+        fn text_is_readable_in_all_themes() {
+            for (name, t) in [("light", &LIGHT), ("dark", &DARK), ("soft", &SOFT)] {
                 for (bg_name, bg) in [
                     ("bg", t.bg),
                     ("panel", t.panel),
@@ -326,13 +503,50 @@ pub mod theme {
             }
         }
 
+        /// Catppuccin は公式の色の値をそのまま使うので、ccc2 の基準（本文 7:1・状態の色 4.5:1）に届かない所がある
+        /// （docs/ccc2-themes.md の表）。ここでは、本文と補足の文字が読める最低限（地で 7:1・4.5:1、どの面でも 4.5:1・3:1）を確かめる
+        #[test]
+        fn catppuccin_text_is_readable() {
+            for (name, t) in [
+                ("latte", &LATTE),
+                ("frappe", &FRAPPE),
+                ("macchiato", &MACCHIATO),
+                ("mocha", &MOCHA),
+            ] {
+                assert!(contrast(t.text, t.bg) >= 7.0, "{name} text/bg");
+                assert!(contrast(t.dim, t.bg) >= 4.5, "{name} dim/bg");
+                for (bg_name, bg) in [
+                    ("panel", t.panel),
+                    ("card", t.card),
+                    ("card_hover", t.card_hover),
+                    ("card_selected", t.card_selected),
+                    ("input_bg", t.input_bg),
+                    ("warn_bg", t.warn_bg),
+                    ("diff_add", t.diff_add),
+                    ("diff_del", t.diff_del),
+                ] {
+                    let r = contrast(t.text, bg);
+                    assert!(r >= 4.5, "{name} text/{bg_name} = {r:.2}");
+                    let r = contrast(t.dim, bg);
+                    assert!(r >= 3.0, "{name} dim/{bg_name} = {r:.2}");
+                }
+            }
+        }
+
         #[test]
         fn mode_round_trips() {
-            for m in [Mode::Light, Mode::Dark] {
+            for m in Mode::ALL {
                 assert_eq!(Mode::parse(m.as_str()), Some(m));
-                assert_eq!(m.toggled().toggled(), m);
+                assert_eq!(Mode::from_index(m.index()), m);
+                let mut n = m;
+                for _ in 0..Mode::ALL.len() {
+                    n = n.next();
+                }
+                assert_eq!(n, m);
             }
             assert_eq!(Mode::parse("other"), None);
+            assert_eq!(Mode::Mocha.next(), Mode::Light);
+            assert_eq!(Mode::parse(" catppuccin-mocha\n"), Some(Mode::Mocha));
         }
     }
 }

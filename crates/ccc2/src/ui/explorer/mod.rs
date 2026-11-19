@@ -15,9 +15,9 @@ use super::selectable::{CopySelection, Key, Pos, SelectAllText, Selection};
 use super::{short_path, theme, workspace};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, FontWeight,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    ScrollHandle, SharedString, Window, WindowBounds, WindowHandle, WindowOptions, div, img,
-    prelude::*, px, rgb, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle,
+    SharedString, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb,
+    size,
 };
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -29,9 +29,11 @@ use doc::{build_doc, decode, fence_lang, rel_path, resolve_local, walk};
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LINES: usize = 2000;
 const HIDDEN: &[&str] = &[".git", "target", "node_modules", ".DS_Store"];
-const IMAGE_EXT: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "tiff",
-];
+use crate::ui::image_view::IMAGE_EXT;
+/// Markdown のプレビューの画像の高さの上限（幅は欄に収まるよう縮める）。
+const PREVIEW_IMG_MAX_H: f32 = 1200.;
+/// 画像のファイルを選んだときの高さの上限。
+const IMAGE_MAX_H: f32 = 2400.;
 
 /// 既定のアプリで開くと、プログラムとして動いてしまうもの（Finder で場所を示すだけにする）。
 const RUNNABLE: &[&str] = &[
@@ -799,34 +801,12 @@ impl Explorer {
                         let mut row = div().flex().flex_wrap().gap_2().py_1();
                         for (alt, src) in imgs {
                             row = row.child(match src {
-                                ImgSrc::Local(p) => div()
-                                    .flex()
-                                    .flex_col()
-                                    .max_w_full()
-                                    .child(
-                                        img(p.clone())
-                                            .max_w(px(760.))
-                                            .max_h(px(560.))
-                                            .object_fit(ObjectFit::ScaleDown)
-                                            .with_fallback({
-                                                let alt = alt.clone();
-                                                move || {
-                                                    div()
-                                                        .text_color(theme::warn())
-                                                        .child(format!("🖼 表示できない画像: {alt}"))
-                                                        .into_any_element()
-                                                }
-                                            }),
-                                    )
-                                    .when(!alt.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme::muted())
-                                                .child(alt.clone()),
-                                        )
-                                    })
-                                    .into_any_element(),
+                                ImgSrc::Local(p) => crate::ui::image_view::thumb(
+                                    format!("xp-img-{bi}-{}", p.display()),
+                                    p,
+                                    alt,
+                                    PREVIEW_IMG_MAX_H,
+                                ),
                                 ImgSrc::Remote(u) => {
                                     let mut r = Rich::default();
                                     r.push(
@@ -1172,18 +1152,9 @@ impl Render for Explorer {
         let mode = self.shown_mode();
         let is_md = self.is_markdown();
         let body: Vec<AnyElement> = match (&self.content, mode) {
-            (Content::Image(p), _) => vec![
-                img(p.clone())
-                    .max_w_full()
-                    .object_fit(ObjectFit::ScaleDown)
-                    .with_fallback(|| {
-                        div()
-                            .text_color(theme::warn())
-                            .child("表示できない画像です")
-                            .into_any_element()
-                    })
-                    .into_any_element(),
-            ],
+            (Content::Image(p), _) => {
+                vec![crate::ui::image_view::thumb("xp-image", p, "", IMAGE_MAX_H)]
+            }
             (Content::Text { .. }, Mode::Preview) => self.preview_rows(),
             (Content::Text { .. }, Mode::Source) => self.source_rows(),
             (Content::Empty, _) => vec![],

@@ -104,20 +104,26 @@ impl BoardApp {
                 cx,
             ))
             .child(
+                // テーマ: 押すとメニュー（theme_menu）を開き、選ぶとすぐ切り替わる
                 div()
-                    .id("theme-toggle")
+                    .id("theme-menu-button")
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .px_2()
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
                     .text_color(theme::dim())
+                    .when(self.theme_open, |d| d.bg(theme::card_hover()))
                     .hover(|d| d.bg(theme::card_hover()))
-                    // 押すと切り替わる先を出す
-                    .child(match theme::mode() {
-                        theme::Mode::Light => "☾ ダーク",
-                        theme::Mode::Dark => "☀ ライト",
-                    })
-                    .on_click(cx.listener(|_, _, _, cx| theme::toggle(cx))),
+                    .child(format!("テーマ: {}", theme::mode().label()))
+                    .child(div().text_xs().child("▾"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.theme_open = !this.theme_open;
+                        this.accounts_open = false;
+                        cx.notify();
+                    })),
             )
             .child(
                 div()
@@ -131,6 +137,60 @@ impl BoardApp {
                     .child("設定")
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
+    }
+
+    /// テーマのメニュー（見出しの「テーマ」の下に出す）。選ぶとすぐ切り替わり、保存する。
+    pub(super) fn theme_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let now = theme::mode();
+        let mut menu = div()
+            .id("theme-menu")
+            .absolute()
+            .top(px(40.))
+            .right(px(56.))
+            .w(px(220.))
+            .p_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::panel())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            // 押してもメニューの外を押したことにしない
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (i, m) in theme::Mode::ALL.into_iter().enumerate() {
+            let on = m == now;
+            // ccc2 の 3 つと Catppuccin の 4 つの間に線を引く
+            if i == 3 {
+                menu = menu.child(div().my_1().h(px(1.)).bg(theme::border()));
+            }
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("theme-{}", m.as_str())))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(theme::card_selected()))
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .child(div().w(px(12.)).text_color(theme::accent()).child(if on {
+                        "✓"
+                    } else {
+                        ""
+                    }))
+                    .child(m.label())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.theme_open = false;
+                        theme::select(m, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        menu.into_any_element()
     }
 
     pub(super) fn accounts_menu(&self, cx: &mut Context<Self>) -> AnyElement {
