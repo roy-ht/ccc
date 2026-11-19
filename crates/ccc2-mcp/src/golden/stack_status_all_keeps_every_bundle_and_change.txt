@@ -1,0 +1,73 @@
+[main] stack_status {}
+--> ok
+省略したもの: Bundle（マージ済み 1 件）、Change（取り込み済み 1 件・取り下げ 1 件）。全部は stack_status(state=all) で、状態ごとは state=<状態の名前> で見られます。
+
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- bundle #2 [失敗] やり直すもの mode=pr branch=- 失敗の理由=未コミットの変更
+  - change #5 [積み上げ中] retry の変更 (repo /src/web, branch ccc/b/retry, 基準 main)
+  結果: 未コミットの変更で中止
+
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
+- change #3 [積み上げ中] open の変更 (repo /src/web, branch ccc/b/open, 基準 main) bundles=なし
+- change #4 [積み上げ中] clash の変更 (repo /src/web, branch ccc/b/clash, 基準 main) ⚠ 衝突: src/a.rs bundles=なし
+
+## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
+- /src/web: main
+基準のブランチが違う Change は、同じ Bundle に入れられません。
+
+--- message epic=None kind=System author=main ref=Some("change:2") notify=0
+Main sessionが Change #2「gone の変更」を取り下げました。理由: 要らない（ブランチ ccc/b/gone は残します）
+=====
+[main] stack_status {"state":"all"}
+--> ok
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- bundle #1 [マージ済み] 済んだもの mode=pr branch=pr/1
+  - change #1 [取り込み済み] old の変更 (repo /src/web, branch ccc/b/old, 基準 main)
+- bundle #2 [失敗] やり直すもの mode=pr branch=- 失敗の理由=未コミットの変更
+  - change #5 [積み上げ中] retry の変更 (repo /src/web, branch ccc/b/retry, 基準 main)
+  結果: 未コミットの変更で中止
+
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
+- change #2 [取り下げ] gone の変更 (repo /src/web, branch ccc/b/gone, 基準 main) bundles=なし
+- change #3 [積み上げ中] open の変更 (repo /src/web, branch ccc/b/open, 基準 main) bundles=なし
+- change #4 [積み上げ中] clash の変更 (repo /src/web, branch ccc/b/clash, 基準 main) ⚠ 衝突: src/a.rs bundles=なし
+
+## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
+- /src/web: main
+基準のブランチが違う Change は、同じ Bundle に入れられません。
+
+=====
+[main] stack_status {"state":"merged"}
+--> ok
+省略したもの: Bundle（失敗 1 件）、Change（積み上げ中 3 件・取り下げ 1 件）。全部は stack_status(state=all) で、状態ごとは state=<状態の名前> で見られます。
+
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- bundle #1 [マージ済み] 済んだもの mode=pr branch=pr/1
+  - change #1 [取り込み済み] old の変更 (repo /src/web, branch ccc/b/old, 基準 main)
+
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
+- （ありません）
+
+## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
+- /src/web: main
+基準のブランチが違う Change は、同じ Bundle に入れられません。
+
+=====
+[main] stack_status {"limit":1,"state":"all"}
+--> ok
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- bundle #2 [失敗] やり直すもの mode=pr branch=- 失敗の理由=未コミットの変更
+  - change #5 [積み上げ中] retry の変更 (repo /src/web, branch ccc/b/retry, 基準 main)
+  結果: 未コミットの変更で中止
+
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
+- change #4 [積み上げ中] clash の変更 (repo /src/web, branch ccc/b/clash, 基準 main) ⚠ 衝突: src/a.rs bundles=なし
+
+## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
+- /src/web: main
+基準のブランチが違う Change は、同じ Bundle に入れられません。
+
+=====
+[main] stack_status {"state":"nope"}
+--> error
+state は open / all か、Bundle（proposed / approved / created / merged / rejected / failed）・Change（stacked / bundled / merged / dropped）の状態の名前です（nope）

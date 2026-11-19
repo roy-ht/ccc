@@ -176,10 +176,10 @@ pub struct Orchestrator {
     /// 終わった Epic のエージェントを止める予定時刻
     stop_at: HashMap<i64, Instant>,
     main_started_at: Option<Instant>,
-    /// 起動中の Main session が知っている決まりごとの指紋（変わったら [ccc] で知らせる）
-    rules_seen: Option<u64>,
-    /// Epic Agent に渡す共通の決まりごとの指紋（None なら今のものを基準にするだけ）
-    epic_rules_seen: Option<u64>,
+    /// 起動中の Main session が知っている決まりごと（変わったら [ccc] で差分を知らせる）
+    rules_seen: Option<RulesSeen>,
+    /// Epic Agent に渡す共通の決まりごと（None なら今のものを基準にするだけ）
+    epic_rules_seen: Option<EpicRulesSeen>,
     last_rules_check: Option<Instant>,
     last_main_notify: Option<Instant>,
     /// 人間への通知（台帳の更新と配り）を最後に行った時刻
@@ -218,29 +218,78 @@ pub struct Orchestrator {
     branches: HashMap<String, (Option<String>, Instant)>,
 }
 
+/// 起動中の Main session が知っている決まりごと: 起動のときに渡した、または前に知らせた一覧と、その指紋。
+/// 次に変わったとき、この一覧との差分だけを知らせる。
+#[derive(Debug, Clone)]
+pub struct RulesSeen {
+    pub fp: u64,
+    pub common: Vec<MemoryItem>,
+    pub account: Vec<MemoryItem>,
+    /// 前に知らせた送信待ちの番号（まだ届いていなければ、次は全部の一覧に戻す）
+    pub notice: Option<i64>,
+}
+
+impl RulesSeen {
+    /// 起動のときに渡した一覧を基準にする。
+    pub fn launched(common: &[MemoryItem], account: &[MemoryItem]) -> RulesSeen {
+        RulesSeen {
+            fp: memory::rules_fingerprint(common, account),
+            common: common.to_vec(),
+            account: account.to_vec(),
+            notice: None,
+        }
+    }
+}
+
+/// 前に知らせた送信待ちが宛先に届いていない（まだ送れていない・人間が取り消した）か。
+fn missed(board: &Board, notice: Option<i64>) -> bool {
+    notice.is_some_and(|id| !board.outbox_delivered(id).unwrap_or(false))
+}
+
 /// 決まりごとが変わったかを確かめ、変わっていれば Main session への知らせを送信待ちに入れる。
-/// `seen` は起動中の Main が知っている指紋（None なら今のものを基準にするだけ）。
-/// Main が自分で変えた分（MCP が残した指紋と同じ）は知らせない。新しい指紋と、知らせたかを返す。
-pub fn check_rules(board: &Board, common: &[MemoryItem], seen: Option<u64>) -> (Option<u64>, bool) {
+/// `seen` は起動中の Main が知っている一覧（None なら今のものを基準にするだけ）。
+/// Main が自分で変えた分（MCP が残した指紋と同じ）は知らせない。新しい基準と、知らせたかを返す。
+/// 知らせは前の一覧との差分（直した・足した・消した）。前の知らせがまだ届いていない（差分が重なる）ときは全部の一覧
+pub fn check_rules(
+    board: &Board,
+    common: &[MemoryItem],
+    seen: Option<RulesSeen>,
+) -> (Option<RulesSeen>, bool) {
     let Ok(mine) = board.list_rules() else {
         return (seen, false);
     };
     let fp = memory::rules_fingerprint(common, &mine);
-    if seen.is_none_or(|s| s == fp) {
-        return (Some(fp), false);
-    }
+    let now = |notice| RulesSeen {
+        notice,
+        ..RulesSeen::launched(common, &mine)
+    };
+    let prev = match seen {
+        // 基準が無い（起動の後の最初）: 今のものを基準にするだけ
+        None => return (Some(now(None)), false),
+        // 変わっていない: 前の知らせが届いたかは引き継ぐ
+        Some(s) if s.fp == fp => return (Some(now(s.notice)), false),
+        Some(s) => s,
+    };
     let ack = board.get_meta(memory::RULES_ACK_KEY).ok().flatten();
     if ack.as_deref() == Some(fp.to_string().as_str()) {
-        return (Some(fp), false);
+        // Main が自分で変えた: 今の一覧を知っている。前の知らせが届いたかは引き継ぐ
+        return (Some(now(prev.notice)), false);
     }
-    let sent = board
-        .enqueue(launch::MAIN, &rules_notice(common, &mine))
-        .is_ok();
-    (Some(fp), sent)
+    let diff = memory::main_rules_diff((&prev.common, &prev.account), (common, &mine));
+    let text = if diff.is_empty() || missed(board, prev.notice) {
+        rules_notice(common, &mine)
+    } else {
+        rules_diff_notice(&diff)
+    };
+    match board.enqueue(launch::MAIN, &text) {
+        Ok(id) => (Some(now(Some(id))), true),
+        Err(_) => (Some(now(None)), false),
+    }
 }
 
-/// 決まりごとが変わったときの、Main session への知らせ。Main に渡すもの（渡す先が Main・両方の共通の
+/// 決まりごとが変わったときの、Main session への知らせ（全部の一覧）。Main に渡すもの（渡す先が Main・両方の共通の
 /// 決まりごとと、このアカウントの決まりごと）を渡す先つきで並べ、Epic Agent にだけ渡すものは番号だけ添える。
+/// 前の一覧が分からない・前の知らせが届いていないときに使う。
 pub fn rules_notice(common: &[MemoryItem], mine: &[MemoryItem]) -> String {
     format!(
         "[ccc] 人間が ccc2 の画面で決まりごとを変えました。これからは次の一覧に従ってください（起動のときに渡した一覧より、こちらが新しい内容です）。\n\n{}",
@@ -248,28 +297,72 @@ pub fn rules_notice(common: &[MemoryItem], mine: &[MemoryItem]) -> String {
     )
 }
 
+/// 決まりごとが変わったときの、Main session への知らせ（変わったものだけ）。
+pub fn rules_diff_notice(diff: &[String]) -> String {
+    format!(
+        "[ccc] 人間が ccc2 の画面で決まりごとを変えました。変わったものだけを知らせます（ほかは前のまま。全部は rules の list で見られます）。これからはこの内容に従ってください。\n\n{}\n",
+        diff.join("\n")
+    )
+}
+
+/// 動いている Epic Agent が知っている、Epic Agent に渡す共通の決まりごと（前に知らせた一覧）と、
+/// Epic Agent ごとの前の知らせ（まだ届いていなければ、その Epic Agent には全部の一覧に戻す）。
+#[derive(Debug, Clone)]
+pub struct EpicRulesSeen {
+    pub fp: u64,
+    pub common: Vec<MemoryItem>,
+    pub notices: HashMap<String, i64>,
+}
+
 /// Epic Agent に渡す共通の決まりごとが変わったかを確かめ、変わっていれば `agents`（動いている Epic Agent）に
-/// 最新の一覧を送信待ちに入れる。`seen` が None なら今のものを基準にするだけ。新しい指紋と、知らせた先を返す。
+/// 差分（前の知らせが届いていない Epic Agent には全部の一覧）を送信待ちに入れる。
+/// `seen` が None なら今のものを基準にするだけ。新しい基準と、知らせた先を返す。
 pub fn check_epic_rules(
     board: &Board,
     common: &[MemoryItem],
-    seen: Option<u64>,
+    seen: Option<EpicRulesSeen>,
     agents: &[String],
-) -> (Option<u64>, Vec<String>) {
+) -> (Option<EpicRulesSeen>, Vec<String>) {
     let fp = memory::epic_rules_fingerprint(common);
-    if seen.is_none_or(|s| s == fp) {
-        return (Some(fp), vec![]);
+    let prev = match seen {
+        // 基準が無い（起動の後の最初）: 今のものを基準にするだけ
+        None => {
+            let now = EpicRulesSeen {
+                fp,
+                common: common.to_vec(),
+                notices: HashMap::new(),
+            };
+            return (Some(now), vec![]);
+        }
+        Some(s) if s.fp == fp => return (Some(s), vec![]),
+        Some(s) => s,
+    };
+    let diff = memory::epic_rules_diff(&prev.common, common);
+    let full = epic_rules_notice(common);
+    let short = (!diff.is_empty()).then(|| epic_rules_diff_notice(&diff));
+    let mut notices = HashMap::new();
+    let mut sent = vec![];
+    for a in agents {
+        let text = match &short {
+            Some(t) if !missed(board, prev.notices.get(a).copied()) => t,
+            _ => &full,
+        };
+        if let Ok(id) = board.enqueue(a, text) {
+            notices.insert(a.clone(), id);
+            sent.push(a.clone());
+        }
     }
-    let text = epic_rules_notice(common);
-    let sent = agents
-        .iter()
-        .filter(|a| board.enqueue(a, &text).is_ok())
-        .cloned()
-        .collect();
-    (Some(fp), sent)
+    (
+        Some(EpicRulesSeen {
+            fp,
+            common: common.to_vec(),
+            notices,
+        }),
+        sent,
+    )
 }
 
-/// Epic Agent に渡す共通の決まりごとが変わったときの、動いている Epic Agent への知らせ。
+/// Epic Agent に渡す共通の決まりごとが変わったときの、動いている Epic Agent への知らせ（全部の一覧）。
 pub fn epic_rules_notice(common: &[MemoryItem]) -> String {
     let section = memory::epic_rules_section(common);
     let body = if section.is_empty() {
@@ -279,6 +372,14 @@ pub fn epic_rules_notice(common: &[MemoryItem]) -> String {
     };
     format!(
         "[ccc] 人間が ccc2 の画面で、Epic Agent に渡す決まりごと（アカウント共通）を変えました。役割の説明にある「人間の決まりごと」より、こちらが新しい内容です。これからの作業は次の一覧に従ってください（今の作業はそのまま続けます。返事は要りません）。\n\n{body}"
+    )
+}
+
+/// Epic Agent に渡す共通の決まりごとが変わったときの、動いている Epic Agent への知らせ（変わったものだけ）。
+pub fn epic_rules_diff_notice(diff: &[String]) -> String {
+    format!(
+        "[ccc] 人間が ccc2 の画面で、Epic Agent に渡す決まりごと（アカウント共通）を変えました。変わったものだけを知らせます（ほかは役割の説明にある「人間の決まりごと」のまま）。これからの作業はこの内容に従ってください（今の作業はそのまま続けます。返事は要りません）。\n\n{}\n",
+        diff.join("\n")
     )
 }
 

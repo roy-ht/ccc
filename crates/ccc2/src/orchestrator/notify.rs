@@ -104,32 +104,77 @@ pub fn compose_notification(board: &Board, msgs: &[Message]) -> String {
             })
             .unwrap_or_default();
         let body = ccc2_board::text::flatten(&m.body, 300);
-        let line = match m.kind {
-            MessageKind::Report if epic.is_some() => format!(
-                "- {tl}の完了の報告: {body} → 成果を確認し、よければ epic_close で閉じてください"
-            ),
-            MessageKind::Failure if epic.is_some() => format!("- {tl}が失敗: {body}"),
-            MessageKind::Ask => format!(
-                "- 相談 msg #{}（{tl}）: {body} → answer({}, …) で答えてください",
-                m.id, m.id
-            ),
-            MessageKind::Question => format!(
-                "- 人間からの質問 msg #{}（対象 {}）: {body} → 対象を調べて answer({}, …) で答えてください",
-                m.id,
-                reference_label(board, m.reference.as_deref()),
-                m.id
-            ),
-            MessageKind::Decision => format!("- 要判断（{tl}）: {body}"),
-            MessageKind::Review => format!(
-                "- {tl}から人間へのレビュー依頼: {body} → 人間に伝えてください（画面にリンクと結果を返すボタンが出ています）。人間がここで結果を言ったら review_resolve で返します"
-            ),
-            MessageKind::Judgment if epic.is_some() => format!("- 人間の判断（{tl}）: {body}"),
-            _ => format!("- {body}"),
+        // 相談・質問・レビュー依頼は答えるのに本文が要るので、長すぎるときだけ切る
+        let full = full_body(m);
+        let line = match (m.kind, epic.as_ref()) {
+            (MessageKind::Report, Some(t)) => {
+                // 本文は入れない（Main は確かめるときに epic_get で読む）。数だけ添える
+                let (met, all_c) = board
+                    .list_criteria(t.id)
+                    .map(|c| (c.iter().filter(|x| x.settled()).count(), c.len()))
+                    .unwrap_or_default();
+                let (done, all_t) = board
+                    .list_tasks(t.id)
+                    .map(|v| (v.iter().filter(|x| x.state.is_closed()).count(), v.len()))
+                    .unwrap_or_default();
+                format!(
+                    "- {tl}の完了の報告（完了条件 {met}/{all_c}・Task {done}/{all_t} 済み）→ epic_get({}, view=review) で確かめて、よければ epic_close で閉じてください",
+                    t.id
+                )
+            }
+            _ => compose_line(board, m, &tl, &body, &full, epic.is_some()),
         };
         out.push('\n');
         out.push_str(&line);
     }
     out
+}
+
+/// 相談・質問・レビュー依頼に入れる本文の上限（文字数）。超えたら切って epic_get を案内する
+pub(super) const FULL_BODY_LIMIT: usize = 2000;
+
+/// 本文を 1 行にし、上限を超えたときだけ切って全文の場所を案内する。
+fn full_body(m: &Message) -> String {
+    let flat = m.body.replace('\n', " ");
+    if flat.chars().count() <= FULL_BODY_LIMIT {
+        return flat;
+    }
+    let head: String = flat.chars().take(FULL_BODY_LIMIT).collect();
+    let place = match m.epic_id {
+        Some(id) => format!("epic_get({id}) のやり取り msg #{}", m.id),
+        None => format!("やり取り msg #{}", m.id),
+    };
+    format!("{head}…（長いので切りました。全文は {place} で）")
+}
+
+/// 完了の報告のほかの種類の 1 行。
+fn compose_line(
+    board: &Board,
+    m: &Message,
+    tl: &str,
+    body: &str,
+    full: &str,
+    has_epic: bool,
+) -> String {
+    match m.kind {
+        MessageKind::Failure if has_epic => format!("- {tl}が失敗: {body}"),
+        MessageKind::Ask => format!(
+            "- 相談 msg #{}（{tl}）: {full} → answer({}, …) で答えてください",
+            m.id, m.id
+        ),
+        MessageKind::Question => format!(
+            "- 人間からの質問 msg #{}（対象 {}）: {full} → 対象を調べて answer({}, …) で答えてください",
+            m.id,
+            reference_label(board, m.reference.as_deref()),
+            m.id
+        ),
+        MessageKind::Decision => format!("- 要判断（{tl}）: {body}"),
+        MessageKind::Review => format!(
+            "- {tl}から人間へのレビュー依頼: {full} → 人間に伝えてください（画面にリンクと結果を返すボタンが出ています）。人間がここで結果を言ったら review_resolve で返します"
+        ),
+        MessageKind::Judgment if has_epic => format!("- 人間の判断（{tl}）: {body}"),
+        _ => format!("- {body}"),
+    }
 }
 
 /// 質問の対象（`epic:3` / `project:2` など）を、Main session が読みやすい形にする。

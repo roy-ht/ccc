@@ -1,0 +1,25 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"x"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: x
+=====
+[main] bundle_propose {"epic_ids":[1],"title":"t"}
+--> error
+Epic #1 はまだ待機です。閉じた後に ccc2 が Change を積みます
+=====
+[main] bundle_propose {"epic_ids":[1],"title":"t"}
+--> error
+Epic #1 の Change はまだ積んでいません（閉じてから数秒で ccc2 が積み、知らせます。変更が無い Epic は積みません）。積んだ知らせが来てから呼んでください
+=====
+[main] bundle_propose {"epic_ids":[1],"title":"t"}
+--> ok
+Bundle #1 を提案しました。人間の承認を待ちます（承認されたらPR 用のブランチを作ります）。
+=====
+[main] bundle_propose {"change_ids":[1],"epic_ids":[1],"repo":"/src/web","title":"t"}
+--> ok
+Bundle #2 を提案しました。人間の承認を待ちます（承認されたらPR 用のブランチを作ります）。
+=====
+[main] bundle_propose {"title":"t"}
+--> error
+change_ids か epic_ids で Change を選んでください

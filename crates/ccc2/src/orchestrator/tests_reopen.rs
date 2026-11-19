@@ -75,6 +75,7 @@ fn call(
         role,
         peers: None,
         root: None,
+        seen: Default::default(),
     };
     let r = s
         .handle(&serde_json::json!({

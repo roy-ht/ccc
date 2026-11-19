@@ -288,6 +288,9 @@ impl crate::Board {
     pub fn add_memo(&self, text: &str) -> Result<MemoryItem> {
         add(&self.conn, "memos", text, MAX_MEMOS)
     }
+    pub fn edit_memo(&self, id: i64, text: &str) -> Result<MemoryItem> {
+        edit(&self.conn, "memos", id, text)
+    }
     pub fn remove_memo(&self, id: i64) -> Result<()> {
         remove(&self.conn, "memos", id)
     }
@@ -502,6 +505,85 @@ fn target_note(t: RuleTarget) -> &'static str {
     }
 }
 
+/// 決まりごとの 1 件を、差分の知らせで比べる形にしたもの（番号・添える説明・本文）。
+struct DiffEntry {
+    label: String,
+    note: String,
+    body: Option<String>,
+}
+
+/// 前と今の一覧（`DiffEntry` の列）を比べ、直した・足した・消したを 1 行ずつ返す（今の一覧の順、消したものは後ろ）。
+fn diff_lines(old: &[DiffEntry], new: &[DiffEntry]) -> Vec<String> {
+    let line = |e: &DiffEntry, verb: &str| match &e.body {
+        Some(b) => format!("- {} を{verb}{}: {b}", e.label, e.note),
+        None => format!("- {} を{verb}{}", e.label, e.note),
+    };
+    let mut out = vec![];
+    for n in new {
+        match old.iter().find(|o| o.label == n.label) {
+            None => out.push(line(n, "足しました")),
+            Some(o) if o.note != n.note || o.body != n.body => out.push(line(n, "直しました")),
+            Some(_) => {}
+        }
+    }
+    for o in old {
+        if !new.iter().any(|n| n.label == o.label) {
+            out.push(format!("- {} を消しました", o.label));
+        }
+    }
+    out
+}
+
+/// Main session から見た決まりごと（`format_rules` の MainNotice と同じ見え方）。
+/// Epic Agent にだけ渡す共通の決まりごとは本文を入れない（本文を直しても差分にならない。指紋と同じ）。
+fn main_entries(common: &[MemoryItem], account: &[MemoryItem]) -> Vec<DiffEntry> {
+    let c = common.iter().map(|i| {
+        if i.target.to_main() {
+            DiffEntry {
+                label: format!("c{}", i.id),
+                note: format!("（渡す先: {}）", target_note(i.target)),
+                body: Some(one_line(&i.text)),
+            }
+        } else {
+            DiffEntry {
+                label: format!("c{}", i.id),
+                note: "（Epic Agent にだけ渡すもの。あなたへの約束ではありません。本文は rules の list で見られます）"
+                    .into(),
+                body: None,
+            }
+        }
+    });
+    let a = account.iter().map(|i| DiffEntry {
+        label: format!("a{}", i.id),
+        note: String::new(),
+        body: Some(one_line(&i.text)),
+    });
+    c.chain(a).collect()
+}
+
+/// Main session に知らせる決まりごとの差分（前に渡した一覧 → 今の一覧）。変わったものが無ければ空。
+pub fn main_rules_diff(
+    old: (&[MemoryItem], &[MemoryItem]),
+    new: (&[MemoryItem], &[MemoryItem]),
+) -> Vec<String> {
+    diff_lines(&main_entries(old.0, old.1), &main_entries(new.0, new.1))
+}
+
+/// Epic Agent に知らせる決まりごとの差分（`common` はアカウント共通の決まりごと全部。渡す先が Epic Agent・両方のものを比べる）。
+pub fn epic_rules_diff(old: &[MemoryItem], new: &[MemoryItem]) -> Vec<String> {
+    let entries = |c: &[MemoryItem]| -> Vec<DiffEntry> {
+        epic_rules(c)
+            .iter()
+            .map(|i| DiffEntry {
+                label: format!("c{}", i.id),
+                note: String::new(),
+                body: Some(one_line(&i.text)),
+            })
+            .collect()
+    };
+    diff_lines(&entries(old), &entries(new))
+}
+
 /// Epic Agent の役割の説明に足す「人間の決まりごと」の節（渡す先が Epic Agent・両方のもの。無ければ空）。
 pub fn epic_rules_section(common: &[MemoryItem]) -> String {
     let rules = epic_rules(common);
@@ -712,6 +794,63 @@ mod tests {
         let mut c3 = c.clone();
         c3[0].text = "Main だけ（直した）".into();
         assert_eq!(epic_rules_fingerprint(&c3), epic_rules_fingerprint(&c));
+    }
+
+    /// 差分: 直した・足した・消した。Epic Agent にだけ渡すものは Main には本文を出さず、渡す先が変われば直したとして出す
+    #[test]
+    fn rules_diff_lists_edits_additions_and_removals() {
+        let item = |id, t: &str, target| MemoryItem {
+            id,
+            text: t.into(),
+            created_at: 0,
+            updated_at: 0,
+            target,
+        };
+        let old_c = vec![
+            item(1, "そのまま", RuleTarget::Main),
+            item(3, "消す", RuleTarget::Both),
+            item(4, "直す前", RuleTarget::Main),
+            item(5, "Epic だけ", RuleTarget::Epic),
+        ];
+        let old_a = vec![item(1, "アカウント", RuleTarget::Main)];
+        let new_c = vec![
+            item(1, "そのまま", RuleTarget::Main),
+            item(4, "直した後", RuleTarget::Main),
+            item(5, "Epic だけ（直した）", RuleTarget::Epic),
+        ];
+        let new_a = vec![
+            item(1, "アカウント", RuleTarget::Main),
+            item(2, "足した", RuleTarget::Main),
+        ];
+        let d = main_rules_diff((&old_c, &old_a), (&new_c, &new_a));
+        assert_eq!(
+            d,
+            [
+                "- c4 を直しました（渡す先: Main）: 直した後",
+                "- a2 を足しました: 足した",
+                "- c3 を消しました",
+            ]
+        );
+        // 渡す先を Epic Agent だけに変えた
+        let mut moved = new_c.clone();
+        moved[1].target = RuleTarget::Epic;
+        let d = main_rules_diff((&new_c, &new_a), (&moved, &new_a));
+        assert_eq!(d.len(), 1);
+        assert!(
+            d[0].starts_with("- c4 を直しました（Epic Agent にだけ渡すもの"),
+            "{d:?}"
+        );
+        assert!(!d[0].contains("直した後"), "{d:?}");
+        assert!(main_rules_diff((&new_c, &new_a), (&new_c, &new_a)).is_empty());
+        // Epic Agent への差分は渡す先が Epic Agent・両方のものだけ
+        let d = epic_rules_diff(&old_c, &new_c);
+        assert_eq!(
+            d,
+            [
+                "- c5 を直しました: Epic だけ（直した）",
+                "- c3 を消しました"
+            ]
+        );
     }
 
     #[test]

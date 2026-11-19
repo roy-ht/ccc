@@ -185,7 +185,7 @@ impl Orchestrator {
         }
     }
 
-    /// 決まりごと（共通・このアカウント）が変わったら、起動中の Main session に最新の一覧を知らせる（2 秒ごと）。
+    /// 決まりごと（共通・このアカウント）が変わったら、起動中の Main session に変わったもの（差分）を知らせる（2 秒ごと）。
     /// Main が自分で変えた分（MCP が残した指紋と同じ）は知らせない。起動していなければ、次の起動で渡す。
     /// Epic Agent に渡す共通の決まりごとが変わったら、動いている Epic Agent（終わっていない Epic のもの）にも知らせる。
     pub(super) fn watch_rules(&mut self) {
@@ -198,7 +198,8 @@ impl Orchestrator {
             return;
         };
         let epics = self.live_epic_agents();
-        let (seen, told) = check_epic_rules(&self.board, &common, self.epic_rules_seen, &epics);
+        let (seen, told) =
+            check_epic_rules(&self.board, &common, self.epic_rules_seen.take(), &epics);
         self.epic_rules_seen = seen;
         if !told.is_empty() {
             self.log(format!(
@@ -209,7 +210,7 @@ impl Orchestrator {
         if !self.agent(launch::MAIN).is_some_and(|a| a.live) {
             return;
         }
-        let (seen, notified) = check_rules(&self.board, &common, self.rules_seen);
+        let (seen, notified) = check_rules(&self.board, &common, self.rules_seen.take());
         self.rules_seen = seen;
         if notified {
             self.log("決まりごとが変わったので、Main session に知らせます");

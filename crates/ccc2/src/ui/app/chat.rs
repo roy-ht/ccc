@@ -95,6 +95,7 @@ impl BoardApp {
             tools.clear();
             list.child(line)
         };
+        let fold_ccc = agent == launch::MAIN;
         for m in &self.chat_msgs {
             if m.role == ChatRole::Tool {
                 tools.push(m.text.clone());
@@ -119,6 +120,22 @@ impl BoardApp {
                             }
                         });
                     }
+                }
+                // Main session に届いた Task Board からの知らせ（`[ccc]`）も、1 行の見出しにたたむ
+                ChatRole::Ccc if fold_ccc => {
+                    list = list.child(self.fold(
+                        sel,
+                        known,
+                        key,
+                        Fold {
+                            title: ccc_fold_title(&m.text),
+                            color: theme::dim(),
+                            body: FoldBody::Markdown,
+                        },
+                        &m.text,
+                        at,
+                        cx,
+                    ));
                 }
                 role => list = list.child(bubble(sel, known, key, role, &m.text, at, cx)),
             }
@@ -254,7 +271,6 @@ impl BoardApp {
     }
 
     /// claude が差し込んだ知らせ（「システム」）。初めは閉じて種類の見出しだけを出し、押すと中身を開く。
-    /// 閉じている間の中身は選べない（⌘A・⌘C の対象にしない）が、「コピー」でいつでも全文を写せる。
     #[allow(clippy::too_many_arguments)]
     fn system_fold(
         &self,
@@ -262,6 +278,33 @@ impl BoardApp {
         known: &dyn Fn(Ref) -> bool,
         key: i64,
         kind: SystemKind,
+        text: &str,
+        at: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fold = Fold {
+            title: format!("システム: {}", kind.title()),
+            color: theme::violet(),
+            body: match kind {
+                // 要約は Markdown で書かれている
+                SystemKind::Summary => FoldBody::Markdown,
+                // タグの並び（XML）は行を崩さずにそのまま出す
+                SystemKind::TaskNotice | SystemKind::Reminder => FoldBody::Plain,
+            },
+        };
+        self.fold(sel, known, key, fold, text, at, cx)
+    }
+
+    /// 折りたたむ発言（「システム」・Task Board からの知らせ）。初めは閉じて見出しの 1 行だけを出し、押すと中身を開く。
+    /// 閉じている間の中身は選べない（⌘A・⌘C の対象にしない）が、「コピー」でいつでも全文を写せる。
+    /// 開いているかは `chat_open` に鍵（`id * PARTS + 部分の番号`）で覚える。
+    #[allow(clippy::too_many_arguments)]
+    fn fold(
+        &self,
+        sel: &Selection,
+        known: &dyn Fn(Ref) -> bool,
+        key: i64,
+        fold: Fold,
         text: &str,
         at: Option<i64>,
         cx: &mut Context<Self>,
@@ -282,8 +325,10 @@ impl BoardApp {
             )
             .child(
                 div()
-                    .text_color(theme::violet())
-                    .child(format!("システム: {}", kind.title())),
+                    .min_w_0()
+                    .truncate()
+                    .text_color(fold.color)
+                    .child(fold.title),
             )
             .when_some(at.filter(|t| *t > 0), |d, t| {
                 d.child(div().text_color(theme::muted()).child(ago(t)))
@@ -296,11 +341,9 @@ impl BoardApp {
                 }
                 cx.notify();
             }));
-        let body = open.then(|| match kind {
-            // 要約は Markdown で書かれている
-            SystemKind::Summary => markdown_view(sel, known, key, text, cx),
-            // タグの並び（XML）は行を崩さずにそのまま出す
-            SystemKind::TaskNotice | SystemKind::Reminder => div()
+        let body = open.then(|| match fold.body {
+            FoldBody::Markdown => markdown_view(sel, known, key, text, cx),
+            FoldBody::Plain => div()
                 .font_family(theme::mono())
                 .text_size(px(12.))
                 .line_height(px(17.))
@@ -344,14 +387,16 @@ impl BoardApp {
             .into_any_element()
     }
 
-    /// 画面確認用: 会話の欄の「システム」の知らせをすべて開く・閉じる。
+    /// 画面確認用: 会話の欄の「システム」の知らせと、Main session の Task Board からの知らせをすべて開く・閉じる。
     pub(super) fn toggle_all_system_folds(&mut self, open: bool, cx: &mut Context<Self>) {
         self.chat_open.clear();
         if open {
+            let fold_ccc = self.chat_agent.as_deref() == Some(launch::MAIN);
             for m in &self.chat_msgs {
                 let key = m.id * PARTS;
                 match m.role {
-                    ChatRole::System(_) => {
+                    ChatRole::Ccc if !fold_ccc => {}
+                    ChatRole::System(_) | ChatRole::Ccc => {
                         self.chat_open.insert(key);
                     }
                     ChatRole::Human => {
@@ -393,6 +438,137 @@ impl BoardApp {
             _ => None,
         }
     }
+}
+
+/// 折りたたむ発言の見出しと中身の描き方。
+struct Fold {
+    /// 閉じているときに出す 1 行
+    title: String,
+    color: gpui::Rgba,
+    body: FoldBody,
+}
+
+/// 開いたときの中身の描き方。
+enum FoldBody {
+    /// Markdown として整形する
+    Markdown,
+    /// 行を崩さずに等幅でそのまま出す
+    Plain,
+}
+
+/// 折りたたんだ Task Board からの知らせの見出しの長さの上限（文字数）。
+const CCC_TITLE_MAX: usize = 80;
+
+/// 知らせの 1 行から拾う種類の語と、見出しに出す名前（長い語を先に。同じ位置で始まるときは先のものを使う）。
+const CCC_KINDS: &[(&str, &str)] = &[
+    ("完了の報告", "完了の報告"),
+    ("人間からの質問", "質問"),
+    ("人間の判断", "人間の判断"),
+    ("要判断", "要判断"),
+    ("レビュー依頼", "レビュー依頼"),
+    ("相談", "相談"),
+    ("失敗", "失敗"),
+    ("Change", "Change"),
+    ("Bundle", "Bundle"),
+    ("完了", "完了"),
+];
+
+/// `[ccc]` で始まる Task Board からの知らせを、折りたたんだときの 1 行の見出しにする。
+///
+/// 知らせの細かい形（orchestrator/notify.rs の compose_notification）に頼りすぎないよう、次だけを見る。
+/// - 先頭行に「Task Board からの知らせ」があれば一覧とみなし、件数は先頭行の「（N 件）」から（無ければ「- 」の行の数）。
+///   「- 」で始まる各行から、種類の語（`CCC_KINDS`）と最初の「Epic #N」（無ければ最初の「#N」）を拾って並べる。
+///   Epic などの題名（「」の中）は種類の語を探す対象にしない。
+/// - 一覧の形でないもの（決まりごとの変更・1 件だけの知らせなど）は、先頭行から `[ccc]` を除いたもの。
+///
+/// 長すぎるときは `CCC_TITLE_MAX` 文字で切る。
+fn ccc_fold_title(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or("");
+    let first = first.strip_prefix("[ccc]").unwrap_or(first).trim();
+    let title = if first.contains("Task Board からの知らせ") {
+        let items: Vec<String> = lines
+            .filter_map(|l| l.strip_prefix("- ").or_else(|| l.strip_prefix("-")))
+            .map(ccc_item_label)
+            .collect();
+        let count = count_in(first).unwrap_or(items.len());
+        let head = format!("Task Board からの知らせ（{count} 件）");
+        if items.is_empty() {
+            head
+        } else {
+            format!("{head}: {}", items.join("・"))
+        }
+    } else if first.is_empty() {
+        "Task Board からの知らせ".to_string()
+    } else {
+        first.to_string()
+    };
+    clip_chars(&title, CCC_TITLE_MAX)
+}
+
+/// 一覧の 1 行の短い名前（例「完了の報告 #12」「相談 #14」）。種類も番号も分からなければ「知らせ」。
+fn ccc_item_label(line: &str) -> String {
+    let plain = without_quoted(line);
+    let kind = CCC_KINDS
+        .iter()
+        .filter_map(|(word, label)| plain.find(word).map(|at| (at, *label)))
+        .min_by_key(|(at, _)| *at)
+        .map(|(_, label)| label);
+    let num = first_number_after(&plain, "Epic #").or_else(|| first_number_after(&plain, "#"));
+    match (kind, num) {
+        (Some(k), Some(n)) => format!("{k} #{n}"),
+        (Some(k), None) => k.to_string(),
+        (None, Some(n)) => format!("#{n}"),
+        (None, None) => "知らせ".to_string(),
+    }
+}
+
+/// 「」で囲まれた部分（題名など）を除く。閉じていなければ、そこから後ろを除く。
+fn without_quoted(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for c in s.chars() {
+        match c {
+            '「' => depth += 1,
+            '」' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `pat` の直後に数字が続く最初の箇所の数字。
+fn first_number_after(s: &str, pat: &str) -> Option<u64> {
+    s.match_indices(pat).find_map(|(i, _)| {
+        let digits: String = s[i + pat.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().ok()
+    })
+}
+
+/// 「（N 件）」の N。
+fn count_in(s: &str) -> Option<usize> {
+    s.match_indices('（').find_map(|(i, _)| {
+        let rest = s[i + '（'.len_utf8()..].trim_start();
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let after = rest[digits.len()..].trim_start();
+        after
+            .starts_with('件')
+            .then(|| digits.parse().ok())
+            .flatten()
+    })
+}
+
+/// `max` 文字を超えるときは切って「…」を付ける。
+fn clip_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max.saturating_sub(1)).collect();
+    format!("{head}…")
 }
 
 /// 描き直しが要るかの目安（件数・最後の id・書いている途中の文字数）。
@@ -710,5 +886,63 @@ mod tests {
         p.active.entry(1).or_default().text.push('x');
         assert_ne!(chat_signature(&[], &p), a);
         assert_eq!(tail_chars("あいう\nえお", 4), "う えお");
+    }
+
+    #[test]
+    fn ccc_fold_title_lists_kinds_and_numbers() {
+        let text = "[ccc] Task Board からの知らせ（3 件）\n\
+            - ccc の Epic #12「相談の画面」の完了の報告（完了条件 3/3・Task 2/2 済み）→ epic_get(12, view=review) で確かめて\n\
+            - 相談 msg #40（Epic #14「x」）: どちらにしますか → answer(40, …) で答えてください\n\
+            - Epic #9「y」が失敗: ビルドが通らない";
+        assert_eq!(
+            ccc_fold_title(text),
+            "Task Board からの知らせ（3 件）: 完了の報告 #12・相談 #14・失敗 #9"
+        );
+    }
+
+    #[test]
+    fn ccc_fold_title_tolerates_other_shapes() {
+        // 件数が無ければ行の数。番号が Epic でなければ最初の #N。種類が分からなければ「知らせ」
+        let text = "[ccc] Task Board からの知らせ\n- 人間からの質問 msg #7（対象 全体）: なぜ？\n- Change #3 の確認\n- 何かあった";
+        assert_eq!(
+            ccc_fold_title(text),
+            "Task Board からの知らせ（3 件）: 質問 #7・Change #3・知らせ"
+        );
+        let text = "[ccc] Task Board からの知らせ（2 件）\n- 要判断（Epic #5「z」）: 選んで\n- 人間の判断（Epic #6「w」）: A にする";
+        assert_eq!(
+            ccc_fold_title(text),
+            "Task Board からの知らせ（2 件）: 要判断 #5・人間の判断 #6"
+        );
+        // 一覧の行が無くても件数だけは出す
+        assert_eq!(
+            ccc_fold_title("[ccc] Task Board からの知らせ（1 件）"),
+            "Task Board からの知らせ（1 件）"
+        );
+    }
+
+    #[test]
+    fn ccc_fold_title_single_notice_uses_first_line() {
+        assert_eq!(
+            ccc_fold_title("[ccc] Epic #46 が完了しました"),
+            "Epic #46 が完了しました"
+        );
+        let rules = "[ccc] 人間が ccc2 の画面で決まりごとを変えました。変わったものだけを知らせます（ほかは前のまま。全部は rules の list で見られます）。これからはこの内容に従ってください。\n\n- c1: 日本語で書く";
+        let t = ccc_fold_title(rules);
+        assert_eq!(t.chars().count(), CCC_TITLE_MAX);
+        assert!(t.starts_with("人間が ccc2 の画面で決まりごとを変えました。"));
+        assert!(t.ends_with('…'));
+        assert_eq!(ccc_fold_title("[ccc]"), "Task Board からの知らせ");
+    }
+
+    #[test]
+    fn ccc_fold_title_clips_long_lists() {
+        let mut text = "[ccc] Task Board からの知らせ（20 件）".to_string();
+        for i in 0..20 {
+            text.push_str(&format!("\n- Epic #{i}「相談」が失敗: x"));
+        }
+        let t = ccc_fold_title(&text);
+        assert_eq!(t.chars().count(), CCC_TITLE_MAX);
+        // 題名の中の語（「相談」）は種類にしない
+        assert!(t.starts_with("Task Board からの知らせ（20 件）: 失敗 #0・失敗 #1"));
     }
 }

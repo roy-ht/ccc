@@ -9,9 +9,7 @@ Bundle #1 を提案しました。人間の承認を待ちます（承認され�
   - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main)
   - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main)
 
-## Change（Epic の成果。所属する Bundle を bundles= に示す）
-- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main) bundles=#1
-- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main) bundles=#1
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
 - change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3, 基準 main) bundles=なし
 
 ## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
@@ -31,9 +29,7 @@ invalid: Bundle #1 は提案中です（再挑戦できるのは失敗した Bun
   - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main)
   結果: 未コミットの変更で中止
 
-## Change（Epic の成果。所属する Bundle を bundles= に示す）
-- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main) bundles=#1
-- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main) bundles=#1
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
 - change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3, 基準 main) bundles=なし
 
 ## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
@@ -54,9 +50,7 @@ Main session が Bundle #1 を承認待ちに戻しました（再挑戦）（�
   - change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main)
   - change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main)
 
-## Change（Epic の成果。所属する Bundle を bundles= に示す）
-- change #1 [積み上げ中] 一つ目 (repo /src/web, branch ccc/b/c1, 基準 main) bundles=#1
-- change #2 [積み上げ中] 二つ目 (repo /src/web, branch ccc/b/c2, 基準 main) bundles=#1
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
 - change #3 [積み上げ中] 三つ目 (repo /src/web, branch ccc/b/c3, 基準 main) bundles=なし
 
 ## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）

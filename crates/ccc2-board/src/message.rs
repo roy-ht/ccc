@@ -158,6 +158,16 @@ impl Board {
         Ok(())
     }
 
+    /// 送信待ちに入れた 1 件が宛先に届いたか（送れた）。まだ送れていない・取り消した・無いものは false。
+    pub fn outbox_delivered(&self, id: i64) -> Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM outbox WHERE id = ?1 AND sent_at IS NOT NULL",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn outbox_failed(&self, id: i64, error: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE outbox SET attempts = attempts + 1, last_error = ?2 WHERE id = ?1",

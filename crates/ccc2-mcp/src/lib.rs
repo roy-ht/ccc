@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
 pub use peers::Peers;
-pub use tools::Role;
+pub use tools::{Role, Seen};
 
 const PROTOCOL: &str = "2025-06-18";
 
@@ -24,6 +24,8 @@ pub struct Server {
     pub peers: Option<Peers>,
     /// ccc2 の保存場所の根（`~/.ccc2`。アカウント共通の決まりごとを読む。Main session だけ）
     pub root: Option<std::path::PathBuf>,
+    /// この会話で既に返したもの（同じ内容を何度も返さないため。会話ごとに空から始まる）
+    pub seen: Seen,
 }
 
 impl Server {
@@ -31,15 +33,10 @@ impl Server {
         self.peers.as_ref().filter(|_| self.role == Role::Main)
     }
 
+    /// 道具の使い方は役割の説明（ccc2 が起動のときに渡す）にあるので、ここでは短く案内するだけ
+    /// （記憶・連携の道具の説明も役割の説明にある）。
     fn instructions(&self) -> String {
-        let mut s = self.role.instructions().to_string();
-        if self.role == Role::Main {
-            s.push_str(memory::instructions());
-        }
-        if self.peers().is_some() {
-            s.push_str(peers::instructions());
-        }
-        s
+        self.role.instructions().to_string()
     }
 
     /// 1 つの要求を処理する。通知（id なし）には None を返す。
@@ -76,7 +73,9 @@ impl Server {
                         self.peers()
                             .and_then(|p| peers::call(&self.board, p, name, &args))
                     })
-                    .unwrap_or_else(|| tools::call(&self.board, &self.role, name, &args));
+                    .unwrap_or_else(|| {
+                        tools::call(&self.board, &self.seen, &self.role, name, &args)
+                    });
                 Ok(match r {
                     Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
                     Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),

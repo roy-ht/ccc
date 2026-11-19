@@ -20,10 +20,25 @@ Main sessionが Change #1「会話欄」を取り下げました。理由: Chang
 =====
 [main] stack_status {}
 --> ok
+省略したもの: Change（取り下げ 1 件）。全部は stack_status(state=all) で、状態ごとは state=<状態の名前> で見られます。
+
 ## Bundle（PR・マージの単位。含まれる Change を下に並べる）
 - （まだありません）
 
-## Change（Epic の成果。所属する Bundle を bundles= に示す）
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
+- （ありません）
+
+## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
+- /src/web: （まだ片付いていない Change はありません）
+基準のブランチが違う Change は、同じ Bundle に入れられません。
+
+=====
+[main] stack_status {"state":"all"}
+--> ok
+## Bundle（PR・マージの単位。含まれる Change を下に並べる）
+- （まだありません）
+
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
 - change #1 [取り下げ] 会話欄 (epic #1, repo /src/web, branch ccc/b/epic-1, 基準 main) bundles=なし
 
 ## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）

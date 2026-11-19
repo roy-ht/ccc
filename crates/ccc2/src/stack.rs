@@ -535,21 +535,30 @@ pub fn register_change(board: &Board, epic: &Epic) -> Result<Option<String>, Str
             .map_err(|e| e.to_string())?;
         return Ok(None);
     };
-    let text = if resolved.is_some() {
-        format!(
-            "Epic #{} で競合を解消した内容で、Change #{} を更新しました",
-            epic.id, c.id
+    // 新しく積んだときは Main session にも短く知らせる（次の操作 bundle_propose が分かるように）。
+    // 競合の解消で元の Change を更新したときは記録だけ（失敗した Bundle の再挑戦は別に知らせる）
+    let (text, notify) = if resolved.is_some() {
+        (
+            format!(
+                "Epic #{} で競合を解消した内容で、Change #{} を更新しました",
+                epic.id, c.id
+            ),
+            false,
         )
     } else {
-        format!(
-            "Epic #{} の成果を Change #{}（{} コミット）として変更スタックに積みました",
-            epic.id, c.id, commits
+        (
+            format!(
+                "Epic #{} の成果を Change #{}（{} コミット）として積みました。bundle_propose(epic_ids=[{}]) で PR にできます",
+                epic.id, c.id, commits, epic.id
+            ),
+            true,
         )
     };
     board
         .add_message(
             &ccc_msg(Some(epic.id), MessageKind::System, text.clone())
-                .reference(format!("change:{}", c.id)),
+                .reference(format!("change:{}", c.id))
+                .notify(notify),
         )
         .map_err(|e| e.to_string())?;
     Ok(Some(text))
@@ -668,8 +677,8 @@ pub fn checkpoint_change(board: &Board, epic: &Epic, title: &str) -> Result<Stri
         .map_err(|e| e.to_string())?;
     rebuild_repo(board, &main.root)?;
     Ok(format!(
-        "区切りの成果を Change #{}「{}」として変更スタックに積みました",
-        c.id, c.title
+        "Epic #{} の区切りの成果を Change #{}「{}」として積みました。bundle_propose(change_ids=[{}]) で PR にできます",
+        epic.id, c.id, c.title, c.id
     ))
 }
 
@@ -1775,6 +1784,7 @@ mod tests {
             role,
             peers: None,
             root: None,
+            seen: Default::default(),
         };
         let call = |s: &ccc2_mcp::Server, name: &str, args: serde_json::Value| {
             let r = s
@@ -2034,6 +2044,7 @@ mod tests {
             role: ccc2_mcp::Role::Main,
             peers: None,
             root: None,
+            seen: Default::default(),
         };
         let resp = main
             .handle(&serde_json::json!({

@@ -22,15 +22,16 @@ impl Orchestrator {
             let Some(title) = self.board.take_checkpoint_request(t.id).ok().flatten() else {
                 continue;
             };
-            let body = match stack::checkpoint_change(&self.board, t, &title) {
+            // 積めたら Main session にも知らせる（区切りは先に PR にするためのもの）。積めなかったら Epic の記録だけ
+            let (body, notify) = match stack::checkpoint_change(&self.board, t, &title) {
                 Ok(m) => {
                     self.shared().stack_rev += 1;
-                    m
+                    (m, true)
                 }
-                Err(e) => format!("区切りの Change を積めませんでした: {e}"),
+                Err(e) => (format!("区切りの Change を積めませんでした: {e}"), false),
             };
             self.log(format!("Epic #{}: {body}", t.id));
-            self.post(ccc_msg(Some(t.id), MessageKind::System, body));
+            self.post(ccc_msg(Some(t.id), MessageKind::System, body).notify(notify));
         }
         for t in epics
             .iter()
@@ -208,7 +209,7 @@ impl Orchestrator {
         self.last_ingest = None;
         self.ingest_chat();
         let mem = launch::MainMemory::load(&self.board, self.chat.as_ref());
-        self.rules_seen = Some(mem.fingerprint());
+        self.rules_seen = Some(RulesSeen::launched(&mem.common, &mem.rules));
         match launch::check_secrets(&self.account)
             .and_then(|()| {
                 launch::main_session(&self.account, &self.paths, &mem).map_err(|e| e.to_string())

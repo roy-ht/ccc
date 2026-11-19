@@ -28,6 +28,19 @@ Project「web」（/src/web）を対象にしました。
 --> ok
 Project「infra」（dev:~/infra）を対象にしました。
 =====
+[main] project_focus {"project":"web"}
+--> ok
+Project「web」（/src/web）を対象にしました。この Project の追加の指示（52 文字）は、この会話で前に返したものから変わっていません。
+=====
+[main] project_focus {"project":"web"}
+--> ok
+Project「web」（/src/web）を対象にしました。
+
+## この Project の追加の指示
+この Project で起動する Epic Agent には、次の文が役割の説明に足されて渡ります（人間が ccc2 の画面の Project の設定で書いたもの。Main session からは直せません）。Epic の goal に同じことを書き写す必要はありません。
+
+- 変更のあとに just lint も実行する
+=====
 [main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"x"}
 --> ok
 web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。

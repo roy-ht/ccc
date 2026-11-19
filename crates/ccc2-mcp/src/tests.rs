@@ -9,6 +9,7 @@ fn server(board: Board, role: Role) -> Server {
         role,
         peers: None,
         root: None,
+        seen: Default::default(),
     }
 }
 
@@ -219,6 +220,33 @@ fn focus_and_list_projects() {
     );
     let (_, text) = call(&s, "project_focus", json!({"project":"infra"}));
     assert!(!text.contains("追加の指示"), "{text}");
+    // 同じ会話の 2 回目は、変わっていなければ全文を返さない。変わったらもう一度全文
+    let (_, text) = call(&s, "project_focus", json!({"project":"web"}));
+    assert!(
+        !text.contains("just fmt") && text.contains("変わっていません"),
+        "{text}"
+    );
+    let web = s.board.find_project("web").unwrap();
+    let set = |text: &str| {
+        s.board
+            .update_project(
+                web.id,
+                &NewProject {
+                    name: "web".into(),
+                    host: None,
+                    dir: "/src/web".into(),
+                    shared: vec![],
+                    copied: vec![],
+                    cleanup: vec![],
+                    instructions: text.into(),
+                },
+            )
+            .unwrap();
+    };
+    set("- 変更のあとに just lint も実行する");
+    let (_, text) = call(&s, "project_focus", json!({"project":"web"}));
+    assert!(text.contains("just lint"), "{text}");
+    set("- CLAUDE_CONDUCT.md を置いて管理する\n- 変更のあとに just fmt を実行する");
     let (err, text) = call(
         &s,
         "epic_create",
@@ -277,6 +305,7 @@ fn main_of(root: &std::path::Path, id: &str) -> Server {
             root: root.to_path_buf(),
         }),
         root: Some(root.to_path_buf()),
+        seen: Default::default(),
     }
 }
 
@@ -477,12 +506,7 @@ fn project_cleanup_list_add_remove() {
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
     assert!(!names.contains(&"project_cleanup".to_string()));
-    // 案内に「承諾されたら足す・承諾なしに足さない」流れが書いてある
-    let main = Role::Main.instructions();
-    assert!(
-        main.contains("自動で片付けますか") && main.contains("承諾なしに足してはいけません"),
-        "{main}"
-    );
+    // 「承諾されたら足す・承諾なしに足さない」流れは役割の説明（ccc2 の launch.rs のテスト）にある
 }
 
 #[test]
@@ -590,8 +614,13 @@ fn main_drops_a_change_with_a_reason() {
         s.board.take_stack_rebuilds().unwrap(),
         vec!["/src/web".to_string()]
     );
-    // 状態は stack_status にも出る・二度は取り下げられない
+    // 状態は stack_status にも出る（既定の形では件数だけ、state=all で行が出る）・二度は取り下げられない
     let (_, st) = call(&s, "stack_status", json!({}));
+    assert!(
+        !st.contains("[取り下げ]") && st.contains("Change（取り下げ 1 件）"),
+        "{st}"
+    );
+    let (_, st) = call(&s, "stack_status", json!({"state": "all"}));
     assert!(st.contains("[取り下げ]"), "{st}");
     let (err, _) = call(
         &s,
@@ -707,6 +736,7 @@ fn epic_agent_manages_tasks_and_main_closes_the_epic() {
         role: Role::Main,
         peers: None,
         root: None,
+        seen: Default::default(),
     };
     let (err, _) = call(
         &m,
@@ -755,6 +785,7 @@ fn epic_with(criteria: Value) -> (Server, i64) {
             role: Role::Worker { epic_id: id },
             peers: None,
             root: None,
+            seen: Default::default(),
         },
         id,
     )
@@ -1263,17 +1294,9 @@ fn task_results_fill_the_report() {
 /// Epic Agent 向けには Task を大きめに切る方針
 #[test]
 fn instructions_ask_for_coarse_epics_and_tasks() {
-    let main = Role::Main.instructions();
-    assert!(!main.contains("基本 1 つの Epic にまとめ"), "{main}");
-    assert!(main.contains("決まりごと（rules）に従って"), "{main}");
     assert!(
         ccc2_board::memory::DEFAULT_COMMON_RULES[0]
             .contains("同じ Project の内容なら基本 1 つの Epic にまとめ")
-    );
-    let worker = Role::Worker { epic_id: 1 }.instructions();
-    assert!(
-        worker.contains("Task は大きめに切ります") && worker.contains("goal"),
-        "{worker}"
     );
     let tools = crate::tools::list(&Role::Main);
     let create = tools.iter().find(|t| t["name"] == "epic_create").unwrap();
@@ -1283,7 +1306,6 @@ fn instructions_ask_for_coarse_epics_and_tasks() {
         "{d}"
     );
     // 古い Change・要らない Change は取り下げる
-    assert!(main.contains("change_drop"), "{main}");
     let drop = tools.iter().find(|t| t["name"] == "change_drop").unwrap();
     assert!(
         drop["description"]
@@ -1336,7 +1358,7 @@ fn stack_status_nests_changes_under_bundles_and_retries_failed_bundles() {
     assert!(!err);
     let (_, text) = call(&s, "stack_status", json!({}));
     let bundle_at = text.find("bundle #1").unwrap();
-    let change_head = text.find("## Change").unwrap();
+    let change_head = text.find("## 上の Bundle に入っていない Change").unwrap();
     assert!(bundle_at < change_head, "Bundle が先: {text}");
     assert!(
         text.contains(
@@ -1344,10 +1366,9 @@ fn stack_status_nests_changes_under_bundles_and_retries_failed_bundles() {
         ) && text.contains("\n  - change #2 [積み上げ中] 二つ目"),
         "{text}"
     );
-    assert!(
-        text.contains("一つ目 (repo /src/web, branch ccc/b/c1, 基準 main) bundles=#1"),
-        "{text}"
-    );
+    // Change の行は 1 回だけ（Bundle の下に入れ子にしたものは、下の一覧に繰り返さない）
+    assert_eq!(text.matches("change #1 ").count(), 1, "{text}");
+    assert_eq!(text.matches("change #2 ").count(), 1, "{text}");
     assert!(
         text.contains("三つ目 (repo /src/web, branch ccc/b/c3, 基準 main) bundles=なし"),
         "{text}"
@@ -1401,6 +1422,7 @@ fn rules_and_memos_for_main() {
         role: Role::Main,
         peers: None,
         root: Some(root.to_path_buf()),
+        seen: Default::default(),
     };
     let (err, text) = call(
         &s,
@@ -1446,8 +1468,36 @@ fn rules_and_memos_for_main() {
         json!({"action": "add", "text": "起動し直した後に X をする"}),
     );
     assert!(!err && text.contains("m1"), "{text}");
+    // 直すのは edit 1 回で済み、結果は変えた 1 件と件数だけ（一覧は list）
+    let (err, text) = call(
+        &s,
+        "memo",
+        json!({"action": "edit", "id": "m1", "text": "起動し直した後に Y をする"}),
+    );
+    assert!(
+        !err && text.contains("m1 を直しました: 起動し直した後に Y をする")
+            && text.contains("1 件"),
+        "{text}"
+    );
+    assert_eq!(
+        s.board.list_memos().unwrap()[0].text,
+        "起動し直した後に Y をする"
+    );
+    let (err, text) = call(&s, "memo", json!({"action": "add", "text": "Z を確かめる"}));
+    assert!(
+        !err && !text.contains("Y をする") && text.contains("2 件"),
+        "{text}"
+    );
+    let (_, text) = call(&s, "memo", json!({"action": "list"}));
+    assert!(
+        text.contains("Y をする") && text.contains("Z を確かめる"),
+        "{text}"
+    );
     let (err, text) = call(&s, "memo", json!({"action": "remove", "id": "m1"}));
-    assert!(!err && text.contains("（なし）"), "{text}");
+    assert!(
+        !err && text.contains("m1 を消しました") && text.contains("1 件"),
+        "{text}"
+    );
 
     // 道具の説明と指示に、人間の承諾が要ることが書いてある
     let r = s
@@ -1465,15 +1515,7 @@ fn rules_and_memos_for_main() {
             .unwrap()
             .contains("人間が承諾・指示したときだけ")
     );
-    let r = s
-        .handle(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}))
-        .unwrap();
-    assert!(
-        r["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("人間が承諾・指示したときだけ")
-    );
+
     // Epic Agent には出さない
     let w = server(
         Board::open_in_memory().unwrap(),
@@ -1611,7 +1653,14 @@ fn epic_close_leaves_nothing_when_a_write_fails() {
     let (_dir, path, b) = board_on_file();
     let id = running_epic(&b, &["a", "b"]);
     let w = Role::Worker { epic_id: id };
-    tools::call(&b, &w, "task_add", &json!({"title":"x","goal":"g"})).unwrap();
+    tools::call(
+        &b,
+        &Seen::default(),
+        &w,
+        "task_add",
+        &json!({"title":"x","goal":"g"}),
+    )
+    .unwrap();
     b.report_criteria(
         id,
         &[
@@ -1632,13 +1681,13 @@ fn epic_close_leaves_nothing_when_a_write_fails() {
     let before = snapshot(&b, id);
     // 最後の書き込み（閉じた記録）で失敗させる → 見送り・Task の取り下げ・Epic の状態も残らない
     fail_inserts(&path, Some("messages"));
-    let r = tools::call(&b, &Role::Main, "epic_close", &args);
+    let r = tools::call(&b, &Seen::default(), &Role::Main, "epic_close", &args);
     assert!(r.is_err(), "{r:?}");
     assert_eq!(snapshot(&b, id), before);
     assert_eq!(b.get_epic(id).unwrap().state, EpicState::Running);
     // 失敗の原因が無くなれば、同じ呼び出しで閉じられる
     fail_inserts(&path, None);
-    tools::call(&b, &Role::Main, "epic_close", &args).unwrap();
+    tools::call(&b, &Seen::default(), &Role::Main, "epic_close", &args).unwrap();
     assert_eq!(b.get_epic(id).unwrap().state, EpicState::Done);
     assert_eq!(b.list_tasks(id).unwrap()[0].state, TaskState::Dropped);
     assert_eq!(
@@ -1660,15 +1709,15 @@ fn report_done_leaves_nothing_when_a_write_fails() {
     let before = snapshot(&b, id);
     // 途中（成果）で失敗させる → 先に書いた完了条件の結果も残らない
     fail_inserts(&path, Some("artifacts"));
-    assert!(tools::call(&b, &w, "report_done", &args).is_err());
+    assert!(tools::call(&b, &Seen::default(), &w, "report_done", &args).is_err());
     assert_eq!(snapshot(&b, id), before);
     // 最後（Main session への報告）で失敗させる → 成果・Epic の結果と状態も残らない
     fail_inserts(&path, Some("messages"));
-    assert!(tools::call(&b, &w, "report_done", &args).is_err());
+    assert!(tools::call(&b, &Seen::default(), &w, "report_done", &args).is_err());
     assert_eq!(snapshot(&b, id), before);
     assert_eq!(b.get_epic(id).unwrap().state, EpicState::Running);
     fail_inserts(&path, None);
-    tools::call(&b, &w, "report_done", &args).unwrap();
+    tools::call(&b, &Seen::default(), &w, "report_done", &args).unwrap();
     assert_eq!(b.get_epic(id).unwrap().state, EpicState::Reported);
     assert_eq!(b.list_artifacts(id).unwrap().len(), 1);
     assert_eq!(b.pending_main_notifications().unwrap().len(), 1);
@@ -1734,4 +1783,455 @@ fn instructions_to_a_stopped_epic_agent_are_held() {
     s.board.release_agent(&agent).unwrap();
     let (_, text) = call(&s, "epic_instruct", json!({"epic_id": id, "text":"続けて"}));
     assert_eq!(text, "指示を送りました。");
+}
+
+/// epic_get(view=full) が Epic の情報（goal・完了条件と根拠・Task の全部の欄・成果物・再開の情報・やり取り）を
+/// 欠かさず持つかを確かめる。根拠が Task の結果の写しなら、その Task の結果が Task の節にあればよい。
+fn assert_full_has_everything(b: &Board, id: i64, text: &str) {
+    let t = b.get_epic(id).unwrap();
+    assert!(text.contains(t.goal.trim()), "goal: {text}");
+    let tasks = b.list_tasks(id).unwrap();
+    for c in b.list_criteria(id).unwrap() {
+        assert!(
+            text.contains(&format!("- {}. [{}] {}", c.seq, c.state.label(), c.text)),
+            "完了条件 {}: {text}",
+            c.seq
+        );
+        let by: Vec<&ccc2_board::Task> = tasks
+            .iter()
+            .filter(|x| x.state != TaskState::Dropped && x.covers.contains(&c.seq))
+            .collect();
+        if !by.is_empty() && c.note == ccc2_board::Task::results_note(&by) {
+            for x in by {
+                assert!(
+                    text.contains(&x.label()),
+                    "根拠の Task {}: {text}",
+                    x.label()
+                );
+            }
+        } else if !c.note.is_empty() {
+            assert!(
+                text.contains(&c.note.replace('\n', " ")),
+                "根拠 {}: {text}",
+                c.note
+            );
+        }
+    }
+    if let Some(s) = &t.summary {
+        assert!(text.contains(s.as_str()), "結果: {text}");
+    }
+    for x in &tasks {
+        assert!(
+            text.contains(&format!(
+                "- {} [{}] {}",
+                x.label(),
+                x.state.label(),
+                x.title
+            )),
+            "Task {}: {text}",
+            x.label()
+        );
+        for v in [&x.goal, &x.result, &x.detail, &x.wait_reason, &x.assignee] {
+            assert!(
+                text.contains(&v.replace('\n', " ")),
+                "Task の欄 {v}: {text}"
+            );
+        }
+        for (_, v) in x.handoff.fields() {
+            assert!(text.contains(v.trim()), "Task の handoff {v}: {text}");
+        }
+    }
+    for a in b.list_artifacts(id).unwrap() {
+        assert!(
+            text.contains(&a.location) && text.contains(&a.note),
+            "成果物: {text}"
+        );
+    }
+    for (_, v) in t.handoff.fields() {
+        assert!(text.contains(v.trim()), "handoff {v}: {text}");
+    }
+    let summary = t.summary.unwrap_or_default();
+    for m in b.messages_for_epic(id).unwrap() {
+        assert!(
+            text.contains(&format!("msg #{} ", m.id)),
+            "msg #{}: {text}",
+            m.id
+        );
+        let body = m.body.strip_prefix(summary.as_str()).unwrap_or(&m.body);
+        assert!(text.contains(body), "msg #{} の本文: {text}", m.id);
+    }
+}
+
+/// epic_get: 完了の確認用の短い形（view=review）と、全部の形（view=full。既定）。
+/// どちらも完了条件の根拠の写し・結果の重なり・「## 目的」の二重をなくす
+#[test]
+fn epic_get_review_is_short_and_full_keeps_everything() {
+    let s = with_projects();
+    let (err, text) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"速くする","goal":"## 目的\n一覧の表示を速くする\n\n## 注意\n見た目は変えない",
+               "criteria":["テストが通る","文書を直す","速くなる"]}),
+    );
+    assert!(!err, "{text}");
+    let id = s.board.list_epics().unwrap()[0].id;
+    let w = as_worker(s, id);
+    for (title, covers, detail) in [
+        ("テスト", 1, "単体テストを足す"),
+        ("文書", 2, "README"),
+        ("計測", 3, ""),
+    ] {
+        let (err, text) = call(
+            &w,
+            "task_add",
+            json!({"title": title, "goal": format!("{title}が済む"), "covers": [covers], "detail": detail}),
+        );
+        assert!(!err, "{text}");
+    }
+    let upd = |task: &str, v: Value| {
+        let mut v = v;
+        v["task"] = json!(task);
+        let (err, text) = call(&w, "task_update", v);
+        assert!(!err, "{text}");
+    };
+    upd(
+        "1",
+        json!({"state":"done","result":"cargo test が通った","assignee":"sub-a",
+               "handoff":{"done":"テストを足した","notes":"遅いテストに注意"}}),
+    );
+    upd(
+        "2",
+        json!({"state":"dropped","result":"文書は別の Epic で直す"}),
+    );
+    upd("3", json!({"state":"done","result":"2 倍速くなった"}));
+    let (err, _) = call(
+        &w,
+        "epic_handoff",
+        json!({"done":"全部済んだ","next":"なし"}),
+    );
+    assert!(!err);
+    let (err, _) = call(
+        &w,
+        "artifact_add",
+        json!({"kind":"file","location":"/src/web/bench.txt","note":"計測の結果"}),
+    );
+    assert!(!err);
+    let (err, _) = call(&w, "ask", json!({"question":"文書は後回しでよいか"}));
+    assert!(!err);
+    let q = w.board.pending_main_notifications().unwrap()[0].id;
+    let m = as_main(w);
+    let (err, _) = call(
+        &m,
+        "answer",
+        json!({"message_id": q, "text": "よい。文書は次の Epic でまとめて直すので、この Epic では取り下げてかまわない。その旨を Task の結果と完了の報告の根拠に書いておくこと"}),
+    );
+    assert!(!err);
+    let w = as_worker(m, id);
+    let (err, text) = call(
+        &w,
+        "report_done",
+        json!({"summary":"一覧を 2 倍速くした","result_path":"/src/web/report.md",
+               "criteria":[{"criterion":2,"met":false,"note":"文書は取り下げた（次の Epic）"}]}),
+    );
+    assert!(!err, "{text}");
+    // my_epic にも重なりの除去が入る（見出しの二重・根拠の写し・報告の繰り返し）
+    let (_, mine) = call(&w, "my_epic", json!({}));
+    assert_eq!(mine.matches("## 目的").count(), 1, "{mine}");
+    assert!(
+        mine.contains("Task #1.1 の結果で満たした") && !mine.contains("Task #1.1「テスト」: "),
+        "{mine}"
+    );
+    assert!(mine.contains("（要約は「結果」の節と同じ）"), "{mine}");
+
+    let m = as_main(w);
+    let (err, review) = call(&m, "epic_get", json!({"epic_id": id, "view": "review"}));
+    assert!(!err, "{review}");
+    // 確認に要るもの: 満たしていない条件と根拠・Task の状態と結果（取り下げを含む）・成果物・報告
+    assert!(
+        review.contains("[満たしていない] 文書を直す — 文書は取り下げた（次の Epic）"),
+        "{review}"
+    );
+    assert!(
+        review.contains("[満たした] テストが通る — Task #1.1 の結果で満たした"),
+        "{review}"
+    );
+    assert!(
+        review.contains("[取りやめ] 文書") && review.contains("文書は別の Epic で直す"),
+        "{review}"
+    );
+    assert!(
+        review.contains("2 倍速くなった") && review.contains("/src/web/bench.txt"),
+        "{review}"
+    );
+    assert!(review.contains("（詳細: /src/web/report.md）"), "{review}");
+    assert!(
+        review.contains("文書は後回しでよいか"),
+        "相談の本文: {review}"
+    );
+    // 省くもの: goal・Task の内容と再開の情報・Main 自身の答えの本文（1 行に縮める）
+    assert!(!review.contains("一覧の表示を速くする"), "{review}");
+    assert!(
+        !review.contains("遅いテストに注意") && !review.contains("全部済んだ"),
+        "{review}"
+    );
+    assert!(!review.contains("単体テストを足す"), "{review}");
+    assert!(
+        review.contains("msg #3 [回答] main: よい。")
+            && !review.contains("完了の報告の根拠に書いておくこと"),
+        "{review}"
+    );
+    // 2 回目は、前に読んだ後のやり取りだけ
+    let w = as_worker(m, id);
+    let (err, _) = call(&w, "report_progress", json!({"text":"追加で確かめた"}));
+    assert!(!err);
+    let m = as_main(w);
+    let (_, again) = call(&m, "epic_get", json!({"epic_id": id, "view": "review"}));
+    assert!(
+        again.contains("追加で確かめた") && !again.contains("文書は後回しでよいか"),
+        "{again}"
+    );
+    assert!(
+        again.contains("までの") && again.contains("件は省略"),
+        "{again}"
+    );
+    // 全部の形は、今までの情報を欠かさず持つ（重なりを除いて）
+    let (_, full) = call(&m, "epic_get", json!({"epic_id": id}));
+    assert_eq!(full.matches("## 目的").count(), 1, "{full}");
+    assert_full_has_everything(&m.board, id, &full);
+    let (_, full2) = call(&m, "epic_get", json!({"epic_id": id, "view": "full"}));
+    assert_eq!(full, full2);
+    assert!(review.chars().count() < full.chars().count());
+    // 見送った条件と理由は確認用の形にも出る
+    let (err, text) = call(
+        &m,
+        "epic_close",
+        json!({"epic_id": id, "waive":[{"criterion":2,"reason":"次の Epic で直す"}]}),
+    );
+    assert!(!err, "{text}");
+    let (_, review) = call(&m, "epic_get", json!({"epic_id": id, "view": "review"}));
+    assert!(
+        review.contains("[見送り] 文書を直す — 次の Epic で直す"),
+        "{review}"
+    );
+    let (err, _) = call(&m, "epic_get", json!({"epic_id": id, "view": "short"}));
+    assert!(err);
+}
+
+/// stack_status(state=all) は、すべての Bundle・Change の番号・状態・タイトル・ブランチ・基準・衝突・失敗の理由と結果を持つ。
+/// 既定の形は片付いていないものだけ（失敗した Bundle の理由・衝突は必ず出る）で、終わったものは件数だけ
+#[test]
+fn stack_status_all_keeps_every_bundle_and_change() {
+    let s = with_projects();
+    let mk = |id: &str| {
+        s.board
+            .add_change(&ccc2_board::NewChange {
+                epic_id: None,
+                repo: "/src/web".into(),
+                branch: format!("ccc/b/{id}"),
+                base_rev: "a".into(),
+                head_rev: "b".into(),
+                change_id: id.into(),
+                title: format!("{id} の変更"),
+                base_branch: "main".into(),
+            })
+            .unwrap()
+    };
+    let merged = mk("old");
+    let dropped = mk("gone");
+    let open = mk("open");
+    let conflict = mk("clash");
+    let in_failed = mk("retry");
+    let bundle = |ids: Vec<i64>, title: &str| {
+        s.board
+            .propose_bundle(&ccc2_board::NewBundle {
+                repo: "/src/web".into(),
+                title: title.into(),
+                note: String::new(),
+                change_ids: ids,
+                mode: ccc2_board::BundleMode::Pr,
+                auto: false,
+                created_by: "main".into(),
+            })
+            .unwrap()
+    };
+    let done = bundle(vec![merged.id], "済んだもの");
+    s.board
+        .set_bundle_state(
+            done.id,
+            ccc2_board::BundleState::Merged,
+            Some("pr/1"),
+            Some("マージした"),
+        )
+        .unwrap();
+    s.board
+        .set_change_state(merged.id, ccc2_board::ChangeState::Merged, None)
+        .unwrap();
+    s.board.drop_change(dropped.id, "要らない", "main").unwrap();
+    let failed = bundle(vec![in_failed.id], "やり直すもの");
+    s.board
+        .fail_bundle(
+            failed.id,
+            ccc2_board::BundleFailure::Dirty,
+            "未コミットの変更で中止",
+        )
+        .unwrap();
+    s.board
+        .set_change_conflict(conflict.id, Some("src/a.rs"))
+        .unwrap();
+
+    let (_, short) = call(&s, "stack_status", json!({}));
+    let (_, all) = call(&s, "stack_status", json!({"state": "all"}));
+    for c in s.board.list_changes().unwrap() {
+        let line = format!(
+            "change #{} [{}] {} (repo {}, branch {}, 基準 {})",
+            c.id,
+            c.state.label(),
+            c.title,
+            c.repo,
+            c.branch,
+            c.base_branch
+        );
+        assert!(all.contains(&line), "{line}: {all}");
+        if let Some(x) = &c.conflict {
+            assert!(all.contains(&format!("⚠ 衝突: {x}")), "{all}");
+            assert!(
+                short.contains(&format!("⚠ 衝突: {x}")),
+                "衝突は既定の形にも出る: {short}"
+            );
+        }
+        // 片付いていないものは既定の形にも出る
+        assert_eq!(
+            short.contains(&line),
+            c.state.is_open() || c.conflict.is_some(),
+            "{line}: {short}"
+        );
+    }
+    for b in s.board.list_bundles().unwrap() {
+        assert!(
+            all.contains(&format!(
+                "bundle #{} [{}] {} mode=pr",
+                b.id,
+                b.state.label(),
+                b.title
+            )),
+            "{all}"
+        );
+        if let Some(f) = b.failure {
+            assert!(all.contains(f.label()), "{all}");
+        }
+    }
+    assert!(
+        short.contains("失敗の理由=未コミットの変更")
+            && short.contains("結果: 未コミットの変更で中止"),
+        "失敗した Bundle の理由は既定の形にも出る: {short}"
+    );
+    assert!(!short.contains("済んだもの"), "{short}");
+    assert!(
+        short.contains("Bundle（マージ済み 1 件）")
+            && short.contains("Change（取り込み済み 1 件・取り下げ 1 件）"),
+        "{short}"
+    );
+    assert!(all.contains("/src/web: main") && short.contains("/src/web: main"));
+    assert!(short.chars().count() < all.chars().count());
+    // 状態の名前・件数で絞れる
+    let (_, merged_only) = call(&s, "stack_status", json!({"state": "merged"}));
+    assert!(
+        merged_only.contains("済んだもの") && !merged_only.contains("やり直すもの"),
+        "{merged_only}"
+    );
+    let (_, one) = call(&s, "stack_status", json!({"state": "all", "limit": 1}));
+    assert!(one.contains(&format!("change #{} ", in_failed.id)), "{one}");
+    assert!(
+        !one.contains(&format!("change #{} ", open.id)) || one.matches("change #").count() <= 2,
+        "{one}"
+    );
+    let (err, _) = call(&s, "stack_status", json!({"state": "nope"}));
+    assert!(err);
+}
+
+/// bundle_propose は Epic の番号でも呼べる（その Epic の積み上げ中の Change を入れる）。積む前は断る
+#[test]
+fn bundle_propose_by_epic_ids() {
+    let s = with_projects();
+    let (_, _) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"g","criteria":["c"]}),
+    );
+    let id = s.board.list_epics().unwrap()[0].id;
+    let (err, text) = call(&s, "bundle_propose", json!({"epic_ids":[id],"title":"t"}));
+    assert!(err && text.contains("まだ"), "閉じる前: {text}");
+    s.board.set_epic_state(id, EpicState::Done).unwrap();
+    let (err, text) = call(&s, "bundle_propose", json!({"epic_ids":[id],"title":"t"}));
+    assert!(err && text.contains("まだ積んでいません"), "積む前: {text}");
+    let c = s
+        .board
+        .add_change(&ccc2_board::NewChange {
+            epic_id: Some(id),
+            repo: "/src/web".into(),
+            branch: "ccc/b/epic-1".into(),
+            base_rev: "a".into(),
+            head_rev: "b".into(),
+            change_id: "cid".into(),
+            title: "x".into(),
+            base_branch: "main".into(),
+        })
+        .unwrap();
+    let (err, text) = call(&s, "bundle_propose", json!({"epic_ids":[id],"title":"t"}));
+    assert!(!err, "{text}");
+    let b = &s.board.list_bundles().unwrap()[0];
+    assert_eq!(b.change_ids, vec![c.id]);
+    assert_eq!(b.repo, "/src/web");
+    // change_ids と同じ Bundle ができる（重なりは 1 つにする）
+    let (err, text) = call(
+        &s,
+        "bundle_propose",
+        json!({"repo":"/src/web","change_ids":[c.id],"epic_ids":[id],"title":"t"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(s.board.list_bundles().unwrap()[0].change_ids, vec![c.id]);
+    let (err, _) = call(&s, "bundle_propose", json!({"title":"t"}));
+    assert!(err);
+}
+
+/// board_overview の終わった Epic は既定 5 件で、finished で増やせる
+#[test]
+fn board_overview_limits_finished_epics() {
+    let s = with_projects();
+    for i in 0..7 {
+        let (err, _) = call(
+            &s,
+            "epic_create",
+            json!({"project":"web","title":format!("済み{i}"),"goal":"g","criteria":["c"]}),
+        );
+        assert!(!err);
+    }
+    for t in s.board.list_epics().unwrap() {
+        s.board.set_epic_state(t.id, EpicState::Done).unwrap();
+    }
+    let (_, text) = call(&s, "board_overview", json!({}));
+    assert_eq!(text.matches("[完了] 済み").count(), 5, "{text}");
+    assert!(
+        text.contains("ほか 2 件は省略") && text.contains("finished"),
+        "{text}"
+    );
+    let (_, text) = call(&s, "board_overview", json!({"finished": 10}));
+    assert_eq!(text.matches("[完了] 済み").count(), 7, "{text}");
+    assert!(!text.contains("省略"), "{text}");
+    let (err, _) = call(&s, "board_overview", json!({"finished": "many"}));
+    assert!(err);
+}
+
+/// server instructions は短い案内だけ（使い方の説明の正は、ccc2 が起動のときに渡す役割の説明）
+#[test]
+fn server_instructions_point_to_the_role_description() {
+    for role in [Role::Main, Role::Worker { epic_id: 1 }] {
+        let s = server(Board::open_in_memory().unwrap(), role);
+        let r = s
+            .handle(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}))
+            .unwrap();
+        let text = r["result"]["instructions"].as_str().unwrap();
+        assert!(text.contains("役割の説明"), "{text}");
+        assert!(text.chars().count() < 200, "{text}");
+    }
 }

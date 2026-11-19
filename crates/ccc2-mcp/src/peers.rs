@@ -6,8 +6,8 @@
 //!   （相手への知らせと状態の反映は、それぞれのアカウントの ccc2 が行う）
 
 use crate::tools::{
-    arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail, opt_str,
-    overview, tool,
+    View, arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail,
+    opt_str, overview, tool,
 };
 use ccc2_board::files::{exchange_path, read_levels};
 use ccc2_board::text::flatten;
@@ -110,15 +110,6 @@ impl Peers {
 
 fn label(a: &PeerAccount) -> String {
     format!("「{}」（{}・レベル {}）", a.name, a.id, a.level.label())
-}
-
-pub fn instructions() -> &'static str {
-    "ほかのアカウント（Claude のアカウント設定）とも連携できます。レベルは低い順に B → A → S です。\
-     自分以下のレベルのアカウントの Task Board は peer_overview / peer_epic で読めます（書けません）。\
-     自分以上のレベルのアカウントには link_handoff で仕事を引き継げます（上のレベルの成果の内容は見えず、状態だけが返ります）。\
-     下か同じレベルのアカウントの Epic の一部を、link_take で自分の Task Board の Epic として請け負えます。\
-     引き継ぎの依頼が届いたら、内容を見て link_accept で受けるか link_decline で断ってください。\
-     上のレベルで知った内容を、下のレベルのアカウントへ伝えようとしてはいけません。"
 }
 
 pub fn list() -> Vec<Value> {
@@ -300,7 +291,7 @@ pub fn call(board: &Board, p: &Peers, name: &str, args: &Value) -> Option<Result
             Ok(format!(
                 "（アカウント {} の Epic。読むだけ）\n{}",
                 label(&a),
-                epic_detail(&b, arg_i64(args, "epic_id")?)?
+                epic_detail(&b, arg_i64(args, "epic_id")?, View::Full, None)?
             ))
         })(),
         "link_handoff" => (|| {

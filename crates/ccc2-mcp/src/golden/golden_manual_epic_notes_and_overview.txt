@@ -116,7 +116,7 @@ epic_define は手動の Epic だけで使えます。完了条件を変えた�
 - web #2 [待機] 急ぎ（優先度 高）（Task 0/0、完了条件 0/2、/src/web）
 - web #1 [待機] [手動] 白紙から（Task 0/1、完了条件 0/2、）
 
-## 終わった Epic （新しい順に最大 20 件）
+## 終わった Epic （新しい順に 0 件）
 
 ## 変更スタック: 片付いていない Change 0 件（積み上げ中・PR 準備済み。詳細は stack_status）
 
@@ -187,7 +187,8 @@ g
 ## Bundle（PR・マージの単位。含まれる Change を下に並べる）
 - （まだありません）
 
-## Change（Epic の成果。所属する Bundle を bundles= に示す）
+## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
+- （ありません）
 
 ## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
 基準のブランチが違う Change は、同じ Bundle に入れられません。
