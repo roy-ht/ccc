@@ -183,7 +183,7 @@ impl BoardApp {
                     self.create_manual_epic(id, cx)
                 }
             }
-            // chat-fold open|close: 会話の欄の「システム」の知らせをすべて開く・閉じる
+            // chat-fold open|close: 会話の欄の「システム」の知らせと Main session の Task Board からの知らせ（[ccc]）をすべて開く・閉じる
             ("chat-fold", _) => self.toggle_all_system_folds(b == "open", cx),
             // 会話の欄をマウスでなぞったことにして、選んだ文字を標準エラーに出す（chat-drag x1 y1 x2 y2）
             ("chat-drag", _) => {
