@@ -108,9 +108,8 @@ pub fn open_at(
     let _ = open_window(root, file, color, owner, false, cx);
 }
 
-/// Project の Board に合わせて場所が切り替わる Explorer を開く。
-/// Board のウィンドウからフォーカスを奪わない（前に出すだけ）。
-pub fn open_following(
+/// Project の「Explorer」ボタンで開く Explorer（押すたびに場所が切り替わる）。
+pub fn open_for_project(
     root: String,
     color: u32,
     owner: Option<Owner>,
@@ -135,7 +134,6 @@ fn open_window(
                 title: Some(window_title(&root).into()),
                 ..Default::default()
             }),
-            focus: !following,
             ..Default::default()
         },
         |_, cx| {
@@ -223,7 +221,7 @@ pub struct Explorer {
     back: Vec<PathBuf>,
     /// 読み込んだ後に移る見出し（`a.md#見出し`）
     pending_anchor: Option<String>,
-    /// Project の Board に合わせて場所が切り替わるウィンドウか
+    /// Project の「Explorer」ボタンで場所が切り替わるウィンドウか
     following: bool,
 }
 
@@ -253,7 +251,7 @@ impl Explorer {
         e
     }
 
-    /// 見る場所を `root` に移す（Project の Board を切り替えたとき）。
+    /// 見る場所を `root` に移す（別の Project の「Explorer」を押したとき）。
     /// 同じ場所なら何もしない（開いているフォルダ・選んでいるファイルをそのまま残す）。
     pub fn retarget(
         &mut self,
@@ -1298,7 +1296,7 @@ impl Render for Explorer {
                             div()
                                 .text_xs()
                                 .text_color(theme::dim())
-                                .child("Project の Board に合わせて切り替わります"),
+                                .child("Project の「Explorer」で開く場所が切り替わります"),
                         )
                     })
                     .when_some(self.owner.as_ref().and_then(|o| o.epic), |d, id| {

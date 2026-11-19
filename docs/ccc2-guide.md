@@ -215,9 +215,10 @@ ccc2 は常駐するアプリ。メニューバー（時計や Wi-Fi が並ぶ�
 Project は作業の対象（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）。Epic は必ずどれかの Project に属する。
 
 - 右のサイドバーの 📁 Project の一覧で切り替える。「サマリー」（起動直後）は、Project ごとに終わっていない Epic を並べる。
-  Project を押すと、その Project のボードを開く
+  Project を押すと、その Project のボードを開く。サマリーでは各 Project の名前とパスの部分を押すとボードを開き、
+  行の右端の「Explorer」でその Project のディレクトリを Explorer で開く（リモートの Project には出ない）
 - ボードの一番上には、今見ている範囲の**見出し**がある。サマリーでは「サマリー」、Project では Project 名（色の印・ディレクトリ・
-  「この Project について質問」「編集」）、Project に属さない Epic では「Project なし」。どれも同じ見た目にそろえている。
+  「この Project について質問」「Explorer」「編集」）、Project に属さない Epic では「Project なし」。どれも同じ見た目にそろえている。
   Project・Project なしの見出しの左端の **←** を押すと、サマリーへ戻る
 - 未取り込みの Change（変更スタックに積まれたまま、基準のブランチへまだ取り込まれていない成果）がある Project には、
   サマリーの Project の見出し・Project の見出し・右の Project の一覧に **「⇡ 未取り込み N」** の札が出る。
@@ -509,15 +510,13 @@ Main session や Epic Agent が人間に確認・質問をして止まると、�
 
 Epic の詳細の「Explorer」で、その Epic の worktree を別ウィンドウで開く（見出しに「Epic #N の worktree」と出る）。
 
-Project の Board を開くと、その Project のディレクトリを Explorer で開く（見出しに「Project の Board に合わせて切り替わります」と出る）。
+Project の「Explorer」（サマリーの各 Project の行の右端・Project の Board の見出し）で、その Project のディレクトリを開く
+（見出しに「Project の「Explorer」で開く場所が切り替わります」と出る）。Board を開いただけでは開かない。
 
-- 別の Project の Board に切り替えると、同じウィンドウがその Project のディレクトリに切り替わる（ウィンドウは増えない）
-- 場所を変えるのは、Board を開いた・切り替えたときだけ。同じ Board を押し直したときや、サマリーに移ってから同じ Board に
-  戻ったときは、開いていたフォルダ・選んでいたファイルをそのまま残す
-- Epic の詳細・Change の「Explorer」やレビューの「見る」で開いたウィンドウは、Board を切り替えても変わらない
-- 開くときは前に出すだけで、フォーカスは Board に残す。閉じていたら、次に Project の Board を開いたときに開き直す
-- リモートの Project では開かない（追従する Explorer を開いていれば「前の場所のまま」と知らせる）。
-  ディレクトリが見つからない Project では、わけを知らせて開かない
+- 別の Project の「Explorer」を押すと、同じウィンドウがその Project のディレクトリに切り替わる（ウィンドウは増えない）。
+  同じ Project を押し直したときは、開いていたフォルダ・選んでいたファイルをそのまま残して前に出す
+- Epic の詳細・Change の「Explorer」やレビューの「見る」で開いたウィンドウは変わらない
+- リモートの Project には「Explorer」が出ない。ディレクトリが見つからない Project では、わけを知らせて開かない
 
 - **Markdown**: 右上の「プレビュー」「元の文字」で切り替える（既定はプレビュー）
   - 画像は、文書からの相対パス（`/` で始まれば worktree の根から）で、worktree の中にあるものだけを出す。

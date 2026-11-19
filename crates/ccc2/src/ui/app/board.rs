@@ -534,21 +534,20 @@ impl BoardApp {
             });
             let scope = p.map_or(Scope::Unassigned, |p| Scope::Project(p.id));
             let gid = p.map_or(0, |p| p.id);
-            let head = div()
-                .id(("summary-head", gid as u64))
+            // 名前とパスの部分を押すと Board を開く。Explorer は右端のボタンを押したときだけ開く
+            let name = div()
+                .id(("summary-open", gid as u64))
                 .flex()
                 .items_center()
                 .gap_2()
+                .min_w_0()
+                .px_1()
+                .rounded_md()
                 .cursor_pointer()
+                .hover(|d| d.bg(theme::card_hover()))
                 .child(
                     div()
-                        .w(px(4.))
-                        .h(px(18.))
-                        .rounded_sm()
-                        .bg(p.map_or(theme::dim(), |p| rgb(p.color))),
-                )
-                .child(
-                    div()
+                        .flex_shrink_0()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(p.map_or("Project なし".to_string(), |p| p.name.clone())),
                 )
@@ -562,19 +561,33 @@ impl BoardApp {
                             .child(p.location()),
                     )
                 })
+                .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope, cx)));
+            let head = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(4.))
+                        .h(px(18.))
+                        .rounded_sm()
+                        .bg(p.map_or(theme::dim(), |p| rgb(p.color))),
+                )
+                .child(name)
                 .when(p.is_some_and(|p| focus == Some(p.id)), |d| {
                     d.child(chip("💬 Main session の対象", theme::violet()))
                 })
                 .children(p.and_then(|p| self.pending_mark(p.id, "summary-pending", cx)))
                 .child(div().flex_1())
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(theme::accent())
-                        .child("ボードを開く →"),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope, cx)));
+                .when_some(p.filter(|p| !p.is_remote()).map(|p| p.id), |d, pid| {
+                    d.child(button(
+                        &format!("summary-explorer-{pid}"),
+                        "Explorer",
+                        theme::dim(),
+                        cx.listener(move |this, _, _, cx| this.open_project_explorer(pid, cx)),
+                    ))
+                });
             let body = if epics.is_empty() {
                 div()
                     .text_xs()

@@ -278,7 +278,7 @@ pub struct BoardApp {
     tui_opened: Option<String>,
     ticks: u64,
     accounts_open: bool,
-    /// Project の Board に合わせて場所が切り替わる Explorer（project_explorer.rs）
+    /// Project の「Explorer」ボタンで開く Explorer（project_explorer.rs）
     project_explorer: Option<gpui::WindowHandle<super::explorer::Explorer>>,
     /// Main の欄のメニュー（☰）を開いているか
     main_menu_open: bool,
@@ -735,7 +735,7 @@ impl BoardApp {
     }
 
     fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        self.change_scope(scope, cx);
+        self.scope = scope;
         self.project_form = None;
         self.menu = None;
         cx.notify();

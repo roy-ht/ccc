@@ -74,7 +74,7 @@ impl BoardApp {
                     format!("Project「{}」を保存しました", p.name)
                 });
                 self.reload();
-                self.change_scope(Scope::Project(p.id), cx);
+                self.scope = Scope::Project(p.id);
             }
             Err(e) => form.error = Some(e.to_string().trim_start_matches("invalid: ").to_string()),
         }
@@ -241,6 +241,14 @@ impl BoardApp {
                         this.ask_about(Sel::Project(pid), window, cx)
                     }),
                 ))
+                .when(!p.is_remote(), |d| {
+                    d.child(button(
+                        "project-explorer",
+                        "Explorer",
+                        theme::dim(),
+                        cx.listener(move |this, _, _, cx| this.open_project_explorer(pid, cx)),
+                    ))
+                })
                 .child(button(
                     "project-edit",
                     "編集",
