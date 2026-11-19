@@ -5,12 +5,14 @@
 //! - 選択肢や確認が出ているときは、ボタンで答える欄を出す（TUI の選択画面は記録に載らないため。answer.rs）
 
 use super::*;
+use crate::ui::image_view;
 use crate::ui::markdown::{self, Align, Block, Rich};
 use crate::ui::refs::{self, Ref};
 use crate::ui::selectable::{CopySelection, SelectAllText, Selection};
 use crate::ui::stream::Preview;
 use ccc2_board::{Part, SystemKind};
 use gpui::{ClipboardItem, CursorStyle, MouseMoveEvent, MouseUpEvent};
+use std::path::PathBuf;
 
 /// 書き終わって履歴に取り込まれる前の返答・書いている途中の返答の鍵（履歴の id より後ろに並ぶ）。
 const DONE_KEY: i64 = i64::MAX - 1000;
@@ -21,6 +23,115 @@ const PARTS: i64 = 1024;
 
 /// 会話の画面に出す履歴の件数。
 const HISTORY: i64 = 300;
+
+/// 会話の欄で画像を出すときの、相対パスの起点と読んでよい場所。
+pub(super) struct ChatImages {
+    base: PathBuf,
+    roots: Vec<PathBuf>,
+}
+
+impl ChatImages {
+    pub(super) fn resolve(&self, s: &str) -> Option<PathBuf> {
+        image_view::resolve_in_roots(s, &self.base, &self.roots)
+    }
+
+    /// 文から画像のファイルを拾い、読んでよい場所の中の実在するものだけを返す。
+    fn find(&self, rich: &[Rich]) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for r in rich {
+            let links: Vec<String> = r.links.iter().map(|(_, u)| u.clone()).collect();
+            for s in image_view::find_image_refs(&r.text, &links) {
+                if let Some(p) = image_view::resolve_in_roots(&s, &self.base, &self.roots)
+                    && !out.contains(&p)
+                {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 最下段とみなす残りの高さ（これ以内なら最下段にいる）。
+const FOLLOW_SLACK: Pixels = px(8.);
+
+/// 会話の欄の追いかけ（最下段へ自動でスクロールするか）の状態。
+/// - 最下段にいる間は、新しい出力・画像の読み込みなどで高さが変わるたびに最下段へ移る
+/// - 人間が上へスクロールしたら追いかけをやめ、読んでいる位置を保つ（新しい出力が来たら「最新へ」を出す）
+/// - 人間が下へスクロールして最下段に戻ったら（または「最新へ」を押したら）追いかけを再開する
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ChatFollow {
+    pub follow: bool,
+    /// 追いかけていない間に新しい出力が来た（「最新へ」を出す）
+    pub unseen: bool,
+    /// 最後のスクロールが下向きだったか（最下段に戻ったかの判定に使う）
+    last_down: bool,
+}
+
+impl Default for ChatFollow {
+    fn default() -> Self {
+        ChatFollow {
+            follow: true,
+            unseen: false,
+            last_down: true,
+        }
+    }
+}
+
+/// `ChatFollow::tick` の結果。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct FollowAct {
+    /// 最下段へ移す
+    pub scroll: bool,
+    /// 描き直す（「最新へ」の出し入れ）
+    pub notify: bool,
+}
+
+impl ChatFollow {
+    /// 人間のスクロール（`dy` > 0 は上へ）。
+    pub fn wheel(&mut self, dy: f32) {
+        if dy > 0. {
+            self.follow = false;
+            self.last_down = false;
+        } else if dy < 0. {
+            self.last_down = true;
+        }
+    }
+
+    pub fn resume(&mut self) {
+        *self = ChatFollow::default();
+    }
+
+    /// 定期の読み直しごとに呼ぶ。`at_bottom` は前に描いたときに最下段にいたか。
+    pub fn tick(
+        &mut self,
+        switched: bool,
+        changed: bool,
+        at_bottom: bool,
+        dragging: bool,
+    ) -> FollowAct {
+        let mut act = FollowAct::default();
+        if switched {
+            self.resume();
+            act.scroll = true;
+            act.notify = true;
+            return act;
+        }
+        if !self.follow && at_bottom && self.last_down {
+            self.follow = true;
+            act.notify = self.unseen;
+            self.unseen = false;
+        }
+        // 文字を選んでいる最中は動かさない（選んだ範囲がずれるため）
+        if self.follow {
+            act.scroll = !dragging && (changed || !at_bottom);
+        } else if changed && !self.unseen {
+            self.unseen = true;
+            act.notify = true;
+        }
+        act
+    }
+}
 
 /// 書き終わった返答を、履歴に取り込まれるまで見せておく時間。
 const DONE_GRACE: Duration = Duration::from_secs(8);
@@ -60,14 +171,67 @@ impl BoardApp {
         }
         self.preview = self.streams.get(&agent);
         let sig = chat_signature(&self.chat_msgs, &self.preview);
-        if sig != self.chat_sig || switched {
-            self.chat_sig = sig;
-            // 選んでいる最中は動かさない（選んだ範囲がずれるため）
-            if !self.chat_select.is_dragging() {
-                self.chat_scroll.scroll_to_bottom();
-            }
+        let changed = sig != self.chat_sig || switched;
+        self.chat_sig = sig;
+        let h = &self.chat_scroll;
+        // 最下段までの残り（前に描いたときの配置で測る）
+        let rest = h.max_offset().y + h.offset().y;
+        let act = self.chat_follow.tick(
+            switched,
+            changed,
+            rest <= FOLLOW_SLACK,
+            self.chat_select.is_dragging(),
+        );
+        if act.scroll {
+            self.chat_scroll.scroll_to_bottom();
+        }
+        if changed || act.notify {
             cx.notify();
         }
+    }
+
+    /// 会話の欄で画像を読んでよい場所（ファイルの読み方の制限。Explorer と同じく作業の場所の中だけ）。
+    /// - Main session: Main の作業ディレクトリと、手元の Project・Epic の作業ディレクトリ
+    /// - Epic Agent: その Epic の作業ディレクトリ（worktree）と、その Project のディレクトリ
+    ///
+    /// リモートの Epic は読まない。
+    pub(super) fn chat_images(&self, agent: &str) -> Option<ChatImages> {
+        let local_projects = || self.projects.iter().filter(|p| !p.is_remote());
+        if agent == launch::MAIN {
+            let base = PathBuf::from(
+                self.account
+                    .main_cwd
+                    .clone()
+                    .unwrap_or_else(|| self.paths_dir.join("main").display().to_string()),
+            );
+            let mut roots = vec![base.clone()];
+            roots.extend(local_projects().map(|p| PathBuf::from(&p.dir)));
+            roots.extend(
+                self.epics
+                    .iter()
+                    .filter(|e| e.machine.is_none())
+                    .map(|e| PathBuf::from(e.effective_dir())),
+            );
+            return Some(ChatImages { base, roots });
+        }
+        let id: i64 = agent.strip_prefix("epic-")?.parse().ok()?;
+        let e = self.epic(id)?;
+        if e.machine.is_some() {
+            return None;
+        }
+        let base = PathBuf::from(e.effective_dir());
+        let mut roots = vec![base.clone()];
+        if let Some(p) = local_projects().find(|p| Some(p.id) == e.project_id) {
+            roots.push(PathBuf::from(&p.dir));
+        }
+        Some(ChatImages { base, roots })
+    }
+
+    /// 「最新へ」: 最下段へ移り、追いかけを再開する。
+    pub(super) fn chat_jump_latest(&mut self, cx: &mut Context<Self>) {
+        self.chat_follow.resume();
+        self.chat_scroll.scroll_to_bottom();
+        cx.notify();
     }
 
     /// 会話の欄（TUI の画面の代わりに出す）。
@@ -76,6 +240,8 @@ impl BoardApp {
         sel.begin();
         let known = self.ref_known();
         let known: &dyn Fn(Ref) -> bool = &known;
+        let images = self.chat_images(agent);
+        let images = images.as_ref();
         let mut list = div().flex().flex_col().gap_2().p_2();
         if self.chat_msgs.is_empty() && self.preview.shown().is_empty() {
             list = list.child(
@@ -114,7 +280,7 @@ impl BoardApp {
                     for (i, part) in ccc2_board::split_reminders(&m.text).into_iter().enumerate() {
                         let key = key + (i as i64).min(PARTS - 1);
                         list = list.child(match part {
-                            Part::Text(t) => bubble(sel, known, key, m.role, t, at, cx),
+                            Part::Text(t) => bubble(sel, known, images, key, m.role, t, at, cx),
                             Part::System(kind, t) => {
                                 self.system_fold(sel, known, key, kind, t, at, cx)
                             }
@@ -137,7 +303,7 @@ impl BoardApp {
                         cx,
                     ));
                 }
-                role => list = list.child(bubble(sel, known, key, role, &m.text, at, cx)),
+                role => list = list.child(bubble(sel, known, images, key, role, &m.text, at, cx)),
             }
         }
         list = flush(list, &mut tools);
@@ -154,6 +320,7 @@ impl BoardApp {
             list = list.child(bubble(
                 sel,
                 known,
+                images,
                 DONE_KEY,
                 ChatRole::Assistant,
                 text,
@@ -196,51 +363,80 @@ impl BoardApp {
             .border_color(theme::border())
             .child(
                 div()
-                    .id(SharedString::from(format!("chat-{agent}")))
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.chat_scroll)
-                    // 文字をマウスで選んで ⌘C でコピーする（gpui の文字には選ぶ仕組みが無いため自前）
-                    .track_focus(&self.chat_focus)
-                    .key_context("Selectable")
-                    .cursor(CursorStyle::IBeam)
-                    .on_action(
-                        cx.listener(|this, _: &CopySelection, _, cx| this.copy_chat_selection(cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
-                        this.chat_select.select_all();
-                        cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                            window.focus(&this.chat_focus, cx);
-                            this.chat_select.mouse_down(e.position, e.modifiers.shift);
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                        if this.chat_select.mouse_move(e.position) {
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, e: &MouseUpEvent, _, cx| {
-                            if let Some(url) = this.chat_select.mouse_up(e.position) {
-                                this.follow_link(&url, cx);
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("chat-{agent}")))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.chat_scroll)
+                            .on_scroll_wheel(cx.listener(
+                                |this, e: &gpui::ScrollWheelEvent, window, _| {
+                                    let dy = e.delta.pixel_delta(window.line_height()).y;
+                                    this.chat_follow.wheel(f32::from(dy));
+                                },
+                            ))
+                            // 文字をマウスで選んで ⌘C でコピーする（gpui の文字には選ぶ仕組みが無いため自前）
+                            .track_focus(&self.chat_focus)
+                            .key_context("Selectable")
+                            .cursor(CursorStyle::IBeam)
+                            .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
+                                this.copy_chat_selection(cx)
+                            }))
+                            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
+                                this.chat_select.select_all();
                                 cx.notify();
-                            }
-                        }),
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                                    window.focus(&this.chat_focus, cx);
+                                    this.chat_select.mouse_down(e.position, e.modifiers.shift);
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                                if this.chat_select.mouse_move(e.position) {
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                                    if let Some(url) = this.chat_select.mouse_up(e.position) {
+                                        this.follow_link(&url, cx);
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, e: &MouseUpEvent, _, _| {
+                                    this.chat_select.mouse_up(e.position);
+                                }),
+                            )
+                            .child(list),
                     )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, e: &MouseUpEvent, _, _| {
-                            this.chat_select.mouse_up(e.position);
-                        }),
-                    )
-                    .child(list),
+                    // 上へスクロールしている間に新しい出力が来たら「最新へ」を出す
+                    .when(self.chat_follow.unseen, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(8.))
+                                .right(px(12.))
+                                .rounded_md()
+                                .bg(theme::input_bg())
+                                .shadow_md()
+                                .child(button(
+                                    &format!("{prefix}-latest"),
+                                    "↓ 最新へ",
+                                    theme::accent(),
+                                    cx.listener(|this, _, _, cx| this.chat_jump_latest(cx)),
+                                )),
+                        )
+                    }),
             )
             .when_some(notice, |d, n| {
                 d.child(
@@ -254,13 +450,13 @@ impl BoardApp {
             })
             .when_some(card, |d, c| {
                 // 選択肢・確認の画面は記録に載らないので、答える欄を会話の下に出す（answer.rs）
-                // 長い質問でも会話の欄が潰れないよう高さを抑える。足りないときは枠の中の文だけがスクロールし、
+                // 長い質問でも会話の欄が潰れないよう、高さをウィンドウの半分までに抑える。足りないときは枠の中の文だけがスクロールし、
                 // 答える操作は枠の下に常に見える（answer.rs の prompt_card）
                 d.child(
                     div()
                         .flex()
                         .flex_col()
-                        .max_h(gpui::relative(0.6))
+                        .max_h(self.prompt_max_h())
                         .p_2()
                         .border_t_1()
                         .border_color(theme::warn())
@@ -342,7 +538,7 @@ impl BoardApp {
                 cx.notify();
             }));
         let body = open.then(|| match fold.body {
-            FoldBody::Markdown => markdown_view(sel, known, key, text, cx),
+            FoldBody::Markdown => markdown_view(sel, known, None, key, text, cx),
             FoldBody::Plain => div()
                 .font_family(theme::mono())
                 .text_size(px(12.))
@@ -602,9 +798,11 @@ fn tool_line(tools: &[String]) -> AnyElement {
 }
 
 /// 発言の吹き出し。本文は Markdown として整形し、文字はマウスで選べる。
+#[allow(clippy::too_many_arguments)]
 fn bubble(
     sel: &Selection,
     known: &dyn Fn(Ref) -> bool,
+    images: Option<&ChatImages>,
     key: i64,
     role: ChatRole,
     text: &str,
@@ -655,7 +853,7 @@ fn bubble(
                     div()
                         .text_sm()
                         .when(role == ChatRole::Ccc, |d| d.text_color(theme::dim()))
-                        .child(markdown_view(sel, known, key, text, cx)),
+                        .child(markdown_view(sel, known, images, key, text, cx)),
                 ),
         )
         .into_any_element()
@@ -687,7 +885,15 @@ fn writing_bubble(
         .child(
             div()
                 .text_sm()
-                .child(markdown_view(sel, known, key, &format!("{text}▍"), cx)),
+                // 書いている途中のパスは読み違えうるので、画像は書き終わってから出す
+                .child(markdown_view(
+                    sel,
+                    known,
+                    None,
+                    key,
+                    &format!("{text}▍"),
+                    cx,
+                )),
         )
         .into_any_element()
 }
@@ -714,13 +920,17 @@ fn copy_link(id: String, label: &str, text: String, cx: &mut Context<BoardApp>) 
 
 /// Markdown の本文を描く。文字のまとまりはすべて `sel` に登録し、選べるようにする。
 /// 見出し・コードブロック以外の文では、実在する Epic・Task・レビューなどの番号をリンクにする（ui/refs.rs）。
+///
+/// `images` があれば、文の中の画像のファイル（読んでよい場所の中のもの）を、そのまとまりの下にその場で出す。
 fn markdown_view(
     sel: &Selection,
     known: &dyn Fn(Ref) -> bool,
+    images: Option<&ChatImages>,
     key: i64,
     text: &str,
     cx: &mut Context<BoardApp>,
 ) -> AnyElement {
+    let mut shown: Vec<PathBuf> = vec![];
     let mut sub: u32 = 0;
     let mut next = || {
         sub += 1;
@@ -739,6 +949,21 @@ fn markdown_view(
             }
             Block::Heading(..) | Block::Code { .. } | Block::Rule => {}
         }
+        // まとまりの中の画像のファイル（Markdown の画像・リンクの行き先・文の中のパス）
+        let found: Vec<PathBuf> = match (&b, images) {
+            (Block::Para(r) | Block::Quote(r) | Block::Item { body: r, .. }, Some(ctx)) => {
+                ctx.find(std::slice::from_ref(r))
+            }
+            (Block::Table { header, rows, .. }, Some(ctx)) => {
+                let all: Vec<Rich> = header
+                    .iter()
+                    .chain(rows.iter().flatten())
+                    .cloned()
+                    .collect();
+                ctx.find(&all)
+            }
+            _ => vec![],
+        };
         // 発言と発言の間は空行、同じ発言の中のまとまりは改行でつなぐ
         let sep = if i == 0 { "\n\n" } else { "\n" };
         let el: AnyElement = match b {
@@ -871,6 +1096,18 @@ fn markdown_view(
                 .into_any_element(),
         };
         col = col.child(el);
+        for p in found {
+            if shown.contains(&p) {
+                continue;
+            }
+            col = col.child(image_view::thumb(
+                format!("chat-img-{key}-{}", shown.len()),
+                &p,
+                "",
+                image_view::THUMB_MAX_H,
+            ));
+            shown.push(p);
+        }
     }
     col.into_any_element()
 }
@@ -878,6 +1115,43 @@ fn markdown_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follow_stops_while_reading_above_and_resumes_at_bottom() {
+        let mut f = ChatFollow::default();
+        // 最下段にいる間は、新しい出力・高さの変化で最下段へ移る
+        assert!(f.tick(false, true, true, false).scroll);
+        assert!(f.tick(false, false, false, false).scroll);
+        assert!(!f.tick(false, false, true, false).scroll);
+        // 上へスクロールしたら、新しい出力が来ても動かさず「最新へ」を出す
+        f.wheel(30.);
+        assert_eq!(
+            f.tick(false, true, false, false),
+            FollowAct {
+                scroll: false,
+                notify: true
+            }
+        );
+        assert!(f.unseen);
+        assert!(!f.tick(false, true, false, false).scroll);
+        // 少しだけ上へ動かして最下段の近くにいても、上へ向かっている間は追いかけない
+        assert!(!f.tick(false, true, true, false).scroll);
+        assert!(!f.follow);
+        // 下へスクロールして最下段に戻ったら再開する
+        f.wheel(-30.);
+        let a = f.tick(false, false, true, false);
+        assert!(a.notify && f.follow && !f.unseen);
+        assert!(f.tick(false, true, true, false).scroll);
+        // 文字を選んでいる最中は動かさない
+        assert!(!f.tick(false, true, false, true).scroll);
+        // 「最新へ」・見る相手を切り替えたときは追いかけを再開して最下段へ
+        f.wheel(10.);
+        f.resume();
+        assert!(f.follow);
+        f.wheel(10.);
+        assert!(f.tick(true, true, false, false).scroll);
+        assert!(f.follow);
+    }
 
     #[test]
     fn signature_changes_with_new_text() {

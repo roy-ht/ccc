@@ -241,6 +241,8 @@ pub struct BoardApp {
     chat_msgs: Vec<ChatMessage>,
     chat_sig: (usize, i64, usize, bool),
     chat_scroll: ScrollHandle,
+    /// 会話の欄を最下段へ追いかけるか（人間が上へスクロールしている間は止める。chat.rs の ChatFollow）
+    chat_follow: chat::ChatFollow,
     /// 会話の欄で選んでいる文字（マウスで選んで ⌘C でコピー）
     chat_select: crate::ui::selectable::Selection,
     chat_focus: gpui::FocusHandle,
@@ -271,6 +273,8 @@ pub struct BoardApp {
     term: Entity<tui::TermKeys>,
     /// TUI の画面にフォーカスがあるか（描くときに確かめる）
     tui_focused: bool,
+    /// ウィンドウの高さ（描くたびに求め直す。質問の欄の高さの上限に使う）
+    win_h: f32,
     /// TUI の画面で選んでいる文字（⌘C でコピー）と、スクロール
     tui_select: crate::ui::selectable::Selection,
     tui_scroll: ScrollHandle,
@@ -278,6 +282,8 @@ pub struct BoardApp {
     tui_opened: Option<String>,
     ticks: u64,
     accounts_open: bool,
+    /// テーマのメニューを開いている
+    theme_open: bool,
     /// Project の「Explorer」ボタンで開く Explorer（project_explorer.rs）
     project_explorer: Option<gpui::WindowHandle<super::explorer::Explorer>>,
     /// Main の欄のメニュー（☰）を開いているか
@@ -305,18 +311,33 @@ impl BoardApp {
         tx: Sender<Cmd>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let instr_input = multiline_input(
-            cx,
-            "担当の Epic Agent に指示する…（Shift+Enter で送信・Enter で改行）",
-        );
-        let main_input = multiline_input(
-            cx,
-            "Main session に話しかける（Shift+Enter で送信・Enter で改行）",
-        );
-        let agent_input = multiline_input(
-            cx,
-            "Epic Agent に直接話しかける（Shift+Enter で送信・Enter で改行）",
-        );
+        let instr_input = cx.new(|cx| {
+            // 会話の入力欄は、長い文でもウィンドウの高さの半分まで広げる（超えたら欄の中でスクロール）
+            TextInput::new(
+                cx,
+                "担当の Epic Agent に指示する…（Shift+Enter で送信・Enter で改行）",
+            )
+            .multiline()
+            .max_height_of_window(0.5)
+        });
+        let main_input = cx.new(|cx| {
+            // 会話の入力欄は、長い文でもウィンドウの高さの半分まで広げる（超えたら欄の中でスクロール）
+            TextInput::new(
+                cx,
+                "Main session に話しかける（Shift+Enter で送信・Enter で改行）",
+            )
+            .multiline()
+            .max_height_of_window(0.5)
+        });
+        let agent_input = cx.new(|cx| {
+            // 会話の入力欄は、長い文でもウィンドウの高さの半分まで広げる（超えたら欄の中でスクロール）
+            TextInput::new(
+                cx,
+                "Epic Agent に直接話しかける（Shift+Enter で送信・Enter で改行）",
+            )
+            .multiline()
+            .max_height_of_window(0.5)
+        });
         let login_input = input(cx, "コードを求められたら、ここに貼り付けて Enter");
         let reopen_input = multiline_input(
             cx,
@@ -508,6 +529,7 @@ impl BoardApp {
             chat_msgs: vec![],
             chat_sig: (0, 0, 0, false),
             chat_scroll: ScrollHandle::new(),
+            chat_follow: Default::default(),
             chat_select: Default::default(),
             chat_focus: cx.focus_handle(),
             detail_select: Default::default(),
@@ -525,11 +547,13 @@ impl BoardApp {
             show_tui: false,
             term,
             tui_focused: false,
+            win_h: 800.,
             tui_select: Default::default(),
             tui_scroll,
             tui_opened: None,
             ticks: 0,
             accounts_open: false,
+            theme_open: false,
             project_explorer: None,
             main_menu_open: false,
             clear_recall_open: false,
@@ -1299,6 +1323,7 @@ impl BoardApp {
 impl Render for BoardApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tui_focused = self.term.read(cx).focus.is_focused(window);
+        self.win_h = f32::from(window.viewport_size().height);
         let content: AnyElement = match (self.project_form_view(cx), self.view, self.scope) {
             (Some(f), _, _) => f,
             (None, View::Board, Scope::Summary) => self.summary_view(cx).into_any_element(),
@@ -1374,6 +1399,7 @@ impl Render for BoardApp {
             )
             .when_some(flash, |d, f| d.child(toast(f, px(16.))))
             .when(self.accounts_open, |d| d.child(self.accounts_menu(cx)))
+            .when(self.theme_open, |d| d.child(self.theme_menu(cx)))
             .children(self.context_menu(cx))
             .children(self.text_menu_view(cx))
             .children(self.resize_overlay(cx))

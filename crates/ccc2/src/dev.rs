@@ -66,8 +66,11 @@ fn dev_command(line: &str, cx: &mut App) {
             }
         }
         "chooser" => workspace::open_chooser(cx),
-        // テーマを切り替える（Light ⇔ Dark。保存もする）
-        "theme" => ui::theme::toggle(cx),
+        // テーマを切り替える（`theme` は次へ、`theme soft` などはそのテーマへ。保存もする）
+        "theme" => match ui::theme::Mode::parse(rest) {
+            Some(m) => ui::theme::select(m, cx),
+            None => ui::theme::cycle(cx),
+        },
         // メニューの「ccc2 を終了」と同じ（エージェントもすべて止める）
         "quit" => cx.quit(),
         // アカウントを選ぶ画面でクリックしたのと同じ
