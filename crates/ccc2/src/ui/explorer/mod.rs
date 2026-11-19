@@ -16,8 +16,8 @@ use super::{short_path, theme, workspace};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, FontWeight,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    ScrollHandle, SharedString, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb,
-    size,
+    ScrollHandle, SharedString, Window, WindowBounds, WindowHandle, WindowOptions, div, img,
+    prelude::*, px, rgb, size,
 };
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -105,26 +105,55 @@ pub fn open_at(
     owner: Option<Owner>,
     cx: &mut App,
 ) {
+    let _ = open_window(root, file, color, owner, false, cx);
+}
+
+/// Project の Board に合わせて場所が切り替わる Explorer を開く。
+/// Board のウィンドウからフォーカスを奪わない（前に出すだけ）。
+pub fn open_following(
+    root: String,
+    color: u32,
+    owner: Option<Owner>,
+    cx: &mut App,
+) -> Option<WindowHandle<Explorer>> {
+    open_window(root, None, color, owner, true, cx)
+}
+
+fn open_window(
+    root: String,
+    file: Option<PathBuf>,
+    color: u32,
+    owner: Option<Owner>,
+    following: bool,
+    cx: &mut App,
+) -> Option<WindowHandle<Explorer>> {
     let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
-    let _ = cx.open_window(
+    cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some(format!("Explorer — {}", short_path(&root)).into()),
+                title: Some(window_title(&root).into()),
                 ..Default::default()
             }),
+            focus: !following,
             ..Default::default()
         },
         |_, cx| {
             cx.new(|cx| {
                 let mut e = Explorer::new(PathBuf::from(root), color, owner, cx);
+                e.following = following;
                 if let Some(f) = file {
                     e.select(f);
                 }
                 e
             })
         },
-    );
+    )
+    .ok()
+}
+
+fn window_title(root: &str) -> String {
+    format!("Explorer — {}", short_path(root))
 }
 
 struct Entry {
@@ -194,6 +223,8 @@ pub struct Explorer {
     back: Vec<PathBuf>,
     /// 読み込んだ後に移る見出し（`a.md#見出し`）
     pending_anchor: Option<String>,
+    /// Project の Board に合わせて場所が切り替わるウィンドウか
+    following: bool,
 }
 
 impl Explorer {
@@ -216,9 +247,39 @@ impl Explorer {
             flash: Flash::default(),
             back: vec![],
             pending_anchor: None,
+            following: false,
         };
         e.rebuild();
         e
+    }
+
+    /// 見る場所を `root` に移す（Project の Board を切り替えたとき）。
+    /// 同じ場所なら何もしない（開いているフォルダ・選んでいるファイルをそのまま残す）。
+    pub fn retarget(
+        &mut self,
+        root: PathBuf,
+        owner: Option<Owner>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if root == self.root {
+            return;
+        }
+        window.set_window_title(&window_title(&root.display().to_string()));
+        self.expanded = vec![root.clone()];
+        self.root = root;
+        self.owner = owner;
+        self.selected = None;
+        self.content = Content::Empty;
+        self.doc.clear();
+        self.note = None;
+        self.sel.clear();
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.menu = None;
+        self.back.clear();
+        self.pending_anchor = None;
+        self.rebuild();
+        cx.notify();
     }
 
     /// ファイルを選び、そこまでのフォルダを開く。
@@ -1232,6 +1293,14 @@ impl Render for Explorer {
                             .text_color(theme::dim())
                             .child(short_path(&self.root.display().to_string())),
                     )
+                    .when(self.following, |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child("Project の Board に合わせて切り替わります"),
+                        )
+                    })
                     .when_some(self.owner.as_ref().and_then(|o| o.epic), |d, id| {
                         d.child(
                             div()

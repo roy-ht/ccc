@@ -74,7 +74,7 @@ impl BoardApp {
                     format!("Project「{}」を保存しました", p.name)
                 });
                 self.reload();
-                self.scope = Scope::Project(p.id);
+                self.change_scope(Scope::Project(p.id), cx);
             }
             Err(e) => form.error = Some(e.to_string().trim_start_matches("invalid: ").to_string()),
         }
