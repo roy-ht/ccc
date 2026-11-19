@@ -1,14 +1,17 @@
 //! 設定ウィンドウ（全アカウント共通。どのアカウントのウィンドウから開いても同じ内容）。
 //!
+//! 左のサイドバーでセクションを選び、選んだセクションの設定だけを右に出す。
+//!
 //! ```text
-//! ┌ secret（Keychain）: 保存している名前の一覧（どのアカウントが使っているか）/ 追加・上書き / 削除 ┐
-//! │ エージェントに渡す secret: 全アカウントの割り当て / 割り当て先を選んで追加（複数可）          │
-//! │ API の中継が信頼する追加の CA: PEM のファイルのパスの一覧 / 追加・外す                        │
-//! │ PATH に足すディレクトリ: 一覧 / 追加・直す・外す・並べ替え（ui/path_editor.rs）               │
-//! │ 状態の通知: 通知の先・出来事ごとの on/off / Slack の Webhook の URL（ui/notify_editor.rs）     │
-//! │ アカウント: [会社 Claude] [LLM 基盤] [Claude Max]  ← タブで選ぶ                            │
-//! │   認証（状態・扱い・ログイン）/ 環境変数 / claude の設定（profile）を開く                   │
-//! └───────────────────────────────────────────────────────────────────────────────┘
+//! ┌ ccc2 の設定       ┬ （保存の結果などの知らせ）                                              ┐
+//! │ ▸ アカウント       │ アカウント: [会社 Claude] [LLM 基盤] [Claude Max]  ← タブで選ぶ          │
+//! │   決まりごと・記憶 │   認証（状態・扱い・ログイン）/ 環境変数 / claude の設定（profile）を開く │
+//! │   secret          │ 決まりごと・記憶: 共通の決まりごと（渡す先つき）/ アカウントの決まりごと・ │
+//! │   通知            │   短期の記憶・直近の会話の上限（タブで選んだアカウント。ui/memory.rs）    │
+//! │   PATH・証明書     │ secret: Keychain の名前の一覧・追加・削除 / エージェントへの割り当て       │
+//! │                   │ 通知: 通知の先・出来事ごとの on/off / Slack の Webhook（ui/notify_editor.rs）│
+//! │ [設定ファイルを開く]│ PATH・証明書: PATH に足すディレクトリ（ui/path_editor.rs）/ 中継の追加の CA │
+//! └───────────────────┴──────────────────────────────────────────────────────────────┘
 //! ```
 //! secret の値は画面に出さない（入力は伏せ字、一覧は名前だけ）。
 
@@ -29,7 +32,70 @@ use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+/// 設定のセクション（左のサイドバーで選ぶ）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    /// アカウントごとの認証・環境変数・claude の設定（profile）
+    Accounts,
+    /// Main session の記憶（共通・アカウントの決まりごと、短期の記憶、直近の会話の上限）
+    Rules,
+    /// secret（Keychain）とエージェントへの割り当て
+    Secrets,
+    /// 状態の通知
+    Notify,
+    /// PATH に足すディレクトリと、API の中継が信頼する追加の CA
+    Environment,
+}
+
+impl Section {
+    pub const ALL: [Section; 5] = [
+        Section::Accounts,
+        Section::Rules,
+        Section::Secrets,
+        Section::Notify,
+        Section::Environment,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Accounts => "アカウント",
+            Section::Rules => "決まりごと・記憶",
+            Section::Secrets => "secret",
+            Section::Notify => "通知",
+            Section::Environment => "PATH・証明書",
+        }
+    }
+
+    /// サイドバーで項目の下に出す短い説明。
+    fn detail(self) -> &'static str {
+        match self {
+            Section::Accounts => "認証・環境変数・profile",
+            Section::Rules => "渡す先・短期の記憶",
+            Section::Secrets => "Keychain・割り当て",
+            Section::Notify => "macOS・Slack",
+            Section::Environment => "PATH・追加の CA",
+        }
+    }
+
+    /// 画面確認の命令で使う名前。
+    fn key(self) -> &'static str {
+        match self {
+            Section::Accounts => "accounts",
+            Section::Rules => "rules",
+            Section::Secrets => "secrets",
+            Section::Notify => "notify",
+            Section::Environment => "environment",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Section> {
+        Section::ALL.into_iter().find(|x| x.key() == s)
+    }
+}
+
 pub struct Settings {
+    /// 右に出しているセクション
+    section: Section,
     /// このアプリで開いているアカウントへの送り先（認証の操作・設定の変更を伝える）
     txs: HashMap<String, Sender<Cmd>>,
     store: Store,
@@ -110,6 +176,7 @@ impl Settings {
         let path = cx.new(super::path_editor::PathEditor::new);
         let notify = cx.new(super::notify_editor::NotifyEditor::new);
         let mut s = Settings {
+            section: Section::Accounts,
             txs: HashMap::new(),
             store: Store::default(),
             names: vec![],
@@ -150,6 +217,16 @@ impl Settings {
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = id;
         self.tick(cx);
+        cx.notify();
+    }
+
+    /// セクションを選ぶ（右の欄は先頭から見せる）。
+    pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.section != section {
+            self.section = section;
+            self.note = None;
+            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        }
         cx.notify();
     }
 
@@ -496,6 +573,11 @@ impl Settings {
                 }
             }
             "bottom" => self.scroll.scroll_to_bottom(),
+            // セクションを選ぶ（accounts / rules / secrets / notify / environment）
+            "section" => match Section::from_key(arg.trim()) {
+                Some(sec) => self.show(sec, cx),
+                None => eprintln!("ccc2: unknown settings section: {arg}"),
+            },
             // 上から <px> だけ送る（画面確認で途中の欄を見るため）
             "scroll" => self.scroll.set_offset(gpui::point(
                 gpui::px(0.),
@@ -511,26 +593,60 @@ impl Settings {
     }
 }
 
-impl Render for Settings {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let note = self.note.clone();
+impl Settings {
+    /// 左のサイドバー（タイトル・セクションの一覧・設定ファイルを開く）。
+    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div().flex().flex_col().gap_1();
+        for sec in Section::ALL {
+            let on = sec == self.section;
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("section-{}", sec.key())))
+                    .flex()
+                    .flex_col()
+                    .px_3()
+                    .py(px(6.))
+                    .rounded_md()
+                    .border_l_2()
+                    .border_color(if on {
+                        theme::accent()
+                    } else {
+                        gpui::transparent_black().into()
+                    })
+                    .when(on, |d| d.bg(theme::card_selected()))
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .text_color(if on { theme::text() } else { theme::dim() })
+                            .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .child(sec.label()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(sec.detail()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(sec, cx))),
+            );
+        }
         div()
-            .id("settings")
             .flex()
             .flex_col()
-            .gap_5()
-            .size_full()
-            .p_5()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .bg(theme::bg())
-            .text_color(theme::text())
-            .text_size(px(13.))
+            .flex_shrink_0()
+            .w(px(190.))
+            .h_full()
+            .gap_4()
+            .p_3()
+            .border_r_1()
+            .border_color(theme::border())
+            .bg(theme::card())
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .px_1()
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
@@ -542,38 +658,87 @@ impl Render for Settings {
                             .text_xs()
                             .text_color(theme::dim())
                             .child("すべてのアカウントで共通"),
-                    )
-                    .child(div().flex_1())
-                    .child(button(
-                        "open-config",
-                        "設定ファイルを開く",
-                        theme::dim(),
-                        cx.listener(|_, _, _, _| {
-                            let _ = std::process::Command::new("open")
-                                .arg("-t")
-                                .arg(Config::path())
-                                .spawn();
-                        }),
-                    )),
+                    ),
             )
-            .when_some(note, |d, (ok, s)| {
-                d.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if ok { theme::ok() } else { theme::danger() })
-                        .child(s),
-                )
-            })
-            .child(self.secrets_section(cx))
-            .child(self.assign_section(cx))
-            .child(self.ca_section(cx))
-            .child(self.path.clone())
-            .child(self.notify.clone())
-            .child(self.account_section(cx))
-            .child(self.memory.clone())
+            .child(list)
+            .child(div().flex_1())
+            .child(button(
+                "open-config",
+                "設定ファイルを開く",
+                theme::dim(),
+                cx.listener(|_, _, _, _| {
+                    let _ = std::process::Command::new("open")
+                        .arg("-t")
+                        .arg(Config::path())
+                        .spawn();
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// 選んでいるセクションの中身。
+    fn section_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        match self.section {
+            Section::Accounts => vec![self.account_section(cx)],
+            Section::Rules => vec![
+                self.account_picker(
+                    "アカウントの決まりごと・短期の記憶・直近の会話は、ここで選んだアカウントのものを出します（アカウント共通の決まりごとはどれを選んでも同じ）",
+                    cx,
+                ),
+                self.memory.clone().into_any_element(),
+            ],
+            Section::Secrets => vec![self.secrets_section(cx), self.assign_section(cx)],
+            Section::Notify => vec![self.notify.clone().into_any_element()],
+            Section::Environment => vec![
+                self.path.clone().into_any_element(),
+                self.ca_section(cx),
+            ],
+        }
+    }
+}
+
+impl Render for Settings {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let note = self.note.clone();
+        let body = self.section_body(cx);
+        div()
+            .flex()
+            .size_full()
+            .bg(theme::bg())
+            .text_color(theme::text())
+            .text_size(px(13.))
+            .child(self.sidebar(cx))
+            .child(
+                div()
+                    .id("settings")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_5()
+                    .p_5()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(15.))
+                            .child(self.section.label()),
+                    )
+                    .when_some(note, |d, (ok, s)| {
+                        d.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(if ok { theme::ok() } else { theme::danger() })
+                                .child(s),
+                        )
+                    })
+                    .children(body),
+            )
     }
 }
 

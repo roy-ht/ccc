@@ -1390,7 +1390,12 @@ fn rules_and_memos_for_main() {
     let root = dir.path();
     let common =
         ccc2_board::CommonRules::open(&ccc2_board::memory::common_rules_path(root)).unwrap();
-    common.add("共通の約束").unwrap();
+    common
+        .add("共通の約束", ccc2_board::RuleTarget::Main)
+        .unwrap();
+    common
+        .add("Epic Agent への約束", ccc2_board::RuleTarget::Epic)
+        .unwrap();
     let s = Server {
         board: Board::open_in_memory().unwrap(),
         role: Role::Main,
@@ -1404,6 +1409,12 @@ fn rules_and_memos_for_main() {
     );
     assert!(!err, "{text}");
     assert!(text.contains("a1") && text.contains("共通の約束"), "{text}");
+    // 一覧に渡す先が出る（Epic Agent にだけ渡すものも、渡す先つきで見える）
+    assert!(text.contains("（渡す先: Main）共通の約束"), "{text}");
+    assert!(
+        text.contains("（渡す先: Epic Agent）Epic Agent への約束"),
+        "{text}"
+    );
     // 自分で変えた分は知らせない印
     let fp = s.board.get_meta(ccc2_board::memory::RULES_ACK_KEY).unwrap();
     let want = ccc2_board::memory::rules_fingerprint(
@@ -1423,7 +1434,7 @@ fn rules_and_memos_for_main() {
     assert!(err && text.contains("画面"), "{text}");
     assert_eq!(
         common.list().unwrap().len(),
-        ccc2_board::memory::DEFAULT_COMMON_RULES.len() + 1
+        ccc2_board::memory::DEFAULT_COMMON_RULES.len() + 2
     );
     let (err, _) = call(&s, "rules", json!({"action": "remove", "id": 1}));
     assert!(!err);

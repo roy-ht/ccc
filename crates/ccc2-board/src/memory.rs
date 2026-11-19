@@ -40,6 +40,57 @@ impl RuleScope {
     }
 }
 
+/// アカウント共通の決まりごとを渡す先（人間が画面で 1 件ごとに選ぶ）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RuleTarget {
+    /// Main session にだけ渡す（既定。以前からある決まりごともこれになる）
+    #[default]
+    Main,
+    /// Epic Agent にだけ渡す（普通の Epic と手動の Epic）
+    Epic,
+    /// Main session と Epic Agent の両方に渡す
+    Both,
+}
+
+impl RuleTarget {
+    pub const ALL: [RuleTarget; 3] = [RuleTarget::Main, RuleTarget::Epic, RuleTarget::Both];
+
+    /// DB に入れる値。
+    pub fn key(self) -> &'static str {
+        match self {
+            RuleTarget::Main => "main",
+            RuleTarget::Epic => "epic",
+            RuleTarget::Both => "both",
+        }
+    }
+
+    /// DB の値から読む（知らない値は Main にする）。
+    pub fn from_key(s: &str) -> RuleTarget {
+        match s {
+            "epic" => RuleTarget::Epic,
+            "both" => RuleTarget::Both,
+            _ => RuleTarget::Main,
+        }
+    }
+
+    /// 画面・一覧に出す名前。
+    pub fn label(self) -> &'static str {
+        match self {
+            RuleTarget::Main => "Main",
+            RuleTarget::Epic => "Epic Agent",
+            RuleTarget::Both => "両方",
+        }
+    }
+
+    pub fn to_main(self) -> bool {
+        matches!(self, RuleTarget::Main | RuleTarget::Both)
+    }
+
+    pub fn to_epic(self) -> bool {
+        matches!(self, RuleTarget::Epic | RuleTarget::Both)
+    }
+}
+
 /// 決まりごと・短期の記憶の 1 件。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryItem {
@@ -47,6 +98,8 @@ pub struct MemoryItem {
     pub text: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 渡す先。アカウント共通の決まりごとだけが使う（アカウントの決まりごと・短期の記憶は常に Main）
+    pub target: RuleTarget,
 }
 
 /// アカウント共通の決まりごとの最初の内容。もとは Main session への指示（MAIN_PROMPT・MCP の instructions）に
@@ -63,7 +116,10 @@ pub(crate) const COMMON_LAYOUT: crate::migrate::Layout = crate::migrate::Layout 
     name: "アカウント共通の決まりごと",
     base_version: 1,
     base: COMMON_BASE,
-    steps: &[],
+    steps: &[
+        // 版 2: 渡す先（main / epic / both）。前からあるものは今までどおり Main にだけ渡す
+        "ALTER TABLE rules ADD COLUMN target TEXT NOT NULL DEFAULT 'main';",
+    ],
 };
 
 /// 版 1 の表（**書き換えない**）。
@@ -144,21 +200,71 @@ impl CommonRules {
         if v < COMMON_LAYOUT.base_version {
             return Ok(vec![]);
         }
-        list(&conn, "rules")
+        // 読むだけなので移行はしない。渡す先の列が無い古い版は、すべて Main とみなす
+        if v < 2 {
+            return list(&conn, "rules");
+        }
+        list_common(&conn)
     }
 
     pub fn list(&self) -> Result<Vec<MemoryItem>> {
-        list(&self.conn, "rules")
+        list_common(&self.conn)
     }
-    pub fn add(&self, text: &str) -> Result<MemoryItem> {
-        add(&self.conn, "rules", text, MAX_RULES)
+    pub fn add(&self, text: &str, target: RuleTarget) -> Result<MemoryItem> {
+        let id = add(&self.conn, "rules", text, MAX_RULES)?.id;
+        self.set_target(id, target)
     }
     pub fn edit(&self, id: i64, text: &str) -> Result<MemoryItem> {
-        edit(&self.conn, "rules", id, text)
+        edit(&self.conn, "rules", id, text)?;
+        self.get(id)
+    }
+    /// 渡す先を変える（本文と更新の時刻は変えない）。
+    pub fn set_target(&self, id: i64, target: RuleTarget) -> Result<MemoryItem> {
+        let n = self.conn.execute(
+            "UPDATE rules SET target = ?2 WHERE id = ?1",
+            params![id, target.key()],
+        )?;
+        if n == 0 {
+            return Err(Error::NotFound(format!("決まりごと {id}")));
+        }
+        self.get(id)
     }
     pub fn remove(&self, id: i64) -> Result<()> {
         remove(&self.conn, "rules", id)
     }
+    fn get(&self, id: i64) -> Result<MemoryItem> {
+        self.list()?
+            .into_iter()
+            .find(|i| i.id == id)
+            .ok_or_else(|| Error::NotFound(format!("決まりごと {id}")))
+    }
+}
+
+/// 共通の決まりごと（渡す先を含む。古い順）。
+fn list_common(conn: &Connection) -> Result<Vec<MemoryItem>> {
+    query_list(
+        conn,
+        "SELECT id, text, created_at, updated_at, target FROM rules ORDER BY id",
+        [],
+        |r| {
+            Ok(MemoryItem {
+                id: r.get(0)?,
+                text: r.get(1)?,
+                created_at: r.get(2)?,
+                updated_at: r.get(3)?,
+                target: RuleTarget::from_key(&r.get::<_, String>(4)?),
+            })
+        },
+    )
+}
+
+/// Epic Agent に渡す共通の決まりごと（渡す先が Epic Agent・両方のもの）。
+pub fn epic_rules(common: &[MemoryItem]) -> Vec<MemoryItem> {
+    common
+        .iter()
+        .filter(|i| i.target.to_epic())
+        .cloned()
+        .collect()
 }
 
 impl crate::Board {
@@ -215,6 +321,7 @@ fn list(conn: &Connection, table: &str) -> Result<Vec<MemoryItem>> {
                 text: r.get(1)?,
                 created_at: r.get(2)?,
                 updated_at: r.get(3)?,
+                target: RuleTarget::Main,
             })
         },
     )
@@ -287,15 +394,38 @@ fn remove(conn: &Connection, table: &str, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// 決まりごと（共通とアカウント）の指紋。変わったかどうか（起動中の Main への知らせ）を決めるのに使う。
+/// Main session に関係する決まりごとの指紋。変わったかどうか（起動中の Main への知らせ）を決めるのに使う。
+/// 共通の決まりごとのうち Epic Agent にだけ渡すものは、番号と渡す先だけを数える
+/// （本文を直しても Main には知らせない。Main に渡す・渡さないが変わったときは知らせる）。
 pub fn rules_fingerprint(common: &[MemoryItem], account: &[MemoryItem]) -> u64 {
+    fingerprint_of([(b'c', common), (b'a', account)], |tag, i| {
+        tag == b'a' || i.target.to_main()
+    })
+}
+
+/// Epic Agent に渡す共通の決まりごとの指紋（起動中の Epic Agent への知らせに使う）。
+pub fn epic_rules_fingerprint(common: &[MemoryItem]) -> u64 {
+    let epic = epic_rules(common);
+    fingerprint_of([(b'c', epic.as_slice())], |_, _| true)
+}
+
+/// FNV-1a。`with_text` が偽の項目は番号と渡す先だけを数える。
+fn fingerprint_of<'a>(
+    groups: impl IntoIterator<Item = (u8, &'a [MemoryItem])>,
+    with_text: impl Fn(u8, &MemoryItem) -> bool,
+) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
-    for (tag, items) in [(b'c', common), (b'a', account)] {
+    for (tag, items) in groups {
         for i in items {
-            for b in [tag]
+            let text: &[u8] = if with_text(tag, i) {
+                i.text.as_bytes()
+            } else {
+                &[]
+            };
+            for b in [tag, i.target.key().as_bytes()[0]]
                 .iter()
                 .chain(i.id.to_le_bytes().iter())
-                .chain(i.text.as_bytes())
+                .chain(text)
                 .chain([0u8].iter())
             {
                 h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
@@ -305,25 +435,88 @@ pub fn rules_fingerprint(common: &[MemoryItem], account: &[MemoryItem]) -> u64 {
     h
 }
 
+/// 決まりごとの一覧をどこに出すか（Epic Agent にだけ渡す共通の決まりごとの扱いが違う）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulesView {
+    /// Main session の起動のときの指示: Epic Agent にだけ渡すものは入れない
+    MainPrompt,
+    /// 起動中の Main session への知らせ: Epic Agent にだけ渡すものは番号だけ
+    MainNotice,
+    /// MCP の rules の一覧: すべて（渡す先つき）
+    List,
+}
+
 /// 決まりごとを Markdown の箇条書きにする（起動のときの指示・知らせ・MCP の一覧で同じ形にする）。
-/// 番号は共通が `c<id>`、アカウントが `a<id>`（MCP で直す・消すときに使う）。
-pub fn format_rules(common: &[MemoryItem], account: &[MemoryItem]) -> String {
-    let mut s = String::new();
-    let mut section = |title: &str, prefix: &str, items: &[MemoryItem]| {
-        s.push_str(&format!("### {title}\n"));
-        if items.is_empty() {
-            s.push_str("（なし）\n");
+/// 番号は共通が `c<id>`、アカウントが `a<id>`（MCP で直す・消すときに使う）。共通の決まりごとには渡す先を添える。
+pub fn format_rules(common: &[MemoryItem], account: &[MemoryItem], view: RulesView) -> String {
+    let (to_main, epic_only): (Vec<&MemoryItem>, Vec<&MemoryItem>) =
+        common.iter().partition(|i| i.target.to_main());
+    let mut s = String::from("### アカウント共通（人間が ccc2 の画面で編集する）\n");
+    if to_main.is_empty() {
+        s.push_str("（なし）\n");
+    }
+    for i in to_main {
+        s.push_str(&format!(
+            "- [c{}]（渡す先: {}）{}\n",
+            i.id,
+            target_note(i.target),
+            one_line(&i.text)
+        ));
+    }
+    match view {
+        RulesView::MainPrompt => {}
+        _ if epic_only.is_empty() => {}
+        RulesView::MainNotice => s.push_str(&format!(
+            "（このほか、Epic Agent にだけ渡すもの: {}。あなたへの約束ではありません。本文は rules の list で見られます）\n",
+            epic_only
+                .iter()
+                .map(|i| format!("c{}", i.id))
+                .collect::<Vec<_>>()
+                .join("・")
+        )),
+        RulesView::List => {
+            s.push_str(
+                "### アカウント共通のうち Epic Agent にだけ渡すもの（Main session への約束ではない）\n",
+            );
+            for i in epic_only {
+                s.push_str(&format!("- [c{}]（渡す先: Epic Agent）{}\n", i.id, one_line(&i.text)));
+            }
         }
-        for i in items {
-            s.push_str(&format!("- [{prefix}{}] {}\n", i.id, one_line(&i.text)));
-        }
-    };
-    section(
-        "アカウント共通（人間が ccc2 の画面で編集する）",
-        "c",
-        common,
+    }
+    s.push_str("### このアカウント（Main session だけ）\n");
+    if account.is_empty() {
+        s.push_str("（なし）\n");
+    }
+    for i in account {
+        s.push_str(&format!("- [a{}] {}\n", i.id, one_line(&i.text)));
+    }
+    s
+}
+
+/// 一覧に添える渡す先の説明。
+fn target_note(t: RuleTarget) -> &'static str {
+    match t {
+        RuleTarget::Main => "Main",
+        RuleTarget::Epic => "Epic Agent",
+        RuleTarget::Both => "Main・Epic Agent の両方",
+    }
+}
+
+/// Epic Agent の役割の説明に足す「人間の決まりごと」の節（渡す先が Epic Agent・両方のもの。無ければ空）。
+pub fn epic_rules_section(common: &[MemoryItem]) -> String {
+    let rules = epic_rules(common);
+    if rules.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from(
+        "\n# 人間の決まりごと（アカウント共通）\n\n\
+         人間が ccc2 の設定の画面で、Epic Agent に渡すと決めた約束です。必ず守ってください。\
+         Project の追加の指示と同じく、ほかの指示（ユーザーの設定の CLAUDE.md など）より優先します\
+         （ただし ccc2 の Epic Agent の役割の説明と食い違うときは、ask で相談します）。\n\n",
     );
-    section("このアカウント", "a", account);
+    for i in rules {
+        s.push_str(&format!("- [c{}] {}\n", i.id, one_line(&i.text)));
+    }
     s
 }
 
@@ -367,7 +560,7 @@ mod tests {
         for r in &first {
             c.remove(r.id).unwrap();
         }
-        let added = c.add("  共通の好み  ").unwrap();
+        let added = c.add("  共通の好み  ", RuleTarget::Main).unwrap();
         assert_eq!(added.text, "共通の好み");
         drop(c);
         let c = CommonRules::open(&path).unwrap();
@@ -414,18 +607,111 @@ mod tests {
             text: t.into(),
             created_at: 0,
             updated_at: 0,
+            target: RuleTarget::Main,
         };
         let c = vec![item(1, "共通")];
         let a = vec![item(2, "自分\n続き")];
         assert_ne!(rules_fingerprint(&c, &a), rules_fingerprint(&a, &c));
         assert_ne!(rules_fingerprint(&c, &a), rules_fingerprint(&c, &[]));
-        let s = format_rules(&c, &a);
-        assert!(s.contains("- [c1] 共通"), "{s}");
+        let s = format_rules(&c, &a, RulesView::MainPrompt);
+        assert!(s.contains("- [c1]（渡す先: Main）共通"), "{s}");
         assert!(s.contains("- [a2] 自分\n  続き"), "{s}");
         assert_eq!(format_memos(&[]), "（なし）\n");
         assert_eq!(parse_item_ref("a12", 'a'), Some(12));
         assert_eq!(parse_item_ref("12", 'a'), Some(12));
         assert_eq!(parse_item_ref("c12", 'a'), None);
+    }
+
+    /// 版 1 の rules.db（渡す先の列が無い）は、開くと前からある決まりごとがすべて Main になる。
+    /// 読むだけ（移行しない）でも Main とみなす
+    #[test]
+    fn old_common_rules_become_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = common_rules_path(dir.path());
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(COMMON_BASE).unwrap();
+            c.execute_batch(
+                "INSERT INTO rules (text, created_at, updated_at) VALUES ('前からある約束', 1, 1);
+                 INSERT INTO meta (key, value) VALUES ('seeded', '1');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let read = CommonRules::read(&path).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].target, RuleTarget::Main);
+        let c = CommonRules::open(&path).unwrap();
+        let list = c.list().unwrap();
+        assert_eq!(list.len(), 1, "最初の内容を入れ直さない");
+        assert_eq!(
+            (list[0].text.as_str(), list[0].target),
+            ("前からある約束", RuleTarget::Main)
+        );
+        // 渡す先を変えて保存できる（本文と時刻は変えない）
+        let r = c.set_target(list[0].id, RuleTarget::Epic).unwrap();
+        assert_eq!((r.target, r.updated_at), (RuleTarget::Epic, 1));
+        assert_eq!(
+            CommonRules::read(&path).unwrap()[0].target,
+            RuleTarget::Epic
+        );
+        // 直しても渡す先は残る
+        let r = c.edit(r.id, "直した約束").unwrap();
+        assert_eq!(r.target, RuleTarget::Epic);
+        let n = c.add("両方の約束", RuleTarget::Both).unwrap();
+        assert_eq!(n.target, RuleTarget::Both);
+        assert!(c.set_target(999, RuleTarget::Main).is_err());
+    }
+
+    /// 渡す先で分ける: Main の指示には Main・両方だけ、Epic Agent の節には Epic Agent・両方だけ
+    #[test]
+    fn rules_are_split_by_target() {
+        let item = |id, t: &str, target| MemoryItem {
+            id,
+            text: t.into(),
+            created_at: 0,
+            updated_at: 0,
+            target,
+        };
+        let c = vec![
+            item(1, "Main だけ", RuleTarget::Main),
+            item(2, "Epic だけ", RuleTarget::Epic),
+            item(3, "両方", RuleTarget::Both),
+        ];
+        let a = vec![item(4, "アカウント", RuleTarget::Main)];
+        let p = format_rules(&c, &a, RulesView::MainPrompt);
+        assert!(p.contains("[c1]（渡す先: Main）Main だけ"), "{p}");
+        assert!(
+            p.contains("[c3]（渡す先: Main・Epic Agent の両方）両方"),
+            "{p}"
+        );
+        assert!(!p.contains("[c2]") && !p.contains("Epic だけ"), "{p}");
+        assert!(p.contains("[a4] アカウント"), "{p}");
+        let n = format_rules(&c, &a, RulesView::MainNotice);
+        assert!(n.contains("Epic Agent にだけ渡すもの: c2"), "{n}");
+        assert!(!n.contains("Epic だけ"), "{n}");
+        let l = format_rules(&c, &a, RulesView::List);
+        assert!(l.contains("[c2]（渡す先: Epic Agent）Epic だけ"), "{l}");
+        let e = epic_rules_section(&c);
+        assert!(
+            e.contains("- [c2] Epic だけ") && e.contains("- [c3] 両方"),
+            "{e}"
+        );
+        assert!(!e.contains("Main だけ") && !e.contains("[a4]"), "{e}");
+        assert_eq!(epic_rules_section(&c[..1]), "");
+
+        // Main の指紋: Epic Agent にだけ渡すものの本文は数えない。渡す先が変われば変わる
+        let fp = rules_fingerprint(&c, &a);
+        let mut c2 = c.clone();
+        c2[1].text = "Epic だけ（直した）".into();
+        assert_eq!(rules_fingerprint(&c2, &a), fp);
+        assert_ne!(epic_rules_fingerprint(&c2), epic_rules_fingerprint(&c));
+        c2[1].target = RuleTarget::Both;
+        assert_ne!(rules_fingerprint(&c2, &a), fp);
+        // Epic の指紋: Main だけのものを直しても変わらない
+        let mut c3 = c.clone();
+        c3[0].text = "Main だけ（直した）".into();
+        assert_eq!(epic_rules_fingerprint(&c3), epic_rules_fingerprint(&c));
     }
 
     #[test]

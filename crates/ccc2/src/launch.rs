@@ -397,7 +397,11 @@ impl MainMemory {
              あなたは起動し直すたびに新しい会話で始まります。前の会話から続けられるよう、ccc2 が次を渡します。\n\n\
              ## 決まりごと（長く守る約束。必ず守ってください）\n",
         );
-        s.push_str(&memory::format_rules(&self.common, &self.rules));
+        s.push_str(&memory::format_rules(
+            &self.common,
+            &self.rules,
+            memory::RulesView::MainPrompt,
+        ));
         s.push_str(
             "\n## 短期の記憶（まだ終わっていないこと。済んだら memo の remove で消してください）\n",
         );
@@ -549,11 +553,13 @@ pub fn login(account: &Account, paths: &Paths) -> RunRequest {
     req
 }
 
+/// `rules` はアカウント共通の決まりごと（渡す先が Epic Agent・両方のものを役割の説明に足す）。
 pub fn worker(
     account: &Account,
     paths: &Paths,
     epic: &Epic,
     project: Option<&Project>,
+    rules: &[MemoryItem],
 ) -> std::io::Result<RunRequest> {
     let db = paths.board_db().display().to_string();
     let name = epic.agent_name();
@@ -579,7 +585,7 @@ pub fn worker(
         "--allowedTools".into(),
         "mcp__ccc2".into(),
         "--append-system-prompt".into(),
-        worker_system_prompt(epic, project),
+        worker_system_prompt(epic, project, rules),
     ]);
     if let Some(m) = &account.worker_model {
         argv.extend(["--model".into(), m.clone()]);
@@ -623,16 +629,22 @@ pub fn worker(
     ))
 }
 
-/// Epic Agent の役割の説明（`--append-system-prompt`）。Project の追加の指示があれば後ろに足す。
-/// 起動のたび（起こし直し・開き直しの `--resume` を含む）に今の Project の設定から作るので、
-/// 追加の指示を直すと次に起動する Epic Agent から効く。worktree にはファイルを作らない
-pub fn worker_system_prompt(epic: &Epic, project: Option<&Project>) -> String {
+/// Epic Agent の役割の説明（`--append-system-prompt`）。アカウント共通の決まりごとのうち Epic Agent に渡すもの
+/// （`rules` の渡す先が Epic Agent・両方のもの）と、Project の追加の指示があれば後ろに足す。
+/// 起動のたび（起こし直し・開き直しの `--resume` を含む）に今の決まりごと・Project の設定から作るので、
+/// 直すと次に起動する Epic Agent から効く。worktree にはファイルを作らない
+pub fn worker_system_prompt(
+    epic: &Epic,
+    project: Option<&Project>,
+    rules: &[MemoryItem],
+) -> String {
     // 手動の Epic は人間と対話して進めるので、役割の説明を分ける
     let mut s = if epic.manual {
         MANUAL_WORKER_PROMPT.to_string()
     } else {
         WORKER_PROMPT.to_string()
     };
+    s.push_str(&memory::epic_rules_section(rules));
     if let Some(extra) = project
         .map(|p| (p, p.instructions.trim()))
         .filter(|(_, t)| !t.is_empty())
@@ -961,7 +973,7 @@ mod tests {
     }
 
     use super::*;
-    use ccc2_board::{Board, NewEpic, NewProject};
+    use ccc2_board::{Board, NewEpic, NewProject, RuleTarget};
 
     fn empty_memory() -> MainMemory {
         MainMemory {
@@ -1103,18 +1115,36 @@ mod tests {
         chat.ingest_all().unwrap();
         let mut mem = MainMemory::load(&board, Some(&chat));
         // 共通の決まりごとは ~/.ccc2/rules.db から読む（ここでは直接入れる）
-        mem.common = vec![MemoryItem {
-            id: 1,
-            text: "人間には日本語で、短く要点から話す。".into(),
+        // 渡す先が Main・両方のものだけが入り、Epic Agent にだけ渡すものは入らない
+        let rule = |id, text: &str, target| MemoryItem {
+            id,
+            text: text.into(),
             created_at: 0,
             updated_at: 0,
-        }];
+            target,
+        };
+        mem.common = vec![
+            rule(1, "人間には日本語で、短く要点から話す。", RuleTarget::Main),
+            rule(2, "/tmp を使わない", RuleTarget::Epic),
+            rule(3, "両方に渡す約束", RuleTarget::Both),
+        ];
         let a = Account::new("acct", 0);
         assert_eq!(a.main_recall_chars, 7000);
         let req = main_session(&a, &p, &mem).unwrap();
         let sp = flag(&req.argv, "--append-system-prompt").unwrap();
         assert!(sp.starts_with(MAIN_PROMPT), "役割の説明の後に記憶を足す");
-        assert!(sp.contains("- [c1] 人間には日本語で"), "{sp}");
+        assert!(
+            sp.contains("- [c1]（渡す先: Main）人間には日本語で"),
+            "{sp}"
+        );
+        assert!(
+            sp.contains("- [c3]（渡す先: Main・Epic Agent の両方）両方に渡す約束"),
+            "{sp}"
+        );
+        assert!(
+            !sp.contains("[c2]") && !sp.contains("/tmp を使わない"),
+            "{sp}"
+        );
         assert!(sp.contains("- [a1] target/ は片付けてよい"), "{sp}");
         assert!(
             sp.contains("- [m1] 起動し直した後に ccc の片付けの設定へ target/ を足す"),
@@ -1309,7 +1339,7 @@ mod tests {
         );
 
         let t = epic(None);
-        worker(&a, &p, &t, None).unwrap();
+        worker(&a, &p, &t, None, &[]).unwrap();
         let args = mcp_args_of(&p, &t.agent_name());
         assert_eq!(flag(&args, "--role").as_deref(), Some("worker"));
         assert_eq!(flag(&args, "--epic"), Some(t.id.to_string()));
@@ -1340,7 +1370,7 @@ mod tests {
             instructions: String::new(),
             auto_cleanup_off: false,
         };
-        let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
+        let req = worker(&a, &p, &epic(None), Some(&project), &[]).unwrap();
         let real = std::fs::canonicalize(pdir.join("data/out")).unwrap();
         let dirs: Vec<&String> = req
             .argv
@@ -1386,7 +1416,7 @@ mod tests {
         crate::profile::prepare_claude_json(&p, &trust_list(&cwd.display().to_string(), &trust))
             .unwrap();
         let a = Account::new("acct", 0);
-        let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
+        let req = worker(&a, &p, &epic(None), Some(&project), &[]).unwrap();
         let dirs: Vec<&String> = req
             .argv
             .windows(2)
@@ -1423,7 +1453,7 @@ mod tests {
         let trust = trusted_dirs(Some(&project));
         assert_eq!(trust, [real(&pdir), real(&pdir.join("data/out"))]);
         // --add-dir で渡すものはすべて信頼済みにする
-        let req = worker(&a, &p, &epic(None), Some(&project)).unwrap();
+        let req = worker(&a, &p, &epic(None), Some(&project), &[]).unwrap();
         for w in req.argv.windows(2).filter(|w| w[0] == "--add-dir") {
             assert!(trust.contains(&w[1]), "{}", w[1]);
         }
@@ -1464,7 +1494,7 @@ mod tests {
         let mut e = epic(None);
         e.manual = true;
         e.title = String::new();
-        let req = worker(&a, &p, &e, None).unwrap();
+        let req = worker(&a, &p, &e, None, &[]).unwrap();
         assert!(req.argv.iter().any(|x| x == MANUAL_WORKER_PROMPT));
         assert!(!req.argv.iter().any(|x| x == WORKER_PROMPT));
         let last = req.argv.last().unwrap();
@@ -1480,7 +1510,7 @@ mod tests {
         // 再開のときも人間の指示を待つ
         assert!(resume_prompt(&e).contains("人間の指示を待って"));
         // 普通の Epic は今まで通り
-        let req = worker(&a, &p, &epic(None), None).unwrap();
+        let req = worker(&a, &p, &epic(None), None, &[]).unwrap();
         assert!(req.argv.iter().any(|x| x == WORKER_PROMPT));
     }
 
@@ -1495,7 +1525,7 @@ mod tests {
         let mut a = Account::new("acct", 0);
         let path = |r: &RunRequest| r.env.get("PATH").cloned().unwrap_or_default();
         // 設定が無ければ（古い設定）、取り込んだ PATH のまま
-        let req = worker(&a, &p, &epic(None), None).unwrap();
+        let req = worker(&a, &p, &epic(None), None, &[]).unwrap();
         assert_eq!(
             path(&req),
             crate::search_path::compose(&[], &crate::search_path::base())
@@ -1507,7 +1537,7 @@ mod tests {
         .unwrap();
         a.env.insert("PATH".into(), "/usr/bin:/bin".into());
         for req in [
-            worker(&a, &p, &epic(None), None).unwrap(),
+            worker(&a, &p, &epic(None), None, &[]).unwrap(),
             main_session(&a, &p, &empty_memory()).unwrap(),
             login(&a, &p),
         ] {
@@ -1520,12 +1550,12 @@ mod tests {
         let (_t, p) = paths();
         let mut a = Account::new("acct", 0);
         a.worker_permission_mode = Some("acceptEdits".into());
-        let req = worker(&a, &p, &epic(None), None).unwrap();
+        let req = worker(&a, &p, &epic(None), None, &[]).unwrap();
         assert_eq!(
             flag(&req.argv, "--permission-mode").as_deref(),
             Some("acceptEdits")
         );
-        let req = worker(&a, &p, &epic(Some("plan")), None).unwrap();
+        let req = worker(&a, &p, &epic(Some("plan")), None, &[]).unwrap();
         assert_eq!(
             flag(&req.argv, "--permission-mode").as_deref(),
             Some("plan")
@@ -1569,7 +1599,7 @@ mod tests {
             })
             .unwrap()
         };
-        let req = worker(&a, &p, &e(mine.id), Some(&mine)).unwrap();
+        let req = worker(&a, &p, &e(mine.id), Some(&mine), &[]).unwrap();
         let sp = flag(&req.argv, "--append-system-prompt").unwrap();
         assert!(sp.starts_with(WORKER_PROMPT), "役割の説明が先");
         assert!(sp.contains("# Project「mine」の追加の指示"));
@@ -1577,10 +1607,10 @@ mod tests {
         // 最初の入力（最後の引数）には入れない（役割の説明に 1 度だけ）
         assert!(!req.argv.last().unwrap().contains("CLAUDE_CONDUCT"));
 
-        let req = worker(&a, &p, &e(other.id), Some(&other)).unwrap();
+        let req = worker(&a, &p, &e(other.id), Some(&other), &[]).unwrap();
         let sp = flag(&req.argv, "--append-system-prompt").unwrap();
         assert_eq!(sp, WORKER_PROMPT);
-        let req = worker(&a, &p, &e(mine.id), None).unwrap();
+        let req = worker(&a, &p, &e(mine.id), None, &[]).unwrap();
         assert_eq!(
             flag(&req.argv, "--append-system-prompt").unwrap(),
             WORKER_PROMPT
@@ -1589,7 +1619,7 @@ mod tests {
         // 手動の Epic にも入る
         let mut manual = e(mine.id);
         manual.manual = true;
-        let sp = worker_system_prompt(&manual, Some(&mine));
+        let sp = worker_system_prompt(&manual, Some(&mine), &[]);
         assert!(sp.starts_with(MANUAL_WORKER_PROMPT) && sp.contains("CLAUDE_CONDUCT.md"));
 
         // 直したら次の起動（前の会話を続ける --resume）から効く
@@ -1609,13 +1639,83 @@ mod tests {
         let conv = p.claude_dir().join("projects").join("x");
         std::fs::create_dir_all(&conv).unwrap();
         std::fs::write(conv.join("sid-1.jsonl"), "{}").unwrap();
-        let req = worker(&a, &p, &resumed, Some(&mine)).unwrap();
+        let req = worker(&a, &p, &resumed, Some(&mine), &[]).unwrap();
         assert_eq!(flag(&req.argv, "--resume").as_deref(), Some("sid-1"));
         let sp = flag(&req.argv, "--append-system-prompt").unwrap();
         assert!(sp.contains("直した指示") && !sp.contains("CLAUDE_CONDUCT"));
 
         // worktree には何も作らない
         assert_eq!(std::fs::read_dir(&wt).unwrap().count(), 0);
+    }
+
+    /// アカウント共通の決まりごとのうち、渡す先が Epic Agent・両方のものだけが、普通の Epic・手動の Epic・
+    /// 開き直し（--resume）の役割の説明に入る。Main にだけ渡すもの・アカウントの決まりごとは入らない
+    #[test]
+    fn epic_agents_get_rules_for_epic_agents() {
+        let (_t, p) = paths();
+        let a = Account::new("acct", 0);
+        let rule = |id, text: &str, target| MemoryItem {
+            id,
+            text: text.into(),
+            created_at: 0,
+            updated_at: 0,
+            target,
+        };
+        let rules = vec![
+            rule(1, "Main だけの約束", RuleTarget::Main),
+            rule(6, "/tmp を使わない", RuleTarget::Epic),
+            rule(7, "両方に渡す約束", RuleTarget::Both),
+        ];
+        let project = Project {
+            id: 1,
+            name: "mine".into(),
+            host: None,
+            dir: "/w".into(),
+            color: 0,
+            created_at: 0,
+            updated_at: 0,
+            shared: vec![],
+            copied: vec![],
+            cleanup: vec![],
+            instructions: "Project の指示".into(),
+            auto_cleanup_off: false,
+        };
+        let check = |sp: &str, head: &str| {
+            assert!(sp.starts_with(head), "役割の説明が先");
+            assert!(sp.contains("# 人間の決まりごと（アカウント共通）"), "{sp}");
+            assert!(sp.contains("- [c6] /tmp を使わない"), "{sp}");
+            assert!(sp.contains("- [c7] 両方に渡す約束"), "{sp}");
+            assert!(!sp.contains("Main だけの約束"), "{sp}");
+            assert!(sp.contains("Project の指示"), "Project の追加の指示も残る");
+        };
+        let req = worker(&a, &p, &epic(None), Some(&project), &rules).unwrap();
+        check(
+            &flag(&req.argv, "--append-system-prompt").unwrap(),
+            WORKER_PROMPT,
+        );
+        let mut manual = epic(None);
+        manual.manual = true;
+        let req = worker(&a, &p, &manual, None, &rules).unwrap();
+        let sp = flag(&req.argv, "--append-system-prompt").unwrap();
+        assert!(sp.starts_with(MANUAL_WORKER_PROMPT) && sp.contains("- [c6] /tmp を使わない"));
+        // 開き直し（前の会話を続ける）でも、その時点の一覧を渡す
+        let mut resumed = epic(None);
+        resumed.session_id = Some("sid-9".into());
+        let conv = p.claude_dir().join("projects").join("x");
+        std::fs::create_dir_all(&conv).unwrap();
+        std::fs::write(conv.join("sid-9.jsonl"), "{}").unwrap();
+        let req = worker(&a, &p, &resumed, Some(&project), &rules).unwrap();
+        assert_eq!(flag(&req.argv, "--resume").as_deref(), Some("sid-9"));
+        check(
+            &flag(&req.argv, "--append-system-prompt").unwrap(),
+            WORKER_PROMPT,
+        );
+        // Epic Agent に渡すものが無ければ節を足さない
+        let req = worker(&a, &p, &epic(None), None, &rules[..1]).unwrap();
+        assert_eq!(
+            flag(&req.argv, "--append-system-prompt").unwrap(),
+            WORKER_PROMPT
+        );
     }
 
     #[test]
@@ -1635,7 +1735,7 @@ mod tests {
     fn main_and_epic_agents_go_through_the_relay_but_login_does_not() {
         let (_t, p) = paths();
         let a = Account::new("acct", 0);
-        let req = worker(&a, &p, &epic(None), None).unwrap();
+        let req = worker(&a, &p, &epic(None), None, &[]).unwrap();
         let v = &req.argv;
         assert_eq!(v[1], "exec");
         assert_eq!(
@@ -1663,12 +1763,12 @@ mod tests {
         let (_t, p) = paths();
         let a = Account::new("acct", 0);
         let mut e = epic(None);
-        let req = worker(&a, &p, &e, None).unwrap();
+        let req = worker(&a, &p, &e, None, &[]).unwrap();
         assert!(flag(&req.argv, "--resume").is_none());
         e.session_id = Some("sess-9".into());
         // 会話の記録が無ければ続けられないので、Task Board の状態から続けるよう新しく起動する
         assert!(!can_resume(&p, &e));
-        let req = worker(&a, &p, &e, None).unwrap();
+        let req = worker(&a, &p, &e, None, &[]).unwrap();
         assert!(flag(&req.argv, "--resume").is_none());
         let first = req.argv.last().unwrap();
         assert!(
@@ -1680,7 +1780,7 @@ mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::write(proj.join("sess-9.jsonl"), "{}").unwrap();
         assert!(can_resume(&p, &e));
-        let req = worker(&a, &p, &e, None).unwrap();
+        let req = worker(&a, &p, &e, None, &[]).unwrap();
         assert_eq!(flag(&req.argv, "--resume").as_deref(), Some("sess-9"));
         assert!(req.argv.last().unwrap().contains("再開"));
         assert!(!req.argv.last().unwrap().contains("止まった箇所"));
@@ -1696,7 +1796,7 @@ mod tests {
         e.retry_brief =
             Some("この Epic は失敗した後、やり直しになりました。\n失敗の理由: 落ちた".into());
         // 前の会話が無い: 最初の指示＋止まった箇所を調べる手順
-        let req = worker(&a, &p, &e, None).unwrap();
+        let req = worker(&a, &p, &e, None, &[]).unwrap();
         assert!(flag(&req.argv, "--resume").is_none());
         let first = req.argv.last().unwrap();
         for want in [
@@ -1715,7 +1815,7 @@ mod tests {
         let proj = p.claude_dir().join("projects").join("-w");
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::write(proj.join("sess-1.jsonl"), "{}").unwrap();
-        let req = worker(&a, &p, &e, None).unwrap();
+        let req = worker(&a, &p, &e, None, &[]).unwrap();
         assert_eq!(flag(&req.argv, "--resume").as_deref(), Some("sess-1"));
         let first = req.argv.last().unwrap();
         assert!(

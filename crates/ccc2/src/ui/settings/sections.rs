@@ -375,9 +375,8 @@ impl Settings {
             .into_any_element()
     }
 
-    /// アカウントごとの項目（タブで選ぶ）: 認証・環境変数・claude の設定（profile）。
-    pub(super) fn account_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let sel = self.sel();
+    /// アカウントのタブ（アカウントと、決まりごと・記憶のセクションで使う。選んだものは両方で同じ）。
+    pub(super) fn account_picker(&self, hint: &str, cx: &mut Context<Self>) -> AnyElement {
         let mut tabs = div().flex().flex_wrap().items_center().gap_1();
         for a in &self.accounts {
             let on = a.id == self.selected;
@@ -409,13 +408,31 @@ impl Settings {
                     .on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx))),
             );
         }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(tabs)
+            .when(!hint.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(hint.to_string()),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// アカウントごとの項目（タブで選ぶ）: 認証・環境変数・claude の設定（profile）。
+    pub(super) fn account_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sel = self.sel();
         let profile = crate::config::Paths::for_account(&sel.id).profile();
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(section_title("アカウント"))
-            .child(tabs)
+            .child(self.account_picker("", cx))
             .child(
                 div()
                     .flex()
