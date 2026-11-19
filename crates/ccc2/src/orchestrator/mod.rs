@@ -178,6 +178,8 @@ pub struct Orchestrator {
     main_started_at: Option<Instant>,
     /// 起動中の Main session が知っている決まりごとの指紋（変わったら [ccc] で知らせる）
     rules_seen: Option<u64>,
+    /// Epic Agent に渡す共通の決まりごとの指紋（None なら今のものを基準にするだけ）
+    epic_rules_seen: Option<u64>,
     last_rules_check: Option<Instant>,
     last_main_notify: Option<Instant>,
     /// 人間への通知（台帳の更新と配り）を最後に行った時刻
@@ -237,11 +239,46 @@ pub fn check_rules(board: &Board, common: &[MemoryItem], seen: Option<u64>) -> (
     (Some(fp), sent)
 }
 
-/// 決まりごとが変わったときの、Main session への知らせ。
+/// 決まりごとが変わったときの、Main session への知らせ。Main に渡すもの（渡す先が Main・両方の共通の
+/// 決まりごとと、このアカウントの決まりごと）を渡す先つきで並べ、Epic Agent にだけ渡すものは番号だけ添える。
 pub fn rules_notice(common: &[MemoryItem], mine: &[MemoryItem]) -> String {
     format!(
         "[ccc] 人間が ccc2 の画面で決まりごとを変えました。これからは次の一覧に従ってください（起動のときに渡した一覧より、こちらが新しい内容です）。\n\n{}",
-        memory::format_rules(common, mine)
+        memory::format_rules(common, mine, memory::RulesView::MainNotice)
+    )
+}
+
+/// Epic Agent に渡す共通の決まりごとが変わったかを確かめ、変わっていれば `agents`（動いている Epic Agent）に
+/// 最新の一覧を送信待ちに入れる。`seen` が None なら今のものを基準にするだけ。新しい指紋と、知らせた先を返す。
+pub fn check_epic_rules(
+    board: &Board,
+    common: &[MemoryItem],
+    seen: Option<u64>,
+    agents: &[String],
+) -> (Option<u64>, Vec<String>) {
+    let fp = memory::epic_rules_fingerprint(common);
+    if seen.is_none_or(|s| s == fp) {
+        return (Some(fp), vec![]);
+    }
+    let text = epic_rules_notice(common);
+    let sent = agents
+        .iter()
+        .filter(|a| board.enqueue(a, &text).is_ok())
+        .cloned()
+        .collect();
+    (Some(fp), sent)
+}
+
+/// Epic Agent に渡す共通の決まりごとが変わったときの、動いている Epic Agent への知らせ。
+pub fn epic_rules_notice(common: &[MemoryItem]) -> String {
+    let section = memory::epic_rules_section(common);
+    let body = if section.is_empty() {
+        "（Epic Agent に渡す決まりごとは、今はありません）\n".to_string()
+    } else {
+        section.trim_start().to_string()
+    };
+    format!(
+        "[ccc] 人間が ccc2 の画面で、Epic Agent に渡す決まりごと（アカウント共通）を変えました。役割の説明にある「人間の決まりごと」より、こちらが新しい内容です。これからの作業は次の一覧に従ってください（今の作業はそのまま続けます。返事は要りません）。\n\n{body}"
     )
 }
 
@@ -316,6 +353,7 @@ impl Orchestrator {
             stop_at: HashMap::new(),
             main_started_at: None,
             rules_seen: None,
+            epic_rules_seen: None,
             last_rules_check: None,
             last_main_notify: None,
             last_alerts: None,

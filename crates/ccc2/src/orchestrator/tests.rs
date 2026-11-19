@@ -86,7 +86,7 @@ fn rule_changes_are_told_to_the_main_session() {
     assert!(out[0].text.starts_with("[ccc] "), "{}", out[0].text);
     assert!(out[0].text.contains("- [a1] target/ は片付けてよい"));
     // 人間が画面で共通の決まりごとを変えた
-    common.add("共通の新しい約束").unwrap();
+    common.add("共通の新しい約束", RuleTarget::Main).unwrap();
     let c = common.list().unwrap();
     let (seen, sent) = check_rules(&board, &c, seen);
     assert!(sent);
@@ -104,6 +104,80 @@ fn rule_changes_are_told_to_the_main_session() {
     let (_, sent) = check_rules(&board, &c, seen);
     assert!(!sent);
     assert_eq!(board.pending_outbox().unwrap().len(), 2);
+}
+
+/// 渡す先ごとの知らせ: Main への知らせには Main・両方のものを渡す先つきで出し、Epic Agent にだけ渡すものは番号だけ。
+/// Epic Agent にだけ渡すものの本文を直しても Main には知らせず、動いている Epic Agent に知らせる
+#[test]
+fn rule_notices_follow_the_target() {
+    let board = Board::open_in_memory().unwrap();
+    let common = CommonRules::open_in_memory().unwrap();
+    for r in common.list().unwrap() {
+        common.remove(r.id).unwrap();
+    }
+    let main = common.add("Main の約束", RuleTarget::Main).unwrap();
+    let both = common.add("両方の約束", RuleTarget::Both).unwrap();
+    let c = common.list().unwrap();
+    let agents = vec!["epic-3".to_string(), "epic-5".to_string()];
+    let (seen, _) = check_rules(&board, &c, None);
+    let (eseen, told) = check_epic_rules(&board, &c, None, &agents);
+    assert!(told.is_empty(), "起動のときは基準にするだけ");
+
+    // Epic Agent にだけ渡すものを足した: Main にも Epic Agent にも知らせる
+    let epic = common.add("/tmp を使わない", RuleTarget::Epic).unwrap();
+    let c = common.list().unwrap();
+    let (seen, sent) = check_rules(&board, &c, seen);
+    assert!(sent);
+    let (eseen, told) = check_epic_rules(&board, &c, eseen, &agents);
+    assert_eq!(told, agents);
+    let out = board.pending_outbox().unwrap();
+    let to_main = &out[0].text;
+    assert_eq!(out[0].target, launch::MAIN);
+    assert!(
+        to_main.contains(&format!("[c{}]（渡す先: Main）Main の約束", main.id)),
+        "{to_main}"
+    );
+    assert!(
+        to_main.contains(&format!(
+            "[c{}]（渡す先: Main・Epic Agent の両方）両方の約束",
+            both.id
+        )),
+        "{to_main}"
+    );
+    assert!(
+        !to_main.contains("/tmp を使わない"),
+        "本文は Main に出さない: {to_main}"
+    );
+    assert!(
+        to_main.contains(&format!("Epic Agent にだけ渡すもの: c{}", epic.id)),
+        "{to_main}"
+    );
+    let to_epic = &out[1].text;
+    assert_eq!(out[1].target, "epic-3");
+    assert!(to_epic.starts_with("[ccc] "), "{to_epic}");
+    assert!(
+        to_epic.contains(&format!("- [c{}] /tmp を使わない", epic.id)),
+        "{to_epic}"
+    );
+    assert!(
+        to_epic.contains("両方の約束") && !to_epic.contains("Main の約束"),
+        "{to_epic}"
+    );
+
+    // Epic Agent にだけ渡すものの本文を直した: Main には知らせない
+    common.edit(epic.id, "/tmp の下を使わない").unwrap();
+    let c = common.list().unwrap();
+    let (seen, sent) = check_rules(&board, &c, seen);
+    assert!(!sent);
+    let (eseen, told) = check_epic_rules(&board, &c, eseen, &agents[..1]);
+    assert_eq!(told, ["epic-3"]);
+    // Main にだけ渡すものを直した: Epic Agent には知らせない
+    common.edit(main.id, "Main の約束（直した）").unwrap();
+    let c = common.list().unwrap();
+    let (_, sent) = check_rules(&board, &c, seen);
+    assert!(sent);
+    let (_, told) = check_epic_rules(&board, &c, eseen, &agents);
+    assert!(told.is_empty());
 }
 
 #[test]

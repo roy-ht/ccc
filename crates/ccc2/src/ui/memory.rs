@@ -1,14 +1,15 @@
 //! 設定ウィンドウの「Main session の記憶」（specs/ccc2/memory.md）。
 //!
 //! ```text
-//! ┌ 決まりごと（アカウント共通）: 一覧 / 直す・消す / 足す            ┐
+//! ┌ 決まりごと（アカウント共通）: 一覧 / 渡す先（Main・Epic Agent・両方）/ 直す・消す / 足す ┐
 //! │ 決まりごと（選んでいるアカウント）: 一覧 / 直す・消す / 足す       │
 //! │ 短期の記憶（Main session が書く）: 一覧 / 消す                    │
 //! │ 直近の会話の文字数の上限: [7000] [保存]                          │
 //! │ （直近の会話の記憶を消すのは Main の欄の ☰ から。ui/app/clear_recall.rs） │
 //! └───────────────────────────────────────────────────────────┘
 //! ```
-//! 変えた決まりごとは、オーケストレーターが起動中の Main session に [ccc] の知らせで伝える。
+//! 変えた決まりごとは、オーケストレーターが起動中の Main session（と、Epic Agent に渡すものは動いている
+//! Epic Agent）に [ccc] の知らせで伝える。
 
 use super::components::{button, section_title};
 use super::text_input::{Submitted, TextInput, input, multiline_input};
@@ -16,7 +17,7 @@ use super::theme;
 use crate::config::{Config, DEFAULT_RECALL_CHARS, Paths};
 use crate::orchestrator::Cmd;
 use ccc2_board::memory::{self, CommonRules, MAX_MEMOS, MAX_RULES};
-use ccc2_board::{Board, MemoryItem, RuleScope};
+use ccc2_board::{Board, MemoryItem, RuleScope, RuleTarget};
 use gpui::{AnyElement, Context, Entity, Subscription, Window, div, prelude::*, px};
 
 /// 直近の会話の文字数として受け付ける範囲。
@@ -34,6 +35,8 @@ pub struct MemoryEditor {
     recall_chars: usize,
     /// 直している決まりごと
     editing: Option<(RuleScope, i64)>,
+    /// 足す共通の決まりごとの渡す先
+    new_target: RuleTarget,
     note: Option<(bool, String)>,
     new_common: Entity<TextInput>,
     new_rule: Entity<TextInput>,
@@ -79,6 +82,7 @@ impl MemoryEditor {
             memos: vec![],
             recall_chars: DEFAULT_RECALL_CHARS,
             editing: None,
+            new_target: RuleTarget::Main,
             note: None,
             new_common,
             new_rule,
@@ -149,7 +153,10 @@ impl MemoryEditor {
         };
         let text = text.unwrap_or_else(|| input.read(cx).text());
         let r = match (scope, &self.common_db, &self.board) {
-            (RuleScope::Common, Some(c), _) => c.add(&text).map(|_| ()).map_err(|e| e.to_string()),
+            (RuleScope::Common, Some(c), _) => c
+                .add(&text, self.new_target)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
             (RuleScope::Account, _, Some(b)) => {
                 b.add_rule(&text).map(|_| ()).map_err(|e| e.to_string())
             }
@@ -217,6 +224,23 @@ impl MemoryEditor {
         cx.notify();
     }
 
+    /// 共通の決まりごとの渡す先を変える。
+    fn set_target(&mut self, id: i64, target: RuleTarget, cx: &mut Context<Self>) {
+        let r = match &self.common_db {
+            Some(c) => c.set_target(id, target).map_err(|e| e.to_string()),
+            None => Err("決まりごとの保存場所を開けません".to_string()),
+        };
+        self.result(
+            r,
+            &format!(
+                "c{id} の渡す先を「{}」にしました（起動中のエージェントに知らせ、次の起動から役割の説明に入ります）",
+                target.label()
+            ),
+        );
+        self.reload(cx);
+        cx.notify();
+    }
+
     fn remove_memo(&mut self, id: i64, cx: &mut Context<Self>) {
         let r = match &self.board {
             Some(b) => b.remove_memo(id).map_err(|e| e.to_string()),
@@ -264,7 +288,8 @@ impl MemoryEditor {
         cx.notify();
     }
 
-    /// 開発・画面確認用（`settings-memory <命令>`）: `add-common …` / `add …` / `edit a3` / `del a3` / `recall 5000`。
+    /// 開発・画面確認用（`settings-memory <命令>`）: `add-common …` / `add …` / `edit a3` / `del a3` / `recall 5000` /
+    /// `target c3 epic`（渡す先を main / epic / both に）/ `new-target both`（足す共通の決まりごとの渡す先）。
     pub fn dev_command(&mut self, line: &str, cx: &mut Context<Self>) {
         let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
         let item = |list: &[MemoryItem], r: &str, p: char| {
@@ -274,6 +299,13 @@ impl MemoryEditor {
             "add-common" => self.add(RuleScope::Common, Some(rest.to_string()), cx),
             "add" => self.add(RuleScope::Account, Some(rest.to_string()), cx),
             "recall" => self.save_recall(Some(rest.to_string()), cx),
+            "target" => {
+                let (r, t) = rest.split_once(' ').unwrap_or((rest, ""));
+                if let Some(id) = memory::parse_item_ref(r, 'c') {
+                    self.set_target(id, RuleTarget::from_key(t.trim()), cx)
+                }
+            }
+            "new-target" => self.new_target = RuleTarget::from_key(rest.trim()),
             "edit" if rest.starts_with('c') => {
                 if let Some(i) = item(&self.common.clone(), rest, 'c') {
                     self.start_edit(RuleScope::Common, &i, cx)
@@ -355,6 +387,14 @@ impl MemoryEditor {
                             .child(format!("{tag}{id}")),
                     )
                     .child(div().flex_1().min_w_0().child(item.text.clone()))
+                    .when(scope == RuleScope::Common, |d| {
+                        d.child(self.target_picker(
+                            &format!("rule-target-{id}"),
+                            item.target,
+                            cx,
+                            move |this, t, cx| this.set_target(id, t, cx),
+                        ))
+                    })
                     .child(button(
                         &format!("rule-edit-{tag}{id}"),
                         "直す",
@@ -384,6 +424,17 @@ impl MemoryEditor {
                     .items_start()
                     .gap_2()
                     .child(div().flex_1().child(input))
+                    .when(scope == RuleScope::Common, |d| {
+                        d.child(self.target_picker(
+                            "rule-new-target",
+                            self.new_target,
+                            cx,
+                            |this, t, cx| {
+                                this.new_target = t;
+                                cx.notify();
+                            },
+                        ))
+                    })
                     .child(button(
                         add_id,
                         "追加",
@@ -392,6 +443,37 @@ impl MemoryEditor {
                     )),
             )
             .into_any_element()
+    }
+
+    /// 渡す先を選ぶ 3 つの札（Main / Epic Agent / 両方）。選んでいるものを強調する。
+    fn target_picker(
+        &self,
+        id: &str,
+        current: RuleTarget,
+        cx: &mut Context<Self>,
+        on_pick: impl Fn(&mut Self, RuleTarget, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        let mut row = div().flex().flex_shrink_0().items_center().gap(px(2.));
+        for t in RuleTarget::ALL {
+            let on = t == current;
+            let f = on_pick.clone();
+            row = row.child(
+                div()
+                    .id(gpui::SharedString::from(format!("{id}-{}", t.key())))
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded_md()
+                    .text_xs()
+                    .border_1()
+                    .border_color(if on { theme::accent() } else { theme::border() })
+                    .text_color(if on { theme::text() } else { theme::dim() })
+                    .when(on, |d| d.bg(theme::card_selected()))
+                    .cursor_pointer()
+                    .child(t.label())
+                    .on_click(cx.listener(move |this, _, _, cx| f(this, t, cx))),
+            );
+        }
+        row.into_any_element()
     }
 
     fn memo_list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -475,7 +557,7 @@ impl Render for MemoryEditor {
                 common.len()
             )))
             .child(hint(
-                "すべてのアカウントの Main session が読みます。上のレベルのアカウントで知った内容は書かないでください（下のレベルのアカウントにも見えます）。Main session からは書けません。",
+                "すべてのアカウントで使います。1 件ごとに渡す先を選びます（Main: Main session だけ／Epic Agent: 普通の Epic と手動の Epic の Epic Agent だけ／両方）。Epic Agent には起動・起こし直し・開き直しのたびに、そのときの一覧を役割の説明に足して渡します。上のレベルのアカウントで知った内容は書かないでください（下のレベルのアカウントにも見えます）。Main session からは書けません。",
             ))
             .child(self.rule_list(RuleScope::Common, &common, cx))
             .child(section_title(&format!(
@@ -484,7 +566,7 @@ impl Render for MemoryEditor {
                 rules.len()
             )))
             .child(hint(
-                "このアカウントの Main session だけが読みます。Main session も、人間が承諾・指示したときだけ書きます。",
+                "このアカウントの Main session だけが読みます（Epic Agent には渡しません）。Main session も、人間が承諾・指示したときだけ書きます。",
             ))
             .child(self.rule_list(RuleScope::Account, &rules, cx))
             .child(section_title(&format!(

@@ -187,11 +187,9 @@ impl Orchestrator {
 
     /// 決まりごと（共通・このアカウント）が変わったら、起動中の Main session に最新の一覧を知らせる（2 秒ごと）。
     /// Main が自分で変えた分（MCP が残した指紋と同じ）は知らせない。起動していなければ、次の起動で渡す。
+    /// Epic Agent に渡す共通の決まりごとが変わったら、動いている Epic Agent（終わっていない Epic のもの）にも知らせる。
     pub(super) fn watch_rules(&mut self) {
         if !due(&mut self.last_rules_check, Duration::from_secs(2)) {
-            return;
-        }
-        if !self.agent(launch::MAIN).is_some_and(|a| a.live) {
             return;
         }
         // 読めないときは比べない（空とみなすと、変わったと誤って知らせるため）
@@ -199,11 +197,46 @@ impl Orchestrator {
         else {
             return;
         };
+        let epics = self.live_epic_agents();
+        let (seen, told) = check_epic_rules(&self.board, &common, self.epic_rules_seen, &epics);
+        self.epic_rules_seen = seen;
+        if !told.is_empty() {
+            self.log(format!(
+                "Epic Agent に渡す決まりごとが変わったので、{} に知らせます",
+                told.join("・")
+            ));
+        }
+        if !self.agent(launch::MAIN).is_some_and(|a| a.live) {
+            return;
+        }
         let (seen, notified) = check_rules(&self.board, &common, self.rules_seen);
         self.rules_seen = seen;
         if notified {
             self.log("決まりごとが変わったので、Main session に知らせます");
         }
+    }
+
+    /// 動いている Epic Agent のうち、Epic が終わっていないもの（決まりごとの変更を知らせる先）。
+    fn live_epic_agents(&self) -> Vec<String> {
+        let names: Vec<(String, i64)> = {
+            let s = self.shared();
+            s.agents
+                .iter()
+                .filter(|(_, a)| a.live)
+                .filter_map(|(n, _)| launch::epic_id_of_agent(n).map(|id| (n.clone(), id)))
+                .collect()
+        };
+        let mut v: Vec<String> = names
+            .into_iter()
+            .filter(|(_, id)| {
+                self.board
+                    .get_epic(*id)
+                    .is_ok_and(|e| !e.state.is_finished() && e.state != EpicState::Pending)
+            })
+            .map(|(n, _)| n)
+            .collect();
+        v.sort();
+        v
     }
 
     /// 止まったエージェントの、利用量の起動を閉じる。
