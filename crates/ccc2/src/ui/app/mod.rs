@@ -23,6 +23,7 @@ mod header;
 mod layout;
 mod links;
 mod pending;
+mod project_explorer;
 mod projects;
 mod quote;
 mod ref_links;
@@ -277,6 +278,8 @@ pub struct BoardApp {
     tui_opened: Option<String>,
     ticks: u64,
     accounts_open: bool,
+    /// Project の Board に合わせて場所が切り替わる Explorer（project_explorer.rs）
+    project_explorer: Option<gpui::WindowHandle<super::explorer::Explorer>>,
     /// Main の欄のメニュー（☰）を開いているか
     main_menu_open: bool,
     /// 「直近の会話の記憶を消す」の確認の窓を開いているか（clear_recall.rs）
@@ -527,6 +530,7 @@ impl BoardApp {
             tui_opened: None,
             ticks: 0,
             accounts_open: false,
+            project_explorer: None,
             main_menu_open: false,
             clear_recall_open: false,
             clear_recall_focus: cx.focus_handle(),
@@ -731,7 +735,7 @@ impl BoardApp {
     }
 
     fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        self.scope = scope;
+        self.change_scope(scope, cx);
         self.project_form = None;
         self.menu = None;
         cx.notify();
