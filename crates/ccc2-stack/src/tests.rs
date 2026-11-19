@@ -254,6 +254,98 @@ fn merge_stops_on_untracked_file_in_the_way() {
     );
 }
 
+/// `.gitignore` に `local/` を書いた main と、`files` を足す Change（ignore されていても足す）。
+fn ignored_local_setup(name: &str, files: &[&str]) -> (Tmp, Repo, StackItem) {
+    let (tmp, repo) = setup(name);
+    fs::write(tmp.path().join(".gitignore"), "local/\nwt-*/\n").unwrap();
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-q", "-m", "ignore"]);
+    let wt = tmp.path().join("wt-1");
+    let w = repo.create_worktree(&wt, "ccc/task-1", "main").unwrap();
+    for f in files {
+        let path = wt.join(f);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "from change\n").unwrap();
+        git(&wt, &["add", "-f", f]);
+    }
+    git(&wt, &["commit", "-q", "-m", "add"]);
+    let a = StackItem {
+        id: 1,
+        change_id: "c1".into(),
+        title: "add".into(),
+        base_rev: w.base_rev,
+        head_rev: "ccc/task-1".into(),
+    };
+    (tmp, repo, a)
+}
+
+/// ignore されたディレクトリ `gcp/local/` は、名前の前の方が同じ `gcp/localdev/` を足すマージを止めない
+/// （git の pathspec は `gcp/localdev/x` で `gcp/local/` も返すが、重ならないので数えない）
+#[test]
+fn merge_ignores_unrelated_ignored_dir_with_same_prefix() {
+    let (tmp, repo, a) = ignored_local_setup("merge-prefix", &["gcp/x", "gcp/localdev/x"]);
+    fs::create_dir_all(tmp.path().join("gcp/local")).unwrap();
+    fs::write(tmp.path().join("gcp/local/secret"), "human\n").unwrap();
+    match repo.merge_into_branch("main", &[a], "m").unwrap() {
+        MergeOutcome::Merged(_) => {}
+        o => panic!("{o:?}"),
+    }
+    assert!(tmp.path().join("gcp/localdev/x").exists());
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("gcp/local/secret")).unwrap(),
+        "human\n"
+    );
+}
+
+/// 変わるパスを中に持つ ignore されたディレクトリと、変わるパスの下にある管理していないファイルは止める
+#[test]
+fn merge_stops_on_untracked_dir_overlapping_change() {
+    // ignore されたディレクトリ gcp/local/ の下に、マージがファイルを足す
+    let (tmp, repo, a) = ignored_local_setup("merge-ignored-dir", &["gcp/x", "gcp/local/f"]);
+    fs::create_dir_all(tmp.path().join("gcp/local")).unwrap();
+    fs::write(tmp.path().join("gcp/local/other"), "human\n").unwrap();
+    let before = repo.rev("main").unwrap();
+    match repo.merge_into_branch("main", &[a], "m").unwrap() {
+        MergeOutcome::Dirty(_, files) => assert_eq!(files, vec!["gcp/local/".to_string()]),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(repo.rev("main").unwrap(), before);
+
+    // マージがファイル d を足すのに、d がディレクトリで中に管理していないファイルがある
+    let (tmp, repo, a) = ignored_local_setup("merge-untracked-under", &["gcp/x", "d"]);
+    fs::create_dir_all(tmp.path().join("d")).unwrap();
+    fs::write(tmp.path().join("d/q"), "human\n").unwrap();
+    match repo.merge_into_branch("main", &[a], "m").unwrap() {
+        MergeOutcome::Dirty(_, files) => assert_eq!(files, vec!["d/q".to_string()]),
+        o => panic!("{o:?}"),
+    }
+}
+
+/// 変わるパスの親の場所に管理していないファイルがある（`a/b` を足すのに `a` がファイル）ときは、
+/// 進められないので、エラーにせず未コミットの変更として止める
+#[test]
+fn merge_stops_on_untracked_file_at_parent_path() {
+    let (tmp, repo, a) = ignored_local_setup("merge-parent-file", &["gcp/x", "p/b"]);
+    fs::write(tmp.path().join("p"), "human\n").unwrap();
+    let before = repo.rev("main").unwrap();
+    match repo.merge_into_branch("main", &[a], "m").unwrap() {
+        MergeOutcome::Dirty(_, files) => assert_eq!(files, vec!["p".to_string()]),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(repo.rev("main").unwrap(), before);
+    assert_eq!(fs::read_to_string(tmp.path().join("p")).unwrap(), "human\n");
+}
+
+#[test]
+fn overlaps_compares_by_path_segments() {
+    assert!(overlaps("a.txt", "a.txt"));
+    assert!(overlaps("gcp/local/", "gcp/local/f"));
+    assert!(overlaps("d/q", "d"));
+    assert!(!overlaps("gcp/local/", "gcp/localdev/x"));
+    assert!(!overlaps("gcp/loc", "gcp/local"));
+    assert!(!overlaps("a.txt", "a.txt2"));
+}
+
 /// 競合の解消の Epic のブランチ（統合ツリーの上で元の Change を合わせたマージの commit）は、
 /// 第 2 親側の元の commit を積まずに、マージの commit の差分だけを積む（衝突しない）
 #[test]

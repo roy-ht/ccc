@@ -609,8 +609,10 @@ impl Repo {
 
     /// この作業ディレクトリを `from` から `to` へ進める妨げになる、コミットされていない変更（パスの一覧）。
     /// - 管理しているファイルの未コミットの変更（どのファイルでも。人間の作業を壊さないため）
-    /// - `from..to` で変わるファイルと同じ場所にある、管理していないファイル・ignore されたファイル
-    ///   （進めると上書きされるか、git が進めるのを拒むもの）
+    /// - `from..to` で変わるファイルと重なる、管理していないファイル・ignore されたファイル
+    ///   （進めると上書きされるか、git が進めるのを拒むもの）。重なるのは次のとき:
+    ///   同じパス・その下に変わるファイルがあるディレクトリ・変わるパスの下にあるもの・
+    ///   変わるパスの親の場所にあるファイル（`a/b` を足すのに `a` がファイルとしてある）
     fn blocking_changes(&self, from: &str, to: &str) -> Result<Vec<String>> {
         let mut out: Vec<String> = self
             .git(&["status", "--porcelain", "--untracked-files=no"])?
@@ -619,25 +621,47 @@ impl Repo {
             .map(|p| p.trim_matches('"').to_string())
             .collect();
         let touched: Vec<String> = self
-            .git(&["diff", "--name-only", "--no-renames", from, to])?
-            .lines()
+            .git(&["diff", "--name-only", "--no-renames", "-z", from, to])?
+            .split('\0')
+            .filter(|p| !p.is_empty())
             .map(str::to_string)
             .collect();
-        if !touched.is_empty() {
-            let mut args = vec![
-                "status",
-                "--porcelain",
-                "--ignored=matching",
-                "--untracked-files=all",
-                "--",
-            ];
-            args.extend(touched.iter().map(String::as_str));
-            for l in self.git(&args)?.lines() {
-                if let Some(p) = l.strip_prefix("?? ").or_else(|| l.strip_prefix("!! ")) {
-                    let p = p.trim_matches('"').to_string();
-                    if !out.contains(&p) {
-                        out.push(p);
-                    }
+        if touched.is_empty() {
+            return Ok(out);
+        }
+        let mut push = |p: String| {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        };
+        let mut args = vec![
+            "status",
+            "--porcelain",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=all",
+            "--",
+        ];
+        args.extend(touched.iter().map(String::as_str));
+        // git の pathspec はディレクトリを文字列の前方一致で選ぶ（`gcp/localdev/x` で `gcp/local/` も出る）ので、
+        // 返ったエントリのうち、変わるパスと本当に重なるものだけを数える
+        for e in self.git(&args)?.split('\0') {
+            if let Some(p) = e.strip_prefix("?? ").or_else(|| e.strip_prefix("!! "))
+                && touched.iter().any(|t| overlaps(p, t))
+            {
+                push(p.to_string());
+            }
+        }
+        // 変わるパスの親の場所にあるファイル（git status の pathspec では出ない）。
+        // 管理しているファイルなら、そのパスも変わる（消える）ので touched に入っている
+        for t in &touched {
+            for (i, _) in t.match_indices('/') {
+                let parent = &t[..i];
+                if touched.iter().any(|x| x == parent) {
+                    continue;
+                }
+                if std::fs::symlink_metadata(self.root.join(parent)).is_ok_and(|m| !m.is_dir()) {
+                    push(parent.to_string());
                 }
             }
         }
@@ -1221,6 +1245,14 @@ pub struct Integration {
 }
 
 /// `.` から `exclude` を除く pathspec。
+/// git status のエントリ `entry`（ディレクトリは `/` で終わる）と、変わるパス `path` が重なるか。
+/// 同じパスか、どちらかがもう一方の下にあるとき（スラッシュの区切りで比べる）。
+fn overlaps(entry: &str, path: &str) -> bool {
+    let e = entry.trim_end_matches('/');
+    let under = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+    e == path || under(path, e) || under(e, path)
+}
+
 fn pathspec(exclude: &[String]) -> Vec<String> {
     let mut v = vec![".".to_string()];
     v.extend(exclude.iter().map(|e| format!(":(exclude){e}")));
