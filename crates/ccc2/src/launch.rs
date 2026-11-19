@@ -386,10 +386,6 @@ impl MainMemory {
         }
     }
 
-    pub fn fingerprint(&self) -> u64 {
-        memory::rules_fingerprint(&self.common, &self.rules)
-    }
-
     /// `--append-system-prompt` に足す文。直近の会話は新しい方から `limit` 文字まで詰める。
     pub fn prompt(&self, limit: usize) -> String {
         let mut s = String::from(
@@ -619,14 +615,19 @@ pub fn worker(
         Some(r) => format!("{prompt}\n\n{r}"),
         None => prompt,
     });
-    Ok(base_request(
+    let mut req = base_request(
         account,
         paths,
         &name,
         epic.effective_dir().to_string(),
         argv,
         "worker",
-    ))
+    );
+    // 作業ディレクトリが Epic ごとに違うので Claude Code の auto memory は引き継がれない。
+    // 引き継ぎは ccc2 の handoff が受け持つので切る（Main session と同じ）
+    req.env
+        .insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
+    Ok(req)
 }
 
 /// Epic Agent の役割の説明（`--append-system-prompt`）。アカウント共通の決まりごとのうち Epic Agent に渡すもの
@@ -751,9 +752,10 @@ pub fn worker_first_prompt(epic: &Epic, project: Option<&Project>) -> String {
                 .unwrap_or_default()
         )
     } else {
+        // 目的（goal）の全文は my_epic が返すので、ここには入れない（二重に渡さない）
         format!(
-            "Task Board の Epic #{}「{}」を担当してください。\n\n## 目的\n{}\n",
-            epic.id, epic.title, epic.goal
+            "Task Board の Epic #{}「{}」を担当してください。目的・完了条件は my_epic で読んでください。\n",
+            epic.id, epic.title
         )
     };
     if let Some(b) = &epic.branch {
@@ -1560,10 +1562,52 @@ mod tests {
             flag(&req.argv, "--permission-mode").as_deref(),
             Some("plan")
         );
-        // 最初の指示は最後の引数で、Epic の番号と目的を含む
+        // 最初の指示は最後の引数で、Epic の番号とタイトルを含む。目的（goal）の全文は my_epic で読ませる
         let last = req.argv.last().unwrap();
-        assert!(last.contains("目的") && last.contains("my_epic"));
+        assert!(last.contains("Epic #1「調べる」"), "{last}");
+        assert!(
+            last.contains("目的・完了条件は my_epic で読んでください"),
+            "{last}"
+        );
+        assert!(!last.contains("## 目的"), "{last}");
         assert_eq!(req.cwd.as_deref(), Some("/w"));
+    }
+
+    /// 最初の入力に goal の全文を入れない（my_epic と二重に渡さない）。作業場所の説明は残す
+    #[test]
+    fn worker_first_prompt_leaves_the_goal_to_my_epic() {
+        let b = Board::open_in_memory().unwrap();
+        let e = b
+            .create_epic(&NewEpic {
+                cwd: "/w".into(),
+                ..NewEpic::new("直す", "長い目的の本文 GOAL-TEXT")
+            })
+            .unwrap();
+        let mut e = b.get_epic(e.id).unwrap();
+        let s = worker_first_prompt(&e, None);
+        assert!(!s.contains("GOAL-TEXT"), "{s}");
+        assert!(
+            s.contains("Epic #1「直す」") && s.contains("my_epic"),
+            "{s}"
+        );
+        e.branch = Some("ccc/epic-1".into());
+        let s = worker_first_prompt(&e, None);
+        assert!(s.contains("## 作業場所") && s.contains("ccc/epic-1"), "{s}");
+        assert!(!s.contains("GOAL-TEXT"), "{s}");
+    }
+
+    /// Epic Agent も Claude Code の auto memory を使わない（引き継ぎは handoff。Main session と同じ）
+    #[test]
+    fn worker_does_not_use_auto_memory() {
+        let (_t, p) = paths();
+        let a = Account::new("acct", 0);
+        let req = worker(&a, &p, &epic(None), None, &[]).unwrap();
+        assert_eq!(
+            req.env
+                .get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+                .map(String::as_str),
+            Some("1")
+        );
     }
 
     /// Project の追加の指示は、その Project の Epic Agent の役割の説明にだけ入る。

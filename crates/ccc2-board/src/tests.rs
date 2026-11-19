@@ -94,7 +94,13 @@ fn held_agents_and_cancelled_outbox() {
     let got = b.outbox_cancel(a).unwrap().unwrap();
     assert_eq!(got.text, "やっぱり別の方法で");
     assert!(b.outbox_cancel(a).unwrap().is_none(), "2 度は取り消せない");
+    assert!(!b.outbox_delivered(c).unwrap(), "まだ送っていない");
     b.outbox_sent(c).unwrap();
+    assert!(b.outbox_delivered(c).unwrap());
+    assert!(
+        !b.outbox_delivered(a).unwrap(),
+        "取り消したものは届いていない"
+    );
     assert!(
         b.outbox_cancel(c).unwrap().is_none(),
         "送った後は取り消せない"

@@ -78,7 +78,9 @@ impl Server {
                         self.peers()
                             .and_then(|p| peers::call(&self.board, p, name, &args))
                     })
-                    .unwrap_or_else(|| tools::call(&self.board, &self.seen, &self.role, name, &args));
+                    .unwrap_or_else(|| {
+                        tools::call(&self.board, &self.seen, &self.role, name, &args)
+                    });
                 Ok(match r {
                     Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
                     Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),

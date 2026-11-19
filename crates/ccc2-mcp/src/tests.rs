@@ -1489,16 +1489,29 @@ fn rules_and_memos_for_main() {
         json!({"action": "edit", "id": "m1", "text": "起動し直した後に Y をする"}),
     );
     assert!(
-        !err && text.contains("m1 を直しました: 起動し直した後に Y をする") && text.contains("1 件"),
+        !err && text.contains("m1 を直しました: 起動し直した後に Y をする")
+            && text.contains("1 件"),
         "{text}"
     );
-    assert_eq!(s.board.list_memos().unwrap()[0].text, "起動し直した後に Y をする");
+    assert_eq!(
+        s.board.list_memos().unwrap()[0].text,
+        "起動し直した後に Y をする"
+    );
     let (err, text) = call(&s, "memo", json!({"action": "add", "text": "Z を確かめる"}));
-    assert!(!err && !text.contains("Y をする") && text.contains("2 件"), "{text}");
+    assert!(
+        !err && !text.contains("Y をする") && text.contains("2 件"),
+        "{text}"
+    );
     let (_, text) = call(&s, "memo", json!({"action": "list"}));
-    assert!(text.contains("Y をする") && text.contains("Z を確かめる"), "{text}");
+    assert!(
+        text.contains("Y をする") && text.contains("Z を確かめる"),
+        "{text}"
+    );
     let (err, text) = call(&s, "memo", json!({"action": "remove", "id": "m1"}));
-    assert!(!err && text.contains("m1 を消しました") && text.contains("1 件"), "{text}");
+    assert!(
+        !err && text.contains("m1 を消しました") && text.contains("1 件"),
+        "{text}"
+    );
 
     // 道具の説明と指示に、人間の承諾が要ることが書いてある
     let r = s
@@ -1662,7 +1675,14 @@ fn epic_close_leaves_nothing_when_a_write_fails() {
     let (_dir, path, b) = board_on_file();
     let id = running_epic(&b, &["a", "b"]);
     let w = Role::Worker { epic_id: id };
-    tools::call(&b, &Seen::default(), &w, "task_add", &json!({"title":"x","goal":"g"})).unwrap();
+    tools::call(
+        &b,
+        &Seen::default(),
+        &w,
+        "task_add",
+        &json!({"title":"x","goal":"g"}),
+    )
+    .unwrap();
     b.report_criteria(
         id,
         &[
@@ -1805,10 +1825,18 @@ fn assert_full_has_everything(b: &Board, id: i64, text: &str) {
             .collect();
         if !by.is_empty() && c.note == ccc2_board::Task::results_note(&by) {
             for x in by {
-                assert!(text.contains(&x.label()), "根拠の Task {}: {text}", x.label());
+                assert!(
+                    text.contains(&x.label()),
+                    "根拠の Task {}: {text}",
+                    x.label()
+                );
             }
         } else if !c.note.is_empty() {
-            assert!(text.contains(&c.note.replace('\n', " ")), "根拠 {}: {text}", c.note);
+            assert!(
+                text.contains(&c.note.replace('\n', " ")),
+                "根拠 {}: {text}",
+                c.note
+            );
         }
     }
     if let Some(s) = &t.summary {
@@ -1816,26 +1844,41 @@ fn assert_full_has_everything(b: &Board, id: i64, text: &str) {
     }
     for x in &tasks {
         assert!(
-            text.contains(&format!("- {} [{}] {}", x.label(), x.state.label(), x.title)),
+            text.contains(&format!(
+                "- {} [{}] {}",
+                x.label(),
+                x.state.label(),
+                x.title
+            )),
             "Task {}: {text}",
             x.label()
         );
         for v in [&x.goal, &x.result, &x.detail, &x.wait_reason, &x.assignee] {
-            assert!(text.contains(&v.replace('\n', " ")), "Task の欄 {v}: {text}");
+            assert!(
+                text.contains(&v.replace('\n', " ")),
+                "Task の欄 {v}: {text}"
+            );
         }
         for (_, v) in x.handoff.fields() {
             assert!(text.contains(v.trim()), "Task の handoff {v}: {text}");
         }
     }
     for a in b.list_artifacts(id).unwrap() {
-        assert!(text.contains(&a.location) && text.contains(&a.note), "成果物: {text}");
+        assert!(
+            text.contains(&a.location) && text.contains(&a.note),
+            "成果物: {text}"
+        );
     }
     for (_, v) in t.handoff.fields() {
         assert!(text.contains(v.trim()), "handoff {v}: {text}");
     }
-    let summary = t.summary.clone().unwrap_or_default();
+    let summary = t.summary.unwrap_or_default();
     for m in b.messages_for_epic(id).unwrap() {
-        assert!(text.contains(&format!("msg #{} ", m.id)), "msg #{}: {text}", m.id);
+        assert!(
+            text.contains(&format!("msg #{} ", m.id)),
+            "msg #{}: {text}",
+            m.id
+        );
         let body = m.body.strip_prefix(summary.as_str()).unwrap_or(&m.body);
         assert!(text.contains(body), "msg #{} の本文: {text}", m.id);
     }
@@ -1878,7 +1921,10 @@ fn epic_get_review_is_short_and_full_keeps_everything() {
         json!({"state":"done","result":"cargo test が通った","assignee":"sub-a",
                "handoff":{"done":"テストを足した","notes":"遅いテストに注意"}}),
     );
-    upd("2", json!({"state":"dropped","result":"文書は別の Epic で直す"}));
+    upd(
+        "2",
+        json!({"state":"dropped","result":"文書は別の Epic で直す"}),
+    );
     upd("3", json!({"state":"done","result":"2 倍速くなった"}));
     let (err, _) = call(
         &w,
@@ -1927,20 +1973,33 @@ fn epic_get_review_is_short_and_full_keeps_everything() {
         review.contains("[満たしていない] 文書を直す — 文書は取り下げた（次の Epic）"),
         "{review}"
     );
-    assert!(review.contains("[満たした] テストが通る — Task #1.1 の結果で満たした"), "{review}");
+    assert!(
+        review.contains("[満たした] テストが通る — Task #1.1 の結果で満たした"),
+        "{review}"
+    );
     assert!(
         review.contains("[取りやめ] 文書") && review.contains("文書は別の Epic で直す"),
         "{review}"
     );
-    assert!(review.contains("2 倍速くなった") && review.contains("/src/web/bench.txt"), "{review}");
+    assert!(
+        review.contains("2 倍速くなった") && review.contains("/src/web/bench.txt"),
+        "{review}"
+    );
     assert!(review.contains("（詳細: /src/web/report.md）"), "{review}");
-    assert!(review.contains("文書は後回しでよいか"), "相談の本文: {review}");
+    assert!(
+        review.contains("文書は後回しでよいか"),
+        "相談の本文: {review}"
+    );
     // 省くもの: goal・Task の内容と再開の情報・Main 自身の答えの本文（1 行に縮める）
     assert!(!review.contains("一覧の表示を速くする"), "{review}");
-    assert!(!review.contains("遅いテストに注意") && !review.contains("全部済んだ"), "{review}");
+    assert!(
+        !review.contains("遅いテストに注意") && !review.contains("全部済んだ"),
+        "{review}"
+    );
     assert!(!review.contains("単体テストを足す"), "{review}");
     assert!(
-        review.contains("msg #3 [回答] main: よい。") && !review.contains("完了の報告の根拠に書いておくこと"),
+        review.contains("msg #3 [回答] main: よい。")
+            && !review.contains("完了の報告の根拠に書いておくこと"),
         "{review}"
     );
     // 2 回目は、前に読んだ後のやり取りだけ
@@ -1953,7 +2012,10 @@ fn epic_get_review_is_short_and_full_keeps_everything() {
         again.contains("追加で確かめた") && !again.contains("文書は後回しでよいか"),
         "{again}"
     );
-    assert!(again.contains("までの") && again.contains("件は省略"), "{again}");
+    assert!(
+        again.contains("までの") && again.contains("件は省略"),
+        "{again}"
+    );
     // 全部の形は、今までの情報を欠かさず持つ（重なりを除いて）
     let (_, full) = call(&m, "epic_get", json!({"epic_id": id}));
     assert_eq!(full.matches("## 目的").count(), 1, "{full}");
@@ -1969,7 +2031,10 @@ fn epic_get_review_is_short_and_full_keeps_everything() {
     );
     assert!(!err, "{text}");
     let (_, review) = call(&m, "epic_get", json!({"epic_id": id, "view": "review"}));
-    assert!(review.contains("[見送り] 文書を直す — 次の Epic で直す"), "{review}");
+    assert!(
+        review.contains("[見送り] 文書を直す — 次の Epic で直す"),
+        "{review}"
+    );
     let (err, _) = call(&m, "epic_get", json!({"epic_id": id, "view": "short"}));
     assert!(err);
 }
@@ -2013,7 +2078,12 @@ fn stack_status_all_keeps_every_bundle_and_change() {
     };
     let done = bundle(vec![merged.id], "済んだもの");
     s.board
-        .set_bundle_state(done.id, ccc2_board::BundleState::Merged, Some("pr/1"), Some("マージした"))
+        .set_bundle_state(
+            done.id,
+            ccc2_board::BundleState::Merged,
+            Some("pr/1"),
+            Some("マージした"),
+        )
         .unwrap();
     s.board
         .set_change_state(merged.id, ccc2_board::ChangeState::Merged, None)
@@ -2021,9 +2091,15 @@ fn stack_status_all_keeps_every_bundle_and_change() {
     s.board.drop_change(dropped.id, "要らない", "main").unwrap();
     let failed = bundle(vec![in_failed.id], "やり直すもの");
     s.board
-        .fail_bundle(failed.id, ccc2_board::BundleFailure::Dirty, "未コミットの変更で中止")
+        .fail_bundle(
+            failed.id,
+            ccc2_board::BundleFailure::Dirty,
+            "未コミットの変更で中止",
+        )
         .unwrap();
-    s.board.set_change_conflict(conflict.id, Some("src/a.rs")).unwrap();
+    s.board
+        .set_change_conflict(conflict.id, Some("src/a.rs"))
+        .unwrap();
 
     let (_, short) = call(&s, "stack_status", json!({}));
     let (_, all) = call(&s, "stack_status", json!({"state": "all"}));
@@ -2040,14 +2116,26 @@ fn stack_status_all_keeps_every_bundle_and_change() {
         assert!(all.contains(&line), "{line}: {all}");
         if let Some(x) = &c.conflict {
             assert!(all.contains(&format!("⚠ 衝突: {x}")), "{all}");
-            assert!(short.contains(&format!("⚠ 衝突: {x}")), "衝突は既定の形にも出る: {short}");
+            assert!(
+                short.contains(&format!("⚠ 衝突: {x}")),
+                "衝突は既定の形にも出る: {short}"
+            );
         }
         // 片付いていないものは既定の形にも出る
-        assert_eq!(short.contains(&line), c.state.is_open() || c.conflict.is_some(), "{line}: {short}");
+        assert_eq!(
+            short.contains(&line),
+            c.state.is_open() || c.conflict.is_some(),
+            "{line}: {short}"
+        );
     }
     for b in s.board.list_bundles().unwrap() {
         assert!(
-            all.contains(&format!("bundle #{} [{}] {} mode=pr", b.id, b.state.label(), b.title)),
+            all.contains(&format!(
+                "bundle #{} [{}] {} mode=pr",
+                b.id,
+                b.state.label(),
+                b.title
+            )),
             "{all}"
         );
         if let Some(f) = b.failure {
@@ -2055,12 +2143,14 @@ fn stack_status_all_keeps_every_bundle_and_change() {
         }
     }
     assert!(
-        short.contains("失敗の理由=未コミットの変更") && short.contains("結果: 未コミットの変更で中止"),
+        short.contains("失敗の理由=未コミットの変更")
+            && short.contains("結果: 未コミットの変更で中止"),
         "失敗した Bundle の理由は既定の形にも出る: {short}"
     );
     assert!(!short.contains("済んだもの"), "{short}");
     assert!(
-        short.contains("Bundle（マージ済み 1 件）") && short.contains("Change（取り込み済み 1 件・取り下げ 1 件）"),
+        short.contains("Bundle（マージ済み 1 件）")
+            && short.contains("Change（取り込み済み 1 件・取り下げ 1 件）"),
         "{short}"
     );
     assert!(all.contains("/src/web: main") && short.contains("/src/web: main"));
@@ -2073,7 +2163,10 @@ fn stack_status_all_keeps_every_bundle_and_change() {
     );
     let (_, one) = call(&s, "stack_status", json!({"state": "all", "limit": 1}));
     assert!(one.contains(&format!("change #{} ", in_failed.id)), "{one}");
-    assert!(!one.contains(&format!("change #{} ", open.id)) || one.matches("change #").count() <= 2, "{one}");
+    assert!(
+        !one.contains(&format!("change #{} ", open.id)) || one.matches("change #").count() <= 2,
+        "{one}"
+    );
     let (err, _) = call(&s, "stack_status", json!({"state": "nope"}));
     assert!(err);
 }
@@ -2140,7 +2233,10 @@ fn board_overview_limits_finished_epics() {
     }
     let (_, text) = call(&s, "board_overview", json!({}));
     assert_eq!(text.matches("[完了] 済み").count(), 5, "{text}");
-    assert!(text.contains("ほか 2 件は省略") && text.contains("finished"), "{text}");
+    assert!(
+        text.contains("ほか 2 件は省略") && text.contains("finished"),
+        "{text}"
+    );
     let (_, text) = call(&s, "board_overview", json!({"finished": 10}));
     assert_eq!(text.matches("[完了] 済み").count(), 7, "{text}");
     assert!(!text.contains("省略"), "{text}");

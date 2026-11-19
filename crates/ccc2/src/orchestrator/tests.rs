@@ -84,8 +84,14 @@ fn rule_changes_are_told_to_the_main_session() {
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].target, launch::MAIN);
     assert!(out[0].text.starts_with("[ccc] "), "{}", out[0].text);
-    assert!(out[0].text.contains("- [a1] target/ は片付けてよい"));
-    // 人間が画面で共通の決まりごとを変えた
+    assert!(
+        out[0]
+            .text
+            .contains("- a1 を足しました: target/ は片付けてよい"),
+        "{}",
+        out[0].text
+    );
+    // 人間が画面で共通の決まりごとを変えた（前の知らせはまだ届いていないので、全部の一覧に戻る）
     common.add("共通の新しい約束", RuleTarget::Main).unwrap();
     let c = common.list().unwrap();
     let (seen, sent) = check_rules(&board, &c, seen);
@@ -133,15 +139,9 @@ fn rule_notices_follow_the_target() {
     let out = board.pending_outbox().unwrap();
     let to_main = &out[0].text;
     assert_eq!(out[0].target, launch::MAIN);
+    // 差分だけ: 変わっていない Main・両方のものは出さない
     assert!(
-        to_main.contains(&format!("[c{}]（渡す先: Main）Main の約束", main.id)),
-        "{to_main}"
-    );
-    assert!(
-        to_main.contains(&format!(
-            "[c{}]（渡す先: Main・Epic Agent の両方）両方の約束",
-            both.id
-        )),
+        !to_main.contains("Main の約束") && !to_main.contains("両方の約束"),
         "{to_main}"
     );
     assert!(
@@ -149,20 +149,28 @@ fn rule_notices_follow_the_target() {
         "本文は Main に出さない: {to_main}"
     );
     assert!(
-        to_main.contains(&format!("Epic Agent にだけ渡すもの: c{}", epic.id)),
+        to_main.contains(&format!(
+            "- c{} を足しました（Epic Agent にだけ渡すもの。あなたへの約束ではありません",
+            epic.id
+        )),
         "{to_main}"
     );
     let to_epic = &out[1].text;
     assert_eq!(out[1].target, "epic-3");
     assert!(to_epic.starts_with("[ccc] "), "{to_epic}");
     assert!(
-        to_epic.contains(&format!("- [c{}] /tmp を使わない", epic.id)),
+        to_epic.contains(&format!("- c{} を足しました: /tmp を使わない", epic.id)),
         "{to_epic}"
     );
     assert!(
-        to_epic.contains("両方の約束") && !to_epic.contains("Main の約束"),
+        !to_epic.contains("両方の約束") && !to_epic.contains("Main の約束"),
         "{to_epic}"
     );
+    let _ = (main.id, both.id);
+    // 届いたことにする（次は差分で知らせる）
+    for o in &out {
+        board.outbox_sent(o.id).unwrap();
+    }
 
     // Epic Agent にだけ渡すものの本文を直した: Main には知らせない
     common.edit(epic.id, "/tmp の下を使わない").unwrap();
@@ -171,6 +179,13 @@ fn rule_notices_follow_the_target() {
     assert!(!sent);
     let (eseen, told) = check_epic_rules(&board, &c, eseen, &agents[..1]);
     assert_eq!(told, ["epic-3"]);
+    let last = board.pending_outbox().unwrap().pop().unwrap();
+    assert!(
+        last.text
+            .contains(&format!("- c{} を直しました: /tmp の下を使わない", epic.id)),
+        "{}",
+        last.text
+    );
     // Main にだけ渡すものを直した: Epic Agent には知らせない
     common.edit(main.id, "Main の約束（直した）").unwrap();
     let c = common.list().unwrap();
@@ -178,6 +193,143 @@ fn rule_notices_follow_the_target() {
     assert!(sent);
     let (_, told) = check_epic_rules(&board, &c, eseen, &agents);
     assert!(told.is_empty());
+}
+
+/// 決まりごとの変更は差分（直した・足した・消した）で知らせる。前の知らせが届いていない（差分が重なる）ときは全部の一覧に戻る
+#[test]
+fn rule_changes_are_told_as_differences() {
+    let board = Board::open_in_memory().unwrap();
+    let common = CommonRules::open_in_memory().unwrap();
+    for r in common.list().unwrap() {
+        common.remove(r.id).unwrap();
+    }
+    let c1 = common.add("共通の約束", RuleTarget::Main).unwrap();
+    let c2 = common.add("消す約束", RuleTarget::Both).unwrap();
+    let c = common.list().unwrap();
+    let a1 = board.add_rule("前からある約束").unwrap();
+    // 起動のときに渡した一覧を基準にする
+    let seen = Some(RulesSeen::launched(&c, &board.list_rules().unwrap()));
+    let (seen, sent) = check_rules(&board, &c, seen);
+    assert!(!sent);
+
+    // 直す・足す・消すを一度に
+    common.edit(c1.id, "共通の約束（直した）\n続き").unwrap();
+    common.remove(c2.id).unwrap();
+    let a2 = board.add_rule("足した約束").unwrap();
+    let c = common.list().unwrap();
+    let (seen, sent) = check_rules(&board, &c, seen);
+    assert!(sent);
+    let out = board.pending_outbox().unwrap();
+    assert_eq!(out.len(), 1);
+    let text = &out[0].text;
+    assert!(text.starts_with("[ccc] "), "{text}");
+    assert!(text.contains("変わったものだけ"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "- c{} を直しました（渡す先: Main）: 共通の約束（直した）\n  続き",
+            c1.id
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("- a{} を足しました: 足した約束", a2.id)),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("- c{} を消しました", c2.id)),
+        "{text}"
+    );
+    assert!(
+        !text.contains("前からある約束"),
+        "変わっていないものは出さない: {text}"
+    );
+    board.outbox_sent(out[0].id).unwrap();
+
+    // 届いた後の変更も差分（前に知らせた一覧と比べる）
+    board.remove_rule(a1.id).unwrap();
+    let (seen, sent) = check_rules(&board, &c, seen);
+    assert!(sent);
+    let out = board.pending_outbox().unwrap();
+    assert!(
+        out[0].text.contains(&format!("- a{} を消しました", a1.id))
+            && !out[0].text.contains("足した約束"),
+        "{}",
+        out[0].text
+    );
+
+    // 前の知らせがまだ届いていない（Main が止まっているなど）うちにまた変わったら、全部の一覧に戻る
+    board.edit_rule(a2.id, "足した約束（直した）").unwrap();
+    let (seen, sent) = check_rules(&board, &c, seen);
+    assert!(sent);
+    let out = board.pending_outbox().unwrap();
+    assert_eq!(out.len(), 2);
+    let full = &out[1].text;
+    assert!(!full.contains("変わったものだけ"), "{full}");
+    assert!(
+        full.contains(&format!("- [a{}] 足した約束（直した）", a2.id))
+            && full.contains(&format!("[c{}]（渡す先: Main）共通の約束", c1.id)),
+        "{full}"
+    );
+    // 人間が取り消した知らせも届いていないので、次は全部の一覧
+    for o in &out {
+        board.outbox_cancel(o.id).unwrap();
+    }
+    board.add_rule("もう 1 つ").unwrap();
+    let (_, sent) = check_rules(&board, &c, seen);
+    assert!(sent);
+    let last = board.pending_outbox().unwrap().pop().unwrap();
+    assert!(
+        last.text.contains("次の一覧に従ってください"),
+        "{}",
+        last.text
+    );
+}
+
+/// Epic Agent への決まりごとの知らせも差分。その Epic Agent への前の知らせが届いていなければ全部の一覧
+#[test]
+fn epic_rule_changes_fall_back_to_the_whole_list_when_missed() {
+    let board = Board::open_in_memory().unwrap();
+    let common = CommonRules::open_in_memory().unwrap();
+    for r in common.list().unwrap() {
+        common.remove(r.id).unwrap();
+    }
+    let keep = common.add("前からある約束", RuleTarget::Epic).unwrap();
+    let agents = vec!["epic-3".to_string(), "epic-5".to_string()];
+    let (seen, _) = check_epic_rules(&board, &common.list().unwrap(), None, &agents);
+    let added = common.add("/tmp を使わない", RuleTarget::Both).unwrap();
+    let (seen, told) = check_epic_rules(&board, &common.list().unwrap(), seen, &agents);
+    assert_eq!(told, agents);
+    let out = board.pending_outbox().unwrap();
+    assert!(
+        out[0]
+            .text
+            .contains(&format!("- c{} を足しました: /tmp を使わない", added.id))
+            && !out[0].text.contains("前からある約束"),
+        "{}",
+        out[0].text
+    );
+    // epic-3 には届いた、epic-5 にはまだ
+    board.outbox_sent(out[0].id).unwrap();
+    common.remove(keep.id).unwrap();
+    let (_, told) = check_epic_rules(&board, &common.list().unwrap(), seen, &agents);
+    assert_eq!(told, agents);
+    let out = board.pending_outbox().unwrap();
+    let to3 = &out.iter().find(|o| o.target == "epic-3").unwrap().text;
+    assert!(
+        to3.contains(&format!("- c{} を消しました", keep.id)),
+        "{to3}"
+    );
+    let to5 = &out
+        .iter()
+        .rev()
+        .find(|o| o.target == "epic-5")
+        .unwrap()
+        .text;
+    assert!(
+        to5.contains(&format!("- [c{}] /tmp を使わない", added.id))
+            && to5.contains("次の一覧に従ってください"),
+        "{to5}"
+    );
 }
 
 #[test]
@@ -246,9 +398,130 @@ fn notification_lists_each_message() {
     let text = compose_notification(&b, &[a, q.clone()]);
     assert!(text.starts_with("[ccc] Task Board からの知らせ（2 件）"));
     assert!(
-        text.contains("Epic #1「調査」の完了の報告: できた → 成果を確認し、よければ epic_close")
+        text.contains("- Epic #1「調査」の完了の報告（完了条件 0/0・Task 0/0 済み）→ epic_get(1, view=review) で確かめて、よければ epic_close で閉じてください"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("できた"),
+        "完了の報告の本文は入れない: {text}"
     );
     assert!(text.contains(&format!("answer({}", q.id)));
+}
+
+/// 完了の報告: 本文は入れず、Epic の番号・次の操作・完了条件と Task の済んだ数（overview と同じ数え方）だけ
+#[test]
+fn report_notification_counts_criteria_and_tasks() {
+    let b = Board::open_in_memory().unwrap();
+    let t = b
+        .create_epic(&NewEpic {
+            cwd: "/tmp".into(),
+            criteria: vec!["テストが通る".into(), "文書がある".into(), "速い".into()],
+            ..NewEpic::new("直す", "g")
+        })
+        .unwrap();
+    for title in ["前半", "後半"] {
+        b.add_task_with(
+            t.id,
+            &NewTask {
+                title: title.into(),
+                detail: String::new(),
+                goal: "g".into(),
+                covers: vec![],
+                created_by: "x".into(),
+            },
+        )
+        .unwrap();
+    }
+    b.update_task(
+        t.id,
+        1,
+        &TaskUpdate {
+            state: Some(TaskState::Dropped),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let r = |seq, met| CriterionResult {
+        seq,
+        met,
+        note: "根拠".into(),
+    };
+    b.report_criteria(t.id, &[r(1, true), r(2, true), r(3, false)])
+        .unwrap();
+    let m = b
+        .add_message(&NewMessage {
+            epic_id: Some(t.id),
+            kind: MessageKind::Report,
+            author: "x".into(),
+            body: "長い報告の本文".repeat(100),
+            reference: None,
+            notify_main: true,
+        })
+        .unwrap();
+    let text = compose_notification(&b, &[m]);
+    let line = text.lines().nth(1).unwrap();
+    assert_eq!(
+        line,
+        format!(
+            "- Epic #{id}「直す」の完了の報告（完了条件 2/3・Task 1/2 済み）→ epic_get({id}, view=review) で確かめて、よければ epic_close で閉じてください",
+            id = t.id
+        )
+    );
+}
+
+/// 相談・人間からの質問・レビュー依頼は本文を切らずに全文（改行は 1 行に）。
+/// 2,000 文字を超えるときだけ切って、全文の場所（epic_get のやり取り msg #id）を案内する
+#[test]
+fn asks_questions_and_reviews_carry_the_whole_body() {
+    let b = Board::open_in_memory().unwrap();
+    let t = b
+        .create_epic(&NewEpic {
+            cwd: "/tmp".into(),
+            ..NewEpic::new("調査", "g")
+        })
+        .unwrap();
+    let mk = |kind, body: String| {
+        b.add_message(&NewMessage {
+            epic_id: Some(t.id),
+            kind,
+            author: "x".into(),
+            body,
+            reference: None,
+            notify_main: true,
+        })
+        .unwrap()
+    };
+    // 300 文字を超えても、2,000 文字までは切らない
+    let long = format!("{}\n最後の問い", "あ".repeat(1500));
+    let ask = mk(MessageKind::Ask, long.clone());
+    let question = mk(MessageKind::Question, long.clone());
+    let review = mk(MessageKind::Review, long.clone());
+    let text = compose_notification(&b, &[ask.clone(), question, review]);
+    let flat = long.replace('\n', " ");
+    assert_eq!(text.matches(flat.as_str()).count(), 3, "{text}");
+    assert!(!text.contains("長いので切りました"), "{text}");
+    assert!(text.contains(&format!("answer({}, …)", ask.id)), "{text}");
+    assert!(text.contains("review_resolve"), "{text}");
+
+    // 2,000 文字を超える相談は切って案内する
+    let huge = mk(MessageKind::Ask, "い".repeat(2500));
+    let text = compose_notification(&b, std::slice::from_ref(&huge));
+    assert!(text.contains(&"い".repeat(2000)), "{text}");
+    assert!(!text.contains(&"い".repeat(2001)), "{text}");
+    assert!(
+        text.contains(&format!(
+            "…（長いので切りました。全文は epic_get({}) のやり取り msg #{} で）",
+            t.id, huge.id
+        )),
+        "{text}"
+    );
+    assert!(text.contains(&format!("answer({}, …)", huge.id)), "{text}");
+
+    // 失敗・要判断などは今までどおり 300 文字で切る
+    let fail = mk(MessageKind::Failure, "う".repeat(500));
+    let text = compose_notification(&b, &[fail]);
+    assert!(text.contains(&format!("{}…", "う".repeat(300))), "{text}");
+    assert!(!text.contains(&"う".repeat(301)), "{text}");
 }
 
 #[test]
@@ -291,7 +564,7 @@ fn notification_names_the_project_and_the_question_target() {
     );
     let text = compose_notification(&b, &[done, q1, q2]);
     assert!(
-        text.contains("web の Epic #1「直す」の完了の報告: 長い 報告"),
+        text.contains("- web の Epic #1「直す」の完了の報告（"),
         "{text}"
     );
     assert!(text.contains("対象 web の epic:1"), "{text}");
@@ -299,6 +572,31 @@ fn notification_names_the_project_and_the_question_target() {
     // 知らない対象はそのまま、対象なしは「全体」
     assert_eq!(reference_label(&b, Some("bundle:9")), "bundle:9");
     assert_eq!(reference_label(&b, None), "全体");
+}
+
+/// Change を積んだ記録（ccc2 が残し、Main session に知らせる）は「そのほか」の 1 行で読める
+#[test]
+fn change_stacked_notice_reads_as_one_line() {
+    let b = Board::open_in_memory().unwrap();
+    let t = b
+        .create_epic(&NewEpic {
+            cwd: "/tmp".into(),
+            ..NewEpic::new("直す", "g")
+        })
+        .unwrap();
+    let body = format!(
+        "Epic #{id} の成果を Change #7（2 コミット）として積みました。bundle_propose(epic_ids=[{id}]) で PR にできます",
+        id = t.id
+    );
+    let m = b
+        .add_message(
+            &ccc_msg(Some(t.id), MessageKind::System, body.clone())
+                .reference("change:7".into())
+                .notify(true),
+        )
+        .unwrap();
+    let text = compose_notification(&b, &[m]);
+    assert_eq!(text.lines().nth(1).unwrap(), format!("- {body}"));
 }
 
 #[test]

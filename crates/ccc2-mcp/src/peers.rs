@@ -6,8 +6,8 @@
 //!   （相手への知らせと状態の反映は、それぞれのアカウントの ccc2 が行う）
 
 use crate::tools::{
-    arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail, opt_str, View,
-    overview, tool,
+    View, arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail,
+    opt_str, overview, tool,
 };
 use ccc2_board::files::{exchange_path, read_levels};
 use ccc2_board::text::flatten;

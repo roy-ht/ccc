@@ -130,9 +130,7 @@ pub(crate) fn overview(board: &Board) -> Result<String, String> {
 pub(super) fn overview_with(board: &Board, args: &serde_json::Value) -> Result<String, String> {
     let n = match &args["finished"] {
         serde_json::Value::Null => FINISHED_DEFAULT,
-        v => v
-            .as_u64()
-            .ok_or("finished は 0 以上の整数です")? as usize,
+        v => v.as_u64().ok_or("finished は 0 以上の整数です")? as usize,
     };
     overview_limited(board, n, true)
 }
@@ -441,17 +439,22 @@ pub(crate) fn epic_detail(
     } else {
         out.push_str("\n## やり取り\n");
     }
-    let summary = t.summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    for m in msgs.iter().filter(|m| !(review && since.is_some_and(|l| m.id <= l))) {
+    let summary = t
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    for m in msgs
+        .iter()
+        .filter(|m| !(review && since.is_some_and(|l| m.id <= l)))
+    {
         let body = match summary {
             // 完了の報告の本文の頭は「結果」の節と同じ文なので、繰り返さない
             Some(s) if m.kind == MessageKind::Report && m.body.starts_with(s) => {
                 format!("（要約は「結果」の節と同じ）{}", &m.body[s.len()..])
             }
             // 確認用の形では、Main session 自身が書いた指示・回答・記録は 1 行だけ
-            _ if review && m.author == "main" => {
-                ccc2_board::text::flatten(&m.body, 60)
-            }
+            _ if review && m.author == "main" => ccc2_board::text::flatten(&m.body, 60),
             _ => m.body.clone(),
         };
         out.push_str(&format!(
@@ -524,29 +527,37 @@ pub(super) fn stack(board: &Board, args: &serde_json::Value) -> Result<String, S
     let changes = board.list_changes().map_err(e)?;
     let mut bundles = board.list_bundles().map_err(e)?;
     bundles.sort_by_key(|b| b.id);
-    let (show_bundle, show_change): (Box<dyn Fn(&ccc2_board::Bundle) -> bool>, Box<dyn Fn(&Change) -> bool>) =
-        match filter {
-            "open" => (
-                Box::new(|b| bundle_is_open(b, &changes)),
-                Box::new(|c| c.state.is_open() || c.conflict.is_some()),
-            ),
-            "all" => (Box::new(|_| true), Box::new(|_| true)),
-            other => {
-                let bs = BundleState::parse(other);
-                let cs = ccc2_board::ChangeState::parse(other);
-                if bs.is_none() && cs.is_none() {
-                    return Err(format!(
-                        "state は open / all か、Bundle（{}）・Change（{}）の状態の名前です（{other}）",
-                        BundleState::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" / "),
-                        ccc2_board::ChangeState::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" / "),
-                    ));
-                }
-                (
-                    Box::new(move |b| Some(b.state) == bs),
-                    Box::new(move |c| Some(c.state) == cs),
-                )
+    type Pick<'a, T> = Box<dyn Fn(&T) -> bool + 'a>;
+    let (show_bundle, show_change): (Pick<ccc2_board::Bundle>, Pick<Change>) = match filter {
+        "open" => (
+            Box::new(|b| bundle_is_open(b, &changes)),
+            Box::new(|c| c.state.is_open() || c.conflict.is_some()),
+        ),
+        "all" => (Box::new(|_| true), Box::new(|_| true)),
+        other => {
+            let bs = BundleState::parse(other);
+            let cs = ccc2_board::ChangeState::parse(other);
+            if bs.is_none() && cs.is_none() {
+                return Err(format!(
+                    "state は open / all か、Bundle（{}）・Change（{}）の状態の名前です（{other}）",
+                    BundleState::ALL
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                    ccc2_board::ChangeState::ALL
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                ));
             }
-        };
+            (
+                Box::new(move |b| Some(b.state) == bs),
+                Box::new(move |c| Some(c.state) == cs),
+            )
+        }
+    };
     let change_line = |c: &Change| {
         let conflict = c
             .conflict
@@ -568,12 +579,21 @@ pub(super) fn stack(board: &Board, args: &serde_json::Value) -> Result<String, S
         )
     };
     // 新しい順に limit 件まで選び、古い順に並べる
-    let mut shown_bundles: Vec<&ccc2_board::Bundle> =
-        bundles.iter().rev().filter(|b| show_bundle(b)).take(limit).collect();
+    let mut shown_bundles: Vec<&ccc2_board::Bundle> = bundles
+        .iter()
+        .rev()
+        .filter(|b| show_bundle(b))
+        .take(limit)
+        .collect();
     shown_bundles.reverse();
     let mut out = String::new();
     if filter != "all" {
-        out.push_str(&omitted_line(&bundles, &changes, &show_bundle, &show_change));
+        out.push_str(&omitted_line(
+            &bundles,
+            &changes,
+            &show_bundle,
+            &show_change,
+        ));
     }
     // Bundle を先に、含まれる Change をその下に入れ子にして並べる（Change の行は 1 回だけ）
     out.push_str("## Bundle（PR・マージの単位。含まれる Change を下に並べる）\n");
@@ -681,9 +701,16 @@ fn omitted_line(
             })
             .collect()
     }
-    let hidden_b: Vec<ccc2_board::Bundle> =
-        bundles.iter().filter(|b| !show_bundle(b)).cloned().collect();
-    let hidden_c: Vec<Change> = changes.iter().filter(|c| !show_change(c)).cloned().collect();
+    let hidden_b: Vec<ccc2_board::Bundle> = bundles
+        .iter()
+        .filter(|b| !show_bundle(b))
+        .cloned()
+        .collect();
+    let hidden_c: Vec<Change> = changes
+        .iter()
+        .filter(|c| !show_change(c))
+        .cloned()
+        .collect();
     let b = counts(&hidden_b, BundleState::ALL, |b| b.state, BundleState::label);
     let c = counts(
         &hidden_c,
