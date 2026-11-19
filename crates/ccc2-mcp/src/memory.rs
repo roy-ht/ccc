@@ -10,12 +10,6 @@ use ccc2_board::{Board, MemoryItem};
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub fn instructions() -> &'static str {
-    "記憶: あなたは起動し直すたびに新しい会話で始まります。続きに要ることは ccc2 の記憶に置きます（Claude Code の auto memory や CLAUDE_CONDUCT.md は使いません）。\
-     決まりごと（長く守る約束）は rules で一覧できます。アカウントの決まりごとを足す・直す・消すのは、人間が承諾・指示したときだけです（自分の判断で書かない。決まりごとにしたほうがよさそうなことは、人間に提案して承諾を得ます）。アカウント共通の決まりごとは人間が ccc2 の画面で編集します（あなたからは書けません）。\
-     「起動し直した後に X をする」のような、まだ終わっていない約束や作業の続きは memo で短期の記憶に書き、終わったら memo の remove で消してください。"
-}
-
 pub fn list() -> Vec<Value> {
     let s = |d: &str| json!({"type": "string", "description": d});
     vec![

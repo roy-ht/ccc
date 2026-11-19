@@ -506,12 +506,7 @@ fn project_cleanup_list_add_remove() {
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
     assert!(!names.contains(&"project_cleanup".to_string()));
-    // 案内に「承諾されたら足す・承諾なしに足さない」流れが書いてある
-    let main = Role::Main.instructions();
-    assert!(
-        main.contains("自動で片付けますか") && main.contains("承諾なしに足してはいけません"),
-        "{main}"
-    );
+    // 「承諾されたら足す・承諾なしに足さない」流れは役割の説明（ccc2 の launch.rs のテスト）にある
 }
 
 #[test]
@@ -1299,17 +1294,9 @@ fn task_results_fill_the_report() {
 /// Epic Agent 向けには Task を大きめに切る方針
 #[test]
 fn instructions_ask_for_coarse_epics_and_tasks() {
-    let main = Role::Main.instructions();
-    assert!(!main.contains("基本 1 つの Epic にまとめ"), "{main}");
-    assert!(main.contains("決まりごと（rules）に従って"), "{main}");
     assert!(
         ccc2_board::memory::DEFAULT_COMMON_RULES[0]
             .contains("同じ Project の内容なら基本 1 つの Epic にまとめ")
-    );
-    let worker = Role::Worker { epic_id: 1 }.instructions();
-    assert!(
-        worker.contains("Task は大きめに切ります") && worker.contains("goal"),
-        "{worker}"
     );
     let tools = crate::tools::list(&Role::Main);
     let create = tools.iter().find(|t| t["name"] == "epic_create").unwrap();
@@ -1319,7 +1306,6 @@ fn instructions_ask_for_coarse_epics_and_tasks() {
         "{d}"
     );
     // 古い Change・要らない Change は取り下げる
-    assert!(main.contains("change_drop"), "{main}");
     let drop = tools.iter().find(|t| t["name"] == "change_drop").unwrap();
     assert!(
         drop["description"]
@@ -1529,15 +1515,7 @@ fn rules_and_memos_for_main() {
             .unwrap()
             .contains("人間が承諾・指示したときだけ")
     );
-    let r = s
-        .handle(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}))
-        .unwrap();
-    assert!(
-        r["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("人間が承諾・指示したときだけ")
-    );
+
     // Epic Agent には出さない
     let w = server(
         Board::open_in_memory().unwrap(),
@@ -2242,4 +2220,18 @@ fn board_overview_limits_finished_epics() {
     assert!(!text.contains("省略"), "{text}");
     let (err, _) = call(&s, "board_overview", json!({"finished": "many"}));
     assert!(err);
+}
+
+/// server instructions は短い案内だけ（使い方の説明の正は、ccc2 が起動のときに渡す役割の説明）
+#[test]
+fn server_instructions_point_to_the_role_description() {
+    for role in [Role::Main, Role::Worker { epic_id: 1 }] {
+        let s = server(Board::open_in_memory().unwrap(), role);
+        let r = s
+            .handle(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}))
+            .unwrap();
+        let text = r["result"]["instructions"].as_str().unwrap();
+        assert!(text.contains("役割の説明"), "{text}");
+        assert!(text.chars().count() < 200, "{text}");
+    }
 }

@@ -33,15 +33,10 @@ impl Server {
         self.peers.as_ref().filter(|_| self.role == Role::Main)
     }
 
+    /// 道具の使い方は役割の説明（ccc2 が起動のときに渡す）にあるので、ここでは短く案内するだけ
+    /// （記憶・連携の道具の説明も役割の説明にある）。
     fn instructions(&self) -> String {
-        let mut s = self.role.instructions().to_string();
-        if self.role == Role::Main {
-            s.push_str(memory::instructions());
-        }
-        if self.peers().is_some() {
-            s.push_str(peers::instructions());
-        }
-        s
+        self.role.instructions().to_string()
     }
 
     /// 1 つの要求を処理する。通知（id なし）には None を返す。

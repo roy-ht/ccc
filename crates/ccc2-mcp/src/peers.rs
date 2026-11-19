@@ -112,15 +112,6 @@ fn label(a: &PeerAccount) -> String {
     format!("「{}」（{}・レベル {}）", a.name, a.id, a.level.label())
 }
 
-pub fn instructions() -> &'static str {
-    "ほかのアカウント（Claude のアカウント設定）とも連携できます。レベルは低い順に B → A → S です。\
-     自分以下のレベルのアカウントの Task Board は peer_overview / peer_epic で読めます（書けません）。\
-     自分以上のレベルのアカウントには link_handoff で仕事を引き継げます（上のレベルの成果の内容は見えず、状態だけが返ります）。\
-     下か同じレベルのアカウントの Epic の一部を、link_take で自分の Task Board の Epic として請け負えます。\
-     引き継ぎの依頼が届いたら、内容を見て link_accept で受けるか link_decline で断ってください。\
-     上のレベルで知った内容を、下のレベルのアカウントへ伝えようとしてはいけません。"
-}
-
 pub fn list() -> Vec<Value> {
     let int = |d: &str| json!({"type": "integer", "description": d});
     let s = |d: &str| json!({"type": "string", "description": d});
