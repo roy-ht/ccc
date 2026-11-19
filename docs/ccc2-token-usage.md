@@ -2,7 +2,7 @@
 
 Epic #84 で調べた結果。Main session と Epic Agent が「どこで・どれだけ」トークンを使っているかを会話の記録から測り、
 **今できていること（知らせ・相談・完了の確認・変更スタック・記憶・アカウントの連携）を損なわずに**減らす方法を提案する。
-この文書は提案までで、実装はしていない（人間が選んでから別の Epic で行う）。
+1〜5 章は提案までの調べ。人間が選んだ提案は Epic #85 で実装し、その結果を 6 章に書いた。
 
 ## 0. まとめ
 
@@ -351,3 +351,67 @@ Epic Agent（129 回・45k 文字）:
 3. **通しの確認**: 小さな Epic を 1 つ作り、相談 → 答え → 完了の報告 → 確認 → 閉じる → Bundle の提案までを Main に通させ、
    `view=full`・`state=all` を呼ばずに今までと同じ判断ができるかを見る。
 4. **測り直し**: 入れてから数日分の記録を `.shared/token-usage/` のスクリプトで測り、2 章の表と比べる（1 要求あたりの文脈・道具ごとの結果の大きさ・ToolSearch の回数・書き直しの量）。
+
+## 6. 実装した結果（Epic #85）
+
+### 6.1 入れたもの・入れなかったもの
+
+| # | 扱い | 入れた内容 | 確かめたテスト |
+|---|---|---|---|
+| P1 | 入れた | `stack_status` の既定は片付いていないもの（提案中・承認済み・失敗の Bundle、ブランチ作成済みで片付いていない Change を含む Bundle、積み上げ中・PR 準備済み・衝突の Change）だけ。終わったものは状態ごとの件数だけ。引数 `state`（open / all / 状態の名前）・`limit`。Change の行は 1 回だけ（Bundle の下に入れ子、残りは「上の Bundle に入っていない Change」） | `stack_status_all_keeps_every_bundle_and_change`（`state=all` が全部の Bundle・Change の番号・状態・ブランチ・基準・衝突・失敗の理由を持つ。既定の形にも失敗の理由・衝突が出る） |
+| P2 | 入れた | `bundle_propose` の `epic_ids`（その Epic の積み上げ中の Change を入れる。閉じる前・積む前は理由を返す。`repo` は省ける）。`epic_close` の結果に次の操作。Change を積んだら Main に 1 行の知らせ | `bundle_propose_by_epic_ids`・`change_stacked_notice_reads_as_one_line` |
+| P3 | 入れた | `epic_get` の `view=review`（goal・再開の情報・この会話で前に読んだやり取り・Main 自身の書いたものの本文を省く）と `view=full`（既定。今と同じ全部）。どの形でも、完了条件の根拠が Task の結果の写しなら「Task #N.M の結果で満たした」と参照にし、完了の報告の本文の頭が「結果」と同じなら繰り返さず、goal が「## 目的」で始まれば見出しを足さない。`my_epic` も同じ重なりの除去 | `epic_get_review_is_short_and_full_keeps_everything`（`view=review` に満たしていない条件・見送った条件と理由・取りやめた Task が出る。`view=full` が情報を欠かさないことを `assert_full_has_everything` で確かめる） |
+| P4 | 入れた | 完了の報告の知らせは「完了条件 a/b・Task c/d 済み → `epic_get(N, view=review)`」だけ。相談・人間からの質問・レビュー依頼は全文（2,000 文字を超えるときだけ切って `epic_get` を案内）。失敗・要判断などは今のまま | `report_notification_counts_criteria_and_tasks`・`asks_questions_and_reviews_carry_the_whole_body` |
+| P5 | 前半だけ入れた | Epic Agent の起動にも `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`。**スキルの一覧は今までどおり渡す**（人間の決定） | `worker_does_not_use_auto_memory` |
+| P6 | 入れた | server instructions は Main・Epic Agent とも 1 文（役割の説明へ案内）にし、記憶・連携の instructions も消した。役割の説明に無かった内容（ブランチの指定・`review_resolve`・`change_drop`・3 日後の自動の片付け・連携の細部）は役割の説明へ移した | `role_prompts_carry_what_server_instructions_had`・`server_instructions_point_to_the_role_description` |
+| P7 | 入れなかった | 直近のことを忘れてほしくないため（人間の決定） | — |
+| P8 | 指示だけ入れた | 役割の説明に「最初に ToolSearch の `select:` でよく使う ccc2 の道具をまとめて読み込む」を足した。常に読み込む設定は入れていない（Main では道具の説明 約 10k 文字が毎回の文脈に入り、差し引きがほぼ同じという見込みで、測れる会話がまだ無いため。測り直しで ToolSearch の回数が減らなければ考え直す） | `role_prompts_carry_what_server_instructions_had` |
+| P9 | 入れた | `memo` に `edit`。add・edit・remove の結果は変えた 1 件と件数だけ（一覧は list） | `rules_and_memos_for_main` |
+| P10 | 入れた | Epic Agent の最初の入力から goal の全文を外した（`my_epic` で読む。手動・再開・やり直しの文は変えない）。Task・完了条件の追加の知らせに中身（完了条件・覆う条件・内容）を入れた | `worker_first_prompt_leaves_the_goal_to_my_epic`・`closing_checks_criteria_and_waives_with_reason` ほかの golden |
+| P11 | 入れた | `project_focus` は追加の指示の全文を、その会話で初めてか変わったときだけ返す | `focus_and_list_projects` |
+| P12 | 入れた | 決まりごとの変更を差分（直した・足した・消した）で知らせる。前の知らせがまだ届いていない・取り消されたときは全部の一覧に戻す。前の一覧は ccc2 本体の中に持つ（ccc2 を起動し直した直後は今までどおり今の一覧を基準にする） | `rule_changes_are_told_as_differences`・`epic_rule_changes_fall_back_to_the_whole_list_when_missed` |
+| P13 | 入れた | `board_overview` の終わった Epic は既定 5 件（`finished` で増やせる）。ほかのアカウントの `peer_overview` は今までどおり 20 件 | `board_overview_limits_finished_epics` |
+
+あわせて、人間の追加の依頼で、ccc2 の画面の Main session の会話欄の `[ccc]` の知らせを最初から 1 行の見出し
+（例「Task Board からの知らせ（3 件）: 完了の報告 #12・相談 #14・失敗 #9」）にたたむようにした（画面の表示だけで、Main に渡る中身は変えない）。
+
+### 6.2 前後の大きさ（測れる範囲）
+
+入れた後の会話はまだ無いので、2 章の表の測り直しは後で行う（5 章の 4）。ここではコードから直接測れるものだけを比べた（文字数）。
+
+起動のときに渡すもの:
+
+| 渡すもの | Main 前 | Main 後 | Epic Agent 前 | Epic Agent 後 |
+|---|---:|---:|---:|---:|
+| 役割の説明（定数の部分） | 5,331 | 7,457 | 2,567 | 3,063 |
+| MCP の server instructions | 2,815 | 104 | 1,304 | 100 |
+| 上の 2 つの合計 | 8,146 | **7,561**（−585） | 3,871 | **3,163**（−708） |
+| auto memory の説明（`# Memory`） | なし | なし | 約 2,100 | **なし** |
+| 最初の入力の goal | — | — | goal の全文（2.2 節で最初の入力は平均 1.7k 文字） | **なし** |
+
+- Epic Agent は起動のたびに 約 2.8k 文字＋goal の分が減る。Main は役割の説明に移した分と道具の読み込みの指示（約 0.5k 文字）を足しても 0.6k 文字減る。
+- 役割の説明は増えたが、server instructions との重なり（2.2 節の 29%）がなくなり、説明が 1 か所になった。
+
+道具の結果（このアカウントの Task Board の写しで、前〔0f4b22c〕と後の ccc2-mcp を呼んで文字数だけを数えた。写しは測り終えて消した）:
+
+| 道具 | 前 | 後（既定・短い形） | 後（詳しい形） |
+|---|---:|---:|---:|
+| `stack_status` | 27,781 | **1,336**（既定。−95%） | 17,041（`state=all`。Change の二重の行が無くなった分も減る） |
+| `board_overview` | 8,966 | **3,852**（終わった Epic 5 件） | 9,010（`finished=20`） |
+| `epic_get`（終わった・確認待ちの新しい 20 Epic の平均） | 10,848 | 8,204（`view=full`。重なりの除去で −24%） | — |
+| `epic_get` の確認用の形（同じ 20 Epic、その会話で初めて呼んだとき） | — | **4,080**（`view=review`。前の −62%） | — |
+| MCP の server instructions（連携なしの Main） | 2,457 | 104 | — |
+
+- 2 回目以降の `view=review` は、前に読んだやり取りも省くので、さらに小さくなる。
+
+道具の結果（golden のテストのデータ。小さな例なので割合の目安）:
+
+| 道具 | 短い形 | 詳しい形 |
+|---|---:|---:|
+| `stack_status`（終わった Bundle 1・Change 2 を含む例） | 664（既定） | 754（`state=all`） |
+| `epic_get`（完了の報告の後の例） | 968（`view=review`）→ 2 回目 811 | 1,052（`view=full`） |
+| `memo` の add・edit・remove | 48〜62（変えた 1 件と件数） | 一覧は list |
+| `project_focus` の 2 回目 | 80 | 1 回目 244 |
+
+- 実際のデータでは終わった Bundle・Change が多く、古い Epic のやり取りも長いので、短い形の効き目はこの例より大きい
+  （2.3 節: `stack_status` の最後の 1 回は 26.8k 文字のうち片付いていないものが 197 文字）。
