@@ -418,6 +418,52 @@ pub fn unwrap_pasted(text: &str) -> Option<&str> {
     Some(inner.trim())
 }
 
+/// 会話欄に出すための、人間の入力から貼り付けの印（`<pasted_content id="…">` と `</pasted_content id="…">`）だけを外した文。
+/// 中身・前後の文・順序はそのまま。印の前後で文がつながる場合だけ改行を 1 つ足し、貼り付けた部分が別の行から始まるようにする。
+/// 閉じの印が無い・id が合わない・入れ子になっているなど崩れたものは、そのまま残す。記録や claude に渡す中身には使わない（表示だけ）。
+pub fn strip_pasted_tags(text: &str) -> std::borrow::Cow<'_, str> {
+    const OPEN: &str = "<pasted_content";
+    let mut out = String::new();
+    let mut last = 0; // まだ写していない文の始まり
+    let mut from = 0; // 次に探す位置
+    while let Some(i) = text[from..].find(OPEN).map(|i| i + from) {
+        from = i + OPEN.len();
+        let rest = &text[from..];
+        let Some(end) = rest.find('>') else {
+            break;
+        };
+        let attrs = &rest[..end];
+        if attrs.contains(['\n', '<']) || !(attrs.is_empty() || attrs.starts_with(' ')) {
+            continue;
+        }
+        let body = from + end + 1;
+        let close = format!("</pasted_content{attrs}>");
+        let Some(c) = text[body..].find(close.as_str()).map(|c| c + body) else {
+            continue;
+        };
+        let inner = &text[body..c];
+        if inner.contains(OPEN) || inner.contains("</pasted_content") {
+            continue;
+        }
+        out.push_str(&text[last..i]);
+        if !out.is_empty() && !out.ends_with('\n') && !inner.starts_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(inner);
+        let after = c + close.len();
+        if after < text.len() && !inner.ends_with('\n') && !text[after..].starts_with('\n') {
+            out.push('\n');
+        }
+        last = after;
+        from = after;
+    }
+    if last == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[last..]);
+    std::borrow::Cow::Owned(out)
+}
+
 /// 作業中に送られた入力の attachment（`queued_command`）から本文と、知らせならその種類を取り出す。
 /// 人間の入力（`origin.kind` が `human`）と、裏の作業の知らせ（`task-notification`。システムとして出す）だけ。
 /// サブエージェントの報告（`peer`）は取り込まない（user の行に写されたものも isMeta で除いている）。
@@ -792,6 +838,55 @@ mod tests {
         );
         assert_eq!(unwrap_pasted("<pasted_content id=\"a\">x"), None);
         assert_eq!(unwrap_pasted("[ccc] x"), None);
+    }
+
+    /// 会話欄では、人間の入力から貼り付けの印だけを外す（中身・順序はそのまま。崩れた形は残す）
+    #[test]
+    fn strip_pasted_tags_removes_only_well_formed_tags() {
+        // 全体が 1 つの貼り付け（改行・コードブロックも中身のまま）
+        let whole = "\n\n<pasted_content id=\"4fac\">\n別件で\n```\n[ccc] Task Board からの知らせ（1 件）\n```\nこれは？\n</pasted_content id=\"4fac\">\n";
+        assert_eq!(
+            strip_pasted_tags(whole),
+            "\n\n\n別件で\n```\n[ccc] Task Board からの知らせ（1 件）\n```\nこれは？\n\n"
+        );
+        // 打った文と貼り付けが混ざる・貼り付けが 2 つ
+        let mixed = "これを見て\n<pasted_content id=\"a\">\nA の中身\n</pasted_content id=\"a\">\nと\n<pasted_content id=\"b\">\nB の中身\n</pasted_content id=\"b\">\nどう？";
+        assert_eq!(
+            strip_pasted_tags(mixed),
+            "これを見て\n\nA の中身\n\nと\n\nB の中身\n\nどう？"
+        );
+        // 文の途中に印があっても、貼り付けた部分は別の行から始まる
+        assert_eq!(
+            strip_pasted_tags("前<pasted_content id=\"a\">x</pasted_content id=\"a\">後"),
+            "前\nx\n後"
+        );
+        assert_eq!(strip_pasted_tags("<pasted_content>x</pasted_content>"), "x");
+        // 崩れた形はそのまま: 閉じが無い・id が違う・名前の続く別の印・印の中の改行
+        for t in [
+            "<pasted_content id=\"a\">x",
+            "<pasted_content id=\"a\">x</pasted_content id=\"b\">",
+            "<pasted_contents id=\"a\">x</pasted_contents id=\"a\">",
+            "<pasted_content id=\"a\nx</pasted_content id=\"a\n",
+            "印の無い文",
+        ] {
+            assert!(
+                matches!(strip_pasted_tags(t), std::borrow::Cow::Borrowed(s) if s == t),
+                "{t}"
+            );
+        }
+        // 崩れたもの（閉じの無いもの・入れ子の外側）は残し、その中や後ろの正しいものだけ外す
+        assert_eq!(
+            strip_pasted_tags(
+                "<pasted_content id=\"a\"><pasted_content id=\"b\">x</pasted_content id=\"b\"></pasted_content id=\"a\">"
+            ),
+            "<pasted_content id=\"a\">\nx\n</pasted_content id=\"a\">"
+        );
+        assert_eq!(
+            strip_pasted_tags(
+                "<pasted_content id=\"a\">x\n<pasted_content id=\"b\">\ny\n</pasted_content id=\"b\">"
+            ),
+            "<pasted_content id=\"a\">x\n\ny\n"
+        );
     }
 
     /// claude が user の発言として差し込む知らせは、行の印で「システム」として取り込む
