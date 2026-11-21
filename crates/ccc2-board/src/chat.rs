@@ -3,7 +3,8 @@
 //! claude の会話の記録（transcript の JSONL）から**会話の本文だけ**を少しずつ取り込み、
 //! アカウントごとの `chat.db` に残す（claude は古い transcript を消すため）。
 //!
-//! - 取り込むのは、人間・ccc2 の入力の文章と、claude の返答の文章。道具は名前だけを残し、引数や結果は残さない
+//! - 取り込むのは、人間・ccc2 の入力の文章と、claude の返答の文章。道具は名前だけを残し、引数や結果は残さない。
+//!   ただし ccc2 の道具の引数・結果からは、会話欄のラベルに使う Project の名前と Epic の番号だけを残す（topic.rs）
 //! - claude が作業している途中に送られた入力は、user の行ではなく `queued_command` の attachment の行に残る。
 //!   人間（`origin.kind` が `human`）の入力だけをこの行から取り込み、送った時刻の位置に置く。
 //!   道具の結果に付けて写された同じ文（`The user sent a new message while you were working: ...`）は
@@ -20,6 +21,7 @@
 
 use crate::background::BgTask;
 use crate::db::query_list;
+use crate::topic::ToolTopic;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
@@ -31,7 +33,14 @@ pub(crate) const LAYOUT: crate::migrate::Layout = crate::migrate::Layout {
     base_version: 1,
     base: BASE,
     // 版 2: 裏の作業（background.rs）
-    steps: &[crate::background::STEP_TABLES],
+    // 版 3: 道具の話題の材料（topic.rs の ToolTopic の JSON。空なら無し）。前から取り込んでいた記録は、
+    //       topics_done = 0 のものを次の取り込みで最初から読み直して埋める（backfill_topics）
+    steps: &[
+        crate::background::STEP_TABLES,
+        "ALTER TABLE chat_messages ADD COLUMN topic TEXT NOT NULL DEFAULT '';
+         ALTER TABLE chat_files ADD COLUMN topics_done INTEGER NOT NULL DEFAULT 0;
+         UPDATE chat_files SET topics_done = 1 WHERE offset = 0;",
+    ],
 };
 
 /// 版 1 の表（**書き換えない**）。
@@ -66,6 +75,8 @@ pub struct ChatMessage {
     pub text: String,
     /// 書かれた時刻（ミリ秒）
     pub created_at: i64,
+    /// 道具（Tool）の話題の材料（ccc2 の道具の Project・Epic。topic.rs）
+    pub topic: Option<ToolTopic>,
 }
 
 /// 誰の発言か。
@@ -143,6 +154,7 @@ struct Entry {
     created_at: i64,
     role: ChatRole,
     text: String,
+    topic: Option<ToolTopic>,
 }
 
 impl ChatStore {
@@ -182,6 +194,7 @@ impl ChatStore {
         };
         let mut n = 0;
         for (path, agent, epic, offset) in files {
+            self.backfill_topics(&path, offset)?;
             n += self.ingest_file(&path, &agent, epic, offset)?;
         }
         crate::background::prune(&self.conn, crate::now_ms())?;
@@ -204,6 +217,63 @@ impl ChatStore {
     /// エージェントが止まったことを覚える（次に動いたときは、そこからを始まりにする）。
     pub fn agent_stopped(&self, agent: &str) -> crate::Result<()> {
         Ok(crate::background::forget_agent(&self.conn, agent)?)
+    }
+
+    /// 話題の材料を残していなかった頃に取り込んだ記録（`offset` まで）を読み直し、材料だけを埋める（1 回だけ）。
+    /// 裏の作業の事実は読み直さない（同じものを 2 回数えないため）。
+    fn backfill_topics(&self, path: &str, offset: i64) -> crate::Result<()> {
+        let done: i64 = self
+            .conn
+            .query_row(
+                "SELECT topics_done FROM chat_files WHERE path = ?1",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(1);
+        if done != 0 {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        if let Ok(mut f) = std::fs::File::open(path) {
+            let mut buf = vec![];
+            if f.read_to_end(&mut buf).is_ok() {
+                let end = (offset.max(0) as usize).min(buf.len());
+                for line in buf[..end].split(|b| *b == b'\n') {
+                    let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                        continue;
+                    };
+                    for e in parse_value(&v).into_iter().filter(|e| e.topic.is_some()) {
+                        let topic = e.topic.as_ref().map(ToolTopic::to_db).unwrap_or_default();
+                        // 道具の行は前から有る（材料を足す）。結果の行は新しく入れる（読み出すときは時刻の順）
+                        tx.execute(
+                            "UPDATE chat_messages SET topic = ?2 WHERE uuid = ?1",
+                            params![e.uuid, topic],
+                        )?;
+                        let agent_epic: Option<(String, Option<i64>)> = tx
+                            .query_row(
+                                "SELECT agent, epic_id FROM chat_files WHERE path = ?1",
+                                [path],
+                                |r| Ok((r.get(0)?, r.get(1)?)),
+                            )
+                            .optional()?;
+                        if let Some((agent, epic)) = agent_epic {
+                            tx.execute(
+                                "INSERT OR IGNORE INTO chat_messages (agent, epic_id, session_id, uuid, role, text, created_at, topic)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                params![agent, epic, e.session_id, e.uuid, e.role.as_str(), e.text, e.created_at, topic],
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        tx.execute(
+            "UPDATE chat_files SET topics_done = 1 WHERE path = ?1",
+            [path],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn ingest_file(
@@ -244,10 +314,11 @@ impl ChatStore {
                 crate::background::apply(&tx, agent, session, &f)?;
             }
             for e in parse_value(&v) {
+                let topic = e.topic.as_ref().map(ToolTopic::to_db).unwrap_or_default();
                 n += tx.execute(
-                    "INSERT OR IGNORE INTO chat_messages (agent, epic_id, session_id, uuid, role, text, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![agent, epic, e.session_id, e.uuid, e.role.as_str(), e.text, e.created_at],
+                    "INSERT OR IGNORE INTO chat_messages (agent, epic_id, session_id, uuid, role, text, created_at, topic)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![agent, epic, e.session_id, e.uuid, e.role.as_str(), e.text, e.created_at, topic],
                 )?;
             }
         }
@@ -261,7 +332,7 @@ impl ChatStore {
 
     /// エージェントの会話（古い順に、新しい方から `limit` 件）。
     pub fn messages(&self, agent: &str, limit: i64) -> crate::Result<Vec<ChatMessage>> {
-        query_list(&self.conn, "SELECT id, agent, epic_id, role, text, created_at FROM
+        query_list(&self.conn, "SELECT id, agent, epic_id, role, text, created_at, topic FROM
                (SELECT * FROM chat_messages WHERE agent = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2)
              ORDER BY created_at, id", params![agent, limit], |r| {
             let text: String = r.get(4)?;
@@ -280,8 +351,28 @@ impl ChatStore {
                 role,
                 text,
                 created_at: r.get(5)?,
+                topic: ToolTopic::from_db(&r.get::<_, String>(6)?),
             })
         })
+    }
+
+    /// `before`（会話の 1 件）より前の、話題の材料のある道具の行（新しい順に `limit` 件）。
+    /// 読み込んだ範囲より前に決まった Main session の対象を知るために使う。
+    pub fn topics_before(
+        &self,
+        agent: &str,
+        before: &ChatMessage,
+        limit: i64,
+    ) -> crate::Result<Vec<ToolTopic>> {
+        let rows: Vec<String> = query_list(
+            &self.conn,
+            "SELECT topic FROM chat_messages WHERE agent = ?1 AND topic <> ''
+               AND (created_at < ?2 OR (created_at = ?2 AND id < ?3))
+             ORDER BY created_at DESC, id DESC LIMIT ?4",
+            params![agent, before.created_at, before.id, limit],
+            |r| r.get(0),
+        )?;
+        Ok(rows.iter().filter_map(|s| ToolTopic::from_db(s)).collect())
     }
 
     /// エージェントの会話の、最後の更新の印（画面が読み直すかどうかを決める）。
@@ -323,6 +414,7 @@ fn parse_value(v: &Value) -> Vec<Entry> {
         created_at,
         role,
         text,
+        topic: None,
     };
     let content = &v["message"]["content"];
     let mut out = vec![];
@@ -340,10 +432,25 @@ fn parse_value(v: &Value) -> Vec<Entry> {
         };
         out.push(entry(0, role, text));
     } else if kind == "user" {
+        // ccc2 の道具の結果からは、話題の材料（作った Epic の番号など）だけを残す（本文は残さない）
+        if let Value::Array(a) = content {
+            for (i, b) in a.iter().enumerate() {
+                if b["type"] != "tool_result" {
+                    continue;
+                }
+                if let Some(t) = crate::topic::from_tool_result(&input_text(&b["content"])) {
+                    out.push(Entry {
+                        uuid: format!("{uuid}#r{i}"),
+                        topic: Some(t),
+                        ..entry(i, ChatRole::Tool, String::new())
+                    });
+                }
+            }
+        }
         let text = input_text(content);
         let text = text.trim();
         if text.is_empty() || is_internal(text) {
-            return vec![];
+            return out;
         }
         let (role, text) = if v["isCompactSummary"].as_bool() == Some(true) {
             (ChatRole::System(SystemKind::Summary), text.to_string())
@@ -364,7 +471,11 @@ fn parse_value(v: &Value) -> Vec<Entry> {
                 }
                 Some("tool_use") | Some("server_tool_use") => {
                     let name = b["name"].as_str().unwrap_or("").to_string();
-                    out.push(entry(i, ChatRole::Tool, name));
+                    let topic = crate::topic::from_tool_use(&name, &b["input"]);
+                    out.push(Entry {
+                        topic,
+                        ..entry(i, ChatRole::Tool, name)
+                    });
                 }
                 _ => {}
             }
@@ -643,6 +754,67 @@ mod tests {
             })
             .collect();
         assert!(hs.into_iter().all(|h| h.join().unwrap()));
+    }
+
+    #[test]
+    fn ccc2_tool_topics_are_kept_and_old_records_are_filled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let body = [
+            user("u1", serde_json::json!("Epic を作って"), serde_json::json!({})),
+            assistant(
+                "a1",
+                serde_json::json!([
+                    {"type": "text", "text": "作ります"},
+                    {"type": "tool_use", "id": "t1", "name": "mcp__ccc2__epic_create", "input": {"project": "ccc", "title": "x"}},
+                    {"type": "tool_use", "id": "t2", "name": "mcp__ccc2__epic_get", "input": {"epic_id": 88}}
+                ]),
+            ),
+            user(
+                "u2",
+                serde_json::json!([{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "ccc の Epic #90 を作成しました。"}]}]),
+                serde_json::json!({}),
+            ),
+        ]
+        .concat();
+        std::fs::write(&path, &body).unwrap();
+        let s = ChatStore::open_in_memory().unwrap();
+        s.watch(path.to_str().unwrap(), "main", None).unwrap();
+        s.ingest_all().unwrap();
+        let m = s.messages("main", 100).unwrap();
+        let topics: Vec<_> = m.iter().filter_map(|x| x.topic.clone()).collect();
+        assert_eq!(topics.len(), 3, "{m:?}");
+        let has = |p: Option<&str>, e: &[i64]| {
+            topics
+                .iter()
+                .any(|t| t.project.as_deref() == p && t.epics == e)
+        };
+        assert!(
+            has(Some("ccc"), &[]) && has(None, &[88]) && has(Some("ccc"), &[90]),
+            "{topics:?}"
+        );
+        // 結果の行の本文は残さない
+        assert!(m.iter().all(|x| !x.text.contains("作成しました")));
+        let last = m.last().unwrap();
+        assert_eq!(s.topics_before("main", last, 5).unwrap().len(), 2);
+
+        // 材料を残していなかった頃に取り込んだもの（topic が空・topics_done = 0）は、次の取り込みで埋める
+        s.conn
+            .execute_batch(
+                "UPDATE chat_messages SET topic = ''; DELETE FROM chat_messages WHERE uuid LIKE '%#r%';
+                 UPDATE chat_files SET topics_done = 0;",
+            )
+            .unwrap();
+        assert!(
+            s.messages("main", 100)
+                .unwrap()
+                .iter()
+                .all(|x| x.topic.is_none())
+        );
+        s.ingest_all().unwrap();
+        let again = s.messages("main", 100).unwrap();
+        assert_eq!(again.iter().filter(|x| x.topic.is_some()).count(), 3);
+        assert_eq!(again.len(), m.len());
     }
 
     #[test]

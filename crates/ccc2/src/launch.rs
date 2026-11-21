@@ -1228,6 +1228,7 @@ mod tests {
             role: ChatRole::Human,
             text: text.into(),
             created_at: 0,
+            topic: None,
         };
         let long = format!("はじめ{}おわり", "い".repeat(500));
         let r = recent_conversation(&[msg(&long)], 100);
@@ -1249,6 +1250,7 @@ mod tests {
             role,
             text: text.into(),
             created_at: 0,
+            topic: None,
         };
         let chat = [
             msg(

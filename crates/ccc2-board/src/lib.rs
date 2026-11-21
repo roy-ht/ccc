@@ -27,6 +27,7 @@ mod schema;
 mod stack;
 mod task;
 pub mod text;
+pub mod topic;
 mod usage;
 
 pub use background::{BgKind, BgTask};

@@ -241,6 +241,8 @@ pub struct BoardApp {
     chat_agent: Option<String>,
     chat_rev: u64,
     chat_msgs: Vec<ChatMessage>,
+    /// Main session の会話の、claude の応答ごとの話題（Project と Epic のラベル。ccc2_board::topic）
+    chat_topics: HashMap<i64, ccc2_board::topic::ReplyTopic>,
     chat_sig: (usize, i64, usize, bool),
     chat_scroll: ScrollHandle,
     /// 会話の欄を最下段へ追いかけるか（人間が上へスクロールしている間は止める。chat.rs の ChatFollow）
@@ -530,6 +532,7 @@ impl BoardApp {
             chat_agent: None,
             chat_rev: u64::MAX,
             chat_msgs: vec![],
+            chat_topics: HashMap::new(),
             chat_sig: (0, 0, 0, false),
             chat_scroll: ScrollHandle::new(),
             chat_follow: Default::default(),

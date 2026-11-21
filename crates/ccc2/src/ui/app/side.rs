@@ -425,21 +425,12 @@ impl BoardApp {
                 )
             })
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .mx_3()
-                    .pl(px(3.))
-                    .rounded_md()
-                    .bg(self
-                        .focus
-                        .as_ref()
-                        .map_or(theme::border(), |(p, _)| rgb(p.color)))
-                    .child(if self.show_tui {
-                        self.tui_view(launch::MAIN, &screen, cx)
-                    } else {
-                        self.chat_view(launch::MAIN, cx)
-                    }),
+                // 今の対象の Project は見出しの「対象: …」の札で示す（会話の応答ごとの左端の線は chat.rs）
+                div().flex_1().min_h_0().mx_3().child(if self.show_tui {
+                    self.tui_view(launch::MAIN, &screen, cx)
+                } else {
+                    self.chat_view(launch::MAIN, cx)
+                }),
             )
             .when(self.show_tui, |d| {
                 d.child(div().px_3().pt_2().child(key_row(launch::MAIN, "main", cx)))
@@ -486,13 +477,25 @@ impl BoardApp {
     }
 }
 
+/// 色の上に置く文字の色（明るい色なら黒、暗い色なら白）。
+pub(super) fn on_color(c: Rgba) -> Rgba {
+    let l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    if l > 0.55 {
+        rgb(0x1a1a1a)
+    } else {
+        rgb(0xffffff)
+    }
+}
+
 /// Main session が今どの Project について動いているかの印。
 pub(super) fn focus_chip(focus: Option<&(Project, i64)>) -> AnyElement {
     match focus {
+        // Project の色で塗る。文字は色の明るさで黒か白にする（どのテーマでも読めるように）
         Some((p, at)) => {
             let c = rgb(p.color);
-            let mut bg = c;
-            bg.a = 0.18;
+            let fg = on_color(c);
+            let mut sub = fg;
+            sub.a = 0.75;
             div()
                 .flex()
                 .items_center()
@@ -502,10 +505,14 @@ pub(super) fn focus_chip(focus: Option<&(Project, i64)>) -> AnyElement {
                 .py(px(1.))
                 .rounded_md()
                 .text_xs()
-                .bg(bg)
-                .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(c))
-                .child(div().text_color(c).child(format!("対象: {}", p.name)))
-                .child(div().text_color(theme::muted()).child(ago(*at)))
+                .bg(c)
+                .child(
+                    div()
+                        .text_color(fg)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("対象: {}", p.name)),
+                )
+                .child(div().text_color(sub).child(ago(*at)))
                 .into_any_element()
         }
         None => chip("対象: 未宣言", theme::dim()).into_any_element(),
