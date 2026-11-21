@@ -1,6 +1,7 @@
 //! エージェントに渡す道具（Main session 用と Epic Agent 用）。
 
 mod args;
+mod diff_range;
 mod format;
 mod main;
 mod schema;

@@ -205,7 +205,7 @@ pub fn load_file(dir: &Path, base: &str, head: Option<&str>, rel: &str) -> FileD
         }
     }
     if f.lines.is_empty() && f.note.is_none() {
-        f.note = Some("基準からの変更はありません".into());
+        f.note = Some("この範囲では変更はありません".into());
     }
     if f.lines.len() > MAX_LINES {
         f.lines.truncate(MAX_LINES);

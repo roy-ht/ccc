@@ -830,6 +830,7 @@ name = "ccc2-mcp"
 version = "0.1.0"
 dependencies = [
  "ccc2-board",
+ "ccc2-stack",
  "rusqlite",
  "serde",
  "serde_json",

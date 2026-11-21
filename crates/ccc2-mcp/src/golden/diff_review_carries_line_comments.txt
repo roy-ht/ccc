@@ -10,7 +10,7 @@ Task #1.1 を足しました。
 =====
 [worker#1] review_request {"files":["docs/a.md"],"kind":"diff","note":"文言の変更を見て","task":"1"}
 --> error
-Epic のブランチの分岐元が分かりません。base で比べる基準のコミットを指定してください
+Epic のブランチの分岐元が分かりません。since か base で比べる起点のコミットを指定してください
 =====
 [worker#1] review_request {"base":"abc1234","files":["../outside.md"],"kind":"diff","note":"見て","task":"1"}
 --> error
@@ -18,7 +18,7 @@ Diff のファイルは作業ディレクトリの中にしてください: /src
 =====
 [worker#1] review_request {"base":"abc1234","files":["docs/a.md","src/removed.rs"],"head":"HEAD","kind":"diff","note":"文言の変更を見て","task":"1"}
 --> ok
-レビュー #1 を依頼しました（Task #1.1 は待ちになります）。結果は入力として届きます。待つ間はほかの Task を進めてかまいません。結果には行ごとのコメント（ファイル:行）が付くことがあります。
+レビュー #1 を依頼しました（Task #1.1 は待ちになります）。結果は入力として届きます。待つ間はほかの Task を進めてかまいません。差分の範囲: abc1234（指定したコミット）..HEAD（指定したコミット）。結果には行ごとのコメント（ファイル:行）が付くことがあります。
 --- message epic=Some(1) kind=Review author=epic-1 ref=Some("review:1") notify=1
 レビュー #1（Task #1.1「手引き」）: 文言の変更を見て
 変更（Diff）/src/web/docs/a.md, /src/web/src/removed.rs（abc1234..HEAD） を見てください。画面の「Diff を見る」で、行ごとにコメントを付けて承認・修正を求めるを返せます
@@ -30,6 +30,7 @@ Diff のファイルは作業ディレクトリの中にしてください: /src
 人間（Main session が伝えた）がレビュー #1（Task #1.1）を差し戻しました（行ごとのコメント 2 件）
 --- outbox to=epic-1
 [ccc] レビュー #1（Task #1.1）の結果: 直してほしい点があります
+差分の範囲: abc1234（指定したコミット）..HEAD（指定したコミット）
 行ごとのコメント:
 - docs/a.md:3: 「選ぶ」にそろえて
 - src/removed.rs:10（変更前）: これは残して

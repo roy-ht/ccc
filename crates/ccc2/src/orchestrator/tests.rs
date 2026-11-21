@@ -871,6 +871,9 @@ mod alert_flow {
                 created_by: "epic-1".into(),
                 base: None,
                 head: None,
+                base_note: None,
+                head_note: None,
+                fork_base: None,
             })
             .unwrap();
         let c = board
