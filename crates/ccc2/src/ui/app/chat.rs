@@ -275,9 +275,10 @@ impl BoardApp {
                 ChatRole::System(kind) => {
                     list = list.child(self.system_fold(sel, known, key, kind, &m.text, at, cx));
                 }
-                // 人間の文に混ざった補足は、その部分だけを折りたたむ
+                // 人間の文に混ざった補足は、その部分だけを折りたたむ。貼り付けの印（pasted_content）は出さない
                 ChatRole::Human => {
-                    for (i, part) in ccc2_board::split_reminders(&m.text).into_iter().enumerate() {
+                    let shown = ccc2_board::strip_pasted_tags(&m.text);
+                    for (i, part) in ccc2_board::split_reminders(&shown).into_iter().enumerate() {
                         let key = key + (i as i64).min(PARTS - 1);
                         list = list.child(match part {
                             Part::Text(t) => bubble(sel, known, images, key, m.role, t, at, cx),
@@ -596,7 +597,8 @@ impl BoardApp {
                         self.chat_open.insert(key);
                     }
                     ChatRole::Human => {
-                        for (i, p) in ccc2_board::split_reminders(&m.text).into_iter().enumerate() {
+                        let shown = ccc2_board::strip_pasted_tags(&m.text);
+                        for (i, p) in ccc2_board::split_reminders(&shown).into_iter().enumerate() {
                             if matches!(p, Part::System(..)) {
                                 self.chat_open.insert(key + (i as i64).min(PARTS - 1));
                             }

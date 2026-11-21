@@ -31,7 +31,8 @@ mod usage;
 
 pub use background::{BgKind, BgTask};
 pub use chat::{
-    ChatMessage, ChatRole, ChatStore, Part, SystemKind, split_reminders, without_reminders,
+    ChatMessage, ChatRole, ChatStore, Part, SystemKind, split_reminders, strip_pasted_tags,
+    without_reminders,
 };
 pub use cleanup::{bad_cleanup_pattern, cleanup_matches, cleanup_matches_any};
 pub use epic::bad_branch_name;
