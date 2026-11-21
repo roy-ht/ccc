@@ -911,6 +911,9 @@ fn review(epic_id: i64, task_seq: i64, kind: ReviewKind) -> NewReview {
         created_by: format!("epic-{epic_id}"),
         base: Some("abc1234".into()),
         head: None,
+        base_note: None,
+        head_note: None,
+        fork_base: None,
     }
 }
 
@@ -944,18 +947,21 @@ fn diff_review_returns_line_comments_to_the_agent() {
             line: 12,
             old: false,
             text: "ここは「選ぶ」に\nそろえて".into(),
+            full: false,
         },
         LineComment {
             file: "src/gone.rs".into(),
             line: 3,
             old: true,
             text: "消さないで".into(),
+            full: false,
         },
         LineComment {
             file: "docs/a.md".into(),
             line: 1,
             old: false,
             text: "  ".into(),
+            full: false,
         },
     ];
     // 全体のコメントが無くても、行ごとのコメントがあれば差し戻せる
@@ -989,6 +995,101 @@ fn diff_review_returns_line_comments_to_the_agent() {
         b.get_review(r.id).unwrap().line_comments,
         done.line_comments
     );
+}
+
+/// 範囲を絞った Diff のレビュー: 範囲が知らせと結果に出て、全体の差分で付けたコメントは見分けられる。
+/// since=last_review の起点は、同じ Task の人間が答えたいちばん新しい Diff のレビュー。
+#[test]
+fn narrowed_diff_review_carries_its_range() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("文書")).unwrap();
+    let t = b.add_task(e.id, "手引きを直す", "", "epic-1").unwrap();
+    let fork = "a".repeat(40);
+    let first = "b".repeat(40);
+    let second = "c".repeat(40);
+    let mut req = review(e.id, t.seq, ReviewKind::Diff);
+    req.files = vec!["/w/docs/a.md".into()];
+    req.base = Some(fork.clone());
+    req.head = Some(first.clone());
+    req.fork_base = Some(fork.clone());
+    req.base_note = Some("Epic のブランチの分岐元".into());
+    let r1 = b.request_review(&req).unwrap();
+    assert!(!r1.narrowed(), "起点が分岐元なら絞っていない");
+    assert!(
+        b.last_answered_diff_review(e.id, t.seq).unwrap().is_none(),
+        "答える前は無い"
+    );
+    b.resolve_review(r1.id, false, "直して", "human").unwrap();
+    // 取り下げたものは前回のレビューにしない
+    req.head = Some("d".repeat(40));
+    let w = b.request_review(&req).unwrap();
+    req.head = Some(second.clone());
+    let prev = b.last_answered_diff_review(e.id, t.seq).unwrap().unwrap();
+    assert_eq!(prev.id, r1.id);
+    req.base = prev.head.clone();
+    req.base_note = Some(format!("前回のレビュー #{} の時点", prev.id));
+    req.head_note = Some("依頼の時点の作業ディレクトリ".into());
+    let r2 = b.request_review(&req).unwrap();
+    assert_eq!(b.get_review(w.id).unwrap().state, ReviewState::Withdrawn);
+    assert!(r2.narrowed());
+    assert_eq!(
+        r2.range_text(),
+        format!(
+            "bbbbbbbbbb（前回のレビュー #{} の時点）..cccccccccc（依頼の時点の作業ディレクトリ）",
+            r1.id
+        )
+    );
+    let n = b.pending_main_notifications().unwrap();
+    assert!(
+        n.iter()
+            .any(|m| m.body.contains("範囲を絞っています: bbbbbbbbbb")),
+        "{n:?}"
+    );
+    let lines = vec![
+        LineComment {
+            file: "docs/a.md".into(),
+            line: 4,
+            old: false,
+            text: "ここ".into(),
+            full: false,
+        },
+        LineComment {
+            file: "docs/a.md".into(),
+            line: 9,
+            old: true,
+            text: "全体で見て".into(),
+            full: true,
+        },
+    ];
+    let done = b
+        .resolve_review_with_lines(r2.id, false, "", &lines, "human")
+        .unwrap();
+    assert!(done.line_comments[1].full);
+    let msg = b
+        .pending_outbox()
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find(|o| o.target == e.agent_name())
+        .unwrap()
+        .text;
+    assert!(
+        msg.contains("差分の範囲: bbbbbbbbbb（前回のレビュー"),
+        "{msg}"
+    );
+    assert!(msg.contains("aaaaaaaaaa.. の差分の行"), "{msg}");
+    assert!(msg.contains("- docs/a.md:4: ここ"), "{msg}");
+    assert!(
+        msg.contains("- docs/a.md:9（変更前）（分岐元からの全体の差分）: 全体で見て"),
+        "{msg}"
+    );
+    // 絞っていない依頼では full は付けない
+    req.base = Some(fork.clone());
+    let r3 = b.request_review(&req).unwrap();
+    let d3 = b
+        .resolve_review_with_lines(r3.id, true, "", &lines, "human")
+        .unwrap();
+    assert!(d3.line_comments.iter().all(|l| !l.full));
 }
 
 #[test]

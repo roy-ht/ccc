@@ -191,6 +191,11 @@ pub struct NewReview {
     pub base: Option<String>,
     /// Diff のとき、比べる先のコミット（無ければ作業ディレクトリの今の中身）
     pub head: Option<String>,
+    /// Diff のとき、起点・終点をどう決めたか（画面と結果に出す説明。例: 「前回のレビュー #12 の時点」）
+    pub base_note: Option<String>,
+    pub head_note: Option<String>,
+    /// Diff のとき、Epic のブランチの分岐元（範囲を絞ったとき、全体の差分に切り替えて見るため）
+    pub fork_base: Option<String>,
 }
 
 /// Diff のレビューで人間が付けた、行ごとのコメント。
@@ -203,16 +208,25 @@ pub struct LineComment {
     #[serde(default)]
     pub old: bool,
     pub text: String,
+    /// 範囲を絞った Diff のレビューで、分岐元からの全体の差分を見て付けたコメント
+    /// （変更前の行の番号は分岐元のファイルの行になる）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full: bool,
 }
 
 impl LineComment {
     /// 「docs/a.md:12」（変更前の行なら「docs/a.md:12（変更前）」）
     pub fn place(&self) -> String {
         format!(
-            "{}:{}{}",
+            "{}:{}{}{}",
             self.file,
             self.line,
-            if self.old { "（変更前）" } else { "" }
+            if self.old { "（変更前）" } else { "" },
+            if self.full {
+                "（分岐元からの全体の差分）"
+            } else {
+                ""
+            }
         )
     }
 }
@@ -240,11 +254,17 @@ pub struct Review {
     pub head: Option<String>,
     /// Diff のとき、人間が付けた行ごとのコメント
     pub line_comments: Vec<LineComment>,
+    /// Diff のとき、起点・終点をどう決めたか（無ければ書いていない前の依頼）
+    pub base_note: Option<String>,
+    pub head_note: Option<String>,
+    /// Diff のとき、Epic のブランチの分岐元（範囲を絞ったときだけ base と違う）
+    pub fork_base: Option<String>,
 }
 
 impl Review {
     pub(crate) const COLUMNS: &'static str = "id, epic_id, task_seq, kind, url, files, note, state,
-        response, responded_by, created_by, created_at, updated_at, base, head, line_comments";
+        response, responded_by, created_by, created_at, updated_at, base, head, line_comments,
+        base_note, head_note, fork_base";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let kind: String = r.get(3)?;
@@ -267,12 +287,44 @@ impl Review {
             base: r.get(13)?,
             head: r.get(14)?,
             line_comments: serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or_default(),
+            base_note: r.get(16)?,
+            head_note: r.get(17)?,
+            fork_base: r.get(18)?,
         })
     }
 
     /// 「#11.3」（結び付いた Task）
     pub fn task_label(&self) -> String {
         format!("#{}.{}", self.epic_id, self.task_seq)
+    }
+
+    /// Diff の範囲を絞ったか（起点が分岐元と違う）。
+    pub fn narrowed(&self) -> bool {
+        self.kind == ReviewKind::Diff
+            && self
+                .fork_base
+                .as_deref()
+                .is_some_and(|f| Some(f) != self.base.as_deref())
+    }
+
+    /// Diff の範囲を 1 行に（「abc1234567（前回のレビュー #12 の時点）..def…（依頼の時点の作業ディレクトリ）」）。
+    pub fn range_text(&self) -> String {
+        let end = |rev: Option<&str>, note: Option<&str>, none: &str| {
+            let r = rev.map_or(none.to_string(), short_rev);
+            match note.filter(|n| !n.is_empty()) {
+                Some(n) => format!("{r}（{n}）"),
+                None => r,
+            }
+        };
+        format!(
+            "{}..{}",
+            end(self.base.as_deref(), self.base_note.as_deref(), ""),
+            end(
+                self.head.as_deref(),
+                self.head_note.as_deref(),
+                "作業ディレクトリ"
+            )
+        )
     }
 
     /// 見てほしいもの（URL かファイルの一覧）を 1 行に。

@@ -68,6 +68,11 @@ pub struct DiffReview {
     scroll: ScrollHandle,
     /// 長い行を窓の幅で折り返すか（既定は折り返す。切ると横に送って読む）
     wrap: bool,
+    /// 範囲を絞った依頼で、分岐元からの全体の差分を見ているか
+    full: bool,
+    /// 説明（依頼の note）の欄を開いているか（たたむと 1 行の見出しだけ）
+    note_open: bool,
+    note_scroll: ScrollHandle,
     /// 返した結果（返した後はボタンを出さない）
     done: Option<String>,
     flash: Flash,
@@ -105,6 +110,9 @@ impl DiffReview {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             wrap: true,
+            full: false,
+            note_open: true,
+            note_scroll: ScrollHandle::new(),
             done: None,
             flash: Flash::default(),
             target,
@@ -123,7 +131,9 @@ impl DiffReview {
     fn reload(&mut self) {
         let dir = PathBuf::from(&self.target.workdir);
         let r = &self.target.review;
-        let base = r.base.clone().unwrap_or_default();
+        let base = if self.full { r.fork_base.clone() } else { None }
+            .or_else(|| r.base.clone())
+            .unwrap_or_default();
         self.files = r
             .files
             .iter()
@@ -135,6 +145,24 @@ impl DiffReview {
                 load_file(&dir, &base, r.head.as_deref(), &rel)
             })
             .collect();
+    }
+
+    /// 範囲を絞った依頼で、依頼の範囲と分岐元からの全体の差分を切り替える。
+    fn toggle_full(&mut self, cx: &mut Context<Self>) {
+        if !self.target.review.narrowed() {
+            return;
+        }
+        self.full = !self.full;
+        self.editing = None;
+        self.reload();
+        self.scroll.scroll_to_top_of_item(0);
+        cx.notify();
+    }
+
+    /// コメントが、いま見ている差分のこの行のものか。変更後の行の番号は終点のファイルの行なので
+    /// どちらの差分でも同じ。変更前の行は起点のファイルの行なので、付けたときの差分でだけ出す。
+    fn comment_on(&self, c: &LineComment, file: &str, line: i64, old: bool) -> bool {
+        c.file == file && c.line == line && c.old == old && (!old || c.full == self.full)
     }
 
     fn flash(&mut self, s: impl Into<String>) {
@@ -173,6 +201,7 @@ impl DiffReview {
             line,
             old,
             text,
+            full: self.full,
         });
         self.editing = None;
         self.line_input.update(cx, |i, cx| i.clear(cx));
@@ -263,6 +292,9 @@ impl DiffReview {
             "file" => self.scroll.scroll_to_top_of_item(b.parse().unwrap_or(0)),
             // wrap: 長い行の折り返しを切り替える
             "wrap" => self.wrap = !self.wrap,
+            // note: 説明の欄をたたむ・開く / full: 分岐元からの全体の差分と切り替える
+            "note" => self.note_open = !self.note_open,
+            "full" => self.toggle_full(cx),
             _ => eprintln!("ccc2: unknown diff command: {line}"),
         }
         cx.notify();
@@ -283,7 +315,78 @@ fn button(id: &str, label: &str, color: gpui::Rgba) -> gpui::Stateful<gpui::Div>
         .child(label.to_string())
 }
 
+/// 説明の欄の最大の高さ（行の数）と、1 行の高さ。超える分は欄の中でスクロールする。
+const NOTE_MAX_LINES: f32 = 16.;
+const NOTE_LINE_HEIGHT: f32 = 19.;
+
 impl DiffReview {
+    /// 説明（依頼の note）の欄。見出しを押すとたたむ・開く。たたんでも見出しと最初の行は残す。
+    fn note_section(&self, first: &str, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.note_open;
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .id("note-toggle")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::card_hover()))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .flex_shrink_0()
+                            .text_color(theme::dim())
+                            .child(if open { "▾" } else { "▸" }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::dim())
+                            .child("依頼の説明"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(open, |d| d.invisible())
+                            .child(first.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(if open { "たたむ" } else { "開く" }),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.note_open = !this.note_open;
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .id("note")
+                        .max_h(px(NOTE_MAX_LINES * NOTE_LINE_HEIGHT))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.note_scroll)
+                        .line_height(px(NOTE_LINE_HEIGHT))
+                        .pl(px(20.))
+                        .pr_2()
+                        .child(self.target.review.note.clone()),
+                )
+            })
+            .into_any_element()
+    }
+
     fn comment_card(&self, i: usize, c: &LineComment, cx: &mut Context<Self>) -> AnyElement {
         div()
             .ml(px(110.))
@@ -444,7 +547,7 @@ impl DiffReview {
             let has = l.anchor().is_some_and(|(n, old)| {
                 self.comments
                     .iter()
-                    .any(|c| c.file == f.path && c.line == n && c.old == old)
+                    .any(|c| self.comment_on(c, &f.path, n, old))
             });
             // 折り返すときは本文の欄だけを縮めて折り返す。行番号・印の欄は幅を固定し、
             // 行の高さいっぱいに伸ばす（番号は 1 段目に出て、続きの段は空いたまま揃う）
@@ -507,7 +610,7 @@ impl DiffReview {
             );
             if let Some((n, old)) = l.anchor() {
                 for (ci, c) in self.comments.iter().enumerate() {
-                    if c.file == f.path && c.line == n && c.old == old {
+                    if self.comment_on(c, &f.path, n, old) {
                         col = col.child(self.comment_card(ci, c, cx));
                     }
                 }
@@ -524,14 +627,34 @@ impl Render for DiffReview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sel.begin();
         let r = &self.target.review;
-        let range = format!(
-            "{} → {}",
-            short_rev(r.base.as_deref().unwrap_or("")),
-            r.head
-                .as_deref()
-                .map(short_rev)
-                .unwrap_or_else(|| "作業ディレクトリの今の中身".into())
-        );
+        let narrowed = r.narrowed();
+        let end = |rev: Option<&str>, note: Option<&str>| {
+            let rev = rev.map(short_rev).unwrap_or_default();
+            match note.filter(|n| !n.is_empty()) {
+                Some(n) => format!("{rev}（{n}）"),
+                None => rev,
+            }
+        };
+        let from = if self.full {
+            end(
+                r.fork_base.as_deref(),
+                Some("Epic のブランチの分岐元からの全体"),
+            )
+        } else {
+            end(r.base.as_deref(), r.base_note.as_deref())
+        };
+        let to = match r.head.as_deref() {
+            Some(h) => end(Some(h), r.head_note.as_deref()),
+            None => "作業ディレクトリの今の中身".into(),
+        };
+        let range = format!("起点 {from} → 終点 {to}");
+        let note_first = r
+            .note
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .to_string();
         let files: Vec<AnyElement> = self
             .files
             .iter()
@@ -634,15 +757,47 @@ impl Render for DiffReview {
                                 })),
                             ),
                     )
-                    .child(div().child(r.note.clone()))
+                    .child(self.note_section(&note_first, cx))
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .text_xs()
-                            .text_color(theme::dim())
-                            .child(format!(
-                                "比べる範囲: {range}。行の番号のところを押すと、その行にコメントを付けられます"
-                            )),
-                    ),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(theme::dim())
+                                    .child(format!(
+                                        "差分の範囲: {range}。行の番号のところを押すと、その行にコメントを付けられます"
+                                    )),
+                            )
+                            .when(narrowed, |d| {
+                                d.child(
+                                    button(
+                                        "full",
+                                        if self.full {
+                                            "依頼の範囲に戻す"
+                                        } else {
+                                            "分岐元からの全体を見る"
+                                        },
+                                        theme::accent(),
+                                    )
+                                    .text_xs()
+                                    .flex_shrink_0()
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_full(cx))),
+                                )
+                            }),
+                    )
+                    .when(self.full, |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::warn())
+                                .child("分岐元からの全体の差分を見ています（依頼の範囲より広い）。ここで変更前の行に付けたコメントは、この差分の行として返します"),
+                        )
+                    }),
             )
             .child(
                 div()

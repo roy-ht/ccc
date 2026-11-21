@@ -1124,6 +1124,119 @@ fn epic_agent_requests_a_review_and_main_relays_the_result() {
 
 /// diff のレビュー: 基準は分岐元（無ければ base が要る）、消したファイルも入れられ、行ごとのコメントが Epic Agent に届く
 #[test]
+fn diff_review_narrows_to_since_the_last_review() {
+    // 記録（golden）と比べない呼び出し（一時ディレクトリ・コミットの値が毎回変わるため）
+    let raw = |s: &Server, name: &str, args: Value| -> (bool, String) {
+        let r = s
+            .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))
+            .unwrap();
+        let res = &r["result"];
+        (
+            res["isError"].as_bool().unwrap_or(false),
+            res["content"][0]["text"].as_str().unwrap_or("").to_string(),
+        )
+    };
+    let git = |d: &std::path::Path, args: &[&str]| -> String {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::write(d.join("a.md"), "一\n二\n三\n").unwrap();
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-qm", "init"]);
+    let fork = git(d, &["rev-parse", "HEAD"]);
+    let (w, id) = epic_with(json!(["文書が直っている"]));
+    w.board
+        .set_epic_workdir(id, &d.to_string_lossy(), Some("b"), Some(&fork))
+        .unwrap();
+    raw(
+        &w,
+        "task_add",
+        json!({"title":"手引き","goal":"直っている"}),
+    );
+    let req = |extra: Value| {
+        let mut a = json!({"task":"1","kind":"diff","files":["a.md"],"note":"見て"});
+        for (k, v) in extra.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        a
+    };
+    let (err, text) = raw(&w, "review_request", req(json!({"since":"last_review"})));
+    assert!(err && text.contains("まだありません"), "{text}");
+    let (err, text) = raw(
+        &w,
+        "review_request",
+        req(json!({"since":"HEAD","base":"HEAD"})),
+    );
+    assert!(err, "since と base の両方: {text}");
+    let (err, text) = raw(&w, "review_request", req(json!({"since":"no-such-rev"})));
+    assert!(err && text.contains("見つかりません"), "{text}");
+
+    // 1 回目: 範囲の指定なし（分岐元から、依頼の時点の作業ディレクトリまで）
+    std::fs::write(d.join("a.md"), "一\n2\n三\n").unwrap();
+    let (err, text) = raw(&w, "review_request", req(json!({})));
+    assert!(!err, "{text}");
+    let r1 = w.board.list_reviews(id).unwrap().remove(0);
+    assert_eq!(r1.base.as_deref(), Some(fork.as_str()));
+    assert!(!r1.narrowed());
+    let snap1 = r1.head.clone().unwrap();
+    assert_eq!(snap1.len(), 40, "作業ディレクトリをコミットに写す");
+    assert_eq!(git(d, &["show", &format!("{snap1}:a.md")]), "一\n2\n三");
+    assert_eq!(git(d, &["rev-parse", "HEAD"]), fork, "ブランチは動かさない");
+    assert!(
+        r1.head_note
+            .as_deref()
+            .unwrap()
+            .contains("コミットしていない変更")
+    );
+    w.board
+        .resolve_review(r1.id, false, "三も直して", "human")
+        .unwrap();
+
+    // 2 回目: 前回のレビューの時点から
+    std::fs::write(d.join("a.md"), "一\n2\n3\n").unwrap();
+    let (err, text) = raw(&w, "review_request", req(json!({"since":"last_review"})));
+    assert!(!err, "{text}");
+    assert!(
+        text.contains(&format!("前回のレビュー #{} の時点", r1.id)),
+        "{text}"
+    );
+    let r2 = w.board.list_reviews(id).unwrap().remove(0);
+    assert_eq!(r2.base.as_deref(), Some(snap1.as_str()));
+    assert_eq!(r2.fork_base.as_deref(), Some(fork.as_str()));
+    assert!(r2.narrowed());
+    let snap2 = r2.head.clone().unwrap();
+    let diff = git(d, &["diff", &snap1, &snap2, "--", "a.md"]);
+    assert!(
+        diff.contains("-三") && diff.contains("+3") && !diff.contains("+2"),
+        "{diff}"
+    );
+
+    // コミットを起点に、コミットを終点に（名前はコミットの値にして記録する）
+    git(d, &["commit", "-qam", "直した"]);
+    let (err, text) = raw(
+        &w,
+        "review_request",
+        req(json!({"since":"HEAD~1","head":"HEAD"})),
+    );
+    assert!(!err, "{text}");
+    let r3 = w.board.list_reviews(id).unwrap().remove(0);
+    assert_eq!(r3.base.as_deref(), Some(fork.as_str()));
+    assert_eq!(r3.head, Some(git(d, &["rev-parse", "HEAD"])));
+    assert_eq!(r3.base_note.as_deref(), Some("指定したコミット HEAD~1"));
+    assert!(!r3.narrowed(), "起点が分岐元と同じなら絞っていない");
+}
+
+#[test]
 fn diff_review_carries_line_comments() {
     let (w, id) = epic_with(json!(["文書が直っている"]));
     let (err, text) = call(

@@ -144,16 +144,12 @@ pub(super) fn review_request(
         ReviewKind::Diff => review_files(&epic, &args["files"], false)?,
         ReviewKind::Web => vec![],
     };
-    let opt = |k: &str| opt_str(args, k).map(str::to_string);
-    let (base, head) = match kind {
-        ReviewKind::Diff => {
-            let base = opt("base").or_else(|| epic.base_rev.clone()).ok_or(
-                "Epic のブランチの分岐元が分かりません。base で比べる基準のコミットを指定してください",
-            )?;
-            (Some(base), opt("head"))
-        }
-        _ => (None, None),
+    let range = match kind {
+        ReviewKind::Diff => Some(super::diff_range::resolve(board, &epic, seq, args, &files)?),
+        _ => None,
     };
+    let range = range.unwrap_or_default();
+    let diff = kind == ReviewKind::Diff;
     let r = board
         .request_review(&NewReview {
             epic_id,
@@ -163,17 +159,24 @@ pub(super) fn review_request(
             files,
             note: arg_str(args, "note")?.to_string(),
             created_by: author.into(),
-            base,
-            head,
+            base: diff.then_some(range.base),
+            head: range.head,
+            base_note: diff.then_some(range.base_note),
+            head_note: range.head_note,
+            fork_base: range.fork_base,
         })
         .map_err(e)?;
+    let diff_note = format!(
+        "差分の範囲: {}。結果には行ごとのコメント（ファイル:行）が付くことがあります。",
+        r.range_text()
+    );
     Ok(format!(
         "レビュー #{} を依頼しました（Task {} は待ちになります）。結果は入力として届きます。待つ間はほかの Task を進めてかまいません。{}",
         r.id,
         r.task_label(),
         match r.kind {
             ReviewKind::Web => "web のサービスは結果が届くまで止めないでください。",
-            ReviewKind::Diff => "結果には行ごとのコメント（ファイル:行）が付くことがあります。",
+            ReviewKind::Diff => &diff_note,
             ReviewKind::Files => "",
         }
     ))

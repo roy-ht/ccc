@@ -65,7 +65,7 @@ impl Board {
             }
             Ok(files)
         };
-        let (mut base, mut head) = (None, None);
+        let (mut base, mut head, mut fork_base) = (None, None, None);
         let (url, files) = match r.kind {
             ReviewKind::Web => {
                 let url = r.url.as_deref().map(str::trim).unwrap_or("");
@@ -92,6 +92,19 @@ impl Board {
                     }
                     head = Some(h.to_string());
                 }
+                if let Some(f) = r
+                    .fork_base
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|f| !f.is_empty())
+                {
+                    if !valid_rev(f) {
+                        return Err(Error::Invalid(format!(
+                            "分岐元（fork_base）のコミットの名前が使えません: {f}"
+                        )));
+                    }
+                    fork_base = Some(f.to_string());
+                }
                 base = Some(b.to_string());
                 (None, files_of(r)?)
             }
@@ -107,8 +120,9 @@ impl Board {
             )?
         };
         tx.execute(
-            "INSERT INTO reviews (epic_id, task_seq, kind, url, files, note, state, created_by, created_at, updated_at, base, head)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'requested', ?7, ?8, ?8, ?9, ?10)",
+            "INSERT INTO reviews (epic_id, task_seq, kind, url, files, note, state, created_by, created_at, updated_at, base, head,
+                                  base_note, head_note, fork_base)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'requested', ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 r.epic_id,
                 r.task_seq,
@@ -119,7 +133,10 @@ impl Board {
                 r.created_by,
                 now,
                 base,
-                head
+                head,
+                r.base_note.as_deref().filter(|_| r.kind == ReviewKind::Diff),
+                r.head_note.as_deref().filter(|_| r.kind == ReviewKind::Diff),
+                fork_base
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -139,8 +156,13 @@ impl Board {
             ReviewKind::Web => format!("ブラウザで {} を開いて見てください", review.target()),
             ReviewKind::Files => format!("ファイル {} を見てください", review.target()),
             ReviewKind::Diff => format!(
-                "変更（Diff）{} を見てください。画面の「Diff を見る」で、行ごとにコメントを付けて承認・修正を求めるを返せます",
-                review.target()
+                "変更（Diff）{} を見てください。{}画面の「Diff を見る」で、行ごとにコメントを付けて承認・修正を求めるを返せます",
+                review.target(),
+                if review.narrowed() {
+                    format!("範囲を絞っています: {}。", review.range_text())
+                } else {
+                    String::new()
+                }
             ),
         };
         self.add_message(&NewMessage {
@@ -191,6 +213,7 @@ impl Board {
                 line: l.line,
                 old: l.old,
                 text: l.text.trim().to_string(),
+                full: l.full && r.narrowed(),
             })
             .collect();
         if r.state != ReviewState::Requested {
@@ -245,7 +268,19 @@ impl Board {
             format!(": {comment}")
         };
         // 行ごとのコメント（Epic Agent にはすべて、記録には件数だけ）
-        let line_text = line_comments_text(&lines);
+        let mut line_text = line_comments_text(&lines);
+        if r.kind == ReviewKind::Diff && !lines.is_empty() {
+            // 行の番号がどの差分のものか（変更前の行は起点のファイルの行）
+            let full = if r.narrowed() && lines.iter().any(|l| l.full) {
+                format!(
+                    "。「分岐元からの全体の差分」と付いたものは {}.. の差分の行",
+                    short_rev(r.fork_base.as_deref().unwrap_or(""))
+                )
+            } else {
+                String::new()
+            };
+            line_text = format!("差分の範囲: {}{full}\n{line_text}", r.range_text());
+        }
         let line_count = if lines.is_empty() {
             String::new()
         } else {
@@ -289,6 +324,22 @@ impl Board {
         }
         tx.commit()?;
         self.get_review(id)
+    }
+
+    /// 同じ Task の、人間が答えた（承認・修正を求めた）いちばん新しい Diff のレビュー。
+    /// review_request の since=last_review の起点に使う。
+    pub fn last_answered_diff_review(&self, epic_id: i64, task_seq: i64) -> Result<Option<Review>> {
+        let mut v: Vec<Review> = query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM reviews WHERE epic_id = ?1 AND task_seq = ?2 AND kind = 'diff'
+                   AND state IN ('approved', 'changes_requested') ORDER BY id DESC LIMIT 1",
+                Review::COLUMNS
+            ),
+            params![epic_id, task_seq],
+            Review::from_row,
+        )?;
+        Ok(v.pop())
     }
 
     /// まだ答えていない依頼を取り下げる（Task を閉じた・Epic が終わったときなど）。

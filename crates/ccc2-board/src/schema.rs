@@ -72,6 +72,11 @@ pub(crate) const LAYOUT: Layout = Layout {
         //     projects.auto_cleanup_off: その Project では自動で片付けない（既定は片付ける）
         "ALTER TABLE epics ADD COLUMN branch_removed TEXT;
          ALTER TABLE projects ADD COLUMN auto_cleanup_off INTEGER NOT NULL DEFAULT 0;",
+        // 19: Diff のレビューの範囲。起点・終点をどう決めたか（画面と結果に出す説明）と、
+        //     Epic のブランチの分岐元（範囲を絞ったとき、全体の差分に切り替えて見るため）
+        "ALTER TABLE reviews ADD COLUMN base_note TEXT;
+         ALTER TABLE reviews ADD COLUMN head_note TEXT;
+         ALTER TABLE reviews ADD COLUMN fork_base TEXT;",
     ],
 };
 

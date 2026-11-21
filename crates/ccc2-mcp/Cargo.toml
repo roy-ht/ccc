@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 ccc2-board = { path = "../ccc2-board" }
+# Diff のレビューの範囲を、依頼の時点のコミットに決める（git を ccc2 のほかの所と同じ設定で走らせる）
+ccc2-stack = { path = "../ccc2-stack" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
