@@ -1826,3 +1826,61 @@ fn notification_ledger_does_not_repeat_open_keys() {
     assert_eq!(b.notifications_prune(now_ms() + 1).unwrap(), 2);
     assert_eq!(b.notifications_open().unwrap().len(), 1);
 }
+
+#[test]
+fn project_dir_overlap_and_creator_are_checked_and_kept() {
+    let b = Board::open_in_memory().unwrap();
+    let np = |name: &str, host: Option<&str>, dir: &str| NewProject {
+        name: name.into(),
+        host: host.map(str::to_string),
+        dir: dir.into(),
+        ..Default::default()
+    };
+    let web = b.create_project(&np("web", None, "/src/web")).unwrap();
+    assert_eq!(web.created_by, PROJECT_BY_HUMAN);
+    // 同じ場所（末尾の / は区別しない）は作れない。接続先が違えば別の場所
+    let e = b
+        .create_project(&np("web2", None, "/src/web/"))
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("Project「web」が使っています"),
+        "{e}"
+    );
+    b.create_project(&np("webdev", Some("dev"), "/src/web"))
+        .unwrap();
+    let m = b
+        .create_project_by(&np("m", None, "/src/m"), PROJECT_BY_MAIN)
+        .unwrap();
+    assert!(m.by_main());
+    assert!(b.get_project(m.id).unwrap().by_main());
+    // 名前を直すだけなら、同じ場所のままで保存できる
+    b.update_project(web.id, &np("web3", None, "/src/web"))
+        .unwrap();
+}
+
+#[test]
+fn local_project_dir_place_is_checked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let root = base.join("ccc2");
+    std::fs::create_dir_all(root.join("w")).unwrap();
+    let np = |dir: &std::path::Path| NewProject {
+        name: "x".into(),
+        dir: dir.display().to_string(),
+        ..Default::default()
+    };
+    assert!(check_local_dir(&np(base), None, Some(&root)).is_ok());
+    assert!(check_local_dir(&np(&base.join("none")), None, None).is_err());
+    assert!(check_local_dir_place(&np(&base.join("none")), None, None).is_ok());
+    assert!(check_local_dir_place(&np(&base.join("a/b")), None, None).is_err());
+    assert!(
+        check_local_dir(&np(base), Some(base), None).is_err(),
+        "ホームそのもの"
+    );
+    assert!(check_local_dir(&np(&root.join("w")), None, Some(&root)).is_err());
+    assert!(check_local_dir_place(&np(&root.join("new")), None, Some(&root)).is_err());
+    // リモートは確かめない
+    let mut r = np(&base.join("none"));
+    r.host = Some("dev".into());
+    assert!(check_local_dir(&r, None, None).is_ok());
+}

@@ -66,9 +66,20 @@ impl Server {
                 let name = params["name"].as_str().unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 let main = self.role == Role::Main;
-                let r = main
-                    .then(|| memory::call(&self.board, self.root.as_deref(), name, &args))
-                    .flatten()
+                let r = (main && name == "project_create")
+                    .then(|| {
+                        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                        tools::project_create(
+                            &self.board,
+                            home.as_deref(),
+                            self.root.as_deref(),
+                            &args,
+                        )
+                    })
+                    .or_else(|| {
+                        main.then(|| memory::call(&self.board, self.root.as_deref(), name, &args))
+                            .flatten()
+                    })
                     .or_else(|| {
                         self.peers()
                             .and_then(|p| peers::call(&self.board, p, name, &args))

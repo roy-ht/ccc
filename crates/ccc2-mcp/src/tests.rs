@@ -2348,3 +2348,117 @@ fn server_instructions_point_to_the_role_description() {
         assert!(text.chars().count() < 200, "{text}");
     }
 }
+
+#[test]
+fn project_create_makes_a_local_project_and_refuses_with_reasons() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().to_path_buf();
+    let ccc2_root = base.join("ccc2home");
+    std::fs::create_dir_all(ccc2_root.join("accounts")).unwrap();
+    let web = base.join("web");
+    std::fs::create_dir(&web).unwrap();
+    let mut s = server(Board::open_in_memory().unwrap(), Role::Main);
+    s.root = Some(ccc2_root.clone());
+    let d = |p: &std::path::Path| p.display().to_string();
+
+    // 道具の一覧にある（Main session だけ）
+    let r = s
+        .handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .unwrap();
+    assert!(
+        r["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "project_create")
+    );
+
+    // 名前とディレクトリで作る。画面と同じ既定値で、Main session が作ったと記録され、対象の Project になる
+    let (err, text) = call(&s, "project_create", json!({"name":"web","dir": d(&web)}));
+    assert!(!err, "{text}");
+    let p = s.board.find_project("web").unwrap();
+    assert!(p.by_main());
+    assert_eq!(p.dir, d(&web));
+    assert!(p.shared.is_empty() && p.cleanup.is_empty() && p.instructions.is_empty());
+    assert!(!p.auto_cleanup_off);
+    assert_eq!(s.board.main_focus().unwrap().unwrap().0.id, p.id);
+    // 画面から作ったものは人間が作ったもの
+    let other = base.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let h = s
+        .board
+        .create_project(&NewProject {
+            name: "other".into(),
+            dir: d(&other),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!h.by_main());
+
+    // 作れないときは理由を返して作らない
+    let n = s.board.list_projects().unwrap().len();
+    let refuse = |args: Value, why: &str| {
+        let (err, text) = call(&s, "project_create", args);
+        assert!(err, "{text}");
+        assert!(text.contains(why), "「{why}」が無い: {text}");
+    };
+    let fresh = base.join("fresh");
+    refuse(json!({"name":"WEB","dir": d(&fresh)}), "既にあります");
+    refuse(
+        json!({"name":"web2","dir": format!("{}/", d(&web))}),
+        "Project「web」が使っています",
+    );
+    refuse(
+        json!({"name":"fresh","dir": d(&fresh)}),
+        "ディレクトリがありません",
+    );
+    assert!(!fresh.exists());
+    refuse(json!({"name":"rel","dir":"rel/x"}), "絶対パス");
+    refuse(
+        json!({"name":"dots","dir": format!("{}/../web", d(&web))}),
+        ". や ..",
+    );
+    refuse(json!({"name":"root","dir":"/"}), "ルートやホーム");
+    refuse(
+        json!({"name":"inside","dir": d(&ccc2_root.join("accounts"))}),
+        "ccc2 の保存場所",
+    );
+    refuse(
+        json!({"name":"deep","dir": d(&base.join("no/such")),"create_dir":true}),
+        "すぐ上のディレクトリがありません",
+    );
+    let file = base.join("file.txt");
+    std::fs::write(&file, "x").unwrap();
+    refuse(json!({"name":"file","dir": d(&file)}), "ファイルです");
+    refuse(
+        json!({"name":"remote","dir":"~/x","host":"dev"}),
+        "リモート",
+    );
+    refuse(
+        json!({"name":"a b","dir": d(&fresh),"create_dir":true}),
+        "空白",
+    );
+    assert!(!fresh.exists(), "断るときはディレクトリを作らない");
+    assert_eq!(s.board.list_projects().unwrap().len(), n);
+
+    // create_dir=true なら作る。git_init=true なら git init と最初のコミットまで
+    let (err, text) = call(
+        &s,
+        "project_create",
+        json!({"name":"fresh","dir": d(&fresh),"create_dir":true,"git_init":true}),
+    );
+    if err && text.contains("git commit") {
+        // git の名前が設定されていない環境では最初のコミットが失敗する（理由を返し、Project は作らない）
+        assert!(s.board.find_project("fresh").is_err());
+        return;
+    }
+    assert!(!err, "{text}");
+    assert!(fresh.join(".git").is_dir());
+    let log = std::process::Command::new("git")
+        .args(["log", "--oneline"])
+        .current_dir(&fresh)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&log.stdout).contains("最初のコミット"));
+    assert!(s.board.find_project("fresh").unwrap().by_main());
+}

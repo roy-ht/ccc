@@ -41,6 +41,96 @@ fn bad_relative(p: &str) -> Option<&'static str> {
     None
 }
 
+/// ディレクトリの書き方をそろえる（前後の空白と、末尾の / を除く。/ だけはそのまま）。
+fn dir_key(dir: &str) -> &str {
+    let d = dir.trim();
+    let t = d.trim_end_matches('/');
+    if t.is_empty() { d } else { t }
+}
+
+/// ローカルの Project のディレクトリの場所を確かめる（画面と project_create で共通。リモートは確かめない）。
+/// 無い・ディレクトリでない・`.` や `..` を含む・ルートやホームそのもの・ccc2 の保存場所（`ccc2_root`）の
+/// 中なら、その理由を返す。
+pub fn check_local_dir(
+    p: &NewProject,
+    home: Option<&Path>,
+    ccc2_root: Option<&Path>,
+) -> Result<()> {
+    check_dir_place(p, home, ccc2_root, true)
+}
+
+/// `check_local_dir` と同じだが、まだ無いディレクトリも通す（作る前に場所だけ確かめる。
+/// 無いときは、すぐ上のディレクトリがあることを求める）。
+pub fn check_local_dir_place(
+    p: &NewProject,
+    home: Option<&Path>,
+    ccc2_root: Option<&Path>,
+) -> Result<()> {
+    check_dir_place(p, home, ccc2_root, false)
+}
+
+fn check_dir_place(
+    p: &NewProject,
+    home: Option<&Path>,
+    ccc2_root: Option<&Path>,
+    must_exist: bool,
+) -> Result<()> {
+    if p.host.is_some() {
+        return Ok(());
+    }
+    let dir = p.dir.trim();
+    let path = Path::new(dir);
+    if !path.is_absolute() {
+        return Err(Error::Invalid(
+            "ディレクトリは絶対パスで指定してください（リモートは ~ から始めてもよい）".into(),
+        ));
+    }
+    if path.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::CurDir | std::path::Component::ParentDir
+        )
+    }) {
+        return Err(Error::Invalid(format!(
+            "ディレクトリに . や .. は使えません: {dir}"
+        )));
+    }
+    if path.exists() && !path.is_dir() {
+        return Err(Error::Invalid(format!(
+            "ディレクトリではありません（ファイルです）: {dir}"
+        )));
+    }
+    let canon = |q: &Path| q.canonicalize().unwrap_or_else(|_| q.to_path_buf());
+    let real = if path.is_dir() {
+        canon(path)
+    } else if must_exist {
+        return Err(Error::Invalid(format!("ディレクトリがありません: {dir}")));
+    } else {
+        match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) if parent.is_dir() => canon(parent).join(name),
+            _ => {
+                return Err(Error::Invalid(format!(
+                    "作るディレクトリのすぐ上のディレクトリがありません: {dir}"
+                )));
+            }
+        }
+    };
+    if real.parent().is_none() || home.is_some_and(|h| canon(h) == real) {
+        return Err(Error::Invalid(format!(
+            "ルートやホームのディレクトリそのものは Project にできません: {dir}"
+        )));
+    }
+    if let Some(r) = ccc2_root
+        && real.starts_with(canon(r))
+    {
+        return Err(Error::Invalid(format!(
+            "ccc2 の保存場所（{}）の中は Project にできません: {dir}",
+            r.display()
+        )));
+    }
+    Ok(())
+}
+
 impl Board {
     fn check_project(p: &NewProject) -> Result<()> {
         let name = p.name.trim();
@@ -106,20 +196,51 @@ impl Board {
         Ok(id.is_some_and(|id| Some(id) != except))
     }
 
-    pub fn create_project(&self, p: &NewProject) -> Result<Project> {
+    /// 同じ場所（接続先とディレクトリ）の Project があれば、その名前。
+    fn dir_taken(&self, p: &NewProject) -> Result<Option<String>> {
+        let host = p.host.as_deref().map(str::trim);
+        let key = dir_key(&p.dir);
+        Ok(self
+            .list_projects()?
+            .into_iter()
+            .find(|q| q.host.as_deref() == host && dir_key(&q.dir) == key)
+            .map(|q| q.name))
+    }
+
+    /// 作る前の検査（名前・ディレクトリの書き方と、既にある Project との重なり）。作らない。
+    /// ディレクトリがあるかは見ない（ローカルの場所は check_local_dir で見る）。
+    pub fn check_new_project(&self, p: &NewProject) -> Result<()> {
         Self::check_project(p)?;
         let name = p.name.trim();
         if self.name_taken(name, None)? {
             return Err(Error::Invalid(format!("Project「{name}」は既にあります")));
         }
+        if let Some(other) = self.dir_taken(p)? {
+            return Err(Error::Invalid(format!(
+                "そのディレクトリは Project「{other}」が使っています: {}",
+                p.dir.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// 人間が画面で作る。
+    pub fn create_project(&self, p: &NewProject) -> Result<Project> {
+        self.create_project_by(p, PROJECT_BY_HUMAN)
+    }
+
+    /// 作る（`created_by`: PROJECT_BY_HUMAN / PROJECT_BY_MAIN）。画面と project_create で同じ検査と既定値を通す。
+    pub fn create_project_by(&self, p: &NewProject, created_by: &str) -> Result<Project> {
+        self.check_new_project(p)?;
+        let name = p.name.trim();
         let n: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?;
         let color = PROJECT_COLORS[n as usize % PROJECT_COLORS.len()];
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO projects (name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO projects (name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, created_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 name,
                 p.host.as_deref().map(str::trim),
@@ -129,7 +250,8 @@ impl Board {
                 json_list(&p.shared),
                 json_list(&p.copied),
                 json_list(&p.cleanup),
-                instructions_text(&p.instructions)
+                instructions_text(&p.instructions),
+                created_by
             ],
         )?;
         self.get_project(self.conn.last_insert_rowid())

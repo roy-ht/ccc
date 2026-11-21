@@ -30,6 +30,17 @@ pub fn list(role: &Role) -> Vec<Value> {
                 &["project"],
             ),
             tool(
+                "project_create",
+                "Project を作る。人間が Project を作るよう頼んだときだけ使う（自分の判断では作らない）。画面の「Project を作る」と同じ検査・既定値で作り（共有するディレクトリ・複製するファイル・片付けで消してよいもの・追加の指示は空、取り込み済みの Epic の自動の片付けは入れる）、作ったのが Main session であることを記録する。作ると対象の Project（project_focus と同じ）になる。名前・ディレクトリが既にある Project と重なるとき、ディレクトリが無いとき（create_dir を付けないとき）、場所がおかしいとき（絶対パスでない・. や .. を含む・ルートやホームそのもの・ccc2 の保存場所の中・ファイル）は、理由を返して作らない。ローカルの Project だけで、リモート（接続先＋ディレクトリ）は作れない（人間に画面で作ってもらう）。",
+                json!({
+                    "name": s("Project の名前（1〜40 文字。空白と # は使えない。大文字・小文字を区別せず、既にある名前は使えない）"),
+                    "dir": s("Project のディレクトリ（ローカルの絶対パス）"),
+                    "create_dir": {"type": "boolean", "description": "ディレクトリが無ければ作る（すぐ上のディレクトリは要る）。既定 false（無ければ作らずに断る）。人間が新しく作るよう頼んだときだけ付ける"},
+                    "git_init": {"type": "boolean", "description": "git init と最初の（空の）コミットをする。既に git で管理していれば何もしない。既定 false。人間が頼んだときだけ付ける"},
+                }),
+                &["name", "dir"],
+            ),
+            tool(
                 "board_overview",
                 "Task Board の全体（Epic の一覧と状態、要判断、変更スタック）を読む。終わった Epic は既定で新しい 5 件まで（finished で増やせる）。",
                 json!({"finished": int("終わった Epic を新しい順に何件まで並べるか（既定 5）")}),

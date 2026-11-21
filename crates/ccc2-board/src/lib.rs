@@ -27,6 +27,7 @@ mod schema;
 mod stack;
 mod task;
 pub mod text;
+pub mod topic;
 mod usage;
 
 pub use background::{BgKind, BgTask};
@@ -41,7 +42,7 @@ pub use level::Level;
 pub use memory::{CommonRules, MemoryItem, RuleScope, RuleTarget};
 pub use model::*;
 pub use notification::{DISMISSED, Dest, NewNotification, Notification, NotifyEvent, SKIPPED};
-pub use project::INSTRUCTIONS_MAX_CHARS;
+pub use project::{INSTRUCTIONS_MAX_CHARS, check_local_dir, check_local_dir_place};
 pub use review::{line_comments_text, valid_review_url};
 pub use stack::branch_label;
 

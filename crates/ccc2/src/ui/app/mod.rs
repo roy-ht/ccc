@@ -143,6 +143,8 @@ pub struct BoardApp {
     shared: SharedRef,
     tx: Sender<Cmd>,
     data_version: i64,
+    /// 前に読んだ Project の番号（増えたものを知らせるため。最初に読むまでは None）
+    known_projects: Option<HashSet<i64>>,
     stack_rev: u64,
     last_reload: Instant,
     epics: Vec<Epic>,
@@ -239,6 +241,8 @@ pub struct BoardApp {
     chat_agent: Option<String>,
     chat_rev: u64,
     chat_msgs: Vec<ChatMessage>,
+    /// Main session の会話の、claude の応答ごとの話題（Project と Epic のラベル。ccc2_board::topic）
+    chat_topics: HashMap<i64, ccc2_board::topic::ReplyTopic>,
     chat_sig: (usize, i64, usize, bool),
     chat_scroll: ScrollHandle,
     /// 会話の欄を最下段へ追いかけるか（人間が上へスクロールしている間は止める。chat.rs の ChatFollow）
@@ -464,6 +468,7 @@ impl BoardApp {
             shared,
             tx,
             data_version: -1,
+            known_projects: None,
             stack_rev: u64::MAX,
             last_reload: Instant::now(),
             epics: vec![],
@@ -527,6 +532,7 @@ impl BoardApp {
             chat_agent: None,
             chat_rev: u64::MAX,
             chat_msgs: vec![],
+            chat_topics: HashMap::new(),
             chat_sig: (0, 0, 0, false),
             chat_scroll: ScrollHandle::new(),
             chat_follow: Default::default(),
@@ -590,6 +596,23 @@ impl BoardApp {
             self.open_reviews.entry(r.epic_id).or_default().push(r);
         }
         self.projects = self.board.list_projects().unwrap_or_default();
+        // Main session が（人間の依頼で）作った Project が増えたら知らせる（起動したときの一覧は知らせない）
+        let ids: HashSet<i64> = self.projects.iter().map(|p| p.id).collect();
+        if let Some(known) = &self.known_projects {
+            let made: Vec<String> = self
+                .projects
+                .iter()
+                .filter(|p| p.by_main() && !known.contains(&p.id))
+                .map(|p| format!("「{}」", p.name))
+                .collect();
+            if !made.is_empty() {
+                self.flash(format!(
+                    "Main session が Project{}を作りました",
+                    made.join("")
+                ));
+            }
+        }
+        self.known_projects = Some(ids);
         self.focus = self.board.main_focus().ok().flatten();
         if let Scope::Project(id) = self.scope
             && !self.projects.iter().any(|p| p.id == id)

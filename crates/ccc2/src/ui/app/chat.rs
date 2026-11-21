@@ -168,6 +168,11 @@ impl BoardApp {
                 .as_ref()
                 .and_then(|c| c.messages(&agent, HISTORY).ok())
                 .unwrap_or_default();
+            self.chat_topics = if agent == launch::MAIN {
+                self.reply_topics()
+            } else {
+                HashMap::new()
+            };
         }
         self.preview = self.streams.get(&agent);
         let sig = chat_signature(&self.chat_msgs, &self.preview);
@@ -188,6 +193,51 @@ impl BoardApp {
         if changed || act.notify {
             cx.notify();
         }
+    }
+
+    /// Main session の会話の、claude の応答ごとの話題（読み込んだ範囲より前の道具から、最初の対象も決める）。
+    fn reply_topics(&self) -> HashMap<i64, ccc2_board::topic::ReplyTopic> {
+        use ccc2_board::topic;
+        let epic_project = |n: i64| {
+            let pid = self.epics.iter().find(|e| e.id == n)?.project_id?;
+            Some(self.project(pid)?.name.clone())
+        };
+        let mut focus = None;
+        if let (Some(c), Some(first)) = (&self.chat, self.chat_msgs.first()) {
+            let before = c.topics_before(launch::MAIN, first, 20).unwrap_or_default();
+            for t in before.iter().rev() {
+                topic::apply(&mut focus, t, &epic_project);
+            }
+        }
+        topic::reply_topics(&self.chat_msgs, focus, &epic_project)
+    }
+
+    /// 応答のラベルの色（Project の色）と、押したときに開く Epic。
+    fn topic_label(&self, t: &ccc2_board::topic::ReplyTopic) -> TopicLabel {
+        let by_name = |name: &str| {
+            self.projects
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(name))
+        };
+        let project = t
+            .project
+            .as_deref()
+            .map(|n| (n.to_string(), by_name(n).map(|p| rgb(p.color))));
+        let epics = t
+            .epics
+            .iter()
+            .map(|n| {
+                let color = self
+                    .epics
+                    .iter()
+                    .find(|e| e.id == *n)
+                    .and_then(|e| e.project_id)
+                    .and_then(|pid| self.project(pid))
+                    .map(|p| rgb(p.color));
+                (*n, color)
+            })
+            .collect();
+        TopicLabel { project, epics }
     }
 
     /// 会話の欄で画像を読んでよい場所（ファイルの読み方の制限。Explorer と同じく作業の場所の中だけ）。
@@ -264,7 +314,10 @@ impl BoardApp {
         let fold_ccc = agent == launch::MAIN;
         for m in &self.chat_msgs {
             if m.role == ChatRole::Tool {
-                tools.push(m.text.clone());
+                // 道具の結果から話題の材料だけを残した行（名前が無い）は出さない
+                if !m.text.is_empty() {
+                    tools.push(m.text.clone());
+                }
                 continue;
             }
             list = flush(list, &mut tools);
@@ -301,6 +354,20 @@ impl BoardApp {
                         },
                         &m.text,
                         at,
+                        cx,
+                    ));
+                }
+                // Main session の claude の応答には、話題のラベルと左端の線（Project の色）を付ける
+                ChatRole::Assistant if fold_ccc => {
+                    let label = self.chat_topics.get(&m.id).map(|t| self.topic_label(t));
+                    list = list.child(reply_bubble(
+                        sel,
+                        known,
+                        images,
+                        key,
+                        &m.text,
+                        at,
+                        label.as_ref(),
                         cx,
                     ));
                 }
@@ -855,6 +922,134 @@ fn bubble(
                     div()
                         .text_sm()
                         .when(role == ChatRole::Ccc, |d| d.text_color(theme::dim()))
+                        .child(markdown_view(sel, known, images, key, text, cx)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// claude の応答の話題のラベル（色は Project の色。Project が見つからなければ None）。
+pub(super) struct TopicLabel {
+    project: Option<(String, Option<Rgba>)>,
+    epics: Vec<(i64, Option<Rgba>)>,
+}
+
+impl TopicLabel {
+    /// 応答の左端の線の色（Project の色。無ければ Epic の Project の色）。
+    fn line(&self) -> Option<Rgba> {
+        self.project
+            .as_ref()
+            .and_then(|(_, c)| *c)
+            .or_else(|| self.epics.iter().find_map(|(_, c)| *c))
+    }
+}
+
+/// 一度に並べる Epic のラベルの数（残りは「+N」）。
+const TOPIC_EPICS_MAX: usize = 4;
+
+/// 話題のラベル 1 つ（控えめな小さい札）。色の点と枠に Project の色を使い、文字はテーマの文字の色にする
+/// （Project の色の文字はテーマによって読みにくいため）。
+fn topic_chip(label: String, color: Option<Rgba>) -> gpui::Div {
+    let c = color.unwrap_or_else(theme::dim);
+    let mut bg = c;
+    bg.a = 0.10;
+    let mut edge = c;
+    edge.a = 0.45;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .flex_shrink_0()
+        .px(px(5.))
+        .rounded_md()
+        .border_1()
+        .border_color(edge)
+        .bg(bg)
+        .text_size(px(10.5))
+        .text_color(theme::dim())
+        .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(c))
+        .child(label)
+}
+
+/// Main session の claude の応答。見出しに話題のラベル（Project と Epic。Epic は押すと詳細を開く）を出し、
+/// 左端に線を引く（Project の色。話題の無い応答はテーマの枠線の色）。
+#[allow(clippy::too_many_arguments)]
+fn reply_bubble(
+    sel: &Selection,
+    known: &dyn Fn(Ref) -> bool,
+    images: Option<&ChatImages>,
+    key: i64,
+    text: &str,
+    at: Option<i64>,
+    label: Option<&TopicLabel>,
+    cx: &mut Context<BoardApp>,
+) -> AnyElement {
+    let raw = text.to_string();
+    let line = label
+        .and_then(TopicLabel::line)
+        .unwrap_or_else(theme::border);
+    let mut chips: Vec<AnyElement> = vec![];
+    if let Some(l) = label {
+        if let Some((name, c)) = &l.project {
+            chips.push(topic_chip(name.clone(), *c).into_any_element());
+        }
+        for (n, c) in l.epics.iter().take(TOPIC_EPICS_MAX) {
+            let id = *n;
+            chips.push(
+                topic_chip(format!("#{id}"), *c)
+                    .id(SharedString::from(format!("topic-{key}-{id}")))
+                    .cursor_pointer()
+                    .hover(|d| d.text_color(theme::text()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select(Sel::Epic(id), cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if l.epics.len() > TOPIC_EPICS_MAX {
+            chips.push(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme::muted())
+                    .child(format!("+{}", l.epics.len() - TOPIC_EPICS_MAX))
+                    .into_any_element(),
+            );
+        }
+    }
+    div()
+        .flex()
+        .child(
+            div()
+                .max_w(gpui::relative(0.92))
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .pl(px(8.))
+                .pr_2()
+                .py_1()
+                .border_l_2()
+                .border_color(line)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x_2()
+                        .gap_y(px(2.))
+                        .text_xs()
+                        .child(div().text_color(theme::ok()).child("claude"))
+                        .when_some(at.filter(|t| *t > 0), |d, t| {
+                            d.child(div().text_color(theme::muted()).child(ago(t)))
+                        })
+                        .child(copy_link(format!("copy-msg-{key}"), "コピー", raw, cx))
+                        .children(chips),
+                )
+                .child(
+                    div()
+                        .text_sm()
                         .child(markdown_view(sel, known, images, key, text, cx)),
                 ),
         )

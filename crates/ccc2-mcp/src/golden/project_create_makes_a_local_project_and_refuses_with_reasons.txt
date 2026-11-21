@@ -1,0 +1,51 @@
+[main] project_create {"dir":"$TMP/.tmpXXXXXX/web","name":"web"}
+--> ok
+Project「web」（$TMP/.tmpXXXXXX/web）を作りました。画面の一覧にすぐ出て、作ったのが Main session であることが記録されます。対象の Project にしました。共有するディレクトリ・複製するファイル・片付けで消してよいもの・追加の指示は空で作ったので、要るなら人間に画面の Project の編集で直してもらってください（片付けで消してよいものは project_cleanup でも足せます）。人間に作ったことを伝えてください。
+=====
+[main] project_create {"dir":"$TMP/.tmpXXXXXX/fresh","name":"WEB"}
+--> error
+Project「WEB」は既にあります
+=====
+[main] project_create {"dir":"$TMP/.tmpXXXXXX/web/","name":"web2"}
+--> error
+そのディレクトリは Project「web」が使っています: $TMP/.tmpXXXXXX/web/
+=====
+[main] project_create {"dir":"$TMP/.tmpXXXXXX/fresh","name":"fresh"}
+--> error
+ディレクトリがありません: $TMP/.tmpXXXXXX/fresh（作るなら create_dir=true を付けます。人間が新しく作るよう頼んだときだけ）
+=====
+[main] project_create {"dir":"rel/x","name":"rel"}
+--> error
+ディレクトリは絶対パスで指定してください（リモートは ~ から始めてもよい）
+=====
+[main] project_create {"dir":"$TMP/.tmpXXXXXX/web/../web","name":"dots"}
+--> error
+ディレクトリに . や .. は使えません: $TMP/.tmpXXXXXX/web/../web
+=====
+[main] project_create {"dir":"/","name":"root"}
+--> error
+ルートやホームのディレクトリそのものは Project にできません: /
+=====
+[main] project_create {"dir":"$TMP/.tmpXXXXXX/ccc2home/accounts","name":"inside"}
+--> error
+ccc2 の保存場所（$TMP/.tmpXXXXXX/ccc2home）の中は Project にできません: $TMP/.tmpXXXXXX/ccc2home/accounts
+=====
+[main] project_create {"create_dir":true,"dir":"$TMP/.tmpXXXXXX/no/such","name":"deep"}
+--> error
+作るディレクトリのすぐ上のディレクトリがありません: $TMP/.tmpXXXXXX/no/such
+=====
+[main] project_create {"dir":"$TMP/.tmpXXXXXX/file.txt","name":"file"}
+--> error
+ディレクトリではありません（ファイルです）: $TMP/.tmpXXXXXX/file.txt
+=====
+[main] project_create {"dir":"~/x","host":"dev","name":"remote"}
+--> error
+リモートの Project（接続先＋ディレクトリ）は project_create では作れません。人間に ccc2 の画面の「Project を作る」で作ってもらってください
+=====
+[main] project_create {"create_dir":true,"dir":"$TMP/.tmpXXXXXX/fresh","name":"a b"}
+--> error
+Project の名前に空白と # は使えません（「<名前>の #11」のように呼ぶため）
+=====
+[main] project_create {"create_dir":true,"dir":"$TMP/.tmpXXXXXX/fresh","git_init":true,"name":"fresh"}
+--> ok
+Project「fresh」（$TMP/.tmpXXXXXX/fresh）を作りました（ディレクトリを作りました・git init と最初の（空の）コミットをしました）。画面の一覧にすぐ出て、作ったのが Main session であることが記録されます。対象の Project にしました。共有するディレクトリ・複製するファイル・片付けで消してよいもの・追加の指示は空で作ったので、要るなら人間に画面の Project の編集で直してもらってください（片付けで消してよいものは project_cleanup でも足せます）。人間に作ったことを伝えてください。
