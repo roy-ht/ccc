@@ -100,7 +100,7 @@ pub(super) fn resolve(
             Ok((sha, dirty)) => (
                 Some(sha),
                 Some(if dirty {
-                    "依頼の時点の作業ディレクトリ（コミットしていない変更を含む）".to_string()
+                    "依頼の時点の作業ディレクトリ・コミットしていない変更を含む".to_string()
                 } else {
                     "依頼の時点のコミット".to_string()
                 }),

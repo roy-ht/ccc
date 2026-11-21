@@ -155,7 +155,7 @@ impl DiffReview {
         self.full = !self.full;
         self.editing = None;
         self.reload();
-        self.scroll.scroll_to_top_of_item(0);
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
     }
 
@@ -293,8 +293,19 @@ impl DiffReview {
             // wrap: 長い行の折り返しを切り替える
             "wrap" => self.wrap = !self.wrap,
             // note: 説明の欄をたたむ・開く / full: 分岐元からの全体の差分と切り替える
-            "note" => self.note_open = !self.note_open,
-            "full" => self.toggle_full(cx),
+            // （open / close・on / off を付けるとその状態にする）
+            "note" => {
+                self.note_open = match b {
+                    "open" => true,
+                    "close" => false,
+                    _ => !self.note_open,
+                }
+            }
+            "full" => {
+                if !matches!((b, self.full), ("on", true) | ("off", false)) {
+                    self.toggle_full(cx)
+                }
+            }
             _ => eprintln!("ccc2: unknown diff command: {line}"),
         }
         cx.notify();
@@ -323,6 +334,7 @@ impl DiffReview {
     /// 説明（依頼の note）の欄。見出しを押すとたたむ・開く。たたんでも見出しと最初の行は残す。
     fn note_section(&self, first: &str, cx: &mut Context<Self>) -> AnyElement {
         let open = self.note_open;
+        let lines = self.target.review.note.lines().count();
         div()
             .flex()
             .flex_col()
@@ -364,7 +376,13 @@ impl DiffReview {
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(theme::muted())
-                            .child(if open { "たたむ" } else { "開く" }),
+                            .child(match (open, lines > NOTE_MAX_LINES as usize) {
+                                (true, true) => {
+                                    format!("全 {lines} 行・欄の中でスクロール ／ たたむ")
+                                }
+                                (true, false) => "たたむ".to_string(),
+                                (false, _) => format!("開く（全 {lines} 行）"),
+                            }),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.note_open = !this.note_open;
@@ -379,7 +397,10 @@ impl DiffReview {
                         .overflow_y_scroll()
                         .track_scroll(&self.note_scroll)
                         .line_height(px(NOTE_LINE_HEIGHT))
-                        .pl(px(20.))
+                        .ml(px(5.))
+                        .pl(px(13.))
+                        .border_l_2()
+                        .border_color(theme::border())
                         .pr_2()
                         .child(self.target.review.note.clone()),
                 )

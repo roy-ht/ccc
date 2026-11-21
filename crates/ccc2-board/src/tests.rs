@@ -1010,7 +1010,7 @@ fn narrowed_diff_review_carries_its_range() {
     let mut req = review(e.id, t.seq, ReviewKind::Diff);
     req.files = vec!["/w/docs/a.md".into()];
     req.base = Some(fork.clone());
-    req.head = Some(first.clone());
+    req.head = Some(first);
     req.fork_base = Some(fork.clone());
     req.base_note = Some("Epic のブランチの分岐元".into());
     let r1 = b.request_review(&req).unwrap();
@@ -1023,7 +1023,7 @@ fn narrowed_diff_review_carries_its_range() {
     // 取り下げたものは前回のレビューにしない
     req.head = Some("d".repeat(40));
     let w = b.request_review(&req).unwrap();
-    req.head = Some(second.clone());
+    req.head = Some(second);
     let prev = b.last_answered_diff_review(e.id, t.seq).unwrap().unwrap();
     assert_eq!(prev.id, r1.id);
     req.base = prev.head.clone();
@@ -1084,7 +1084,7 @@ fn narrowed_diff_review_carries_its_range() {
         "{msg}"
     );
     // 絞っていない依頼では full は付けない
-    req.base = Some(fork.clone());
+    req.base = Some(fork);
     let r3 = b.request_review(&req).unwrap();
     let d3 = b
         .resolve_review_with_lines(r3.id, true, "", &lines, "human")

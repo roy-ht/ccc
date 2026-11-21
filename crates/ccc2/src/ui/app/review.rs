@@ -137,14 +137,8 @@ impl BoardApp {
                 );
             }
             ReviewKind::Diff => {
-                let range = format!(
-                    "{} → {}",
-                    ccc2_board::short_rev(r.base.as_deref().unwrap_or("")),
-                    r.head
-                        .as_deref()
-                        .map(ccc2_board::short_rev)
-                        .unwrap_or_else(|| "作業ディレクトリ".into())
-                );
+                // 「起点（どう決めたか）..終点（どう決めたか）」
+                let range = r.range_text();
                 for f in &r.files {
                     targets =
                         targets.child(div().truncate().text_color(theme::accent()).child(
@@ -155,7 +149,7 @@ impl BoardApp {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(self.sel_text(format!("比べる範囲: {range}"))),
+                        .child(self.sel_text(format!("差分の範囲: {range}"))),
                 );
                 targets = targets.child(div().flex().child(button(
                     &format!("review-{id}-diff"),

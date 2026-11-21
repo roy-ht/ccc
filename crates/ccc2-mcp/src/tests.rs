@@ -1214,7 +1214,7 @@ fn diff_review_narrows_to_since_the_last_review() {
     assert_eq!(r2.base.as_deref(), Some(snap1.as_str()));
     assert_eq!(r2.fork_base.as_deref(), Some(fork.as_str()));
     assert!(r2.narrowed());
-    let snap2 = r2.head.clone().unwrap();
+    let snap2 = r2.head.unwrap();
     let diff = git(d, &["diff", &snap1, &snap2, "--", "a.md"]);
     assert!(
         diff.contains("-三") && diff.contains("+3") && !diff.contains("+2"),
