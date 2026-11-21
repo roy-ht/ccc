@@ -50,8 +50,22 @@ impl BoardApp {
             cleanup: lines(&self.pf_cleanup.read(cx).text()),
             instructions: self.pf_instructions.read(cx).text(),
         };
-        if np.host.is_none() && !np.dir.is_empty() && !std::path::Path::new(&np.dir).is_dir() {
-            form.error = Some(format!("ディレクトリがありません: {}", np.dir));
+        // 作るときは project_create と同じ検査（場所のおかしさも見る）。直すときは、前からある Project を
+        // 保存できなくならないよう、ディレクトリがあるかだけを見る
+        let dir_err = if form.editing.is_none() {
+            ccc2_board::check_local_dir(
+                &np,
+                Some(&crate::config::home()),
+                Some(&crate::config::root()),
+            )
+            .err()
+            .map(|e| e.to_string().trim_start_matches("invalid: ").to_string())
+        } else {
+            (np.host.is_none() && !np.dir.is_empty() && !std::path::Path::new(&np.dir).is_dir())
+                .then(|| format!("ディレクトリがありません: {}", np.dir))
+        };
+        if let Some(err) = dir_err {
+            form.error = Some(err);
             cx.notify();
             return;
         }
@@ -222,6 +236,9 @@ impl BoardApp {
             frame(rgb(p.color), p.name.clone(), sub, true)
                 .when(p.is_remote(), |d| {
                     d.child(chip("リモート（実行は未対応）", theme::warn()))
+                })
+                .when(p.by_main(), |d| {
+                    d.child(chip("Main session が作成", theme::violet()))
                 })
                 .children(self.pending_mark(pid, "scope-pending", cx))
                 .child(div().flex_1())

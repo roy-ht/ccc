@@ -4,8 +4,8 @@ use super::args::*;
 use super::format::*;
 use super::{Seen, atomic, e, record, record_ref};
 use ccc2_board::{
-    Board, BundleMode, Epic, EpicState, MessageKind, NewBundle, NewEpic, NewTask, Priority,
-    Project, TaskState,
+    Board, BundleMode, Epic, EpicState, MessageKind, NewBundle, NewEpic, NewProject, NewTask,
+    Priority, Project, TaskState,
 };
 use serde_json::Value;
 
@@ -836,4 +836,94 @@ pub(super) fn focus_epic(board: &Board, epic_id: i64) {
     {
         let _ = board.set_main_focus(p);
     }
+}
+
+/// Project を作る（人間が頼んだときだけ使う道具）。画面の「Project を作る」と同じ検査・既定値を通し、
+/// 作ったもの（Main session）を記録する。リモートの Project は作らない（画面で作る）。
+/// `home`・`ccc2_root` は場所の検査に使う（ホームそのもの・ccc2 の保存場所の中は断る）。
+pub(crate) fn project_create(
+    board: &Board,
+    home: Option<&std::path::Path>,
+    ccc2_root: Option<&std::path::Path>,
+    args: &Value,
+) -> Result<String, String> {
+    let flag = |k: &str| -> Result<bool, String> {
+        match args.get(k) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(format!("{k} は true / false で指定してください")),
+        }
+    };
+    let create_dir = flag("create_dir")?;
+    let git_init = flag("git_init")?;
+    if opt_str(args, "host").is_some_and(|h| !h.trim().is_empty()) {
+        return Err(
+            "リモートの Project（接続先＋ディレクトリ）は project_create では作れません。人間に ccc2 の画面の「Project を作る」で作ってもらってください".into(),
+        );
+    }
+    let np = NewProject {
+        name: arg_str(args, "name")?.trim().to_string(),
+        dir: arg_str(args, "dir")?.trim().to_string(),
+        ..Default::default()
+    };
+    let inv = |err: ccc2_board::Error| e(err).trim_start_matches("invalid: ").to_string();
+    // 先に、作れるかをすべて確かめる（ディレクトリを作ってから断ることのないように）
+    board.check_new_project(&np).map_err(inv)?;
+    ccc2_board::check_local_dir_place(&np, home, ccc2_root).map_err(inv)?;
+    let dir = std::path::Path::new(&np.dir);
+    let mut done = vec![];
+    if !dir.is_dir() {
+        if !create_dir {
+            return Err(format!(
+                "ディレクトリがありません: {}（作るなら create_dir=true を付けます。人間が新しく作るよう頼んだときだけ）",
+                np.dir
+            ));
+        }
+        std::fs::create_dir(dir)
+            .map_err(|err| format!("ディレクトリを作れません: {}: {err}", np.dir))?;
+        done.push("ディレクトリを作りました".to_string());
+    }
+    ccc2_board::check_local_dir(&np, home, ccc2_root).map_err(inv)?;
+    if git_init {
+        done.push(git_init_with_first_commit(dir)?);
+    }
+    let p = board
+        .create_project_by(&np, ccc2_board::PROJECT_BY_MAIN)
+        .map_err(inv)?;
+    board.set_main_focus(p.id).map_err(e)?;
+    let done = if done.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", done.join("・"))
+    };
+    Ok(format!(
+        "Project「{}」（{}）を作りました{done}。画面の一覧にすぐ出て、作ったのが Main session であることが記録されます。対象の Project にしました。共有するディレクトリ・複製するファイル・片付けで消してよいもの・追加の指示は空で作ったので、要るなら人間に画面の Project の編集で直してもらってください（片付けで消してよいものは project_cleanup でも足せます）。人間に作ったことを伝えてください。",
+        p.name,
+        p.location()
+    ))
+}
+
+/// git init と最初のコミット（空のコミット）。既に git の中なら何もしない。
+fn git_init_with_first_commit(dir: &std::path::Path) -> Result<String, String> {
+    let run = |args: &[&str]| -> Result<String, String> {
+        let o = ccc2_stack::local_git(dir)
+            .args(args)
+            .output()
+            .map_err(|err| format!("git を実行できません: {err}"))?;
+        if o.status.success() {
+            Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        } else {
+            Err(format!(
+                "git {} に失敗しました（ディレクトリは残っています。Project は作っていません）: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&o.stderr).trim()
+            ))
+        }
+    };
+    if run(&["rev-parse", "--is-inside-work-tree"]).is_ok_and(|s| s == "true") {
+        return Ok("既に git で管理しているので git init はしませんでした".into());
+    }
+    run(&["init"])?;
+    run(&["commit", "--allow-empty", "-m", "最初のコミット"])?;
+    Ok("git init と最初の（空の）コミットをしました".into())
 }

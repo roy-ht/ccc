@@ -800,7 +800,10 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
 - 作業はすべて Project（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）の中で行います。一覧は project_list で見られます。
 - 依頼を受けたら、まず対象の Project を決めて project_focus で宣言します（人間の画面に表示されます）。決められなければ推測せず人間に尋ねます。
 - 人間は「web の #11」（Epic）や「#11.3」（Epic 11 の 3 番目の Task）のように指すことがあります。Epic の番号は Project をまたいだ通し番号です。
-- Project を作るのは人間です（ccc2 の画面で作ります）。
+- Project は、人間が作るように頼んだときだけ project_create（要るときに ToolSearch で読み込みます）で作ります。自分の判断では作りません（Epic の対象が見当たらないときも、作らずに人間に尋ねます）。
+  - 名前とディレクトリ（ローカルの絶対パス）を渡します。ディレクトリが無いときは断られます。人間が新しく作るよう頼んだときだけ create_dir=true を、git の管理も頼まれたときだけ git_init=true（git init と最初のコミット）を付けます。
+  - 作れないとき（名前・ディレクトリが既にある Project と重なる・場所がおかしいなど）は理由が返るので、人間に伝えて決めてもらいます。リモートの Project は作れないので、人間に ccc2 の画面で作ってもらいます。
+  - 共有するディレクトリ・追加の指示などは空で作られます。作ったら、作ったことと、要るなら画面の Project の編集で直せることを人間に伝えます。
 
 ## Task Board
 - Epic は MCP の epic_create で、Project を指定して作ります。作ると ccc2 が Epic Agent（別の claude）を自動で起動します。
@@ -1287,6 +1290,7 @@ mod tests {
             assert!(!MAIN_PROMPT.contains(rule));
         }
         assert!(MAIN_PROMPT.contains("人間が承諾・指示したときだけ"));
+        assert!(!MAIN_PROMPT.contains("Project を作るのは人間です"));
         assert!(MAIN_PROMPT.contains("CLAUDE_CONDUCT.md は使いません"));
         assert!(MAIN_PROMPT.contains("memo の remove"));
         assert!(MAIN_PROMPT.contains("決まりごと（下の「記憶」）に従います"));
@@ -1314,6 +1318,8 @@ mod tests {
             "state=all",
             "select:mcp__ccc2__board_overview,",
             "MCP の server instructions には書いていません",
+            "人間が作るように頼んだときだけ project_create",
+            "自分の判断では作りません",
         ] {
             assert!(MAIN_PROMPT.contains(w), "Main の役割の説明に「{w}」が無い");
         }
@@ -1431,6 +1437,7 @@ mod tests {
             cleanup: vec![],
             instructions: String::new(),
             auto_cleanup_off: false,
+            created_by: "human".into(),
         };
         let req = worker(&a, &p, &epic(None), Some(&project), &[]).unwrap();
         let real = std::fs::canonicalize(pdir.join("data/out")).unwrap();
@@ -1471,6 +1478,7 @@ mod tests {
             cleanup: vec![],
             instructions: String::new(),
             auto_cleanup_off: false,
+            created_by: "human".into(),
         };
         let cwd = std::fs::canonicalize(root.join("work")).unwrap();
         let trust = trusted_dirs(Some(&project));
@@ -1510,6 +1518,7 @@ mod tests {
             cleanup: vec![],
             instructions: String::new(),
             auto_cleanup_off: false,
+            created_by: "human".into(),
         };
         let real = |d: &std::path::Path| std::fs::canonicalize(d).unwrap().display().to_string();
         let trust = trusted_dirs(Some(&project));
@@ -1783,6 +1792,7 @@ mod tests {
             cleanup: vec![],
             instructions: "Project の指示".into(),
             auto_cleanup_off: false,
+            created_by: "human".into(),
         };
         let check = |sp: &str, head: &str| {
             assert!(sp.starts_with(head), "役割の説明が先");

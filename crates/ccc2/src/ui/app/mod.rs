@@ -143,6 +143,8 @@ pub struct BoardApp {
     shared: SharedRef,
     tx: Sender<Cmd>,
     data_version: i64,
+    /// 前に読んだ Project の番号（増えたものを知らせるため。最初に読むまでは None）
+    known_projects: Option<HashSet<i64>>,
     stack_rev: u64,
     last_reload: Instant,
     epics: Vec<Epic>,
@@ -464,6 +466,7 @@ impl BoardApp {
             shared,
             tx,
             data_version: -1,
+            known_projects: None,
             stack_rev: u64::MAX,
             last_reload: Instant::now(),
             epics: vec![],
@@ -590,6 +593,23 @@ impl BoardApp {
             self.open_reviews.entry(r.epic_id).or_default().push(r);
         }
         self.projects = self.board.list_projects().unwrap_or_default();
+        // Main session が（人間の依頼で）作った Project が増えたら知らせる（起動したときの一覧は知らせない）
+        let ids: HashSet<i64> = self.projects.iter().map(|p| p.id).collect();
+        if let Some(known) = &self.known_projects {
+            let made: Vec<String> = self
+                .projects
+                .iter()
+                .filter(|p| p.by_main() && !known.contains(&p.id))
+                .map(|p| format!("「{}」", p.name))
+                .collect();
+            if !made.is_empty() {
+                self.flash(format!(
+                    "Main session が Project{}を作りました",
+                    made.join("")
+                ));
+            }
+        }
+        self.known_projects = Some(ids);
         self.focus = self.board.main_focus().ok().flatten();
         if let Scope::Project(id) = self.scope
             && !self.projects.iter().any(|p| p.id == id)

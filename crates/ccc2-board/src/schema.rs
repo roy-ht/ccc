@@ -77,6 +77,8 @@ pub(crate) const LAYOUT: Layout = Layout {
         "ALTER TABLE reviews ADD COLUMN base_note TEXT;
          ALTER TABLE reviews ADD COLUMN head_note TEXT;
          ALTER TABLE reviews ADD COLUMN fork_base TEXT;",
+        // 20: Project を作ったもの（human: 人間が画面で / main: Main session が人間の依頼で project_create で）
+        "ALTER TABLE projects ADD COLUMN created_by TEXT NOT NULL DEFAULT 'human';",
     ],
 };
 

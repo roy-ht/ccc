@@ -234,6 +234,8 @@ Project は作業の対象（ローカルのディレクトリ、またはリモ
   （完了条件・満たす Epic の完了条件・結果・内容・再開の情報・成果物・その Task についてのやり取り）が開く
 - 一覧の「＋ Project」で作る。名前・接続先（空ならローカル）・ディレクトリを入れる（ローカルは「選ぶ…」で選べる）。
   名前は「web の #11」のように呼ぶので、空白と `#` は使えない
+- Main session に「Project を作って」と頼んでも作れる（道具 project_create。ローカルだけ）。作られた Project はすぐ一覧に出て、
+  画面に「Main session が Project「…」を作りました」と出る。見出しには「Main session が作成」の札が付く（`docs/ccc2-project-create.md`）
 - Project の欄の「追加の指示」に、その Project の Epic Agent にだけ渡す指示（Markdown）を書ける。
   `CLAUDE_CONDUCT.md` の管理のように一部の Project だけで使う決まりはここに書く（`docs/ccc2-project-instructions.md`）
 - 一覧の Project を右クリックすると「この Project について質問」「ボードを開く」「編集」。編集の欄から消せる

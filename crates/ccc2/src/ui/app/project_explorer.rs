@@ -91,6 +91,7 @@ mod tests {
             cleanup: vec![],
             instructions: String::new(),
             auto_cleanup_off: false,
+            created_by: "human".into(),
         }
     }
 

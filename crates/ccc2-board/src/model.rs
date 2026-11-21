@@ -1043,10 +1043,22 @@ pub struct Project {
     /// 取り込み済みの Epic のブランチと worktree を自動で片付けない（既定は片付ける）
     #[serde(default)]
     pub auto_cleanup_off: bool,
+    /// 作ったもの（`human`: 人間が画面で / `main`: Main session が人間の依頼で）
+    #[serde(default = "default_project_creator")]
+    pub created_by: String,
 }
 
+fn default_project_creator() -> String {
+    PROJECT_BY_HUMAN.into()
+}
+
+/// Project を人間が画面で作ったときの created_by。
+pub const PROJECT_BY_HUMAN: &str = "human";
+/// Project を Main session が人間の依頼で作ったときの created_by。
+pub const PROJECT_BY_MAIN: &str = "main";
+
 impl Project {
-    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off";
+    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off, created_by";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Project {
@@ -1062,6 +1074,7 @@ impl Project {
             cleanup: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
             instructions: r.get(10)?,
             auto_cleanup_off: r.get::<_, i64>(11)? != 0,
+            created_by: r.get(12)?,
         })
     }
 
@@ -1075,6 +1088,11 @@ impl Project {
 
     pub fn is_remote(&self) -> bool {
         self.host.is_some()
+    }
+
+    /// Main session が（人間の依頼で）作った Project か。
+    pub fn by_main(&self) -> bool {
+        self.created_by == PROJECT_BY_MAIN
     }
 }
 
