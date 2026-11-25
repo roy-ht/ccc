@@ -265,6 +265,30 @@ impl Selection {
         Some((first, last))
     }
 
+    /// 選んでいる文字がかかる、すべてのまとまりの鍵（表示の順）。
+    pub fn selected_key_list(&self) -> Vec<Key> {
+        let inner = self.0.borrow();
+        inner
+            .segs
+            .iter()
+            .filter(|s| Self::range_of(&inner, s.key, &s.text).is_some())
+            .map(|s| s.key)
+            .collect()
+    }
+
+    /// その位置が、選んでいる文字のかかるまとまりの上か（右クリックで選んだ文字に対する操作を出すか決める）。
+    /// まとまりの枠（段落の幅いっぱい）の中なら上とみなす。
+    pub fn over_selection(&self, p: Point<Pixels>) -> bool {
+        let inner = self.0.borrow();
+        inner.segs.iter().any(|s| {
+            Self::range_of(&inner, s.key, &s.text).is_some()
+                && s.slot
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|l| l.bounds().contains(&p))
+        })
+    }
+
     /// 選んでいる文字（コピー用）。
     pub fn selected_text(&self) -> Option<String> {
         let inner = self.0.borrow();

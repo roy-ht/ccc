@@ -27,6 +27,9 @@ pub(super) enum TextArea {
     Detail,
     /// 左のパネルの「最近の動き」「ccc2 の記録」「アカウント連携」
     Side,
+    /// 会話の欄（Main session・Epic Agent）。右クリックのメニューは、エージェントの応答の文を選んで
+    /// その上を右クリックしたときだけ出し、「返答する」を加える（chat.rs の `chat_reply_menu`）
+    Chat,
 }
 
 /// 番号のリンク付きの文（エージェントが書いた文。docs/ccc2-ref-links.md）。
@@ -41,6 +44,7 @@ impl BoardApp {
         match area {
             TextArea::Detail => &self.detail_select,
             TextArea::Side => &self.side_select,
+            TextArea::Chat => &self.chat_select,
         }
     }
 
@@ -48,6 +52,7 @@ impl BoardApp {
         match area {
             TextArea::Detail => &self.detail_focus,
             TextArea::Side => &self.side_focus,
+            TextArea::Chat => &self.chat_focus,
         }
     }
 
@@ -190,7 +195,7 @@ impl BoardApp {
         cx.notify();
     }
 
-    /// 文字の右クリックのメニュー（コピー・すべて選択）。
+    /// 文字の右クリックのメニュー（コピー・すべて選択。会話の欄では先頭に「返答する」）。
     pub(super) fn text_menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (area, at) = self.text_menu?;
         let has = self.selection_of(area).has_selection();
@@ -199,6 +204,15 @@ impl BoardApp {
                 .absolute()
                 .left(at.x)
                 .top(at.y)
+                .when(area == TextArea::Chat, |d| {
+                    d.child(
+                        menu_item("text-menu-reply", "返答する", has).when(has, |d| {
+                            d.on_click(
+                                cx.listener(|this, _, window, cx| this.reply_to_chat(window, cx)),
+                            )
+                        }),
+                    )
+                })
                 .child(
                     menu_item("text-menu-copy", "コピー（⌘C）", has).when(has, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| this.copy_selection(area, cx)))
