@@ -465,6 +465,14 @@ impl BoardApp {
                                     cx.notify();
                                 }),
                             )
+                            // エージェントの応答の文を選んで、その上を右クリックしたときだけメニュー（返答する・コピー）を出す。
+                            // それ以外の右クリックは今まで通り何もしない
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                                    this.chat_reply_menu(e.position, window, cx);
+                                }),
+                            )
                             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                                 if this.chat_select.mouse_move(e.position) {
                                     cx.notify();
@@ -678,6 +686,54 @@ impl BoardApp {
         cx.notify();
     }
 
+    /// 会話の欄の右クリック。エージェントの応答の文を選んでいて、その上を押したときだけ
+    /// 「返答する」の入ったメニューを開く。開いたら true。
+    pub(super) fn chat_reply_menu(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // Task の行などが自分のメニューを開いているときは、そちらを出す
+        if self.menu.is_some() || !self.chat_select.over_selection(at) {
+            return false;
+        }
+        let keys = self.chat_select.selected_key_list();
+        let role_of = |id: i64| self.chat_msgs.iter().find(|m| m.id == id).map(|m| m.role);
+        if keys.is_empty() || !keys.iter().all(|k| is_reply_key(k.0, &role_of)) {
+            return false;
+        }
+        window.focus(&self.chat_focus, cx);
+        self.text_menu = Some((text_select::TextArea::Chat, at));
+        cx.notify();
+        true
+    }
+
+    /// 「返答する」: 選んでいる文を引用の形（`> `）にして、今の会話の相手への入力欄の末尾に足す（送りはしない）。
+    pub(super) fn reply_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_menu = None;
+        let Some(quote) = self
+            .chat_select
+            .selected_text()
+            .and_then(|t| quote::reply_quote(&t))
+        else {
+            cx.notify();
+            return;
+        };
+        let input = match self.side {
+            Side::Agent(_) => self.agent_input.clone(),
+            _ => self.main_input.clone(),
+        };
+        input.update(cx, |i, cx| {
+            let joined = quote::append_reply_quote(&i.text(), &quote);
+            i.set_text(&joined, cx)
+        });
+        let fh = input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        self.flash("引用を入力欄に入れました。続けて返事を書いてください");
+        cx.notify();
+    }
+
     /// 会話の欄で選んでいる文字をクリップボードへ。
     fn copy_chat_selection(&mut self, cx: &mut Context<Self>) {
         if let Some(t) = self.chat_select.selected_text() {
@@ -856,6 +912,12 @@ fn tail_chars(s: &str, n: usize) -> String {
     let start = v.len().saturating_sub(n);
     let t: String = v[start..].iter().collect();
     t.replace('\n', " ")
+}
+
+/// 選べる文字のまとまりの鍵（発言の鍵）が、エージェント（claude）の応答のものか。
+/// 書き終わって履歴に取り込まれる前の返答・書いている途中の返答も応答とみなす。
+fn is_reply_key(key: i64, role_of: &dyn Fn(i64) -> Option<ChatRole>) -> bool {
+    key >= DONE_KEY || role_of(key.div_euclid(PARTS)) == Some(ChatRole::Assistant)
 }
 
 fn tool_line(tools: &[String]) -> AnyElement {
@@ -1312,6 +1374,29 @@ fn markdown_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_key_is_only_assistant_text() {
+        let role_of = |id: i64| match id {
+            7 => Some(ChatRole::Assistant),
+            8 => Some(ChatRole::Human),
+            9 => Some(ChatRole::Ccc),
+            10 => Some(ChatRole::System(SystemKind::Reminder)),
+            _ => None,
+        };
+        // 応答の本文（部分の番号が付いても同じ発言）
+        assert!(is_reply_key(7 * PARTS, &role_of));
+        assert!(is_reply_key(7 * PARTS + 3, &role_of));
+        // 人間の文・Task Board の知らせ・システム・見つからない発言は応答ではない
+        assert!(!is_reply_key(8 * PARTS, &role_of));
+        assert!(!is_reply_key(8 * PARTS + 1, &role_of));
+        assert!(!is_reply_key(9 * PARTS, &role_of));
+        assert!(!is_reply_key(10 * PARTS, &role_of));
+        assert!(!is_reply_key(11 * PARTS, &role_of));
+        // 履歴に取り込まれる前の返答・書いている途中の返答
+        assert!(is_reply_key(DONE_KEY, &role_of));
+        assert!(is_reply_key(LIVE_KEY + 2, &role_of));
+    }
 
     #[test]
     fn follow_stops_while_reading_above_and_resumes_at_bottom() {
