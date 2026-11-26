@@ -26,6 +26,8 @@ text_enum!(NotifyEvent {
     Conflict => "conflict", "衝突";
     WorktreeKept => "worktree_kept", "worktree の片付けの判断待ち";
     AuthExpired => "auth_expired", "認証切れ";
+    GithubAuth => "github_auth", "GitHub の認証";
+    GithubApproval => "github_approval", "PR の送信の承認待ち";
 });
 
 impl NotifyEvent {

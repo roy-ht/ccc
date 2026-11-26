@@ -26,7 +26,11 @@ pub enum SourceState {
     /// 再ログインが要る（401 が続いた・ログインしていない）。人間が「やり直す」まで使わない
     NeedsLogin { message: String, at: i64 },
     /// ghtkn の agent の状態のせいで取れない（agent の支えで直せる）
-    Ghtkn { issue: String, message: String, at: i64 },
+    Ghtkn {
+        issue: String,
+        message: String,
+        at: i64,
+    },
     /// 取れなかった（コマンドが無い・失敗）
     Failed { message: String, at: i64 },
 }
@@ -91,7 +95,8 @@ impl Tokens {
     /// トークンを返す（覚えていればそれ、無ければ取る）。再ログインが要る取り方は、人間が
     /// やり直すまで取りに行かない。
     pub fn get(&self, name: &str, def: &SourceDef, ctx: &Ctx) -> Result<Token, SourceError> {
-        if let Some(SourceState::NeedsLogin { message, .. }) = self.states.lock().unwrap().get(name) {
+        if let Some(SourceState::NeedsLogin { message, .. }) = self.states.lock().unwrap().get(name)
+        {
             return Err(SourceError::NeedsLogin(message.clone()));
         }
         let now = ctx.now_ms;
@@ -179,7 +184,8 @@ impl Tokens {
             e.token.expires_at = Some(exp_ms);
             e.until = e.until.min(exp_ms - REFRESH_BEFORE_MS);
         }
-        if let Some(SourceState::Ok { expires_at, .. }) = self.states.lock().unwrap().get_mut(name) {
+        if let Some(SourceState::Ok { expires_at, .. }) = self.states.lock().unwrap().get_mut(name)
+        {
             *expires_at = Some(exp_ms);
         }
     }

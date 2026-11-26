@@ -155,16 +155,13 @@ impl Transport for Recorded {
             body: req.body.clone(),
         });
         let mut q = self.replies.lock().unwrap();
-        if let Some(i) = q
-            .iter()
-            .position(|(m, u, _)| {
-                *m == req.method
-                    && match u.strip_suffix('*') {
-                        Some(head) => req.url.starts_with(head),
-                        None => req.url == *u,
-                    }
-            })
-        {
+        if let Some(i) = q.iter().position(|(m, u, _)| {
+            *m == req.method
+                && match u.strip_suffix('*') {
+                    Some(head) => req.url.starts_with(head),
+                    None => req.url == *u,
+                }
+        }) {
             return Ok(q.remove(i).unwrap().2);
         }
         self.fallback

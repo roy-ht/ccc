@@ -102,7 +102,11 @@ fn main_tools_appear_only_when_enabled() {
     assert!(err && t.contains("入れていません"), "{t}");
     enable(&main.board, s.pid, |_| {});
     let n = names(&main);
-    assert!(n.contains(&"pr_status".into()) && n.contains(&"pr_refresh".into()) && n.contains(&"pr_create".into()));
+    assert!(
+        n.contains(&"pr_status".into())
+            && n.contains(&"pr_refresh".into())
+            && n.contains(&"pr_create".into())
+    );
 }
 
 #[test]
@@ -110,16 +114,31 @@ fn pr_create_places_a_draft_and_stacked_base_is_the_parent() {
     let s = setup();
     let main = server(Board::open(&s.path).unwrap(), Role::Main);
     enable(&main.board, s.pid, |_| {});
-    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "feat/a", "title": "A", "body": "説明"}));
+    let (err, t) = call(
+        &main,
+        "pr_create",
+        json!({"project": "p", "feature": "feat/a", "title": "A", "body": "説明"}),
+    );
     assert!(err && t.contains("PR の作成を入れていません"), "{t}");
     enable(&main.board, s.pid, |g| g.create_pr = true);
-    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "main", "title": "A", "body": ""}));
+    let (err, t) = call(
+        &main,
+        "pr_create",
+        json!({"project": "p", "feature": "main", "title": "A", "body": ""}),
+    );
     assert!(err, "{t}");
-    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "feat/a", "title": "A", "body": "説明"}));
+    let (err, t) = call(
+        &main,
+        "pr_create",
+        json!({"project": "p", "feature": "feat/a", "title": "A", "body": "説明"}),
+    );
     assert!(!err, "{t}");
     assert!(t.contains("feat/a → main"), "{t}");
     let d = &main.board.list_pr_drafts(s.feat).unwrap()[0];
-    assert_eq!((d.kind, d.state, d.base.as_deref()), (DraftKind::Create, DraftState::Draft, Some("main")));
+    assert_eq!(
+        (d.kind, d.state, d.base.as_deref()),
+        (DraftKind::Create, DraftState::Draft, Some("main"))
+    );
     // 承認していないので、作る頼みは無い
     assert!(main.board.list_meta(GH_CREATE).unwrap().is_empty());
     // 子のブランチ: 親の PR が無ければ断り、あれば base は親
@@ -133,12 +152,25 @@ fn pr_create_places_a_draft_and_stacked_base_is_the_parent() {
             ..Default::default()
         })
         .unwrap();
-    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "feat/b", "title": "B", "body": ""}));
+    let (err, t) = call(
+        &main,
+        "pr_create",
+        json!({"project": "p", "feature": "feat/b", "title": "B", "body": ""}),
+    );
     assert!(err && t.contains("先に feat/a の PR"), "{t}");
     main.board.set_feature_pr(s.feat, None, Some(19)).unwrap();
-    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "feat/b", "title": "B", "body": ""}));
+    let (err, t) = call(
+        &main,
+        "pr_create",
+        json!({"project": "p", "feature": "feat/b", "title": "B", "body": ""}),
+    );
     assert!(!err && t.contains("feat/b → feat/a"), "{t}");
-    assert_eq!(main.board.list_pr_drafts(child.id).unwrap()[0].base.as_deref(), Some("feat/a"));
+    assert_eq!(
+        main.board.list_pr_drafts(child.id).unwrap()[0]
+            .base
+            .as_deref(),
+        Some("feat/a")
+    );
     let _ = s.trunk;
 }
 
@@ -147,16 +179,36 @@ fn pr_refresh_and_status() {
     let s = setup();
     let main = server(Board::open(&s.path).unwrap(), Role::Main);
     enable(&main.board, s.pid, |_| {});
-    let (err, _) = call(&main, "pr_refresh", json!({"project": "p", "feature": "feat/a"}));
+    let (err, _) = call(
+        &main,
+        "pr_refresh",
+        json!({"project": "p", "feature": "feat/a"}),
+    );
     assert!(err);
     main.board
-        .set_feature_pr(s.feat, Some("https://github.com/example-org/example-repo/pull/19"), Some(19))
+        .set_feature_pr(
+            s.feat,
+            Some("https://github.com/example-org/example-repo/pull/19"),
+            Some(19),
+        )
         .unwrap();
-    let (err, t) = call(&main, "pr_refresh", json!({"project": "p", "feature": "feat/a"}));
+    let (err, t) = call(
+        &main,
+        "pr_refresh",
+        json!({"project": "p", "feature": "feat/a"}),
+    );
     assert!(!err, "{t}");
-    assert!(main.board.get_meta(&format!("{GH_REFRESH}{}", s.feat)).unwrap().is_some());
+    assert!(
+        main.board
+            .get_meta(&format!("{GH_REFRESH}{}", s.feat))
+            .unwrap()
+            .is_some()
+    );
     main.board
-        .set_meta("github.source:default", r#"{"label":"使えます（OAuth app のトークン（gho_））"}"#)
+        .set_meta(
+            "github.source:default",
+            r#"{"label":"使えます（OAuth app のトークン（gho_））"}"#,
+        )
         .unwrap();
     main.board
         .sync_pr_threads(
@@ -176,7 +228,12 @@ fn pr_refresh_and_status() {
         .unwrap();
     let (err, t) = call(&main, "pr_status", json!({"project": "p"}));
     assert!(!err, "{t}");
-    assert!(t.contains("PR #19") && t.contains("未解決 1 件（新しい 1 件）") && t.contains("読み直しを待っています"), "{t}");
+    assert!(
+        t.contains("PR #19")
+            && t.contains("未解決 1 件（新しい 1 件）")
+            && t.contains("読み直しを待っています"),
+        "{t}"
+    );
     assert!(t.contains("default（使えます"), "{t}");
 }
 
@@ -186,7 +243,8 @@ fn worker_reads_threads_and_drafts_without_sending() {
     let b = Board::open(&s.path).unwrap();
     enable(&b, s.pid, |g| g.replies = true);
     b.set_feature_pr(s.feat, None, Some(19)).unwrap();
-    b.set_feature_state(s.feat, FeatureState::InReview, Some("abc")).unwrap();
+    b.set_feature_state(s.feat, FeatureState::InReview, Some("abc"))
+        .unwrap();
     let new = b
         .sync_pr_threads(
             s.feat,
@@ -212,16 +270,34 @@ fn worker_reads_threads_and_drafts_without_sending() {
         })
         .unwrap();
     b.set_epic_pr_threads(epic.id, &new).unwrap();
-    let w = server(Board::open(&s.path).unwrap(), Role::Worker { epic_id: epic.id });
+    let w = server(
+        Board::open(&s.path).unwrap(),
+        Role::Worker { epic_id: epic.id },
+    );
     let n = names(&w);
-    for t in ["pr_threads", "pr_reviews", "pr_reply_draft", "pr_comment_draft", "pr_drafts"] {
+    for t in [
+        "pr_threads",
+        "pr_reviews",
+        "pr_reply_draft",
+        "pr_comment_draft",
+        "pr_drafts",
+    ] {
         assert!(n.contains(&t.to_string()), "{t}");
     }
     let (err, t) = call(&w, "pr_threads", json!({}));
     assert!(!err, "{t}");
-    assert!(t.contains("src/chat.rs:120（古くなった）") && t.contains("[対象]") && t.contains("unwrap しないで"), "{t}");
+    assert!(
+        t.contains("src/chat.rs:120（古くなった）")
+            && t.contains("[対象]")
+            && t.contains("unwrap しないで"),
+        "{t}"
+    );
     let tid = new[0];
-    let (err, t) = call(&w, "pr_reply_draft", json!({"thread": tid, "body": "直しました（abc）", "resolve": true}));
+    let (err, t) = call(
+        &w,
+        "pr_reply_draft",
+        json!({"thread": tid, "body": "直しました（abc）", "resolve": true}),
+    );
     assert!(!err, "{t}");
     assert!(t.contains("解決は送りません"), "{t}");
     let (err, _) = call(&w, "pr_reply_draft", json!({"thread": 999, "body": "x"}));
@@ -234,13 +310,19 @@ fn worker_reads_threads_and_drafts_without_sending() {
     // 送る頼みは画面の承認だけが置く
     assert!(w.board.list_meta(GH_SEND).unwrap().is_empty());
     // 承認・送信の道具は無い
-    assert!(!n.iter().any(|x| x.contains("approve") || x.contains("send")));
+    assert!(
+        !n.iter()
+            .any(|x| x.contains("approve") || x.contains("send"))
+    );
     let (err, t) = call(&w, "pr_drafts", json!({}));
     assert!(!err && t.contains("下書き"), "{t}");
 
     // review_fix でない Epic には出さない
     let other = b.create_epic(&NewEpic::new("x", "y")).unwrap();
-    let w2 = server(Board::open(&s.path).unwrap(), Role::Worker { epic_id: other.id });
+    let w2 = server(
+        Board::open(&s.path).unwrap(),
+        Role::Worker { epic_id: other.id },
+    );
     assert!(!names(&w2).contains(&"pr_threads".to_string()));
     let (err, _) = call(&w2, "pr_threads", json!({}));
     assert!(err);

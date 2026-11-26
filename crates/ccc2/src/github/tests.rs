@@ -14,13 +14,27 @@ struct FakeGh {
 }
 
 impl Exec for FakeGh {
-    fn run(&self, argv: &[String], _e: &[(String, String)], _s: Option<&str>, _t: Duration) -> std::io::Result<Output> {
+    fn run(
+        &self,
+        argv: &[String],
+        _e: &[(String, String)],
+        _s: Option<&str>,
+        _t: Duration,
+    ) -> std::io::Result<Output> {
         *self.calls.lock().unwrap() += 1;
         assert_eq!(argv[0], "gh");
         Ok(if self.fail {
-            Output { code: Some(1), stdout: String::new(), stderr: "You are not logged into any GitHub hosts. Run gh auth login".into() }
+            Output {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: "You are not logged into any GitHub hosts. Run gh auth login".into(),
+            }
         } else {
-            Output { code: Some(0), stdout: format!("{TOKEN}\n"), stderr: String::new() }
+            Output {
+                code: Some(0),
+                stdout: format!("{TOKEN}\n"),
+                stderr: String::new(),
+            }
         })
     }
 }
@@ -62,7 +76,11 @@ fn setup(g: GithubSettings, state: FeatureState, fail_login: bool) -> T {
     let dir = tempfile::tempdir().unwrap();
     let board = Board::open(&dir.path().join("board.db")).unwrap();
     let p = board
-        .create_project(&NewProject { name: "p".into(), dir: "/src/p".into(), ..Default::default() })
+        .create_project(&NewProject {
+            name: "p".into(),
+            dir: "/src/p".into(),
+            ..Default::default()
+        })
         .unwrap();
     let trunk = board
         .add_feature(&NewFeature {
@@ -83,28 +101,48 @@ fn setup(g: GithubSettings, state: FeatureState, fail_login: bool) -> T {
         })
         .unwrap();
     board
-        .set_feature_pr(f.id, Some("https://github.com/example-org/example-repo/pull/19"), Some(19))
+        .set_feature_pr(
+            f.id,
+            Some("https://github.com/example-org/example-repo/pull/19"),
+            Some(19),
+        )
         .unwrap();
     if state != FeatureState::Open {
-        board.set_feature_state(f.id, state, Some("abc123")).unwrap();
+        board
+            .set_feature_state(f.id, state, Some("abc123"))
+            .unwrap();
     }
     board.set_project_github(p.id, &g).unwrap();
     let rec = Arc::new(Recorded::new());
     let push = Arc::new(FakePush::default());
     let env = Env {
         transport: rec.clone(),
-        exec: Arc::new(FakeGh { calls: Mutex::new(0), fail: fail_login }),
+        exec: Arc::new(FakeGh {
+            calls: Mutex::new(0),
+            fail: fail_login,
+        }),
         secrets: Arc::new(NoSecrets),
         var: Arc::new(|_: &str| None),
         pusher: push.clone(),
         gap_ms: 0,
     };
     let hub = Hub::new(board, GithubAccount::default(), env, Default::default());
-    T { hub, rec, push, pid: p.id, fid: f.id, _dir: dir }
+    T {
+        hub,
+        rec,
+        push,
+        pid: p.id,
+        fid: f.id,
+        _dir: dir,
+    }
 }
 
 fn on(f: impl FnOnce(&mut GithubSettings)) -> GithubSettings {
-    let mut g = GithubSettings { enabled: true, repo: "example-org/example-repo".into(), ..Default::default() };
+    let mut g = GithubSettings {
+        enabled: true,
+        repo: "example-org/example-repo".into(),
+        ..Default::default()
+    };
     f(&mut g);
     g
 }
@@ -117,16 +155,41 @@ const THREADS: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{
 
 /// 1 回の読み（REST 4 本 + GraphQL）の応答を足す。
 fn full_read(rec: &Recorded, pr: &str) {
-    rec.reply(Method::Get, &format!("{BASE}/pulls/19"), Response::json(200, pr, &[("ETag", "\"p\"")]));
+    rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19"),
+        Response::json(200, pr, &[("ETag", "\"p\"")]),
+    );
     rec.reply(Method::Get, &format!("{BASE}/pulls/19/reviews?per_page=100"), Response::json(200, r#"[{"id":1,"user":{"login":"reviewer"},"state":"CHANGES_REQUESTED","body":"見て","submitted_at":""}]"#, &[("ETag", "\"r\"")]));
-    rec.reply(Method::Get, &format!("{BASE}/pulls/19/comments?per_page=100"), Response::json(200, "[]", &[("ETag", "\"c\"")]));
-    rec.reply(Method::Get, &format!("{BASE}/issues/19/comments?per_page=100"), Response::json(200, "[]", &[("ETag", "\"i\"")]));
-    rec.reply(Method::Post, "https://api.github.com/graphql", Response::json(200, THREADS, &[]));
+    rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19/comments?per_page=100"),
+        Response::json(200, "[]", &[("ETag", "\"c\"")]),
+    );
+    rec.reply(
+        Method::Get,
+        &format!("{BASE}/issues/19/comments?per_page=100"),
+        Response::json(200, "[]", &[("ETag", "\"i\"")]),
+    );
+    rec.reply(
+        Method::Post,
+        "https://api.github.com/graphql",
+        Response::json(200, THREADS, &[]),
+    );
 }
 
 fn not_modified(rec: &Recorded) {
-    for u in ["/pulls/19", "/pulls/19/reviews?per_page=100", "/pulls/19/comments?per_page=100", "/issues/19/comments?per_page=100"] {
-        rec.reply(Method::Get, &format!("{BASE}{u}"), Response::json(304, "", &[]));
+    for u in [
+        "/pulls/19",
+        "/pulls/19/reviews?per_page=100",
+        "/pulls/19/comments?per_page=100",
+        "/issues/19/comments?per_page=100",
+    ] {
+        rec.reply(
+            Method::Get,
+            &format!("{BASE}{u}"),
+            Response::json(304, "", &[]),
+        );
     }
 }
 
@@ -146,7 +209,14 @@ fn assert_no_token(hub: &Hub) {
 
 #[test]
 fn nothing_is_read_unless_enabled_or_asked() {
-    let mut t = setup(GithubSettings { repo: "example-org/example-repo".into(), ..Default::default() }, FeatureState::InReview, false);
+    let mut t = setup(
+        GithubSettings {
+            repo: "example-org/example-repo".into(),
+            ..Default::default()
+        },
+        FeatureState::InReview,
+        false,
+    );
     t.hub.tick(1_000_000);
     assert!(t.rec.sent().is_empty());
     // 入れても polling が切なら読まない
@@ -159,29 +229,62 @@ fn nothing_is_read_unless_enabled_or_asked() {
 fn refresh_request_reads_and_tells_main() {
     let mut t = setup(on(|_| {}), FeatureState::InReview, false);
     full_read(&t.rec, PR);
-    t.hub.board.set_meta(&format!("{GH_REFRESH}{}", t.fid), "1").unwrap();
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
     t.hub.tick(1_000_000);
     assert_eq!(t.rec.sent().len(), 5);
-    assert!(t.hub.board.get_meta(&format!("{GH_REFRESH}{}", t.fid)).unwrap().is_none());
+    assert!(
+        t.hub
+            .board
+            .get_meta(&format!("{GH_REFRESH}{}", t.fid))
+            .unwrap()
+            .is_none()
+    );
     let r = t.hub.board.pr_read(t.fid).unwrap().unwrap();
     assert_eq!((r.number, r.head_sha.as_str()), (19, "abc123"));
     let th = t.hub.board.pr_threads(t.fid).unwrap();
     assert_eq!(th.len(), 1);
     let last = messages(&t.hub).pop().unwrap();
-    assert!(last.notify_main > 0 && last.body.contains("未解決 1 件・新しい 1 件"), "{}", last.body);
-    assert!(t.hub.board.get_meta("github.source:default").unwrap().unwrap().contains("OAuth"));
+    assert!(
+        last.notify_main > 0 && last.body.contains("未解決 1 件・新しい 1 件"),
+        "{}",
+        last.body
+    );
+    assert!(
+        t.hub
+            .board
+            .get_meta("github.source:default")
+            .unwrap()
+            .unwrap()
+            .contains("OAuth")
+    );
     assert_no_token(&t.hub);
     assert_eq!(t.rec.writes(), 0);
 }
 
 #[test]
 fn polling_uses_etags_and_tells_new_reviews_once() {
-    let mut t = setup(on(|g| { g.polling = true; g.auto_review_fix = true; }), FeatureState::InReview, false);
+    let mut t = setup(
+        on(|g| {
+            g.polling = true;
+            g.auto_review_fix = true;
+        }),
+        FeatureState::InReview,
+        false,
+    );
     full_read(&t.rec, PR);
     t.hub.tick(1_000_000);
     let n1 = messages(&t.hub).len();
     let last = messages(&t.hub).pop().unwrap();
-    assert!(last.body.contains("新しいレビュー") && last.body.contains("review_fix=true") && last.body.contains("pr_threads=["), "{}", last.body);
+    assert!(
+        last.body.contains("新しいレビュー")
+            && last.body.contains("review_fix=true")
+            && last.body.contains("pr_threads=["),
+        "{}",
+        last.body
+    );
     // 間隔の前は読まない
     t.hub.tick(1_030_000);
     assert_eq!(t.rec.sent().len(), 5);
@@ -190,7 +293,11 @@ fn polling_uses_etags_and_tells_new_reviews_once() {
     t.hub.tick(1_061_000);
     let sent = t.rec.sent();
     assert_eq!(sent.len(), 9);
-    assert!(sent[5..].iter().all(|s| s.if_none_match.is_some() && s.method == Method::Get));
+    assert!(
+        sent[5..]
+            .iter()
+            .all(|s| s.if_none_match.is_some() && s.method == Method::Get)
+    );
     assert_eq!(messages(&t.hub).len(), n1);
     assert_no_token(&t.hub);
 }
@@ -207,7 +314,10 @@ fn login_failure_is_told_once_and_polling_waits() {
     let mut t = setup(on(|g| g.polling = true), FeatureState::InReview, true);
     t.hub.tick(1_000_000);
     t.hub.tick(1_100_000);
-    let fails: Vec<_> = messages(&t.hub).into_iter().filter(|m| m.body.contains("トークンを取れません")).collect();
+    let fails: Vec<_> = messages(&t.hub)
+        .into_iter()
+        .filter(|m| m.body.contains("トークンを取れません"))
+        .collect();
     assert_eq!(fails.len(), 1, "{fails:?}");
     assert!(fails[0].body.contains("gh auth login"));
     // 再ログインが要る印の間は取りに行かない
@@ -217,26 +327,64 @@ fn login_failure_is_told_once_and_polling_waits() {
 #[test]
 fn unauthorized_twice_marks_login_needed() {
     let mut t = setup(on(|_| {}), FeatureState::InReview, false);
-    t.rec.reply(Method::Get, &format!("{BASE}/pulls/19"), Response::json(401, "{}", &[]));
-    t.rec.reply(Method::Get, &format!("{BASE}/pulls/19"), Response::json(401, "{}", &[]));
-    t.hub.board.set_meta(&format!("{GH_REFRESH}{}", t.fid), "1").unwrap();
+    t.rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19"),
+        Response::json(401, "{}", &[]),
+    );
+    t.rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19"),
+        Response::json(401, "{}", &[]),
+    );
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
     t.hub.tick(1_000_000);
-    assert!(matches!(t.hub.tokens.state("default"), SourceState::NeedsLogin { .. }));
-    assert!(t.hub.board.pr_read(t.fid).unwrap().unwrap().error.unwrap().contains("認証"));
+    assert!(matches!(
+        t.hub.tokens.state("default"),
+        SourceState::NeedsLogin { .. }
+    ));
+    assert!(
+        t.hub
+            .board
+            .pr_read(t.fid)
+            .unwrap()
+            .unwrap()
+            .error
+            .unwrap()
+            .contains("認証")
+    );
     // 人間が「やり直す」を押すと印が消える
-    t.hub.shared.lock().unwrap().cmds.push(HubCmd::Retry("default".into()));
+    t.hub
+        .shared
+        .lock()
+        .unwrap()
+        .cmds
+        .push(HubCmd::Retry("default".into()));
     t.hub.tick(1_001_000);
-    assert!(!matches!(t.hub.tokens.state("default"), SourceState::NeedsLogin { .. }));
+    assert!(!matches!(
+        t.hub.tokens.state("default"),
+        SourceState::NeedsLogin { .. }
+    ));
     assert_no_token(&t.hub);
 }
 
 /// PR を 1 度読み、スレッドへの返信の下書きを置く。
 fn reply_draft(t: &mut T) -> i64 {
     full_read(&t.rec, PR);
-    t.hub.board.set_meta(&format!("{GH_REFRESH}{}", t.fid), "1").unwrap();
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
     t.hub.tick(999_000);
     let tid = t.hub.board.pr_threads(t.fid).unwrap()[0].id;
-    let epic = t.hub.board.create_epic(&NewEpic::new("直す", "PR の指摘")).unwrap();
+    let epic = t
+        .hub
+        .board
+        .create_epic(&NewEpic::new("直す", "PR の指摘"))
+        .unwrap();
     assert_eq!(epic.id, 1);
     t.hub
         .board
@@ -256,42 +404,100 @@ fn reply_draft(t: &mut T) -> i64 {
 
 #[test]
 fn drafts_are_not_sent_without_approval() {
-    let mut t = setup(on(|g| { g.replies = true; g.push = true; }), FeatureState::InReview, false);
+    let mut t = setup(
+        on(|g| {
+            g.replies = true;
+            g.push = true;
+        }),
+        FeatureState::InReview,
+        false,
+    );
     let d = reply_draft(&mut t);
     // エージェントが道具で置けない頼みを、仮に誰かが置いても、承認していない下書きは送らない
     t.hub
         .board
-        .set_meta(&format!("{GH_SEND}{}", t.fid), &serde_json::to_string(&SendRequest { push: true, drafts: vec![d], at: 0 }).unwrap())
+        .set_meta(
+            &format!("{GH_SEND}{}", t.fid),
+            &serde_json::to_string(&SendRequest {
+                push: true,
+                drafts: vec![d],
+                at: 0,
+            })
+            .unwrap(),
+        )
         .unwrap();
-    t.rec.reply(Method::Get, &format!("{BASE}/pulls/19"), Response::json(304, "", &[]));
+    t.rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19"),
+        Response::json(304, "", &[]),
+    );
     t.hub.tick(1_001_000);
     assert_eq!(t.rec.writes(), 0);
     assert!(t.push.pushes.lock().unwrap().is_empty());
-    assert_eq!(t.hub.board.get_pr_draft(d).unwrap().state, DraftState::Draft);
+    assert_eq!(
+        t.hub.board.get_pr_draft(d).unwrap().state,
+        DraftState::Draft
+    );
 }
 
 #[test]
 fn approved_drafts_are_pushed_then_replied_and_resolved() {
-    let mut t = setup(on(|g| { g.replies = true; g.push = true; }), FeatureState::InReview, false);
+    let mut t = setup(
+        on(|g| {
+            g.replies = true;
+            g.push = true;
+        }),
+        FeatureState::InReview,
+        false,
+    );
     let d = reply_draft(&mut t);
     *t.push.head.lock().unwrap() = Some("def456".into());
     t.hub.board.approve_pr_drafts(t.fid, &[d], true).unwrap();
-    t.rec.reply(Method::Get, &format!("{BASE}/pulls/19"), Response::json(304, "", &[]));
-    t.rec.reply(Method::Post, &format!("{BASE}/pulls/19/comments/1001/replies"), Response::json(201, r#"{"id":7,"html_url":"https://github.com/example-org/example-repo/pull/19#r7"}"#, &[]));
-    t.rec.reply(Method::Post, "https://api.github.com/graphql", Response::json(200, r#"{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}"#, &[]));
+    t.rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19"),
+        Response::json(304, "", &[]),
+    );
+    t.rec.reply(
+        Method::Post,
+        &format!("{BASE}/pulls/19/comments/1001/replies"),
+        Response::json(
+            201,
+            r#"{"id":7,"html_url":"https://github.com/example-org/example-repo/pull/19#r7"}"#,
+            &[],
+        ),
+    );
+    t.rec.reply(
+        Method::Post,
+        "https://api.github.com/graphql",
+        Response::json(
+            200,
+            r#"{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}"#,
+            &[],
+        ),
+    );
     full_read(&t.rec, &PR.replace("abc123", "def456"));
     t.hub.tick(1_002_000);
     let pushes = t.push.pushes.lock().unwrap().clone();
     assert_eq!(pushes.len(), 1);
     assert_eq!(pushes[0].lease.as_deref(), Some("abc123"));
-    assert_eq!((pushes[0].local.as_str(), pushes[0].remote.as_str()), ("feat/a", "feat/a"));
+    assert_eq!(
+        (pushes[0].local.as_str(), pushes[0].remote.as_str()),
+        ("feat/a", "feat/a")
+    );
     let dr = t.hub.board.get_pr_draft(d).unwrap();
     assert_eq!(dr.state, DraftState::Sent, "{:?}", dr.result);
     assert!(dr.result.unwrap().contains("解決済み"));
     // PR の時点が新しい先頭になる
-    assert_eq!(t.hub.board.get_feature(t.fid).unwrap().pr_rev.as_deref(), Some("def456"));
+    assert_eq!(
+        t.hub.board.get_feature(t.fid).unwrap().pr_rev.as_deref(),
+        Some("def456")
+    );
     let msgs = messages(&t.hub);
-    assert!(msgs.iter().any(|m| m.epic_id == Some(1) && m.body.contains("送りました")));
+    assert!(
+        msgs.iter()
+            .any(|m| m.epic_id == Some(1) && m.body.contains("送りました"))
+    );
     assert_no_token(&t.hub);
 }
 
@@ -301,7 +507,11 @@ fn send_without_push_refuses_when_local_head_differs() {
     let d = reply_draft(&mut t);
     *t.push.head.lock().unwrap() = Some("zzz".into());
     t.hub.board.approve_pr_drafts(t.fid, &[d], false).unwrap();
-    t.rec.reply(Method::Get, &format!("{BASE}/pulls/19"), Response::json(304, "", &[]));
+    t.rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19"),
+        Response::json(304, "", &[]),
+    );
     t.hub.tick(1_002_000);
     assert_eq!(t.rec.writes(), 0);
     let dr = t.hub.board.get_pr_draft(d).unwrap();
@@ -310,8 +520,16 @@ fn send_without_push_refuses_when_local_head_differs() {
 }
 
 fn git(dir: &std::path::Path, args: &[&str]) {
-    let o = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    let o = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 #[test]
@@ -319,20 +537,50 @@ fn approved_create_pushes_creates_and_freezes_the_branch() {
     let repo_dir = tempfile::tempdir().unwrap();
     let rd = repo_dir.path();
     git(rd, &["init", "-q", "-b", "main"]);
-    git(rd, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-q", "-m", "a"]);
+    git(
+        rd,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "a",
+        ],
+    );
     git(rd, &["branch", "feat/b"]);
     let rd_s = rd.canonicalize().unwrap().display().to_string();
     let mut t = setup(on(|g| g.create_pr = true), FeatureState::InReview, false);
     let b = &t.hub.board;
     let p = b
-        .create_project(&NewProject { name: "q".into(), dir: rd_s.clone(), ..Default::default() })
+        .create_project(&NewProject {
+            name: "q".into(),
+            dir: rd_s.clone(),
+            ..Default::default()
+        })
         .unwrap();
-    b.set_project_github(p.id, &on(|g| g.create_pr = true)).unwrap();
+    b.set_project_github(p.id, &on(|g| g.create_pr = true))
+        .unwrap();
     let trunk = b
-        .add_feature(&NewFeature { project_id: Some(p.id), repo: rd_s.clone(), name: "main".into(), kind: Some(FeatureKind::Trunk), ..Default::default() })
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: rd_s.clone(),
+            name: "main".into(),
+            kind: Some(FeatureKind::Trunk),
+            ..Default::default()
+        })
         .unwrap();
     let f = b
-        .add_feature(&NewFeature { project_id: Some(p.id), repo: rd_s.clone(), name: "feat/b".into(), parent_id: Some(trunk.id), ..Default::default() })
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: rd_s,
+            name: "feat/b".into(),
+            parent_id: Some(trunk.id),
+            ..Default::default()
+        })
         .unwrap();
     let d = b
         .add_pr_draft(&NewPrDraft {
@@ -350,7 +598,13 @@ fn approved_create_pushes_creates_and_freezes_the_branch() {
     assert!(t.push.pushes.lock().unwrap().is_empty());
     *t.push.head.lock().unwrap() = Some("x".into());
     t.hub.board.approve_pr_drafts(f.id, &[d.id], false).unwrap();
-    assert!(t.hub.board.get_meta(&format!("{GH_CREATE}{}", d.id)).unwrap().is_some());
+    assert!(
+        t.hub
+            .board
+            .get_meta(&format!("{GH_CREATE}{}", d.id))
+            .unwrap()
+            .is_some()
+    );
     t.rec.reply(Method::Post, &format!("{BASE}/pulls"), Response::json(201, r#"{"id":1,"number":21,"html_url":"https://github.com/example-org/example-repo/pull/21"}"#, &[]));
     t.hub.tick(1_001_000);
     let dr = t.hub.board.get_pr_draft(d.id).unwrap();
@@ -359,7 +613,10 @@ fn approved_create_pushes_creates_and_freezes_the_branch() {
     assert_eq!(f2.pr_number, Some(21));
     assert_eq!(f2.state, FeatureState::InReview);
     let body = t.rec.sent().last().unwrap().body.clone().unwrap();
-    assert!(body.contains(r#""base":"main""#) && body.contains(r#""head":"feat/b""#), "{body}");
+    assert!(
+        body.contains(r#""base":"main""#) && body.contains(r#""head":"feat/b""#),
+        "{body}"
+    );
     assert_eq!(t.push.pushes.lock().unwrap()[0].remote, "feat/b");
     assert_no_token(&t.hub);
 }

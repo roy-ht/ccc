@@ -8,9 +8,9 @@
 //! GitHub と話すのはこのプロセス（GUI）だけ。エージェントの道具は Task Board を読み書きするだけ。
 
 pub mod ghtkn;
-pub mod transport;
 #[cfg(test)]
 mod tests;
+pub mod transport;
 
 use crate::config::GithubAccount;
 use crate::msg::{CccMsg, ccc_msg};
@@ -41,13 +41,20 @@ pub struct GitPusher;
 
 impl Pusher for GitPusher {
     fn push(&self, token: &Token, spec: &PushSpec) -> Result<String, String> {
-        let helper = std::env::current_exe().map_err(|e| format!("ccc2 の場所が分かりません: {e}"))?;
+        let helper =
+            std::env::current_exe().map_err(|e| format!("ccc2 の場所が分かりません: {e}"))?;
         let git = ccc2_github::source::SystemExec {
             path: Some(crate::search_path::current().into()),
         }
         .which("git")
         .ok_or("git が見つかりません")?;
-        ccc2_github::push::push(&git, &helper, token, spec, std::time::Duration::from_secs(300))
+        ccc2_github::push::push(
+            &git,
+            &helper,
+            token,
+            spec,
+            std::time::Duration::from_secs(300),
+        )
     }
     fn head(&self, repo_dir: &std::path::Path, branch: &str) -> Option<String> {
         ccc2_stack::Repo {
@@ -68,13 +75,16 @@ impl SecretReader for Vault {
     }
 }
 
+/// 環境変数を読む口（env の取り方が使う）。
+pub type EnvVar = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// 外の世界との口（試験では差し替える）。
 #[derive(Clone)]
 pub struct Env {
     pub transport: Arc<dyn Transport>,
     pub exec: Arc<dyn Exec>,
     pub secrets: Arc<dyn SecretReader>,
-    pub var: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    pub var: EnvVar,
     pub pusher: Arc<dyn Pusher>,
     /// 送る間の待ち（試験では 0）
     pub gap_ms: u64,
@@ -288,7 +298,7 @@ impl Hub {
                 .remote_url("origin")
                 .ok_or_else(|| format!("Project {} に remote の origin がありません", p.name))?;
             Repo::from_remote(&url)
-                .ok_or_else(|| format!("origin の URL から GitHub のリポジトリを読めません（Project の設定でリポジトリを書いてください）"))?
+                .ok_or_else(|| "origin の URL から GitHub のリポジトリを読めません（Project の設定でリポジトリを書いてください）".to_string())?
         };
         if !repo.host.eq_ignore_ascii_case(host) {
             return Err(format!(
@@ -303,9 +313,10 @@ impl Hub {
     /// フィーチャーブランチの PR の番号（PR の URL のリポジトリが見る先と違えば断る）。
     pub fn pr_number(f: &Feature, repo: &Repo) -> Result<i64, String> {
         if let Some(u) = &f.pr_url {
-            let (r, n) =
-                parse_pr_url(u).ok_or_else(|| format!("PR の URL を読めません: {u}"))?;
-            if !r.slug().eq_ignore_ascii_case(&repo.slug()) || !r.host.eq_ignore_ascii_case(&repo.host) {
+            let (r, n) = parse_pr_url(u).ok_or_else(|| format!("PR の URL を読めません: {u}"))?;
+            if !r.slug().eq_ignore_ascii_case(&repo.slug())
+                || !r.host.eq_ignore_ascii_case(&repo.host)
+            {
                 return Err(format!(
                     "PR の URL のリポジトリ（{}）が Project のリポジトリ（{}）と違うので読みません",
                     r.slug(),
@@ -361,16 +372,23 @@ impl Hub {
         let mut v = serde_json::to_value(&st).unwrap_or_default();
         v["label"] = serde_json::Value::String(st.label());
         v["type"] = serde_json::Value::String(def.type_name().into());
-        let _ = self.board.set_meta(&format!("{GH_SOURCE}{name}"), &v.to_string());
+        let _ = self
+            .board
+            .set_meta(&format!("{GH_SOURCE}{name}"), &v.to_string());
         if matches!(st, SourceState::Ghtkn { .. }) && !cfg!(test) {
             ghtkn::check_now();
         }
         let class = st.class();
         let prev = self.told.insert(name.to_string(), class.clone());
-        if prev.as_deref() != Some(class.as_str()) && !matches!(st, SourceState::Ok { .. } | SourceState::Unknown) {
+        if prev.as_deref() != Some(class.as_str())
+            && !matches!(st, SourceState::Ok { .. } | SourceState::Unknown)
+        {
             let hint = match &st {
                 SourceState::NeedsLogin { .. } => def.login_hint(),
-                SourceState::Ghtkn { .. } => "ccc2 の画面の設定の GitHub の欄で、ghtkn の agent の状態を確かめてください".into(),
+                SourceState::Ghtkn { .. } => {
+                    "ccc2 の画面の設定の GitHub の欄で、ghtkn の agent の状態を確かめてください"
+                        .into()
+                }
                 _ => "画面の設定の GitHub の欄で「やり直す」を押してください".into(),
             };
             self.post(
@@ -508,7 +526,10 @@ impl Hub {
             return;
         }
         // 定期の読み（レビュー待ちで PR を記録したものだけ）
-        if !g.polling_on() || f.state != FeatureState::InReview || (f.pr_number.is_none() && f.pr_url.is_none()) {
+        if !g.polling_on()
+            || f.state != FeatureState::InReview
+            || (f.pr_number.is_none() && f.pr_url.is_none())
+        {
             return;
         }
         if self
@@ -525,7 +546,10 @@ impl Hub {
             return;
         }
         self.polled.insert(f.id, now);
-        if matches!(self.tokens.state(g.source()), SourceState::NeedsLogin { .. }) {
+        if matches!(
+            self.tokens.state(g.source()),
+            SourceState::NeedsLogin { .. }
+        ) {
             return;
         }
         match self.read(p, g, f, false, now) {
@@ -600,7 +624,14 @@ impl Hub {
     }
 
     /// PR を読んで Task Board に置く。REST は ETag 付き。変化があったとき・`force`・5 分ごとにスレッドを読む。
-    pub fn read(&mut self, p: &Project, g: &GithubSettings, f: &Feature, force: bool, now: i64) -> Result<ReadResult, String> {
+    pub fn read(
+        &mut self,
+        p: &Project,
+        g: &GithubSettings,
+        f: &Feature,
+        force: bool,
+        now: i64,
+    ) -> Result<ReadResult, String> {
         let repo = self.repo_of(p, g)?;
         let n = Self::pr_number(f, &repo)?;
         let prev = self.board.pr_read(f.id).ok().flatten();
@@ -659,7 +690,10 @@ impl Hub {
                     comments: serde_json::to_value(&t.comments).unwrap_or_default(),
                 })
                 .collect();
-            new_threads = self.board.sync_pr_threads(f.id, &input).map_err(|e| e.to_string())?;
+            new_threads = self
+                .board
+                .sync_pr_threads(f.id, &input)
+                .map_err(|e| e.to_string())?;
             threads_at = Some(now);
         } else if let Ok(all) = self.board.pr_threads(f.id) {
             new_threads = all.iter().filter(|t| t.is_new()).map(|t| t.id).collect();
@@ -687,9 +721,11 @@ impl Hub {
         self.board.save_pr_read(&rec).map_err(|e| e.to_string())?;
         // 記録した PR に URL が無ければ埋める
         if f.pr_url.is_none() || f.pr_number.is_none() {
-            let _ = self
-                .board
-                .set_feature_pr(f.id, Some(info.url.as_str()).filter(|u| !u.is_empty()), Some(n));
+            let _ = self.board.set_feature_pr(
+                f.id,
+                Some(info.url.as_str()).filter(|u| !u.is_empty()),
+                Some(n),
+            );
         }
         let unresolved = self
             .board
@@ -707,17 +743,30 @@ impl Hub {
     }
 
     /// 承認された返信・コメント（と push）を送る。承認済み（approved）の下書きだけを送る。
-    pub fn send(&mut self, p: &Project, g: &GithubSettings, f: &Feature, req: &SendRequest, now: i64) {
+    pub fn send(
+        &mut self,
+        p: &Project,
+        g: &GithubSettings,
+        f: &Feature,
+        req: &SendRequest,
+        now: i64,
+    ) {
         let drafts: Vec<PrDraft> = self
             .board
             .list_pr_drafts(f.id)
             .unwrap_or_default()
             .into_iter()
-            .filter(|d| req.drafts.contains(&d.id) && d.state == DraftState::Approved && d.kind != DraftKind::Create)
+            .filter(|d| {
+                req.drafts.contains(&d.id)
+                    && d.state == DraftState::Approved
+                    && d.kind != DraftKind::Create
+            })
             .collect();
         let fail_all = |hub: &Hub, why: &str| {
             for d in &drafts {
-                let _ = hub.board.set_pr_draft_state(d.id, DraftState::Failed, Some(why));
+                let _ = hub
+                    .board
+                    .set_pr_draft_state(d.id, DraftState::Failed, Some(why));
             }
         };
         if !g.replies_on() {
@@ -743,7 +792,7 @@ impl Hub {
             if !g.push_on() {
                 return fail_all(self, "この Project は ccc2 の push を入れていません");
             }
-            let Some(head) = local.clone() else {
+            let Some(head) = local else {
                 return fail_all(self, &format!("手元に {} がありません", f.name));
             };
             if head != info.head_sha {
@@ -757,7 +806,9 @@ impl Hub {
                 let pushed = self.with_token(g, now, |t, pusher| pusher.push(t, &spec));
                 match pushed {
                     Ok(_) => {
-                        let _ = self.board.set_feature_state(f.id, FeatureState::InReview, Some(&head));
+                        let _ =
+                            self.board
+                                .set_feature_state(f.id, FeatureState::InReview, Some(&head));
                         log.push(format!("push（{} → {}）", f.name, info.head_ref));
                     }
                     Err(e) => {
@@ -793,11 +844,15 @@ impl Hub {
             let r = self.send_one(g, &repo, n, d, now);
             match r {
                 Ok(text) => {
-                    let _ = self.board.set_pr_draft_state(d.id, DraftState::Sent, Some(&text));
+                    let _ = self
+                        .board
+                        .set_pr_draft_state(d.id, DraftState::Sent, Some(&text));
                     log.push(format!("下書き #{}: {text}", d.id));
                 }
                 Err(e) => {
-                    let _ = self.board.set_pr_draft_state(d.id, DraftState::Failed, Some(&e));
+                    let _ = self
+                        .board
+                        .set_pr_draft_state(d.id, DraftState::Failed, Some(&e));
                     failed = Some(e);
                 }
             }
@@ -808,12 +863,21 @@ impl Hub {
         self.report_send(f, &drafts, &log, failed.as_deref());
     }
 
-    fn send_one(&mut self, g: &GithubSettings, repo: &Repo, n: i64, d: &PrDraft, now: i64) -> Result<String, String> {
+    fn send_one(
+        &mut self,
+        g: &GithubSettings,
+        repo: &Repo,
+        n: i64,
+        d: &PrDraft,
+        now: i64,
+    ) -> Result<String, String> {
         match d.kind {
             DraftKind::Reply => {
                 let tid = d.thread_id.ok_or("返信の宛先のスレッドがありません")?;
                 let t = self.board.get_pr_thread(tid).map_err(|e| e.to_string())?;
-                let cid = t.first_comment_id().ok_or("スレッドの先頭のコメントが分かりません")?;
+                let cid = t
+                    .first_comment_id()
+                    .ok_or("スレッドの先頭のコメントが分かりません")?;
                 let c = self
                     .with_api(g, now, |api| api.reply(repo, n, cid, &d.body))
                     .map_err(|e| e.to_string())?;
@@ -831,7 +895,9 @@ impl Hub {
                                 } else {
                                     ""
                                 };
-                                return Err(format!("{text}。ただし解決できませんでした: {e}{extra}"));
+                                return Err(format!(
+                                    "{text}。ただし解決できませんでした: {e}{extra}"
+                                ));
                             }
                         }
                     }
@@ -849,7 +915,12 @@ impl Hub {
     }
 
     /// トークンを取って `f` に渡す（push 用）。
-    fn with_token<T>(&mut self, g: &GithubSettings, now: i64, f: impl FnOnce(&Token, &dyn Pusher) -> Result<T, String>) -> Result<T, String> {
+    fn with_token<T>(
+        &mut self,
+        g: &GithubSettings,
+        now: i64,
+        f: impl FnOnce(&Token, &dyn Pusher) -> Result<T, String>,
+    ) -> Result<T, String> {
         let name = g.source().to_string();
         let def = self.def(g)?;
         let token = {
@@ -869,8 +940,15 @@ impl Hub {
 
     fn report_send(&self, f: &Feature, drafts: &[PrDraft], log: &[String], failed: Option<&str>) {
         let head = match failed {
-            None => format!("GitHub: {} の PR に、承認された {} 件を送りました", f.name, drafts.len()),
-            Some(e) => format!("GitHub: {} の PR への送信が途中で止まりました（{e}）。送れなかったものは画面の承認の窓から送り直せます", f.name),
+            None => format!(
+                "GitHub: {} の PR に、承認された {} 件を送りました",
+                f.name,
+                drafts.len()
+            ),
+            Some(e) => format!(
+                "GitHub: {} の PR への送信が途中で止まりました（{e}）。送れなかったものは画面の承認の窓から送り直せます",
+                f.name
+            ),
         };
         let body = if log.is_empty() {
             head
@@ -882,7 +960,11 @@ impl Hub {
         } else {
             MessageKind::System
         };
-        self.post(ccc_msg(None, kind, body.clone()).reference(format!("feature:{}", f.id)).notify(true));
+        self.post(
+            ccc_msg(None, kind, body.clone())
+                .reference(format!("feature:{}", f.id))
+                .notify(true),
+        );
         // 下書きを作った Epic にも残す（Main には上で知らせた）
         let mut epics: Vec<i64> = drafts.iter().filter_map(|d| d.epic_id).collect();
         epics.sort();
@@ -905,7 +987,9 @@ impl Hub {
         let name = f.as_ref().map(|f| f.name.clone()).unwrap_or_default();
         match r {
             Ok(text) => {
-                let _ = self.board.set_pr_draft_state(d.id, DraftState::Sent, Some(&text));
+                let _ = self
+                    .board
+                    .set_pr_draft_state(d.id, DraftState::Sent, Some(&text));
                 self.post(
                     ccc_msg(None, MessageKind::System, format!("GitHub: {text}"))
                         .reference(format!("feature:{}", d.feature_id))
@@ -913,7 +997,9 @@ impl Hub {
                 );
             }
             Err(e) => {
-                let _ = self.board.set_pr_draft_state(d.id, DraftState::Failed, Some(&e));
+                let _ = self
+                    .board
+                    .set_pr_draft_state(d.id, DraftState::Failed, Some(&e));
                 self.post(
                     ccc_msg(
                         None,
@@ -929,7 +1015,10 @@ impl Hub {
     }
 
     fn create_inner(&mut self, d: &PrDraft, now: i64) -> Result<String, String> {
-        let f = self.board.get_feature(d.feature_id).map_err(|e| e.to_string())?;
+        let f = self
+            .board
+            .get_feature(d.feature_id)
+            .map_err(|e| e.to_string())?;
         let pid = f.project_id.ok_or("Project の分からないブランチです")?;
         let p = self.board.get_project(pid).map_err(|e| e.to_string())?;
         let g = self.board.project_github(pid).map_err(|e| e.to_string())?;
@@ -937,7 +1026,11 @@ impl Hub {
             return Err("この Project は PR の作成を入れていません".into());
         }
         if f.state != FeatureState::Open || f.pr_number.is_some() {
-            return Err(format!("{} は PR を作れる状態ではありません（{}）", f.name, f.state_label()));
+            return Err(format!(
+                "{} は PR を作れる状態ではありません（{}）",
+                f.name,
+                f.state_label()
+            ));
         }
         let base = ccc2_mcp::github::pr_base(&self.board, &f)?;
         if d.base.as_deref().is_some_and(|b| b != base) {
@@ -962,7 +1055,9 @@ impl Hub {
         self.with_token(&g, now, |t, pusher| pusher.push(t, &spec))
             .map_err(|e| format!("push できません: {e}"))?;
         let c = self
-            .with_api(&g, now, |api| api.create_pull(&repo, &f.name, &base, &d.title, &d.body, d.draft_pr))
+            .with_api(&g, now, |api| {
+                api.create_pull(&repo, &f.name, &base, &d.title, &d.body, d.draft_pr)
+            })
             .map_err(|e| e.to_string())?;
         let number = c.number.ok_or("PR の番号が返りませんでした")?;
         self.board
@@ -971,7 +1066,10 @@ impl Hub {
         let f = self.board.get_feature(f.id).map_err(|e| e.to_string())?;
         let frozen = ccc2_mcp::features::mark_in_review(&self.board, &p, &f)?;
         let _ = local;
-        Ok(format!("{} → {base} の PR #{number} を作りました {}。{frozen}", f.name, c.url))
+        Ok(format!(
+            "{} → {base} の PR #{number} を作りました {}。{frozen}",
+            f.name, c.url
+        ))
     }
 
     /// 接続を確かめる（3.4 章。読むだけ。書いて試すことはしない）。
@@ -992,7 +1090,10 @@ impl Hub {
             .find_map(|f| Self::pr_number(&f, &repo).ok());
         match self.with_api(&g, now, |api| api.check(&repo, pr)) {
             Ok(c) => {
-                let mut v = vec![format!("{} を読めます", repo.slug()), format!("トークン: {}", c.kind)];
+                let mut v = vec![
+                    format!("{} を読めます", repo.slug()),
+                    format!("トークン: {}", c.kind),
+                ];
                 if let Some(e) = c.expires_at {
                     v.push(format!("期限: {} 分後", (e - now) / 60_000));
                 }
@@ -1000,15 +1101,34 @@ impl Hub {
                     let has_repo = s.split(',').any(|x| x.trim() == "repo");
                     v.push(format!(
                         "スコープ: {}{}",
-                        if s.is_empty() { "（なし）" } else { s.as_str() },
-                        if has_repo { "" } else { "（repo がありません）" }
+                        if s.is_empty() {
+                            "（なし）"
+                        } else {
+                            s.as_str()
+                        },
+                        if has_repo {
+                            ""
+                        } else {
+                            "（repo がありません）"
+                        }
                     ));
                 }
                 if let Some(ok) = c.pr_ok {
-                    v.push(format!("PR #{}: {}", pr.unwrap_or(0), if ok { "読めます" } else { "読めません" }));
+                    v.push(format!(
+                        "PR #{}: {}",
+                        pr.unwrap_or(0),
+                        if ok {
+                            "読めます"
+                        } else {
+                            "読めません"
+                        }
+                    ));
                 }
                 if let Some(push) = c.can_push {
-                    v.push(format!("push の権限: {}", if push { "あり" } else { "なし" }));
+                    v.push(format!(
+                        "push の権限: {}",
+                        if push { "あり" } else { "なし" }
+                    ));
                 }
                 v.push("書けるかは書いて試さないので分かりません（返信・解決はスレッドごとに viewerCanReply・viewerCanResolve を見ます）".into());
                 v.join("・")

@@ -156,7 +156,10 @@ impl PrThread {
     }
 
     pub fn comment_count(&self) -> i64 {
-        self.comments.as_array().map(|a| a.len() as i64).unwrap_or(0)
+        self.comments
+            .as_array()
+            .map(|a| a.len() as i64)
+            .unwrap_or(0)
     }
 
     /// 返信の宛先（先頭のコメントの REST の id）。
@@ -487,19 +490,15 @@ impl Board {
             return Err(Error::Invalid("PR のタイトルが空です".into()));
         }
         let now = now_ms();
-        if let Some(found) = self
-            .list_pr_drafts(d.feature_id)?
-            .into_iter()
-            .find(|x| {
-                x.state.is_open()
-                    && x.kind == kind
-                    && match kind {
-                        DraftKind::Reply => x.thread_id == d.thread_id,
-                        DraftKind::Create => true,
-                        DraftKind::Comment => false,
-                    }
-            })
-        {
+        if let Some(found) = self.list_pr_drafts(d.feature_id)?.into_iter().find(|x| {
+            x.state.is_open()
+                && x.kind == kind
+                && match kind {
+                    DraftKind::Reply => x.thread_id == d.thread_id,
+                    DraftKind::Create => true,
+                    DraftKind::Comment => false,
+                }
+        }) {
             self.conn.execute(
                 "UPDATE pr_drafts SET body = ?2, title = ?3, resolve = ?4, base = ?5, draft_pr = ?6, epic_id = COALESCE(?7, epic_id),
                      state = 'draft', result = NULL, author = ?8, updated_at = ?9 WHERE id = ?1",
@@ -571,7 +570,12 @@ impl Board {
     }
 
     /// 下書きの状態と結果を変える。`approved` は画面の承認（`approve_pr_drafts`）からだけ。
-    pub fn set_pr_draft_state(&self, id: i64, state: DraftState, result: Option<&str>) -> Result<()> {
+    pub fn set_pr_draft_state(
+        &self,
+        id: i64,
+        state: DraftState,
+        result: Option<&str>,
+    ) -> Result<()> {
         if state == DraftState::Approved {
             return Err(Error::Invalid(
                 "承認は画面の承認の窓からだけできます".into(),
@@ -730,19 +734,29 @@ mod tests {
     #[test]
     fn threads_get_stable_numbers_and_new_marks() {
         let (b, _, f) = setup();
-        let new = b.sync_pr_threads(f, &[th("A", false, 1), th("B", true, 1)]).unwrap();
+        let new = b
+            .sync_pr_threads(f, &[th("A", false, 1), th("B", true, 1)])
+            .unwrap();
         assert_eq!(new.len(), 1);
         let a = b.pr_threads(f).unwrap()[0].clone();
         assert_eq!(a.first_comment_id(), Some(100));
         b.mark_pr_threads_notified(f).unwrap();
-        assert!(b.sync_pr_threads(f, &[th("A", false, 1)]).unwrap().is_empty());
+        assert!(
+            b.sync_pr_threads(f, &[th("A", false, 1)])
+                .unwrap()
+                .is_empty()
+        );
         // 返信が付いた
         let new = b.sync_pr_threads(f, &[th("A", false, 2)]).unwrap();
         assert_eq!(new, vec![a.id]);
         // 自分の返信を送ったら「新しい」にしない
         b.mark_pr_threads_notified(f).unwrap();
         b.bump_pr_thread_notified(a.id).unwrap();
-        assert!(b.sync_pr_threads(f, &[th("A", false, 3)]).unwrap().is_empty());
+        assert!(
+            b.sync_pr_threads(f, &[th("A", false, 3)])
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(b.get_pr_thread(a.id).unwrap().node_id, "A");
     }
 
@@ -773,7 +787,10 @@ mod tests {
             .unwrap();
         assert_eq!(d.id, d2.id);
         assert!(d2.resolve && d2.epic_id == Some(3));
-        assert!(b.set_pr_draft_state(d.id, DraftState::Approved, None).is_err());
+        assert!(
+            b.set_pr_draft_state(d.id, DraftState::Approved, None)
+                .is_err()
+        );
         assert!(b.list_meta(GH_SEND).unwrap().is_empty());
         b.approve_pr_drafts(f, &[d.id], true).unwrap();
         assert_eq!(b.get_pr_draft(d.id).unwrap().state, DraftState::Approved);
@@ -794,8 +811,19 @@ mod tests {
             })
             .unwrap();
         b.approve_pr_drafts(f, &[c.id], false).unwrap();
-        assert!(b.get_meta(&format!("{GH_CREATE}{}", c.id)).unwrap().is_some());
-        assert!(b.add_pr_draft(&NewPrDraft { feature_id: f, body: " ".into(), ..Default::default() }).is_err());
+        assert!(
+            b.get_meta(&format!("{GH_CREATE}{}", c.id))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            b.add_pr_draft(&NewPrDraft {
+                feature_id: f,
+                body: " ".into(),
+                ..Default::default()
+            })
+            .is_err()
+        );
     }
 
     #[test]

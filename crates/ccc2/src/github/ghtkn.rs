@@ -8,7 +8,9 @@
 //! - ログインが要るなら、人間がボタンを押したときだけ device flow（`ghtkn auth`）を始める
 //! - ccc2 の終了では既定で止めない（`stop_on_exit` の取り方があれば、ccc2 が起動した agent だけ止める）
 
-use ccc2_github::ghtkn::{self as gk, AgentStatus, AuthEvent, DeviceCode, StatusError, UnlockResult};
+use ccc2_github::ghtkn::{
+    self as gk, AgentStatus, AuthEvent, DeviceCode, StatusError, UnlockResult,
+};
 use ccc2_github::source::SourceDef;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -27,11 +29,19 @@ pub enum AgentState {
     #[default]
     Unknown,
     NotRunning,
-    Locked { initialized: bool },
-    Unlocked { refresh: bool },
+    Locked {
+        initialized: bool,
+    },
+    Unlocked {
+        refresh: bool,
+    },
     /// 知らないやり取りの版（支えを止める）
-    Unsupported { message: String },
-    Error { message: String },
+    Unsupported {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 impl AgentState {
@@ -39,7 +49,9 @@ impl AgentState {
         match self {
             AgentState::Unknown => "まだ確かめていません".into(),
             AgentState::NotRunning => "動いていません".into(),
-            AgentState::Locked { initialized: false } => "locked（初めての unlock。パスフレーズを決めます）".into(),
+            AgentState::Locked { initialized: false } => {
+                "locked（初めての unlock。パスフレーズを決めます）".into()
+            }
             AgentState::Locked { .. } => "locked（unlock が要ります）".into(),
             AgentState::Unlocked { refresh: true } => "unlock 済み（refresh あり）".into(),
             AgentState::Unlocked { refresh: false } => "unlock 済み（refresh なし）".into(),
@@ -132,7 +144,9 @@ fn path_env() -> std::ffi::OsString {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 fn socket() -> PathBuf {
@@ -140,7 +154,10 @@ fn socket() -> PathBuf {
 }
 
 fn which_ghtkn() -> Option<PathBuf> {
-    ccc2_github::source::SystemExec { path: Some(path_env()) }.which("ghtkn")
+    ccc2_github::source::SystemExec {
+        path: Some(path_env()),
+    }
+    .which("ghtkn")
 }
 
 /// Hub が見つけた ghtkn の取り方を知らせる（何度呼んでもよい）。最初の呼び出しで見張りを起こす。
@@ -152,7 +169,13 @@ pub fn register(defs: &[SourceDef]) {
     let mut stop = false;
     let mut app = None;
     for d in defs {
-        if let SourceDef::Ghtkn { app: a, manage_agent, stop_on_exit, .. } = d {
+        if let SourceDef::Ghtkn {
+            app: a,
+            manage_agent,
+            stop_on_exit,
+            ..
+        } = d
+        {
             wanted = true;
             manage |= *manage_agent;
             stop |= *stop_on_exit;
@@ -222,7 +245,13 @@ fn refresh_cli_version() {
             .stdin(std::process::Stdio::null())
             .output()
             .ok()
-            .and_then(|o| gk::parse_cli_version(&format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))))
+            .and_then(|o| {
+                gk::parse_cli_version(&format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ))
+            })
     });
     let v = view();
     let mut g = v.lock().unwrap();
@@ -238,7 +267,8 @@ fn check(now: i64) {
     let mut g = v.lock().unwrap();
     g.checked_at = now;
     apply_status(&mut g, st);
-    let start = g.manage && g.agent == AgentState::NotRunning && g.gave_up.is_none() && g.exe.is_some();
+    let start =
+        g.manage && g.agent == AgentState::NotRunning && g.gave_up.is_none() && g.exe.is_some();
     bump(&mut g);
     drop(g);
     if start {
@@ -252,9 +282,13 @@ pub fn apply_status(g: &mut GhtknView, st: Result<AgentStatus, StatusError>) {
         Ok(s) => {
             g.agent_version = Some(s.version.clone());
             g.agent = if s.locked {
-                AgentState::Locked { initialized: s.initialized }
+                AgentState::Locked {
+                    initialized: s.initialized,
+                }
             } else {
-                AgentState::Unlocked { refresh: s.refresh_token_enabled }
+                AgentState::Unlocked {
+                    refresh: s.refresh_token_enabled,
+                }
             };
             if s.locked && g.wanted {
                 g.unlock_wanted = true;
@@ -270,9 +304,15 @@ pub fn apply_status(g: &mut GhtknView, st: Result<AgentStatus, StatusError>) {
             g.agent_version = None;
         }
         Err(e @ StatusError::Unsupported(_)) => {
-            g.agent = AgentState::Unsupported { message: e.to_string() };
+            g.agent = AgentState::Unsupported {
+                message: e.to_string(),
+            };
         }
-        Err(e) => g.agent = AgentState::Error { message: e.to_string() },
+        Err(e) => {
+            g.agent = AgentState::Error {
+                message: e.to_string(),
+            }
+        }
     }
 }
 
@@ -313,7 +353,10 @@ fn start_agent(now: i64) {
         }
         Err(e) => {
             g.agent = AgentState::Error {
-                message: format!("ghtkn の agent を起動できません: {e}（ログ: {}）", log_file().display()),
+                message: format!(
+                    "ghtkn の agent を起動できません: {e}（ログ: {}）",
+                    log_file().display()
+                ),
             };
         }
     }
@@ -433,7 +476,9 @@ pub fn apply_unlock(g: &mut GhtknView, r: UnlockResult) {
         UnlockResult::Incorrect => {
             g.unlock_fails += 1;
             g.unlock_error = Some(if g.unlock_fails >= UNLOCK_TRIES {
-                format!("パスフレーズが {UNLOCK_TRIES} 回違いました。しばらくしてから、もう一度押してください")
+                format!(
+                    "パスフレーズが {UNLOCK_TRIES} 回違いました。しばらくしてから、もう一度押してください"
+                )
             } else {
                 "パスフレーズが違います".into()
             });
@@ -464,7 +509,10 @@ pub fn start_login(on_done: impl Fn() + Send + 'static) {
             return;
         }
         let app = g.app.clone();
-        g.auth = Some(AuthView { app: app.clone(), ..Default::default() });
+        g.auth = Some(AuthView {
+            app: app.clone(),
+            ..Default::default()
+        });
         bump(&mut g);
         (g.exe.clone(), app)
     };
@@ -551,8 +599,20 @@ mod tests {
 
     #[test]
     fn status_and_unlock_results_drive_the_window() {
-        let mut g = GhtknView { wanted: true, ..Default::default() };
-        apply_status(&mut g, Ok(AgentStatus { locked: true, initialized: false, version: "0.4.2".into(), protocol_version: 1, refresh_token_enabled: false }));
+        let mut g = GhtknView {
+            wanted: true,
+            ..Default::default()
+        };
+        apply_status(
+            &mut g,
+            Ok(AgentStatus {
+                locked: true,
+                initialized: false,
+                version: "0.4.2".into(),
+                protocol_version: 1,
+                refresh_token_enabled: false,
+            }),
+        );
         assert!(g.unlock_wanted);
         assert_eq!(g.agent, AgentState::Locked { initialized: false });
         for _ in 0..UNLOCK_TRIES {

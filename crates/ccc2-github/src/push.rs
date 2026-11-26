@@ -36,7 +36,10 @@ impl PushSpec {
             .strip_prefix("https://")
             .and_then(|r| r.split('/').next())
             .unwrap_or("github.com");
-        let helper_cmd = format!("!'{}' github-credential", helper.display().to_string().replace('\'', "'\\''"));
+        let helper_cmd = format!(
+            "!'{}' github-credential",
+            helper.display().to_string().replace('\'', "'\\''")
+        );
         let mut a = vec![
             "-c".to_string(),
             format!("credential.https://{host}.helper="),
@@ -53,13 +56,22 @@ impl PushSpec {
             a.push(format!("--force-with-lease=refs/heads/{}:{l}", self.remote));
         }
         a.push(self.url.clone());
-        a.push(format!("refs/heads/{}:refs/heads/{}", self.local, self.remote));
+        a.push(format!(
+            "refs/heads/{}:refs/heads/{}",
+            self.local, self.remote
+        ));
         a
     }
 }
 
 /// push する。成功なら git の出力の要約（伏せ字済み）。
-pub fn push(git: &Path, helper: &Path, token: &Token, spec: &PushSpec, timeout: Duration) -> Result<String, String> {
+pub fn push(
+    git: &Path,
+    helper: &Path,
+    token: &Token,
+    spec: &PushSpec,
+    timeout: Duration,
+) -> Result<String, String> {
     use std::os::fd::FromRawFd;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -107,7 +119,9 @@ pub fn push(git: &Path, helper: &Path, token: &Token, spec: &PushSpec, timeout: 
             Ok(())
         });
     }
-    let mut child = c.spawn().map_err(|e| format!("git を起動できません: {e}"))?;
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("git を起動できません: {e}"))?;
     drop(read_end);
     let start = Instant::now();
     let status = loop {
@@ -156,7 +170,10 @@ pub fn credential_helper_main(op: &str, out: &mut dyn std::io::Write) -> i32 {
     if op != "get" {
         return 0;
     }
-    let Some(fd) = std::env::var(CRED_FD_ENV).ok().and_then(|v| v.parse::<i32>().ok()) else {
+    let Some(fd) = std::env::var(CRED_FD_ENV)
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+    else {
         return 1;
     };
     use std::os::fd::FromRawFd;

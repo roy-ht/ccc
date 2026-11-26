@@ -110,7 +110,12 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
 }
 
 /// 道具を呼ぶ（GitHub の道具でなければ None）。
-pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Option<Result<String, String>> {
+pub fn call(
+    board: &Board,
+    role: &Role,
+    name: &str,
+    args: &Value,
+) -> Option<Result<String, String>> {
     let author = role.author();
     Some(match (role, name) {
         (Role::Main, "pr_status") => pr_status(board, args),
@@ -139,7 +144,10 @@ fn worker(board: &Board, epic_id: i64) -> Result<(Feature, GithubSettings), Stri
     })
 }
 
-fn project_feature(board: &Board, args: &Value) -> Result<(Project, Feature, GithubSettings), String> {
+fn project_feature(
+    board: &Board,
+    args: &Value,
+) -> Result<(Project, Feature, GithubSettings), String> {
     let p = crate::tools::find_project_pub(board, arg_str(args, "project")?)?;
     let g = board.project_github(p.id).map_err(e)?;
     if !g.enabled {
@@ -243,7 +251,10 @@ fn pr_status(board: &Board, args: &Value) -> Result<String, String> {
             .collect(),
     };
     if list.is_empty() {
-        return Ok(format!("Project {} に PR のあるフィーチャーブランチはありません", p.name));
+        return Ok(format!(
+            "Project {} に PR のあるフィーチャーブランチはありません",
+            p.name
+        ));
     }
     let mut out = vec![];
     for f in &list {
@@ -275,7 +286,10 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
         ));
     }
     if f.is_trunk() {
-        return Err(format!("{} は default ブランチなので PR に出せません", f.name));
+        return Err(format!(
+            "{} は default ブランチなので PR に出せません",
+            f.name
+        ));
     }
     if f.state != FeatureState::Open {
         return Err(format!(
@@ -285,7 +299,11 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
         ));
     }
     if f.pr_number.is_some() {
-        return Err(format!("{} にはもう PR #{} があります", f.name, f.pr_number.unwrap_or(0)));
+        return Err(format!(
+            "{} にはもう PR #{} があります",
+            f.name,
+            f.pr_number.unwrap_or(0)
+        ));
     }
     let base = pr_base(board, &f)?;
     let d = board
@@ -304,7 +322,10 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
         epic_id: None,
         kind: MessageKind::System,
         author: author.into(),
-        body: format!("{} の PR の下書き（#{}）を置きました: {}", f.name, d.id, d.title),
+        body: format!(
+            "{} の PR の下書き（#{}）を置きました: {}",
+            f.name, d.id, d.title
+        ),
         reference: Some(format!("feature:{}", f.id)),
         notify_main: false,
     });
@@ -354,14 +375,22 @@ fn threads_text(board: &Board, f: &Feature, epic_id: i64, all: bool) -> Result<S
         f.name,
         r.as_ref().map(|r| r.number).or(f.pr_number).unwrap_or(0),
         ago(r.as_ref().and_then(|r| r.read_at)),
-        if all { "スレッド" } else { "未解決のスレッド" },
+        if all {
+            "スレッド"
+        } else {
+            "未解決のスレッド"
+        },
         threads.len(),
         if targets.is_empty() {
             String::new()
         } else {
             format!(
                 "（この Epic の対象: {}）",
-                targets.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join("・")
+                targets
+                    .iter()
+                    .map(|t| format!("#{t}"))
+                    .collect::<Vec<_>>()
+                    .join("・")
             )
         }
     );
@@ -371,10 +400,18 @@ fn threads_text(board: &Board, f: &Feature, epic_id: i64, all: bool) -> Result<S
             t.id,
             t.path,
             t.line.map(|l| l.to_string()).unwrap_or("-".into()),
-            if t.outdated { "（古くなった）" } else { "" },
+            if t.outdated {
+                "（古くなった）"
+            } else {
+                ""
+            },
             if t.resolved { "（解決済み）" } else { "" },
             if t.is_new() { " [新しい]" } else { "" },
-            if targets.contains(&t.id) { " [対象]" } else { "" },
+            if targets.contains(&t.id) {
+                " [対象]"
+            } else {
+                ""
+            },
         ));
         for c in t.comments.as_array().into_iter().flatten() {
             out.push_str(&format!(
@@ -398,7 +435,12 @@ fn reviews_text(board: &Board, f: &Feature) -> Result<String, String> {
     let Some(r) = board.pr_read(f.id).map_err(e)? else {
         return Ok(format!("{} の PR はまだ読んでいません", f.name));
     };
-    let mut out = format!("PR #{} {}（最後に読んだ {}）\n\n## レビュー\n", r.number, r.title, ago(r.read_at));
+    let mut out = format!(
+        "PR #{} {}（最後に読んだ {}）\n\n## レビュー\n",
+        r.number,
+        r.title,
+        ago(r.read_at)
+    );
     for v in r.reviews.as_array().into_iter().flatten() {
         out.push_str(&format!(
             "- {} [{}]（{}）{}\n",
@@ -434,7 +476,11 @@ fn drafts_text(board: &Board, f: &Feature) -> Result<String, String> {
             DraftKind::Reply => format!(
                 "スレッド #{} への返信{}",
                 d.thread_id.unwrap_or(0),
-                if d.resolve { "（送った後に解決）" } else { "" }
+                if d.resolve {
+                    "（送った後に解決）"
+                } else {
+                    ""
+                }
             ),
             _ => "会話欄へのコメント".into(),
         };
@@ -467,9 +513,13 @@ fn reply_draft(board: &Board, epic_id: i64, args: &Value, author: &str) -> Resul
         .get_pr_thread(tid)
         .ok()
         .filter(|t| t.feature_id == f.id)
-        .ok_or_else(|| format!("スレッド #{tid} はこの PR にありません（pr_threads で番号を確かめてください）"))?;
+        .ok_or_else(|| {
+            format!("スレッド #{tid} はこの PR にありません（pr_threads で番号を確かめてください）")
+        })?;
     if !t.can_reply {
-        return Err(format!("スレッド #{tid} には、このトークンでは返信できません"));
+        return Err(format!(
+            "スレッド #{tid} には、このトークンでは返信できません"
+        ));
     }
     let resolve = args["resolve"].as_bool().unwrap_or(false);
     let d = board
@@ -495,7 +545,12 @@ fn reply_draft(board: &Board, epic_id: i64, args: &Value, author: &str) -> Resul
     ))
 }
 
-fn comment_draft(board: &Board, epic_id: i64, args: &Value, author: &str) -> Result<String, String> {
+fn comment_draft(
+    board: &Board,
+    epic_id: i64,
+    args: &Value,
+    author: &str,
+) -> Result<String, String> {
     let f = writable(board, epic_id)?;
     let d = board
         .add_pr_draft(&NewPrDraft {

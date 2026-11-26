@@ -87,6 +87,8 @@ pub fn sentence(account: &str, ev: NotifyEvent, s: &Subject) -> String {
         Subject::Main => "Main session が人間の判断待ち（権限の確認・質問）".to_string(),
         Subject::Account => match ev {
             E::AuthExpired => "認証が切れて停止中（ログインが要る）".to_string(),
+            E::GithubAuth => "GitHub の認証が要ります".to_string(),
+            E::GithubApproval => "PR の送信の承認待ち".to_string(),
             _ => ev.label().to_string(),
         },
     };

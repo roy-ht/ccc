@@ -4,7 +4,9 @@ use crate::api::{Api, ApiError, Auth, Etags};
 use crate::http::{Method, Recorded, Response};
 use crate::remote::{Repo, parse_pr_url};
 use crate::secret::{Token, TokenKind, redact};
-use crate::source::{Ctx, Exec, GhtknIssue, Output, SecretReader, SourceDef, SourceError, fetch, parse_rfc3339};
+use crate::source::{
+    Ctx, Exec, GhtknIssue, Output, SecretReader, SourceDef, SourceError, fetch, parse_rfc3339,
+};
 use crate::tokens::{SourceState, Tokens};
 use std::cell::Cell;
 use std::sync::Mutex;
@@ -45,10 +47,19 @@ impl FakeExec {
 }
 
 impl Exec for FakeExec {
-    fn run(&self, argv: &[String], _env: &[(String, String)], _stdin: Option<&str>, _t: Duration) -> std::io::Result<Output> {
+    fn run(
+        &self,
+        argv: &[String],
+        _env: &[(String, String)],
+        _stdin: Option<&str>,
+        _t: Duration,
+    ) -> std::io::Result<Output> {
         self.calls.lock().unwrap().push(argv.to_vec());
         let mut r = self.replies.lock().unwrap();
-        match r.iter().position(|(c, _)| argv.join(" ").starts_with(c.as_str())) {
+        match r
+            .iter()
+            .position(|(c, _)| argv.join(" ").starts_with(c.as_str()))
+        {
             Some(i) => Ok(r.remove(i).1),
             None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no")),
         }
@@ -58,11 +69,19 @@ impl Exec for FakeExec {
 struct Secrets(Vec<(&'static str, &'static str)>);
 impl SecretReader for Secrets {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
-        Ok(self.0.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string()))
+        Ok(self
+            .0
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.to_string()))
     }
 }
 
-fn ctx<'a>(exec: &'a dyn Exec, secrets: &'a dyn SecretReader, env: &'a dyn Fn(&str) -> Option<String>) -> Ctx<'a> {
+fn ctx<'a>(
+    exec: &'a dyn Exec,
+    secrets: &'a dyn SecretReader,
+    env: &'a dyn Fn(&str) -> Option<String>,
+) -> Ctx<'a> {
     Ctx {
         exec,
         secrets,
@@ -78,7 +97,9 @@ fn no_env(_: &str) -> Option<String> {
 
 #[test]
 fn redact_hides_token_shapes() {
-    let s = format!("error: bad credentials for {TOKEN} and github_pat_11ABCDEFG0123456789_xyz, x_ghp_notatoken");
+    let s = format!(
+        "error: bad credentials for {TOKEN} and github_pat_11ABCDEFG0123456789_xyz, x_ghp_notatoken"
+    );
     let r = redact(&s);
     assert!(!r.contains("SECRET"));
     assert!(!r.contains("11ABCDEFG"));
@@ -87,7 +108,10 @@ fn redact_hides_token_shapes() {
     // 語の途中の形は伏せない（短いものも）
     assert!(r.contains("x_ghp_notatoken"));
     assert_eq!(redact("gho_short"), "gho_short");
-    assert_eq!(redact("日本語 ghp_AAAAAAAAAAAA です"), "日本語 ghp_*** です");
+    assert_eq!(
+        redact("日本語 ghp_AAAAAAAAAAAA です"),
+        "日本語 ghp_*** です"
+    );
 }
 
 #[test]
@@ -106,7 +130,10 @@ fn token_debug_does_not_show_value() {
 fn rfc3339_and_expiry_header() {
     assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
     assert_eq!(parse_rfc3339("1970-01-01T09:00:00+09:00"), Some(0));
-    assert_eq!(parse_rfc3339("2026-11-26T00:00:00.5Z"), Some(1_795_651_200_500));
+    assert_eq!(
+        parse_rfc3339("2026-11-26T00:00:00.5Z"),
+        Some(1_795_651_200_500)
+    );
     assert_eq!(parse_rfc3339("nope"), None);
     assert_eq!(
         crate::api::parse_expiry_header("2026-11-26 00:00:00 UTC"),
@@ -121,7 +148,10 @@ fn rfc3339_and_expiry_header() {
 #[test]
 fn repos_from_remotes_and_pr_urls() {
     let r = Repo::from_remote("git@github.com:example-org/example-repo.git").unwrap();
-    assert_eq!((r.host.as_str(), r.slug().as_str()), ("github.com", "example-org/example-repo"));
+    assert_eq!(
+        (r.host.as_str(), r.slug().as_str()),
+        ("github.com", "example-org/example-repo")
+    );
     let r = Repo::from_remote("https://github.com/example-org/example-repo").unwrap();
     assert_eq!(r.slug(), "example-org/example-repo");
     let r = Repo::from_remote("ssh://git@ghe.example.com:22/o/r.git").unwrap();
@@ -129,7 +159,8 @@ fn repos_from_remotes_and_pr_urls() {
     assert_eq!(r.api_base(), "https://ghe.example.com/api/v3");
     assert_eq!(r.graphql_url(), "https://ghe.example.com/api/graphql");
     assert!(Repo::from_remote("/local/path").is_none());
-    let (r, n) = parse_pr_url("https://github.com/example-org/example-repo/pull/19#discussion").unwrap();
+    let (r, n) =
+        parse_pr_url("https://github.com/example-org/example-repo/pull/19#discussion").unwrap();
     assert_eq!((r.slug().as_str(), n), ("example-org/example-repo", 19));
     assert!(parse_pr_url("https://github.com/o/r/issues/3").is_none());
 }
@@ -143,24 +174,46 @@ fn sources_gh_ghtkn_command_git_keychain_env() {
         (
             "ghtkn get",
             0,
-            &format!(r#"{{"access_token":"{TOKEN}","expiration_date":"2026-11-26T08:00:00Z","app_name":"work"}}"#),
+            &format!(
+                r#"{{"access_token":"{TOKEN}","expiration_date":"2026-11-26T08:00:00Z","app_name":"work"}}"#
+            ),
             "",
         ),
         ("op read", 0, "gho_COMMANDcommand123\n", ""),
-        ("git credential fill", 0, "protocol=https\nhost=github.com\nusername=x\npassword=gho_GITgitGITgit123\npassword_expiry_utc=1800000000\n", ""),
+        (
+            "git credential fill",
+            0,
+            "protocol=https\nhost=github.com\nusername=x\npassword=gho_GITgitGITgit123\npassword_expiry_utc=1800000000\n",
+            "",
+        ),
     ]);
     let c = ctx(&exec, &secrets, &env);
-    let t = fetch(&SourceDef::Gh { host: "github.com".into() }, &c).unwrap().token;
+    let t = fetch(
+        &SourceDef::Gh {
+            host: "github.com".into(),
+        },
+        &c,
+    )
+    .unwrap()
+    .token;
     assert_eq!(t.secret(), TOKEN);
     let def: SourceDef = serde_json::from_str(r#"{"type":"ghtkn","app":"work"}"#).unwrap();
     let t = fetch(&def, &c).unwrap().token;
     assert_eq!(t.expires_at, parse_rfc3339("2026-11-26T08:00:00Z"));
-    let def: SourceDef = serde_json::from_str(r#"{"type":"command","argv":["op","read","-n","op://x"]}"#).unwrap();
+    let def: SourceDef =
+        serde_json::from_str(r#"{"type":"command","argv":["op","read","-n","op://x"]}"#).unwrap();
     assert_eq!(fetch(&def, &c).unwrap().token.kind, TokenKind::OAuth);
     let def: SourceDef = serde_json::from_str(r#"{"type":"git_credential"}"#).unwrap();
-    assert_eq!(fetch(&def, &c).unwrap().token.expires_at, Some(1_800_000_000_000));
-    let def: SourceDef = serde_json::from_str(r#"{"type":"keychain","secret":"github-pat-work"}"#).unwrap();
-    assert_eq!(fetch(&def, &c).unwrap().token.kind, TokenKind::FineGrainedPat);
+    assert_eq!(
+        fetch(&def, &c).unwrap().token.expires_at,
+        Some(1_800_000_000_000)
+    );
+    let def: SourceDef =
+        serde_json::from_str(r#"{"type":"keychain","secret":"github-pat-work"}"#).unwrap();
+    assert_eq!(
+        fetch(&def, &c).unwrap().token.kind,
+        TokenKind::FineGrainedPat
+    );
     let def: SourceDef = serde_json::from_str(r#"{"type":"env"}"#).unwrap();
     assert_eq!(fetch(&def, &c).unwrap().token.kind, TokenKind::ClassicPat);
     let def: SourceDef = serde_json::from_str(r#"{"type":"keychain","secret":"missing"}"#).unwrap();
@@ -171,22 +224,47 @@ fn sources_gh_ghtkn_command_git_keychain_env() {
 fn source_failures_are_classified_and_redacted() {
     let secrets = Secrets(vec![]);
     let exec = FakeExec::new(&[
-        ("gh auth token", 1, "", "You are not logged into any GitHub hosts. To log in, run: gh auth login"),
-        ("ghtkn get", 1, "", "\u{1b}[31mERROR\u{1b}[0m the ghtkn agent is locked; run ghtkn agent unlock"),
+        (
+            "gh auth token",
+            1,
+            "",
+            "You are not logged into any GitHub hosts. To log in, run: gh auth login",
+        ),
+        (
+            "ghtkn get",
+            1,
+            "",
+            "\u{1b}[31mERROR\u{1b}[0m the ghtkn agent is locked; run ghtkn agent unlock",
+        ),
         ("ghtkn get", 1, "", "the ghtkn agent is not running"),
         ("ghtkn get", 1, "", "token not found. run ghtkn auth"),
         ("op read", 2, "", &format!("boom {TOKEN}")),
     ]);
     let c = ctx(&exec, &secrets, &no_env);
     assert!(matches!(
-        fetch(&SourceDef::Gh { host: "github.com".into() }, &c),
+        fetch(
+            &SourceDef::Gh {
+                host: "github.com".into()
+            },
+            &c
+        ),
         Err(SourceError::NeedsLogin(_))
     ));
     let gt: SourceDef = serde_json::from_str(r#"{"type":"ghtkn"}"#).unwrap();
-    assert!(matches!(fetch(&gt, &c), Err(SourceError::Ghtkn(GhtknIssue::Locked, _))));
-    assert!(matches!(fetch(&gt, &c), Err(SourceError::Ghtkn(GhtknIssue::NotRunning, _))));
-    assert!(matches!(fetch(&gt, &c), Err(SourceError::Ghtkn(GhtknIssue::NeedsAuth, _))));
-    let def: SourceDef = serde_json::from_str(r#"{"type":"command","argv":["op","read"]}"#).unwrap();
+    assert!(matches!(
+        fetch(&gt, &c),
+        Err(SourceError::Ghtkn(GhtknIssue::Locked, _))
+    ));
+    assert!(matches!(
+        fetch(&gt, &c),
+        Err(SourceError::Ghtkn(GhtknIssue::NotRunning, _))
+    ));
+    assert!(matches!(
+        fetch(&gt, &c),
+        Err(SourceError::Ghtkn(GhtknIssue::NeedsAuth, _))
+    ));
+    let def: SourceDef =
+        serde_json::from_str(r#"{"type":"command","argv":["op","read"]}"#).unwrap();
     let e = fetch(&def, &c).unwrap_err().to_string();
     assert!(!e.contains("SECRET") && e.contains("ghu_***"), "{e}");
     // 無いコマンド
@@ -221,7 +299,9 @@ fn tokens_are_cached_until_expiry_and_login_marks_stop() {
         ("gh auth token", 0, TOKEN2, ""),
     ]);
     let tokens = Tokens::new();
-    let def = SourceDef::Gh { host: "github.com".into() };
+    let def = SourceDef::Gh {
+        host: "github.com".into(),
+    };
     let mut c = ctx(&exec, &secrets, &no_env);
     assert_eq!(tokens.get("default", &def, &c).unwrap().secret(), TOKEN);
     // 期限が分からないものは 5 分覚える
@@ -236,7 +316,10 @@ fn tokens_are_cached_until_expiry_and_login_marks_stop() {
     assert!(!st.contains("SECOND"), "{st}");
     // 再ログインが要る印: 人間がやり直すまで取りに行かない
     tokens.mark_needs_login("default", "gh auth login", c.now_ms);
-    assert!(matches!(tokens.get("default", &def, &c), Err(SourceError::NeedsLogin(_))));
+    assert!(matches!(
+        tokens.get("default", &def, &c),
+        Err(SourceError::NeedsLogin(_))
+    ));
     assert_eq!(exec.calls(), 2);
     tokens.reset("default");
     assert!(tokens.get("default", &def, &c).is_ok());
@@ -247,8 +330,18 @@ fn tokens_are_cached_until_expiry_and_login_marks_stop() {
 fn tokens_with_expiry_are_refreshed_ten_minutes_before() {
     let secrets = Secrets(vec![]);
     let exec = FakeExec::new(&[
-        ("ghtkn get", 0, &format!(r#"{{"access_token":"{TOKEN}","expiration_date":"1970-01-01T01:00:00Z"}}"#), ""),
-        ("ghtkn get", 0, &format!(r#"{{"access_token":"{TOKEN2}","expiration_date":"1970-01-01T09:00:00Z"}}"#), ""),
+        (
+            "ghtkn get",
+            0,
+            &format!(r#"{{"access_token":"{TOKEN}","expiration_date":"1970-01-01T01:00:00Z"}}"#),
+            "",
+        ),
+        (
+            "ghtkn get",
+            0,
+            &format!(r#"{{"access_token":"{TOKEN2}","expiration_date":"1970-01-01T09:00:00Z"}}"#),
+            "",
+        ),
     ]);
     let tokens = Tokens::new();
     let def: SourceDef = serde_json::from_str(r#"{"type":"ghtkn"}"#).unwrap();
@@ -304,14 +397,26 @@ const PR_JSON: &str = r#"{"number":19,"state":"open","merged":false,"draft":fals
 fn etag_reads_return_cached_body_on_304() {
     let t = Recorded::new();
     let url = "https://api.github.com/repos/example-org/example-repo/pulls/19";
-    t.reply(Method::Get, url, Response::json(200, PR_JSON, &[("ETag", "\"e1\"")]));
+    t.reply(
+        Method::Get,
+        url,
+        Response::json(200, PR_JSON, &[("ETag", "\"e1\"")]),
+    );
     t.reply(Method::Get, url, Response::json(304, "", &[]));
     let auth = FakeAuth::new(&[TOKEN]);
     let etags = Etags::new();
-    let api = Api { transport: &t, auth: &auth, etags: &etags, now_ms: 0 };
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
     let (pr, changed) = api.pull(&repo(), 19).unwrap();
     assert!(changed);
-    assert_eq!((pr.number, pr.head_ref.as_str(), pr.head_sha.as_str()), (19, "feat/chat-ui", "abc123"));
+    assert_eq!(
+        (pr.number, pr.head_ref.as_str(), pr.head_sha.as_str()),
+        (19, "feat/chat-ui", "abc123")
+    );
     let (pr2, changed) = api.pull(&repo(), 19).unwrap();
     assert!(!changed);
     assert_eq!(pr2, pr);
@@ -325,11 +430,20 @@ fn etag_reads_return_cached_body_on_304() {
 fn unauthorized_is_retried_once_then_needs_login() {
     let t = Recorded::new();
     let url = "https://api.github.com/repos/example-org/example-repo/pulls/19";
-    t.reply(Method::Get, url, Response::json(401, r#"{"message":"Bad credentials"}"#, &[]));
+    t.reply(
+        Method::Get,
+        url,
+        Response::json(401, r#"{"message":"Bad credentials"}"#, &[]),
+    );
     t.reply(Method::Get, url, Response::json(200, PR_JSON, &[]));
     let auth = FakeAuth::new(&[TOKEN, TOKEN2]);
     let etags = Etags::new();
-    let api = Api { transport: &t, auth: &auth, etags: &etags, now_ms: 0 };
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
     assert!(api.pull(&repo(), 19).is_ok());
     assert_eq!(auth.invalidated.get(), 1);
     assert!(!auth.login.get());
@@ -338,7 +452,12 @@ fn unauthorized_is_retried_once_then_needs_login() {
     t.reply(Method::Get, url, Response::json(401, "{}", &[]));
     t.reply(Method::Get, url, Response::json(401, "{}", &[]));
     let auth = FakeAuth::new(&[TOKEN, TOKEN2]);
-    let api = Api { transport: &t, auth: &auth, etags: &etags, now_ms: 0 };
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
     let e = api.pull(&repo(), 19).unwrap_err();
     assert_eq!(e, ApiError::Unauthorized);
     assert!(auth.login.get());
@@ -355,14 +474,37 @@ fn forbidden_and_rate_limits_are_told_apart() {
         Response::json(
             403,
             r#"{"message":"Resource not accessible by integration"}"#,
-            &[("X-Accepted-GitHub-Permissions", "issues=write; pull_requests=write")],
+            &[(
+                "X-Accepted-GitHub-Permissions",
+                "issues=write; pull_requests=write",
+            )],
         ),
     );
-    t.reply(Method::Post, url, Response::json(403, r#"{"message":"API rate limit exceeded"}"#, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "2000")]));
-    t.reply(Method::Post, url, Response::json(429, "{}", &[("retry-after", "30")]));
+    t.reply(
+        Method::Post,
+        url,
+        Response::json(
+            403,
+            r#"{"message":"API rate limit exceeded"}"#,
+            &[
+                ("x-ratelimit-remaining", "0"),
+                ("x-ratelimit-reset", "2000"),
+            ],
+        ),
+    );
+    t.reply(
+        Method::Post,
+        url,
+        Response::json(429, "{}", &[("retry-after", "30")]),
+    );
     let auth = FakeAuth::new(&[TOKEN]);
     let etags = Etags::new();
-    let api = Api { transport: &t, auth: &auth, etags: &etags, now_ms: 1_000 };
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 1_000,
+    };
     match api.comment(&repo(), 19, "x").unwrap_err() {
         ApiError::Forbidden { needed, message } => {
             assert_eq!(needed.as_deref(), Some("issues=write; pull_requests=write"));
@@ -370,8 +512,14 @@ fn forbidden_and_rate_limits_are_told_apart() {
         }
         e => panic!("{e:?}"),
     }
-    assert_eq!(api.comment(&repo(), 19, "x").unwrap_err(), ApiError::RateLimited { until: 2_000_000 });
-    assert_eq!(api.comment(&repo(), 19, "x").unwrap_err(), ApiError::RateLimited { until: 31_000 });
+    assert_eq!(
+        api.comment(&repo(), 19, "x").unwrap_err(),
+        ApiError::RateLimited { until: 2_000_000 }
+    );
+    assert_eq!(
+        api.comment(&repo(), 19, "x").unwrap_err(),
+        ApiError::RateLimited { until: 31_000 }
+    );
 }
 
 const THREADS_JSON: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
@@ -384,13 +532,25 @@ const THREADS_JSON: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThrea
 #[test]
 fn threads_are_read_from_graphql() {
     let t = Recorded::new();
-    t.reply(Method::Post, "https://api.github.com/graphql", Response::json(200, THREADS_JSON, &[]));
+    t.reply(
+        Method::Post,
+        "https://api.github.com/graphql",
+        Response::json(200, THREADS_JSON, &[]),
+    );
     let auth = FakeAuth::new(&[TOKEN]);
     let etags = Etags::new();
-    let api = Api { transport: &t, auth: &auth, etags: &etags, now_ms: 0 };
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
     let th = api.threads(&repo(), 19).unwrap();
     assert_eq!(th.len(), 2);
-    assert_eq!((th[0].line, th[0].outdated, th[0].resolved), (Some(120), true, false));
+    assert_eq!(
+        (th[0].line, th[0].outdated, th[0].resolved),
+        (Some(120), true, false)
+    );
     assert_eq!(th[0].comments[0].id, 1001);
     assert_eq!(th[1].comments[0].author, "ghost");
     let body = t.sent()[0].body.clone().unwrap();
@@ -402,18 +562,43 @@ fn threads_are_read_from_graphql() {
 fn writes_reply_comment_resolve_create() {
     let r = repo();
     let t = Recorded::new();
-    t.reply(Method::Post, &r.rest("/pulls/19/comments/1001/replies"), Response::json(201, r#"{"id":5,"html_url":"https://github.com/x#r5"}"#, &[]));
-    t.reply(Method::Post, "https://api.github.com/graphql", Response::json(200, r#"{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}"#, &[]));
+    t.reply(
+        Method::Post,
+        &r.rest("/pulls/19/comments/1001/replies"),
+        Response::json(201, r#"{"id":5,"html_url":"https://github.com/x#r5"}"#, &[]),
+    );
+    t.reply(
+        Method::Post,
+        "https://api.github.com/graphql",
+        Response::json(
+            200,
+            r#"{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}"#,
+            &[],
+        ),
+    );
     t.reply(Method::Post, &r.rest("/pulls"), Response::json(201, r#"{"id":9,"number":21,"html_url":"https://github.com/example-org/example-repo/pull/21"}"#, &[]));
     let auth = FakeAuth::new(&[TOKEN]);
     let etags = Etags::new();
-    let api = Api { transport: &t, auth: &auth, etags: &etags, now_ms: 0 };
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
     assert_eq!(api.reply(&r, 19, 1001, "直しました").unwrap().id, 5);
     api.resolve(&r, "PRRT_1").unwrap();
-    let c = api.create_pull(&r, "feat/b", "feat/a", "B", "説明", false).unwrap();
+    let c = api
+        .create_pull(&r, "feat/b", "feat/a", "B", "説明", false)
+        .unwrap();
     assert_eq!(c.number, Some(21));
     let sent = t.sent();
-    assert!(sent[2].body.as_deref().unwrap().contains(r#""base":"feat/a""#));
+    assert!(
+        sent[2]
+            .body
+            .as_deref()
+            .unwrap()
+            .contains(r#""base":"feat/a""#)
+    );
     assert_eq!(t.writes(), 3);
 }
 
@@ -422,7 +607,12 @@ fn request_debug_and_errors_do_not_leak_token() {
     let t = Recorded::new();
     let auth = FakeAuth::new(&[TOKEN]);
     let etags = Etags::new();
-    let api = Api { transport: &t, auth: &auth, etags: &etags, now_ms: 0 };
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
     // 録画に無い要求（通信の失敗）の文
     let e = api.pull(&repo(), 1).unwrap_err().to_string();
     assert!(!e.contains("SECRET"), "{e}");
@@ -435,8 +625,17 @@ fn request_debug_and_errors_do_not_leak_token() {
     assert!(!format!("{req:?}").contains("SECRET"));
     // GitHub の文にトークンが入っていても伏せる
     let t = Recorded::new();
-    t.reply(Method::Get, "https://api.github.com*", Response::json(422, &format!(r#"{{"message":"bad {TOKEN}"}}"#), &[]));
-    let api = Api { transport: &t, auth: &auth, etags: &etags, now_ms: 0 };
+    t.reply(
+        Method::Get,
+        "https://api.github.com*",
+        Response::json(422, &format!(r#"{{"message":"bad {TOKEN}"}}"#), &[]),
+    );
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
     let e = api.pull(&repo(), 1).unwrap_err().to_string();
     assert!(!e.contains("SECRET") && e.contains("ghu_***"), "{e}");
 }
@@ -445,15 +644,24 @@ fn request_debug_and_errors_do_not_leak_token() {
 fn ghtkn_socket_path_and_status() {
     let home = std::path::Path::new("/Users/user");
     let env = |k: &str| (k == "XDG_CACHE_HOME").then(|| "/c".to_string());
-    assert_eq!(crate::ghtkn::socket_path(&env, home), std::path::PathBuf::from("/c/ghtkn/agent.sock"));
-    assert_eq!(crate::ghtkn::socket_path(&no_env, home), home.join(".cache/ghtkn/agent.sock"));
+    assert_eq!(
+        crate::ghtkn::socket_path(&env, home),
+        std::path::PathBuf::from("/c/ghtkn/agent.sock")
+    );
+    assert_eq!(
+        crate::ghtkn::socket_path(&no_env, home),
+        home.join(".cache/ghtkn/agent.sock")
+    );
     let st = crate::ghtkn::parse_status(r#"{"ok":true,"locked":false,"initialized":true,"version":"0.4.2","protocol_version":1,"refresh_token_enabled":true}"#).unwrap();
     assert!(!st.locked && st.refresh_token_enabled);
     assert_eq!(
         crate::ghtkn::parse_status(r#"{"ok":true,"protocol_version":2}"#),
         Err(crate::ghtkn::StatusError::Unsupported(2))
     );
-    assert_eq!(crate::ghtkn::parse_cli_version("ghtkn version 0.4.2 (abc)"), Some("0.4.2".into()));
+    assert_eq!(
+        crate::ghtkn::parse_cli_version("ghtkn version 0.4.2 (abc)"),
+        Some("0.4.2".into())
+    );
 }
 
 #[test]
@@ -461,7 +669,10 @@ fn ghtkn_status_over_a_fake_socket() {
     use std::io::{BufRead, BufReader, Write};
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("a.sock");
-    assert_eq!(crate::ghtkn::status(&sock), Err(crate::ghtkn::StatusError::NotRunning));
+    assert_eq!(
+        crate::ghtkn::status(&sock),
+        Err(crate::ghtkn::StatusError::NotRunning)
+    );
     let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     let h = std::thread::spawn(move || {
         let (s, _) = l.accept().unwrap();
@@ -476,7 +687,10 @@ fn ghtkn_status_over_a_fake_socket() {
     assert!(st.locked && !st.initialized);
     let req = h.join().unwrap();
     // 送るのは STATUS だけ
-    assert!(req.contains("\"STATUS\"") && !req.contains("passphrase"), "{req}");
+    assert!(
+        req.contains("\"STATUS\"") && !req.contains("passphrase"),
+        "{req}"
+    );
 }
 
 #[test]
@@ -484,7 +698,10 @@ fn device_flow_output_is_parsed() {
     let text = "\u{1b}[1mCopy your one-time code: ABCD-1234\u{1b}[0m\nThis code is valid until 2026-11-26T00:15:00Z\nhttps://github.com/login/device?skip_account_picker=true\n";
     let d = crate::ghtkn::parse_device_flow(text).unwrap();
     assert_eq!(d.code, "ABCD-1234");
-    assert_eq!(d.url, "https://github.com/login/device?skip_account_picker=true");
+    assert_eq!(
+        d.url,
+        "https://github.com/login/device?skip_account_picker=true"
+    );
     assert_eq!(d.expires_at, parse_rfc3339("2026-11-26T00:15:00Z"));
     assert!(crate::ghtkn::parse_device_flow("waiting").is_none());
 }
@@ -492,10 +709,22 @@ fn device_flow_output_is_parsed() {
 #[test]
 fn unlock_results_are_classified() {
     use crate::ghtkn::{UnlockResult, classify_for_test};
-    assert_eq!(classify_for_test(Some(0), "Enter passphrase:\nunlocked", false), UnlockResult::Unlocked);
-    assert_eq!(classify_for_test(Some(1), "Enter passphrase:\nincorrect passphrase", false), UnlockResult::Incorrect);
-    assert_eq!(classify_for_test(Some(1), "x", true), UnlockResult::RefreshPrompt);
-    assert!(matches!(classify_for_test(Some(1), "boom", false), UnlockResult::Failed(_)));
+    assert_eq!(
+        classify_for_test(Some(0), "Enter passphrase:\nunlocked", false),
+        UnlockResult::Unlocked
+    );
+    assert_eq!(
+        classify_for_test(Some(1), "Enter passphrase:\nincorrect passphrase", false),
+        UnlockResult::Incorrect
+    );
+    assert_eq!(
+        classify_for_test(Some(1), "x", true),
+        UnlockResult::RefreshPrompt
+    );
+    assert!(matches!(
+        classify_for_test(Some(1), "boom", false),
+        UnlockResult::Failed(_)
+    ));
 }
 
 /// pty の中の偽の ghtkn（シェルの script）に、パスフレーズを書けるか。
@@ -512,11 +741,17 @@ fn unlock_writes_passphrase_to_a_pty() {
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut pass = "right horse".to_string();
-    assert_eq!(unlock_with_args(&script, &mut pass, &[]), UnlockResult::Unlocked);
+    assert_eq!(
+        unlock_with_args(&script, &mut pass, &[]),
+        UnlockResult::Unlocked
+    );
     // 書いたら塗りつぶす
     assert!(pass.is_empty());
     let mut pass = "wrong".to_string();
-    assert_eq!(unlock_with_args(&script, &mut pass, &[]), UnlockResult::Incorrect);
+    assert_eq!(
+        unlock_with_args(&script, &mut pass, &[]),
+        UnlockResult::Incorrect
+    );
 }
 
 #[test]
@@ -528,7 +763,9 @@ fn push_args_drop_other_helpers_and_never_carry_token() {
         remote: "feat/a".into(),
         lease: Some("abc".into()),
     };
-    let a = spec.args(std::path::Path::new("/Applications/ccc2.app/Contents/MacOS/ccc2"));
+    let a = spec.args(std::path::Path::new(
+        "/Applications/ccc2.app/Contents/MacOS/ccc2",
+    ));
     let joined = a.join(" ");
     assert!(joined.contains("credential.helper= "));
     assert!(joined.contains("credential.https://github.com.helper="));
@@ -542,38 +779,82 @@ fn push_args_drop_other_helpers_and_never_carry_token() {
 fn push_to_a_local_bare_repository() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str], cwd: &std::path::Path| {
-        let o = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
-        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     };
     let bare = dir.path().join("remote.git");
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
-    run(&["init", "--bare", "-q", bare.to_str().unwrap()], dir.path());
+    run(
+        &["init", "--bare", "-q", bare.to_str().unwrap()],
+        dir.path(),
+    );
     run(&["init", "-q", "-b", "feat/a"], &work);
-    run(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-q", "-m", "x"], &work);
+    run(
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "x",
+        ],
+        &work,
+    );
     let spec = crate::push::PushSpec {
-        dir: work.clone(),
+        dir: work,
         url: format!("file://{}", bare.display()),
         local: "feat/a".into(),
         remote: "feat/a".into(),
         lease: None,
     };
     let token = Token::new(TOKEN, None).unwrap();
-    let r = crate::push::push(std::path::Path::new("git"), std::path::Path::new("/bin/false"), &token, &spec, Duration::from_secs(30));
+    let r = crate::push::push(
+        std::path::Path::new("git"),
+        std::path::Path::new("/bin/false"),
+        &token,
+        &spec,
+        Duration::from_secs(30),
+    );
     assert!(r.is_ok(), "{r:?}");
     assert!(!r.unwrap().contains("SECRET"));
-    let o = std::process::Command::new("git").args(["--git-dir", bare.to_str().unwrap(), "rev-parse", "feat/a"]).output().unwrap();
+    let o = std::process::Command::new("git")
+        .args(["--git-dir", bare.to_str().unwrap(), "rev-parse", "feat/a"])
+        .output()
+        .unwrap();
     assert!(o.status.success());
 }
 
 #[test]
 fn source_state_label_has_no_secret() {
-    let st = SourceState::Ok { kind: TokenKind::AppUser.label().into(), expires_at: None, at: 0 };
+    let st = SourceState::Ok {
+        kind: TokenKind::AppUser.label().into(),
+        expires_at: None,
+        at: 0,
+    };
     assert!(st.label().contains("ghu_"));
     assert!(!st.label().contains("SECRET"));
 }
 
 #[test]
 fn app_jwt_rejects_bad_keys() {
-    assert!(crate::source::app_jwt("1", "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----", 0).is_err());
+    assert!(
+        crate::source::app_jwt(
+            "1",
+            "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----",
+            0
+        )
+        .is_err()
+    );
 }

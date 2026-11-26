@@ -116,7 +116,11 @@ pub fn parse_cli_version(out: &str) -> Option<String> {
     strip_ansi(out)
         .split_whitespace()
         .map(|w| w.trim_start_matches('v').trim_end_matches(','))
-        .find(|w| w.split('.').count() >= 2 && w.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
+        .find(|w| {
+            w.split('.').count() >= 2
+                && w.split('.')
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        })
         .map(str::to_string)
 }
 
@@ -134,7 +138,10 @@ pub fn start_agent(
     if let Some(d) = log.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let f = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)?;
     let mut c = Command::new(exe);
     c.args(["agent", "start"])
         .stdin(Stdio::null())
@@ -167,13 +174,27 @@ pub enum UnlockResult {
 
 /// pty の中で `ghtkn agent unlock --enable-refresh` を動かし、プロンプトにパスフレーズを書く。
 /// 初回（`initialized=false`）は確認の 2 回目にも同じものを書く。書いたらすぐ塗りつぶす。
-pub fn unlock(exe: &Path, passphrase: &mut String, path_env: Option<&std::ffi::OsStr>) -> UnlockResult {
-    let r = unlock_inner(exe, passphrase, path_env, &["agent", "unlock", "--enable-refresh"]);
+pub fn unlock(
+    exe: &Path,
+    passphrase: &mut String,
+    path_env: Option<&std::ffi::OsStr>,
+) -> UnlockResult {
+    let r = unlock_inner(
+        exe,
+        passphrase,
+        path_env,
+        &["agent", "unlock", "--enable-refresh"],
+    );
     wipe(passphrase);
     r
 }
 
-fn unlock_inner(exe: &Path, pass: &str, path_env: Option<&std::ffi::OsStr>, args: &[&str]) -> UnlockResult {
+fn unlock_inner(
+    exe: &Path,
+    pass: &str,
+    path_env: Option<&std::ffi::OsStr>,
+    args: &[&str],
+) -> UnlockResult {
     let mut pty = match Pty::spawn(exe, args, path_env) {
         Ok(p) => p,
         Err(e) => return UnlockResult::Failed(format!("ghtkn を起動できません: {e}")),
@@ -196,7 +217,10 @@ fn unlock_inner(exe: &Path, pass: &str, path_env: Option<&std::ffi::OsStr>, args
             wipe(&mut line);
             answered = asked;
         }
-        if !refresh_prompt && (low.contains("(y/n)") || low.contains("[y/n]")) && low.contains("refresh") {
+        if !refresh_prompt
+            && (low.contains("(y/n)") || low.contains("[y/n]"))
+            && low.contains("refresh")
+        {
             let _ = pty.write(b"N\n");
             refresh_prompt = true;
         }
@@ -238,7 +262,11 @@ fn classify_unlock(code: Option<i32>, low: &str, refresh_prompt: bool) -> Unlock
     if refresh_prompt {
         return UnlockResult::RefreshPrompt;
     }
-    if low.contains("incorrect") || low.contains("wrong passphrase") || low.contains("invalid passphrase") || low.contains("do not match") {
+    if low.contains("incorrect")
+        || low.contains("wrong passphrase")
+        || low.contains("invalid passphrase")
+        || low.contains("do not match")
+    {
         return UnlockResult::Incorrect;
     }
     if code == Some(0) {
@@ -247,8 +275,7 @@ fn classify_unlock(code: Option<i32>, low: &str, refresh_prompt: bool) -> Unlock
     let last = low
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.contains("passphrase:"))
-        .next_back()
+        .rfind(|l| !l.is_empty() && !l.contains("passphrase:"))
         .unwrap_or("")
         .to_string();
     UnlockResult::Failed(crate::secret::redact(&format!(
@@ -264,7 +291,11 @@ struct Pty {
 }
 
 impl Pty {
-    fn spawn(exe: &Path, args: &[&str], path_env: Option<&std::ffi::OsStr>) -> std::io::Result<Pty> {
+    fn spawn(
+        exe: &Path,
+        args: &[&str],
+        path_env: Option<&std::ffi::OsStr>,
+    ) -> std::io::Result<Pty> {
         use std::os::fd::FromRawFd;
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
@@ -370,15 +401,21 @@ pub fn parse_device_flow(text: &str) -> Option<DeviceCode> {
     for line in t.lines() {
         let l = line.trim();
         let low = l.to_ascii_lowercase();
-        if low.contains("code") && d.code.is_empty() {
-            if let Some(c) = l.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-')).find(|w| is_user_code(w)) {
-                d.code = c.to_string();
-            }
+        if low.contains("code")
+            && d.code.is_empty()
+            && let Some(c) = l
+                .split_whitespace()
+                .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-'))
+                .find(|w| is_user_code(w))
+        {
+            d.code = c.to_string();
         }
-        if low.contains("valid until") {
-            if let Some(ts) = l.split_whitespace().find_map(|w| crate::source::parse_rfc3339(w.trim_end_matches(['.', ')']))) {
-                d.expires_at = Some(ts);
-            }
+        if low.contains("valid until")
+            && let Some(ts) = l
+                .split_whitespace()
+                .find_map(|w| crate::source::parse_rfc3339(w.trim_end_matches(['.', ')'])))
+        {
+            d.expires_at = Some(ts);
         }
         if d.url.is_empty()
             && let Some(i) = l.find("https://")
@@ -456,8 +493,7 @@ pub fn start_auth(
         let last = strip_ansi(&all)
             .lines()
             .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .next_back()
+            .rfind(|l| !l.is_empty())
             .unwrap_or("")
             .to_string();
         let _ = events.send(AuthEvent::Done {

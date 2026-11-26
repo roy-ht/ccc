@@ -31,12 +31,20 @@ pub enum ApiError {
     /// 取り直しても 401
     Unauthorized,
     /// 権限が足りない（要る権限は `X-Accepted-GitHub-Permissions` から）
-    Forbidden { needed: Option<String>, message: String },
+    Forbidden {
+        needed: Option<String>,
+        message: String,
+    },
     /// rate limit（この時刻まで待つ。ミリ秒）
-    RateLimited { until: i64 },
+    RateLimited {
+        until: i64,
+    },
     NotFound,
     /// 422 など（GitHub の文）
-    Rejected { status: u16, message: String },
+    Rejected {
+        status: u16,
+        message: String,
+    },
     /// つながらない・時間切れ
     Transport(String),
     /// 応答を読めない
@@ -47,7 +55,9 @@ impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ApiError::Token(m) => write!(f, "GitHub のトークンを取れません（{m}）"),
-            ApiError::Unauthorized => write!(f, "GitHub の認証が通りません（再ログインが要ります）"),
+            ApiError::Unauthorized => {
+                write!(f, "GitHub の認証が通りません（再ログインが要ります）")
+            }
             ApiError::Forbidden { needed, message } => {
                 write!(f, "権限が足りません（{message}）")?;
                 if let Some(n) = needed {
@@ -55,9 +65,16 @@ impl std::fmt::Display for ApiError {
                 }
                 Ok(())
             }
-            ApiError::RateLimited { .. } => write!(f, "GitHub の rate limit に達しました（待っています）"),
-            ApiError::NotFound => write!(f, "見つかりません（リポジトリ・PR が無いか、読む権限がありません）"),
-            ApiError::Rejected { status, message } => write!(f, "GitHub が断りました（HTTP {status}: {message}）"),
+            ApiError::RateLimited { .. } => {
+                write!(f, "GitHub の rate limit に達しました（待っています）")
+            }
+            ApiError::NotFound => write!(
+                f,
+                "見つかりません（リポジトリ・PR が無いか、読む権限がありません）"
+            ),
+            ApiError::Rejected { status, message } => {
+                write!(f, "GitHub が断りました（HTTP {status}: {message}）")
+            }
             ApiError::Transport(m) => write!(f, "GitHub につながりません（{m}）"),
             ApiError::Parse(m) => write!(f, "GitHub の応答を読めません（{m}）"),
         }
@@ -178,7 +195,14 @@ fn login(v: &Value) -> String {
 }
 
 impl<'a> Api<'a> {
-    fn build(&self, method: Method, url: &str, body: Option<String>, token: &Token, etag: Option<&str>) -> Request {
+    fn build(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<String>,
+        token: &Token,
+        etag: Option<&str>,
+    ) -> Request {
         let mut headers = vec![
             ("Authorization".into(), format!("Bearer {}", token.secret())),
             ("Accept".into(), "application/vnd.github+json".into()),
@@ -200,7 +224,13 @@ impl<'a> Api<'a> {
     }
 
     /// 送る（401 なら 1 度だけ取り直して送り直す）。2xx・304 以外はエラーにする。
-    fn send(&self, method: Method, url: &str, body: Option<String>, etag: Option<&str>) -> Result<(Response, Token), ApiError> {
+    fn send(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<String>,
+        etag: Option<&str>,
+    ) -> Result<(Response, Token), ApiError> {
         let mut retried = false;
         loop {
             let token = self.auth.token()?;
@@ -237,12 +267,20 @@ impl<'a> Api<'a> {
             .and_then(|v| v["message"].as_str().map(str::to_string))
             .unwrap_or_default();
         let msg = redact(&msg);
-        let remaining = res.header("x-ratelimit-remaining").and_then(|v| v.trim().parse::<i64>().ok());
-        let retry_after = res.header("retry-after").and_then(|v| v.trim().parse::<i64>().ok());
-        let reset = res.header("x-ratelimit-reset").and_then(|v| v.trim().parse::<i64>().ok());
+        let remaining = res
+            .header("x-ratelimit-remaining")
+            .and_then(|v| v.trim().parse::<i64>().ok());
+        let retry_after = res
+            .header("retry-after")
+            .and_then(|v| v.trim().parse::<i64>().ok());
+        let reset = res
+            .header("x-ratelimit-reset")
+            .and_then(|v| v.trim().parse::<i64>().ok());
         let limited = res.status == 429
             || (res.status == 403
-                && (remaining == Some(0) || retry_after.is_some() || msg.to_ascii_lowercase().contains("rate limit")));
+                && (remaining == Some(0)
+                    || retry_after.is_some()
+                    || msg.to_ascii_lowercase().contains("rate limit")));
         if limited {
             let until = match (retry_after, reset) {
                 (Some(r), _) => self.now_ms + r * 1000,
@@ -253,7 +291,9 @@ impl<'a> Api<'a> {
         }
         match res.status {
             403 => ApiError::Forbidden {
-                needed: res.header("x-accepted-github-permissions").map(str::to_string),
+                needed: res
+                    .header("x-accepted-github-permissions")
+                    .map(str::to_string),
                 message: msg,
             },
             404 => ApiError::NotFound,
@@ -272,7 +312,12 @@ impl<'a> Api<'a> {
     /// GitHub の ETag はトークンごとに変わるので、トークンを替えた直後の 1 回は 200 になる。
     fn get_cached(&self, url: &str) -> Result<(Value, bool), ApiError> {
         let cached = self.etags.map.lock().unwrap().get(url).cloned();
-        let (res, _) = self.send(Method::Get, url, None, cached.as_ref().map(|(e, _)| e.as_str()))?;
+        let (res, _) = self.send(
+            Method::Get,
+            url,
+            None,
+            cached.as_ref().map(|(e, _)| e.as_str()),
+        )?;
         if res.status == 304
             && let Some((_, body)) = cached
         {
@@ -321,7 +366,8 @@ impl<'a> Api<'a> {
 
     /// `GET /pulls/{n}/reviews`。
     pub fn reviews(&self, repo: &Repo, number: i64) -> Result<(Vec<Review>, bool), ApiError> {
-        let (v, changed) = self.get_cached(&repo.rest(&format!("/pulls/{number}/reviews?per_page=100")))?;
+        let (v, changed) =
+            self.get_cached(&repo.rest(&format!("/pulls/{number}/reviews?per_page=100")))?;
         let list = v
             .as_array()
             .map(|a| {
@@ -347,8 +393,13 @@ impl<'a> Api<'a> {
     }
 
     /// `GET /issues/{n}/comments`（会話欄）。
-    pub fn issue_comments(&self, repo: &Repo, number: i64) -> Result<(Vec<IssueComment>, bool), ApiError> {
-        let (v, changed) = self.get_cached(&repo.rest(&format!("/issues/{number}/comments?per_page=100")))?;
+    pub fn issue_comments(
+        &self,
+        repo: &Repo,
+        number: i64,
+    ) -> Result<(Vec<IssueComment>, bool), ApiError> {
+        let (v, changed) =
+            self.get_cached(&repo.rest(&format!("/issues/{number}/comments?per_page=100")))?;
         let list = v
             .as_array()
             .map(|a| {
@@ -440,7 +491,13 @@ impl<'a> Api<'a> {
     }
 
     /// スレッドへ返信する（REST。`comment_id` はスレッドの先頭のコメント）。
-    pub fn reply(&self, repo: &Repo, number: i64, comment_id: i64, body: &str) -> Result<Created, ApiError> {
+    pub fn reply(
+        &self,
+        repo: &Repo,
+        number: i64,
+        comment_id: i64,
+        body: &str,
+    ) -> Result<Created, ApiError> {
         let (res, _) = self.send(
             Method::Post,
             &repo.rest(&format!("/pulls/{number}/comments/{comment_id}/replies")),
@@ -486,11 +543,22 @@ impl<'a> Api<'a> {
     }
 
     /// PR を作る。
-    pub fn create_pull(&self, repo: &Repo, head: &str, base: &str, title: &str, body: &str, draft: bool) -> Result<Created, ApiError> {
+    pub fn create_pull(
+        &self,
+        repo: &Repo,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+        draft: bool,
+    ) -> Result<Created, ApiError> {
         let (res, _) = self.send(
             Method::Post,
             &repo.rest("/pulls"),
-            Some(json!({"title": title, "head": head, "base": base, "body": body, "draft": draft}).to_string()),
+            Some(
+                json!({"title": title, "head": head, "base": base, "body": body, "draft": draft})
+                    .to_string(),
+            ),
             None,
         )?;
         let v = Self::parse(&res)?;
@@ -520,7 +588,10 @@ impl<'a> Api<'a> {
             can_push: v["permissions"]["push"].as_bool(),
         };
         if let Some(n) = number {
-            c.pr_ok = Some(self.send(Method::Get, &repo.rest(&format!("/pulls/{n}")), None, None).is_ok());
+            c.pr_ok = Some(
+                self.send(Method::Get, &repo.rest(&format!("/pulls/{n}")), None, None)
+                    .is_ok(),
+            );
         }
         Ok(c)
     }
@@ -553,8 +624,12 @@ fn tail_lines(s: &str, n: usize) -> String {
 fn next_link(link: &str) -> Option<String> {
     link.split(',').find_map(|part| {
         let (url, rel) = part.split_once(';')?;
-        rel.contains("rel=\"next\"")
-            .then(|| url.trim().trim_start_matches('<').trim_end_matches('>').to_string())
+        rel.contains("rel=\"next\"").then(|| {
+            url.trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .to_string()
+        })
     })
 }
 
@@ -565,7 +640,9 @@ pub fn parse_expiry_header(v: &str) -> Option<i64> {
     let dt = dt.replacen(' ', "T", 1);
     let zone = match zone {
         "UTC" | "Z" => "Z".to_string(),
-        z if z.len() == 5 && (z.starts_with('+') || z.starts_with('-')) => format!("{}:{}", &z[..3], &z[3..]),
+        z if z.len() == 5 && (z.starts_with('+') || z.starts_with('-')) => {
+            format!("{}:{}", &z[..3], &z[3..])
+        }
         _ => return None,
     };
     crate::source::parse_rfc3339(&format!("{dt}{zone}"))

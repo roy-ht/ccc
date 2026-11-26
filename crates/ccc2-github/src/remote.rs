@@ -66,7 +66,13 @@ impl Repo {
 
     /// REST のリポジトリの URL（`…/repos/o/r`）。
     pub fn rest(&self, tail: &str) -> String {
-        format!("{}/repos/{}/{}{}", self.api_base(), self.owner, self.name, tail)
+        format!(
+            "{}/repos/{}/{}{}",
+            self.api_base(),
+            self.owner,
+            self.name,
+            tail
+        )
     }
 
     /// PR の画面の URL。

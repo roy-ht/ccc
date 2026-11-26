@@ -64,7 +64,7 @@ pub(super) fn is_resolved(board: &Board, n: &Notification, now: i64) -> bool {
                     .is_none_or(|w| !std::path::Path::new(w).exists())
         }),
         // このスレッドが直接片付ける（Main の状態・認証）。結果のお知らせはすぐ片付ける
-        E::MainBlocked | E::AuthExpired => false,
+        E::MainBlocked | E::AuthExpired | E::GithubAuth | E::GithubApproval => false,
         E::BundleDone | E::BundleFailed => true,
     }
 }
@@ -288,6 +288,46 @@ impl Alerter<'_> {
                         silent,
                     );
                 }
+            }
+        }
+        // GitHub の連携: トークンの取り方の認証（再ログイン・ghtkn の unlock）と、PR の下書きの承認待ち。
+        // 文には中身を入れない（どの取り方・どのブランチかも入れない）
+        let mut gh_open: Vec<String> = vec![];
+        if let Ok(list) = self.board.list_meta(ccc2_board::github::GH_SOURCE) {
+            for (k, v) in list {
+                let st = serde_json::from_str::<serde_json::Value>(&v).unwrap_or_default();
+                if matches!(st["state"].as_str(), Some("needs_login") | Some("ghtkn")) {
+                    gh_open.push(format!("github:{k}"));
+                }
+            }
+        }
+        if let Ok(drafts) = self.board.all_pr_drafts() {
+            let mut fids: Vec<i64> = drafts
+                .iter()
+                .filter(|d| d.state == DraftState::Draft)
+                .map(|d| d.feature_id)
+                .collect();
+            fids.dedup();
+            for f in fids {
+                gh_open.push(format!("github-approve:{f}"));
+            }
+        }
+        for key in &gh_open {
+            let ev = if key.starts_with("github-approve:") {
+                NotifyEvent::GithubApproval
+            } else {
+                NotifyEvent::GithubAuth
+            };
+            self.raise(key.clone(), ev, &Subject::Account, silent);
+        }
+        if let Ok(open) = self.board.notifications_open() {
+            for n in open.iter().filter(|n| {
+                matches!(
+                    n.event,
+                    NotifyEvent::GithubAuth | NotifyEvent::GithubApproval
+                ) && !gh_open.contains(&n.key)
+            }) {
+                self.log_err(self.board.notification_resolve(n.id));
             }
         }
         // 認証切れ（全部のエージェントが止まる）

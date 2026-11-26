@@ -116,16 +116,22 @@ impl SourceDef {
             SourceDef::Gh { host } => {
                 format!("端末で `gh auth login --hostname {host}` を行ってください")
             }
-            SourceDef::Ghtkn { .. } => "ccc2 の画面の「GitHub にログイン（ghtkn）」を押してください".into(),
+            SourceDef::Ghtkn { .. } => {
+                "ccc2 の画面の「GitHub にログイン（ghtkn）」を押してください".into()
+            }
             SourceDef::Keychain { secret, .. } => {
                 format!("設定の秘密の保管庫で {secret} に PAT を入れ直してください")
             }
             SourceDef::GitCredential { host } => {
                 format!("git の credential helper で {host} にログインし直してください")
             }
-            SourceDef::Env { .. } => "環境変数のトークンを入れ直して ccc2 を起動し直してください".into(),
+            SourceDef::Env { .. } => {
+                "環境変数のトークンを入れ直して ccc2 を起動し直してください".into()
+            }
             SourceDef::Command { .. } => "取り方のコマンドのログインをやり直してください".into(),
-            SourceDef::AppInstallation { .. } => "App の秘密鍵とインストールを確かめてください".into(),
+            SourceDef::AppInstallation { .. } => {
+                "App の秘密鍵とインストールを確かめてください".into()
+            }
         }
     }
 }
@@ -187,7 +193,10 @@ impl Exec for SystemExec {
             return Err(std::io::Error::other("コマンドが空です"));
         };
         let exe = self.which(cmd).ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, format!("{cmd} が見つかりません"))
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{cmd} が見つかりません"),
+            )
         })?;
         let mut c = Command::new(exe);
         c.args(args)
@@ -355,7 +364,12 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-fn run(ctx: &Ctx, argv: &[String], env: &[(String, String)], stdin: Option<&str>) -> Result<Output, SourceError> {
+fn run(
+    ctx: &Ctx,
+    argv: &[String],
+    env: &[(String, String)],
+    stdin: Option<&str>,
+) -> Result<Output, SourceError> {
     ctx.exec.run(argv, env, stdin, TIMEOUT).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             SourceError::NotFound(argv.first().cloned().unwrap_or_default())
@@ -367,7 +381,11 @@ fn run(ctx: &Ctx, argv: &[String], env: &[(String, String)], stdin: Option<&str>
 
 /// 標準出力の 1 行目をトークンにする（残りは捨てる）。
 fn first_line(stdout: &str) -> Option<&str> {
-    stdout.lines().next().map(str::trim).filter(|l| !l.is_empty())
+    stdout
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
 }
 
 /// 取り方を動かしてトークンを取る。
@@ -386,12 +404,20 @@ pub fn fetch(def: &SourceDef, ctx: &Ctx) -> Result<Fetched, SourceError> {
             if o.code != Some(0) {
                 let s = summary(&o.stderr);
                 let low = s.to_ascii_lowercase();
-                if low.contains("not logged") || low.contains("no oauth token") || low.contains("auth login") {
+                if low.contains("not logged")
+                    || low.contains("no oauth token")
+                    || low.contains("auth login")
+                {
                     return Err(SourceError::NeedsLogin(def.login_hint()));
                 }
-                return Err(SourceError::Failed(format!("gh auth token が失敗しました: {s}")));
+                return Err(SourceError::Failed(format!(
+                    "gh auth token が失敗しました: {s}"
+                )));
             }
-            plain(first_line(&o.stdout).and_then(|l| Token::new(l, None)), "gh")
+            plain(
+                first_line(&o.stdout).and_then(|l| Token::new(l, None)),
+                "gh",
+            )
         }
         SourceDef::Ghtkn {
             app,
@@ -413,7 +439,9 @@ pub fn fetch(def: &SourceDef, ctx: &Ctx) -> Result<Fetched, SourceError> {
             let token = v["access_token"]
                 .as_str()
                 .and_then(|t| Token::new(t, exp))
-                .ok_or_else(|| SourceError::Failed("ghtkn get がトークンを返しませんでした".into()))?;
+                .ok_or_else(|| {
+                    SourceError::Failed("ghtkn get がトークンを返しませんでした".into())
+                })?;
             Ok(Fetched { token, warning })
         }
         SourceDef::Command { argv, .. } => {
@@ -428,7 +456,10 @@ pub fn fetch(def: &SourceDef, ctx: &Ctx) -> Result<Fetched, SourceError> {
                     summary(&o.stderr)
                 )));
             }
-            plain(first_line(&o.stdout).and_then(|l| Token::new(l, None)), &argv[0])
+            plain(
+                first_line(&o.stdout).and_then(|l| Token::new(l, None)),
+                &argv[0],
+            )
         }
         SourceDef::GitCredential { host } => {
             let argv = sv(&["git", "credential", "fill"]);
@@ -457,7 +488,9 @@ pub fn fetch(def: &SourceDef, ctx: &Ctx) -> Result<Fetched, SourceError> {
             let v = ctx
                 .secrets
                 .get(secret)
-                .map_err(|e| SourceError::Failed(format!("秘密の保管庫を読めません: {}", redact(&e))))?
+                .map_err(|e| {
+                    SourceError::Failed(format!("秘密の保管庫を読めません: {}", redact(&e)))
+                })?
                 .ok_or_else(|| SourceError::NeedsLogin(def.login_hint()))?;
             plain(Token::new(&v, None), "秘密の保管庫")
         }
@@ -481,7 +514,9 @@ pub fn fetch(def: &SourceDef, ctx: &Ctx) -> Result<Fetched, SourceError> {
             let pem = ctx
                 .secrets
                 .get(key_secret)
-                .map_err(|e| SourceError::Failed(format!("秘密の保管庫を読めません: {}", redact(&e))))?
+                .map_err(|e| {
+                    SourceError::Failed(format!("秘密の保管庫を読めません: {}", redact(&e)))
+                })?
                 .ok_or_else(|| SourceError::NeedsLogin(def.login_hint()))?;
             let jwt = app_jwt(app_id, &pem, ctx.now_ms / 1000)?;
             let t = ctx
@@ -510,8 +545,9 @@ pub fn fetch(def: &SourceDef, ctx: &Ctx) -> Result<Fetched, SourceError> {
                     res.status
                 )));
             }
-            let v: serde_json::Value = serde_json::from_slice(&res.body)
-                .map_err(|_| SourceError::Failed("インストールのトークンの応答を読めません".into()))?;
+            let v: serde_json::Value = serde_json::from_slice(&res.body).map_err(|_| {
+                SourceError::Failed("インストールのトークンの応答を読めません".into())
+            })?;
             let exp = v["expires_at"].as_str().and_then(parse_rfc3339);
             plain(
                 v["token"].as_str().and_then(|t| Token::new(t, exp)),
@@ -546,7 +582,8 @@ pub fn ghtkn_error(stderr: &str) -> SourceError {
         Some(GhtknIssue::Locked)
     } else if low.contains("obsolete") || low.contains("protocol version") {
         Some(GhtknIssue::Obsolete)
-    } else if low.contains("not found") || low.contains("ghtkn auth") || low.contains("device flow") {
+    } else if low.contains("not found") || low.contains("ghtkn auth") || low.contains("device flow")
+    {
         Some(GhtknIssue::NeedsAuth)
     } else {
         None
@@ -566,7 +603,10 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     let num = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
     let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
     let (h, mi, sec) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if s.as_bytes().get(10).is_none_or(|c| !matches!(c, b'T' | b't' | b' ')) {
+    if s.as_bytes()
+        .get(10)
+        .is_none_or(|c| !matches!(c, b'T' | b't' | b' '))
+    {
         return None;
     }
     let mut rest = &s[19..];

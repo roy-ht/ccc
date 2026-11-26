@@ -44,7 +44,14 @@ impl GhInputs {
     pub fn settings(&self, base: &GithubSettings, cx: &gpui::App) -> GithubSettings {
         let mut g = base.clone();
         g.repo = self.repo.read(cx).text().trim().to_string();
-        g.interval_sec = self.interval.read(cx).text().trim().parse().unwrap_or(60).max(30);
+        g.interval_sec = self
+            .interval
+            .read(cx)
+            .text()
+            .trim()
+            .parse()
+            .unwrap_or(60)
+            .max(30);
         g
     }
 
@@ -52,7 +59,10 @@ impl GhInputs {
         GhInputs {
             title: input(cx, "PR のタイトル"),
             body: multiline_input(cx, "PR の説明（Markdown）"),
-            comment: multiline_input(cx, "直してほしいこと（下書きを作った Epic Agent か Main session に渡します）"),
+            comment: multiline_input(
+                cx,
+                "直してほしいこと（下書きを作った Epic Agent か Main session に渡します）",
+            ),
             pass: cx.new(|cx| TextInput::new(cx, "パスフレーズ").masked()),
             pass2: cx.new(|cx| TextInput::new(cx, "もう一度（確認）").masked()),
             repo: input(cx, "owner/name（空なら remote の origin から）"),
@@ -66,7 +76,10 @@ fn row() -> gpui::Div {
 }
 
 fn note(s: &str) -> gpui::Div {
-    div().text_xs().text_color(theme::muted()).child(s.to_string())
+    div()
+        .text_xs()
+        .text_color(theme::muted())
+        .child(s.to_string())
 }
 
 fn toggle_label(on: bool, label: &str) -> String {
@@ -142,9 +155,14 @@ impl BoardApp {
         match r {
             Ok(()) => {
                 self.gh.pr_form_for = None;
-                self.flash(format!("{} の PR を作っています（push → PR の作成）", f.name));
+                self.flash(format!(
+                    "{} の PR を作っています（push → PR の作成）",
+                    f.name
+                ));
             }
-            Err(e) => self.gh.error = Some(e.to_string().trim_start_matches("invalid: ").to_string()),
+            Err(e) => {
+                self.gh.error = Some(e.to_string().trim_start_matches("invalid: ").to_string())
+            }
         }
         cx.notify();
     }
@@ -159,7 +177,10 @@ impl BoardApp {
         let read = self.board.pr_read(id).ok().flatten();
         let threads = self.board.pr_threads(id).unwrap_or_default();
         let drafts = self.board.list_pr_drafts(id).unwrap_or_default();
-        let open: Vec<&PrDraft> = drafts.iter().filter(|d| d.state.is_open() || d.state == DraftState::Approved).collect();
+        let open: Vec<&PrDraft> = drafts
+            .iter()
+            .filter(|d| d.state.is_open() || d.state == DraftState::Approved)
+            .collect();
         let has_pr = f.pr_number.is_some() || f.pr_url.is_some();
         if !has_pr && open.is_empty() && self.gh.pr_form_for != Some(id) {
             return None;
@@ -174,7 +195,12 @@ impl BoardApp {
                 Some(r) if r.read_at.is_some() => "開いている".to_string(),
                 _ => "まだ読んでいません".to_string(),
             };
-            let waiting = self.board.get_meta(&format!("{GH_REFRESH}{id}")).ok().flatten().is_some();
+            let waiting = self
+                .board
+                .get_meta(&format!("{GH_REFRESH}{id}"))
+                .ok()
+                .flatten()
+                .is_some();
             let src = self
                 .board
                 .get_meta(&format!("{GH_SOURCE}{}", g.source()))
@@ -184,13 +210,25 @@ impl BoardApp {
                 .and_then(|v| v["label"].as_str().map(str::to_string))
                 .unwrap_or_else(|| "まだ使っていません".into());
             let mut r = row()
-                .child(chip(&format!("PR #{}", read.as_ref().map(|r| r.number).or(f.pr_number).unwrap_or(0)), theme::accent()))
+                .child(chip(
+                    &format!(
+                        "PR #{}",
+                        read.as_ref().map(|r| r.number).or(f.pr_number).unwrap_or(0)
+                    ),
+                    theme::accent(),
+                ))
                 .child(div().text_color(theme::dim()).child(state))
                 .child(chip(
                     &format!("未解決 {unresolved}"),
-                    if unresolved > 0 { theme::warn() } else { theme::ok() },
+                    if unresolved > 0 {
+                        theme::warn()
+                    } else {
+                        theme::ok()
+                    },
                 ))
-                .when(new > 0, |d| d.child(chip(&format!("新しい {new}"), theme::danger())))
+                .when(new > 0, |d| {
+                    d.child(chip(&format!("新しい {new}"), theme::danger()))
+                })
                 .child(div().text_color(theme::dim()).child(format!(
                     "最後に読んだ {}・取り方 {}（{src}）",
                     ccc2_mcp::github::ago(read.as_ref().and_then(|r| r.read_at)),
@@ -198,14 +236,25 @@ impl BoardApp {
                 )));
             r = r.child(div().flex_1()).child(button(
                 &format!("gh-refresh-{id}"),
-                if waiting { "読み直しを待っています" } else { "読み直す" },
+                if waiting {
+                    "読み直しを待っています"
+                } else {
+                    "読み直す"
+                },
                 theme::dim(),
                 cx.listener(move |this, _, _, cx| {
-                    let _ = this.board.set_meta(&format!("{GH_REFRESH}{id}"), &now_ms().to_string());
+                    let _ = this
+                        .board
+                        .set_meta(&format!("{GH_REFRESH}{id}"), &now_ms().to_string());
                     cx.notify();
                 }),
             ));
-            if let Some(url) = read.as_ref().map(|r| r.url.clone()).filter(|u| !u.is_empty()).or(f.pr_url.clone()) {
+            if let Some(url) = read
+                .as_ref()
+                .map(|r| r.url.clone())
+                .filter(|u| !u.is_empty())
+                .or(f.pr_url.clone())
+            {
                 r = r.child(button(
                     &format!("gh-open-{id}"),
                     "GitHub で開く",
@@ -238,7 +287,11 @@ impl BoardApp {
             );
         }
         if open.iter().any(|d| d.state == DraftState::Approved) {
-            col = col.child(div().text_color(theme::dim()).child("承認した下書きを送っています…"));
+            col = col.child(
+                div()
+                    .text_color(theme::dim())
+                    .child("承認した下書きを送っています…"),
+            );
         }
         if self.gh.approve_for == Some(id) {
             col = col.child(self.approval_view(f, &g, &drafts, &threads, read.as_ref(), cx));
@@ -247,11 +300,25 @@ impl BoardApp {
             col = col.child(self.pr_form_view(f, cx));
         }
         // 送った結果（最近のもの）
-        for d in drafts.iter().rev().filter(|d| matches!(d.state, DraftState::Sent | DraftState::Failed)).take(3) {
+        for d in drafts
+            .iter()
+            .rev()
+            .filter(|d| matches!(d.state, DraftState::Sent | DraftState::Failed))
+            .take(3)
+        {
             col = col.child(
                 div()
-                    .text_color(if d.state == DraftState::Failed { theme::danger() } else { theme::dim() })
-                    .child(format!("下書き #{} [{}] {}", d.id, d.state.label(), d.result.clone().unwrap_or_default())),
+                    .text_color(if d.state == DraftState::Failed {
+                        theme::danger()
+                    } else {
+                        theme::dim()
+                    })
+                    .child(format!(
+                        "下書き #{} [{}] {}",
+                        d.id,
+                        d.state.label(),
+                        d.result.clone().unwrap_or_default()
+                    )),
             );
         }
         Some(col.into_any_element())
@@ -326,7 +393,10 @@ impl BoardApp {
             .border_color(theme::warn())
             .bg(theme::panel());
         // PR の作成の下書き
-        if let Some(d) = drafts.iter().find(|d| d.kind == DraftKind::Create && d.state.is_open()) {
+        if let Some(d) = drafts
+            .iter()
+            .find(|d| d.kind == DraftKind::Create && d.state.is_open())
+        {
             let did = d.id;
             card = card
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
@@ -383,7 +453,11 @@ impl BoardApp {
             .filter(|d| d.kind != DraftKind::Create && d.state.is_open())
             .collect();
         if !replies.is_empty() {
-            let chosen: Vec<i64> = replies.iter().map(|d| d.id).filter(|i| !self.gh.excluded.contains(i)).collect();
+            let chosen: Vec<i64> = replies
+                .iter()
+                .map(|d| d.id)
+                .filter(|i| !self.gh.excluded.contains(i))
+                .collect();
             card = card.child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
                 "PR #{} 返信の下書き（{} 件）",
                 read.map(|r| r.number).or(f.pr_number).unwrap_or(0),
@@ -394,14 +468,20 @@ impl BoardApp {
                 let on = !self.gh.excluded.contains(&did);
                 let head = match d.kind {
                     DraftKind::Reply => {
-                        let t = d.thread_id.and_then(|tid| threads.iter().find(|t| t.id == tid));
+                        let t = d
+                            .thread_id
+                            .and_then(|tid| threads.iter().find(|t| t.id == tid));
                         match t {
                             Some(t) => format!(
                                 "#{} {}:{}{}",
                                 t.id,
                                 t.path,
                                 t.line.map(|l| l.to_string()).unwrap_or("-".into()),
-                                if t.outdated { "（古くなった）" } else { "" }
+                                if t.outdated {
+                                    "（古くなった）"
+                                } else {
+                                    ""
+                                }
                             ),
                             None => "（スレッドが見つかりません）".into(),
                         }
@@ -412,7 +492,13 @@ impl BoardApp {
                     .thread_id
                     .and_then(|tid| threads.iter().find(|t| t.id == tid))
                     .and_then(|t| t.comments.as_array().and_then(|a| a.last().cloned()))
-                    .map(|c| format!("{}: {}", c["author"].as_str().unwrap_or(""), c["body"].as_str().unwrap_or("")))
+                    .map(|c| {
+                        format!(
+                            "{}: {}",
+                            c["author"].as_str().unwrap_or(""),
+                            c["body"].as_str().unwrap_or("")
+                        )
+                    })
                     .unwrap_or_default();
                 card = card.child(
                     div()
@@ -438,28 +524,46 @@ impl BoardApp {
                                     }),
                                 ))
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(head))
-                                .when(d.resolve, |r| r.child(chip("送った後に解決済みにする", theme::accent())))
-                                .when_some(d.epic_id, |r, e| r.child(chip(&format!("Epic #{e}"), theme::dim()))),
+                                .when(d.resolve, |r| {
+                                    r.child(chip("送った後に解決済みにする", theme::accent()))
+                                })
+                                .when_some(d.epic_id, |r, e| {
+                                    r.child(chip(&format!("Epic #{e}"), theme::dim()))
+                                }),
                         )
-                        .when(!first.is_empty(), |c| c.child(div().text_color(theme::dim()).child(first)))
+                        .when(!first.is_empty(), |c| {
+                            c.child(div().text_color(theme::dim()).child(first))
+                        })
                         .child(div().child(format!("下書き: {}", d.body)))
-                        .when_some(d.result.clone(), |c, r| c.child(div().text_color(theme::danger()).child(r))),
+                        .when_some(d.result.clone(), |c, r| {
+                            c.child(div().text_color(theme::danger()).child(r))
+                        }),
                 );
             }
             // 送る順と push
-            let local = ccc2_stack::Repo { root: f.repo.clone().into() }.try_rev(&format!("refs/heads/{}", f.name));
+            let local = ccc2_stack::Repo {
+                root: f.repo.clone().into(),
+            }
+            .try_rev(&format!("refs/heads/{}", f.name));
             let pr_head = read.map(|r| r.head_sha.clone()).unwrap_or_default();
             let need_push = local.as_deref().is_some_and(|l| l != pr_head);
             let push = g.push_on() && need_push && !self.gh.no_push;
             let order = format!(
                 "送る順: {}返信・コメント {} 件 → 解決 {} 件",
                 if push {
-                    format!("push（{} → origin の {}）→ ", f.name, read.map(|r| r.head_ref.clone()).unwrap_or_default())
+                    format!(
+                        "push（{} → origin の {}）→ ",
+                        f.name,
+                        read.map(|r| r.head_ref.clone()).unwrap_or_default()
+                    )
                 } else {
                     String::new()
                 },
                 chosen.len(),
-                replies.iter().filter(|d| chosen.contains(&d.id) && d.resolve).count()
+                replies
+                    .iter()
+                    .filter(|d| chosen.contains(&d.id) && d.resolve)
+                    .count()
             );
             card = card.child(div().text_color(theme::dim()).child(order));
             if need_push && g.push_on() {
@@ -516,10 +620,14 @@ impl BoardApp {
                         "送らない",
                         theme::danger(),
                         {
-                            let ids = chosen.clone();
+                            let ids = chosen;
                             cx.listener(move |this, _, _, cx| {
                                 for d in &ids {
-                                    let _ = this.board.set_pr_draft_state(*d, DraftState::Dropped, Some("人間が送らないと決めました"));
+                                    let _ = this.board.set_pr_draft_state(
+                                        *d,
+                                        DraftState::Dropped,
+                                        Some("人間が送らないと決めました"),
+                                    );
                                 }
                                 this.gh.approve_for = None;
                                 cx.notify();
@@ -530,7 +638,12 @@ impl BoardApp {
         }
         if self.gh.ask_fix_for == Some(id) {
             card = card
-                .child(div().flex().min_h(px(60.)).child(self.gh_in.comment.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .min_h(px(60.))
+                        .child(self.gh_in.comment.clone()),
+                )
                 .child(row().child(button(
                     &format!("gh-fix-send-{id}"),
                     "直しを求める",
@@ -539,7 +652,9 @@ impl BoardApp {
                 )));
         }
         card = card
-            .when_some(self.gh.error.clone(), |c, e| c.child(div().text_color(theme::danger()).child(e)))
+            .when_some(self.gh.error.clone(), |c, e| {
+                c.child(div().text_color(theme::danger()).child(e))
+            })
             .child(row().child(div().flex_1()).child(button(
                 &format!("gh-approve-close-{id}"),
                 "閉じる",
@@ -570,23 +685,36 @@ impl BoardApp {
             .collect();
         let ids: Vec<String> = drafts.iter().map(|d| format!("#{}", d.id)).collect();
         for d in &drafts {
-            let _ = self.board.set_pr_draft_state(d.id, d.state, Some(&format!("直しを求められました: {}", text.trim())));
+            let _ = self.board.set_pr_draft_state(
+                d.id,
+                d.state,
+                Some(&format!("直しを求められました: {}", text.trim())),
+            );
         }
         let body = format!(
             "人間が PR の下書き（{}）に直しを求めました: {}",
             ids.join("・"),
             text.trim()
         );
-        let epic = drafts
-            .iter()
-            .filter_map(|d| d.epic_id)
-            .find_map(|e| self.epic(e).filter(|e| !e.state.is_finished()).map(|e| e.id));
+        let epic = drafts.iter().filter_map(|d| d.epic_id).find_map(|e| {
+            self.epic(e)
+                .filter(|e| !e.state.is_finished())
+                .map(|e| e.id)
+        });
         match epic {
             Some(e) => {
                 let _ = self.board.enqueue(&format!("epic-{e}"), &format!("[ccc] {body}。直して同じ道具（pr_reply_draft・pr_comment_draft）で書き直してください"));
-                let _ = self.board.add_message(&human_msg(Some(e), MessageKind::Instruction, body.clone()));
+                let _ = self
+                    .board
+                    .add_message(&human_msg(Some(e), MessageKind::Instruction, body));
             }
-            None => self.tell_main(None, format!("feature:{fid}"), &format!("{body}（下書きを作った Epic は終わっているので、開き直すか指示してください）")),
+            None => self.tell_main(
+                None,
+                format!("feature:{fid}"),
+                &format!(
+                    "{body}（下書きを作った Epic は終わっているので、開き直すか指示してください）"
+                ),
+            ),
         }
         self.gh_in.comment.update(cx, |i, cx| i.clear(cx));
         self.gh.ask_fix_for = None;
@@ -597,10 +725,18 @@ impl BoardApp {
 
     // ---- Project の編集 ----------------------------------------------------
 
-    pub(super) fn load_github_form(&mut self, pid: Option<i64>, cx: &mut Context<Self>) -> GithubSettings {
-        let g = pid.and_then(|p| self.board.project_github(p).ok()).unwrap_or_default();
+    pub(super) fn load_github_form(
+        &mut self,
+        pid: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> GithubSettings {
+        let g = pid
+            .and_then(|p| self.board.project_github(p).ok())
+            .unwrap_or_default();
         self.gh_in.repo.update(cx, |i, cx| i.set_text(&g.repo, cx));
-        self.gh_in.interval.update(cx, |i, cx| i.set_text(&g.interval_sec.to_string(), cx));
+        self.gh_in
+            .interval
+            .update(cx, |i, cx| i.set_text(&g.interval_sec.to_string(), cx));
         g
     }
 
@@ -624,7 +760,13 @@ impl BoardApp {
             .into_any_element()
         };
         let names = self.account.github.names();
-        let mut sources = row().child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("トークンの\n取り方"));
+        let mut sources = row().child(
+            div()
+                .w(px(100.))
+                .flex_shrink_0()
+                .text_color(theme::dim())
+                .child("トークンの\n取り方"),
+        );
         for n in names {
             let on = g.source() == n;
             let label = self
@@ -654,9 +796,9 @@ impl BoardApp {
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
             .and_then(|v| v["label"].as_str().map(str::to_string))
             .unwrap_or_else(|| "まだ使っていません".into());
-        let check = f
-            .editing
-            .and_then(|pid| hub_of(&self.account.id).and_then(|h| h.lock().unwrap().checks.get(&pid).cloned()));
+        let check = f.editing.and_then(|pid| {
+            hub_of(&self.account.id).and_then(|h| h.lock().unwrap().checks.get(&pid).cloned())
+        });
         let src_name = g.source().to_string();
         let account = self.account.id.clone();
         let editing = f.editing;
@@ -743,15 +885,17 @@ impl BoardApp {
                 if v.started_pid.is_some() { "・ccc2 が起動" } else { "" }
             )));
         if v.version_mismatch() {
-            r = r.child(chip("agent の起動し直しが要ります", theme::warn())).child(button(
-                "gh-agent-restart",
-                "起動し直す",
-                theme::warn(),
-                cx.listener(|_, _, _, cx| {
-                    gh_agent::restart_by_human();
-                    cx.notify();
-                }),
-            ));
+            r = r
+                .child(chip("agent の起動し直しが要ります", theme::warn()))
+                .child(button(
+                    "gh-agent-restart",
+                    "起動し直す",
+                    theme::warn(),
+                    cx.listener(|_, _, _, cx| {
+                        gh_agent::restart_by_human();
+                        cx.notify();
+                    }),
+                ));
         }
         if matches!(v.agent, AgentState::Locked { .. }) {
             r = r.child(button(
@@ -783,11 +927,21 @@ impl BoardApp {
                 let account = this.account.id.clone();
                 gh_agent::start_login(move || {
                     // ログインできたら、止めていた読みを再開する
-                    if gh_agent::view().lock().unwrap().auth.as_ref().is_some_and(|a| a.done.as_ref().is_some_and(|d| d.0))
+                    if gh_agent::view()
+                        .lock()
+                        .unwrap()
+                        .auth
+                        .as_ref()
+                        .is_some_and(|a| a.done.as_ref().is_some_and(|d| d.0))
                         && let Some(h) = hub_of(&account)
                     {
                         let mut s = h.lock().unwrap();
-                        for name in crate::config::Config::load().ok().and_then(|c| c.accounts.into_iter().find(|a| a.id == account)).map(|a| a.github.names()).unwrap_or_default() {
+                        for name in crate::config::Config::load()
+                            .ok()
+                            .and_then(|c| c.accounts.into_iter().find(|a| a.id == account))
+                            .map(|a| a.github.names())
+                            .unwrap_or_default()
+                        {
                             s.cmds.push(HubCmd::Retry(name));
                         }
                     }
@@ -797,7 +951,13 @@ impl BoardApp {
         ));
         let mut col = div().flex().flex_col().child(r);
         if let Some(why) = v.gave_up {
-            col = col.child(div().px_3().text_xs().text_color(theme::danger()).child(why));
+            col = col.child(
+                div()
+                    .px_3()
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child(why),
+            );
         }
         Some(col.into_any_element())
     }
@@ -821,20 +981,32 @@ impl BoardApp {
                 .flex_col()
                 .gap_2()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.to_string()),
+                )
         };
         let body = if let Some(a) = &v.auth {
             let mut p = panel(&format!(
                 "GitHub にログイン（ghtkn{}・device flow）",
-                a.app.as_deref().map(|x| format!(" の {x}")).unwrap_or_default()
+                a.app
+                    .as_deref()
+                    .map(|x| format!(" の {x}"))
+                    .unwrap_or_default()
             ));
             match (&a.code, &a.done) {
                 (_, Some((ok, msg))) => {
-                    p = p.child(div().text_color(if *ok { theme::ok() } else { theme::danger() }).child(if *ok {
-                        "ログインできました。止まっていた読みを再開します".to_string()
-                    } else {
-                        format!("ログインできませんでした: {msg}")
-                    }));
+                    p = p.child(
+                        div()
+                            .text_color(if *ok { theme::ok() } else { theme::danger() })
+                            .child(if *ok {
+                                "ログインできました。止まっていた読みを再開します".to_string()
+                            } else {
+                                format!("ログインできませんでした: {msg}")
+                            }),
+                    );
                 }
                 (Some(c), None) => {
                     let code = c.code.clone();
@@ -857,7 +1029,11 @@ impl BoardApp {
             }
             p.child(row().child(div().flex_1()).child(button(
                 "gh-auth-close",
-                if a.done.is_some() { "閉じる" } else { "やめる" },
+                if a.done.is_some() {
+                    "閉じる"
+                } else {
+                    "やめる"
+                },
                 theme::dim(),
                 cx.listener(|_, _, _, cx| {
                     gh_agent::cancel_login();
@@ -884,7 +1060,11 @@ impl BoardApp {
                     .when(!locked_out, |r| {
                         r.child(button(
                             "gh-unlock-go",
-                            if v.unlock_busy { "unlock しています…" } else { "unlock" },
+                            if v.unlock_busy {
+                                "unlock しています…"
+                            } else {
+                                "unlock"
+                            },
                             theme::accent(),
                             cx.listener(move |this, _, _, cx| this.submit_unlock(first, cx)),
                         ))
@@ -926,7 +1106,14 @@ impl BoardApp {
             ccc2_github::secret::wipe(&mut pass);
             ccc2_github::secret::wipe(&mut pass2);
             let v = gh_agent::view();
-            v.lock().unwrap().unlock_error = Some(if first { "2 つの欄が同じではありません" } else { "パスフレーズを入れてください" }.into());
+            v.lock().unwrap().unlock_error = Some(
+                if first {
+                    "2 つの欄が同じではありません"
+                } else {
+                    "パスフレーズを入れてください"
+                }
+                .into(),
+            );
             cx.notify();
             return;
         }
