@@ -397,8 +397,16 @@ impl Orchestrator {
         // アカウント共通の決まりごとのうち Epic Agent に渡すもの（起動・起こし直し・開き直しのたびに今の一覧を渡す）
         let rules = CommonRules::read(&memory::common_rules_path(&crate::config::root()))
             .unwrap_or_default();
-        let req = launch::worker(&self.account, &self.paths, &epic, project.as_ref(), &rules)
-            .map_err(|e| e.to_string())?;
+        let review = self.board.pr_review_target(epic.id).ok().flatten();
+        let req = launch::worker(
+            &self.account,
+            &self.paths,
+            &epic,
+            project.as_ref(),
+            &rules,
+            review.as_ref(),
+        )
+        .map_err(|e| e.to_string())?;
         let info = c.run(&req).map_err(|e| e.to_string())?;
         self.check(self.board.start_run(&name, Some(epic.id)).map(|_| ()));
         self.names.insert(info.address.clone(), name.clone());
