@@ -826,6 +826,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccc2-github"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ccc2-mcp"
 version = "0.1.0"
 dependencies = [

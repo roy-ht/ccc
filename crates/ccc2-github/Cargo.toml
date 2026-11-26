@@ -1,0 +1,23 @@
+[package]
+name = "ccc2-github"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# GitHub の PR 連携（specs/ccc2/github-pr-review.md）。トークンの口・API の読み書き・ghtkn の支え・push。
+# 通信そのもの（HTTPS）は持たない。`Transport` を ccc2 本体（GUI のプロセス）が渡す。
+# エージェントの MCP の道具（ccc2-mcp）からは使わない（トークンを扱うのは ccc2 本体だけ）
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+# GitHub App のインストールのトークン（app_installation）の JWT を RS256 で署名する
+ring = "=0.17.14"
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

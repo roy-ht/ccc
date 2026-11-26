@@ -4,6 +4,7 @@ resolver = "3"
 members = [
     "crates/ccc2",
     "crates/ccc2-board",
+    "crates/ccc2-github",
     "crates/ccc2-mcp",
     "crates/ccc2-relay",
     "crates/ccc2-rt",
