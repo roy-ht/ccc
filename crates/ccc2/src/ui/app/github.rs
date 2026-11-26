@@ -26,6 +26,8 @@ pub(super) struct GhUi {
     pub pr_form_for: Option<i64>,
     pub pr_draft: bool,
     pub error: Option<String>,
+    /// 承認の窓を開いたときの、手元のブランチの先頭（描くたびに git を動かさないよう、開いたときに 1 度読む）
+    pub local_head: Option<String>,
 }
 
 /// GitHub の画面の入力欄。
@@ -92,6 +94,15 @@ impl BoardApp {
         g.enabled.then_some(g)
     }
 
+    /// 手元のブランチの先頭（git を動かすので、窓を開いたときだけ呼ぶ）。
+    fn local_head_of(&self, fid: i64) -> Option<String> {
+        let f = self.board.get_feature(fid).ok()?;
+        ccc2_stack::Repo {
+            root: f.repo.into(),
+        }
+        .try_rev(&format!("refs/heads/{}", f.name))
+    }
+
     /// 「PR にする」: GitHub 連携の PR の作成を入れた Project なら欄を開く。
     pub(super) fn open_pr_form(&mut self, f: &Feature, cx: &mut Context<Self>) {
         match self.github_of(f.project_id) {
@@ -109,6 +120,7 @@ impl BoardApp {
                     .any(|d| d.kind == DraftKind::Create && d.state.is_open());
                 if has_draft {
                     self.gh.approve_for = Some(f.id);
+                    self.gh.local_head = self.local_head_of(f.id);
                 } else {
                     self.gh.pr_form_for = Some(f.id);
                     self.gh.pr_draft = false;
@@ -278,6 +290,7 @@ impl BoardApp {
                         theme::accent(),
                         cx.listener(move |this, _, _, cx| {
                             this.gh.approve_for = Some(id);
+                            this.gh.local_head = this.local_head_of(id);
                             this.gh.excluded.clear();
                             this.gh.no_push = false;
                             this.gh.error = None;
@@ -541,10 +554,7 @@ impl BoardApp {
                 );
             }
             // 送る順と push
-            let local = ccc2_stack::Repo {
-                root: f.repo.clone().into(),
-            }
-            .try_rev(&format!("refs/heads/{}", f.name));
+            let local = self.gh.local_head.clone();
             let pr_head = read.map(|r| r.head_sha.clone()).unwrap_or_default();
             let need_push = local.as_deref().is_some_and(|l| l != pr_head);
             let push = g.push_on() && need_push && !self.gh.no_push;
