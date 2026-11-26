@@ -14,7 +14,7 @@ DB の移行の手順 21・22（`crates/ccc2-board/src/schema.rs`）で足した
 | `features.state` | `open`（作業中）/ `in_review`（レビュー待ち・凍結）/ `merged`（マージ済み）/ `abandoned`（削除）。幹はいつも `open` |
 | `features.parent_id`・`fork_rev` | 分岐元（幹は NULL）と分岐の時点のコミット。載せ替えの起点 |
 | `features.pr_rev`・`merged_rev` | PR の時点（レビュー待ちにしたときの先頭）・マージの時点（マージ済みと確定したときの先頭） |
-| `features.pr_url`・`pr_number` | 人間か Main session が記録した PR（ccc2 は PR を見に行かない） |
+| `features.pr_url`・`pr_number` | 人間か Main session が記録した PR、または ccc2 が作った PR（GitHub 連携を入れた Project だけ ccc2 が PR を読む。`docs/ccc2-github-pr.md`） |
 | `features.conflict` | 載せ替えの衝突の印（どのコミット・どのファイルか） |
 | `features.merged_hint` | マージされたと気づいたときの先頭（同じ先頭では 2 度確かめない） |
 | `features.canceled_from` | 削除したときの元の名前（手順 22。削除で手元のブランチを `canceled/<元の名前>` に付け替える。戻すと消す） |
@@ -169,5 +169,5 @@ ccc2 の外で当て先に入った Change（人間が手でマージしたな�
   `canceled/<元の名前>`（重なれば `-2`・`-3`…）に付け替え、記録の名前も変えて `canceled_from` に元の名前を残し、状態を `abandoned` にする
 - `features::restore`（Main の `feature_update(state=open)`。削除したブランチだけ）: 元の名前がほかの記録・手元のブランチで使われていれば断る。
   名前を戻し、`canceled_from` を消して作業中にする
-- 凍結（`in_review`）への切り替え（`features::mark_in_review`）は、画面と道具からは呼べない。GitHub 連携で、ccc2 が PR を作ったときに呼ぶ。
-  画面の「PR にする」（`ui/app/changes.rs` の `request_pr`）は、今は「まだ使えません」と出すだけで、そこへつなぐ
+- 凍結（`in_review`）への切り替え（`features::mark_in_review`）は、画面と道具からは呼べない。GitHub 連携で、ccc2 が PR を作ったときに呼ぶ
+  （`crates/ccc2/src/github/mod.rs` の `Hub::create_pr`。画面の「PR にする」・Main session の `pr_create` から。`docs/ccc2-github-pr.md` 5 章）

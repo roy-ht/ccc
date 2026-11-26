@@ -1,0 +1,129 @@
+# GitHub の PR 連携（使い方と実装）
+
+ccc2 が GitHub の PR のレビューを読み、Epic Agent が直して返信の下書きを作り、人間が承認したら ccc2 が返信・解決・push を送る仕組みと、
+フィーチャーブランチから PR を作る仕組み。何をするか（仕様）は `specs/ccc2/github-pr-review.md`、調べた結果は `docs/ccc2-github-pr-review-research.md`。
+
+- GitHub と話すのは **ccc2 の GUI のプロセスだけ**。エージェントにトークンは渡さず、MCP の道具は Task Board を読み書きするだけ
+- **外に出る操作（返信・解決・push・PR の作成）は、人間が画面で承認したときだけ** ccc2 が送る
+- どの段階も **Project の設定で入れたときだけ** 動く（既定はすべて切る）
+
+## 1. 使い始める
+
+1. トークンの取り方を決める（2 章）。`gh auth login` 済みなら何も書かなくてよい（`default` = gh）
+2. 画面の Project の編集の「GitHub 連携」で、使う段階を入れる
+
+| 項目 | 段階 | 入れると |
+|---|---|---|
+| PR を読む（道具・PR の欄） | 1 | ブランチの画面の PR の欄・Main session の `pr_status`・`pr_refresh`・review_fix の Epic Agent の `pr_threads`・`pr_reviews` |
+| 定期に読む（polling） | 3 | レビュー待ちの PR を間隔（既定 60 秒・下限 30 秒）ごとに読み、新しいレビューを Main session に知らせる |
+| 新しいレビューで review_fix の Epic を自動で起こす | 3 | 知らせに「Epic を起こしてください」と書く（Main session が起こす）。切なら「人間に確かめて」と書く |
+| 返信の下書きと送信 | 4 | Epic Agent の `pr_reply_draft`・`pr_comment_draft`・`pr_drafts` と承認の窓 |
+| push も ccc2 が | 5 | 承認の窓に push を含める（PR の先頭が変わっていなければ上書き） |
+| PR の作成 | — | 「PR にする」と Main session の `pr_create` |
+
+- **トークンの取り方**: アカウントの設定に書いた名前から選ぶ（2 章）
+- **リポジトリ**: `owner/name`。空なら Project のディレクトリの remote の `origin` の URL から読む。取り方の host と合わなければ断る
+- 「接続を確かめる（保存した設定で）」: リポジトリと、記録した PR を読めるかを確かめる（書いて試すことはしない）。トークンの種類・期限・classic のスコープ・push の権限を出す
+
+## 2. トークンの取り方
+
+アカウントの設定 `~/.ccc2/config.json` の `accounts[].github.token_sources` に、名前を付けて書く。値（トークン）は書かない。
+エージェントは書き換えられない（ccc2 が実行するコマンドを含むため）。`default` を書かなければ `gh`（github.com）になる。
+
+```jsonc
+"github": {
+  "token_sources": {
+    "default": { "type": "gh", "host": "github.com" },
+    "work":    { "type": "ghtkn", "app": "work-app", "manage_agent": true, "min_expiration": "30m" },
+    "op":      { "type": "command", "argv": ["op", "read", "-n", "op://Work/GitHub PAT/credential"], "cache_secs": 1800 },
+    "pat":     { "type": "keychain", "secret": "github-pat-work" }
+  }
+}
+```
+
+| type | ccc2 がすること | 向き |
+|---|---|---|
+| `gh`（既定） | `gh auth token --hostname <host>` | `gh auth login` 済みの人 |
+| `ghtkn` | `ghtkn get -f json -m <min_expiration> [app]`。agent の支え（3 章） | GitHub App ＋ ghtkn を使う人 |
+| `command` | `argv` を起動し、標準出力の 1 行目（`cache_secs` 秒覚える。既定 300） | 1Password・社内の道具 |
+| `git_credential` | `git credential fill`（`protocol=https`・`host`）の password | git の credential helper にそろえたい人 |
+| `keychain` | 設定の画面の秘密の保管庫の `secret` | fine-grained PAT を ccc2 に預ける人 |
+| `env` | ccc2 の起動のときの環境変数（`var`。既定 `GH_TOKEN`→`GITHUB_TOKEN`） | 試し（Finder から起動すると環境変数はほぼ渡らない） |
+| `app_installation` | `key_secret`（vault の PEM）で JWT を作り、`installation_id` のトークンを作る（`app_id` も書く） | 勧めない（名義が bot になる） |
+
+- コマンドはシェルを通さず起動し、標準入力は閉じる。標準エラーを残すときはトークンの形を伏せる
+- トークンはメモリにだけ覚える。期限が分かるものは残り 10 分で取り直し、分からないものは 5 分（`command` は `cache_secs`）で捨てる
+- 401 は 1 度だけ取り直して送り直す。続けて 401 なら「再ログインが要る」にして、その取り方を使う読みを止め、Main session に 1 度知らせる。
+  直したら Project の編集の「取り方をやり直す」を押す
+- 要る権限の目安: 読み = Pull requests: read（会話欄は Issues: read も）。返信 = Pull requests: write。解決 = Pull requests: write ＋ Contents: write（と言われている）。push = Contents: write
+
+## 3. ghtkn の支え
+
+ghtkn の取り方を使う Project があると、ブランチの画面の上に ghtkn の agent の帯が出る（agent はユーザーに 1 つなので、アカウントをまたいで 1 つ）。
+
+- 1 分ごとと、トークンを取れなかったときに、agent の socket に STATUS だけを送って状態を読む（動いていない・locked・unlock 済み）。
+  やり取りの版が 1 でなければ「ghtkn の版に未対応」と出して支えを止める（`ghtkn get` は使い続ける）
+- `manage_agent: true` なら、動いていない agent を ccc2 が起動する（GUI から切り離した子。新しいプロセスグループ。launchd は使わない）。
+  起動した pid は `~/.ccc2/ghtkn-agent.json`、出力は `~/.ccc2/logs/ghtkn-agent.log`。ccc2 が起動した agent が 0 以外で終われば、
+  GUI が開いている間だけ 10 分に 3 回まで起動し直す。0 で終われば人間が止めたとみなす（帯の「起動する」で起動し直せる）
+- ccc2 を終えても既定で止めない（`stop_on_exit: true` の取り方があれば、ccc2 が起動した agent だけ止める）
+- **unlock**: locked と分かると unlock の窓が出る（帯の「unlock…」でも開く）。初めて（initialized=false）は新しいパスフレーズを 2 回。
+  ccc2 は pty の中で `ghtkn agent unlock --enable-refresh` を動かし、プロンプトにパスフレーズを書いたらすぐ消す。5 回違えば止める（「後で」で戻る）
+- **ログイン**: 帯の「GitHub にログイン（ghtkn）」を押したときだけ `GHTKN_OPEN_BROWSER=false ghtkn auth [app]` を動かし、コード・URL・残り時間を窓に出す
+- CLI と agent の版が違えば「起動し直す」が出る（stop → start → unlock。人間が押したときだけ）
+- ghtkn が refresh の失敗の警告（漏れたかもしれない）を出したら、Main session に目立つ知らせを出す
+- エージェントには agent の socket を渡さない（ccc2 はエージェントの sandbox で socket を許す設定をしない）
+
+## 4. レビューへの打ち返しの流れ
+
+```
+ レビュー待ちのブランチ（PR を記録）
+   ├ 知る    人間が「レビューが来た」→ Main が pr_refresh / polling で ccc2 が気づいて Main に知らせる
+   ├ 起こす  Main が epic_create(feature=…, review_fix=true, pr_threads=[…])
+   ├ 直す    Epic Agent が pr_threads で読み、直してコミットし、pr_reply_draft で返信の下書き
+   ├ 閉じる  Epic を閉じると凍結中のブランチへ自動でマージ（フィーチャーブランチの仕組みのまま）
+   ├ 承認    人間がブランチの画面の PR の欄の「承認の窓を開く…」で下書きを確かめる
+   └ 送る    ccc2 が push（入れていれば）→ 返信 → 解決 の順に送り、読み直す
+```
+
+- 承認の窓では、下書きごとに送る・送らないを選べる。送る順（push → 返信 → 解決）を出す
+- push を入れていない Project で手元の先頭が PR の先頭と違えば「push してから承認してください」と出し、送るときにも確かめて送らない
+- 「直しを求める…」: コメントを、下書きを作った Epic Agent（動いていれば）か Main session に渡す。「送らない」は下書きを取り下げる
+- 途中で失敗したら残りは送らず、どこまで送ったかを Main session と Epic に残す。送れなかった下書きは窓から送り直せる
+- 送った後、PR の時点（`pr_rev`）を push した先頭にする
+- 返信は REST の `POST /pulls/{n}/comments/{先頭のコメント}/replies`、解決は GraphQL の `resolveReviewThread`（`viewerCanResolve` が偽なら送らない）。続けて送るときは 1 秒あける
+
+## 5. PR の作成
+
+- 画面: ブランチの画面の作業中のブランチの「PR にする」→ タイトル・説明を書いて「PR を作る」（人間が書いたものはそのまま承認とみなす）
+- Main session: 人間が頼んだら `pr_create(project, feature, title, body, draft?)` で下書きを置く → 人間が PR の欄の承認の窓で「承認して作る」
+- ccc2 はブランチを origin へ push し（同じ名前）、`POST /pulls` で PR を作り、PR の URL と番号を記録して、ブランチをレビュー待ち（凍結）にする。`feature_list` に `PR #<番号>` が出る
+- **stacked PR**: 子のフィーチャーブランチの PR の base は親のブランチ。親の PR がまだ無ければ断る（親から先に作る）
+- PR のマージは今までどおり、手元の分岐元を pull すると ccc2 が気づいて確定する。polling を入れていれば、マージ・クローズに気づいたときに Main session に知らせる（確定はしない）
+
+## 6. 通知
+
+| 出来事（通知の設定の名前） | いつ | 文 |
+|---|---|---|
+| GitHub の認証（`github_auth`） | 取り方が「再ログインが要る」・ghtkn の agent の状態のせいで取れない | 「GitHub の認証が要ります」 |
+| PR の送信の承認待ち（`github_approval`） | 下書き（返信・コメント・PR の作成）があるブランチ | 「PR の送信の承認待ち」 |
+
+Slack・macOS の通知には中身（ブランチ・PR・取り方の名前）を入れない。Main session には Task Board の知らせで詳しく届く。
+
+## 7. 実装
+
+| 場所 | 中身 |
+|---|---|
+| `crates/ccc2-github/` | トークンの取り方（`source.rs`）・メモリの覚え（`tokens.rs`）・REST/GraphQL（`api.rs`。ETag・401 の取り直し・rate limit と権限の見分け）・ghtkn（`ghtkn.rs`。STATUS・pty の unlock・device flow の読み取り）・push（`push.rs`）。通信は `http::Transport` を通す（試験は `Recorded`） |
+| `crates/ccc2-relay/src/fetch.rs` | HTTPS の要求を 1 回送る（hyper ＋ rustls。https だけ・リダイレクトを追わない・本文の上限） |
+| `crates/ccc2-board/src/github.rs` | 移行の手順 23 の表: `projects.github`（設定の JSON）・`pr_reads`（読んだ PR）・`pr_threads`（ccc2 の中の番号・`notified`）・`pr_drafts`（下書き。`approved` は `approve_pr_drafts` だけ）。meta の頼み `github.refresh:`・`github.send:`・`github.create:` と取り方の状態 `github.source:` |
+| `crates/ccc2-mcp/src/github.rs` | 道具（Main: `pr_status`・`pr_refresh`・`pr_create`。Epic Agent〔review_fix・連携を入れた Project だけ〕: `pr_threads`・`pr_reviews`・`pr_reply_draft`・`pr_comment_draft`・`pr_drafts`）。`epic_create` の `pr_threads` は `epic.pr_threads:<番号>` に置く |
+| `crates/ccc2/src/github/mod.rs` | アカウントごとのスレッド `Hub`（1 秒ごと）: 読み直しの頼み・polling・承認した送信・PR の作成・接続の確かめ。`workspace.rs` で起こす |
+| `crates/ccc2/src/github/ghtkn.rs` | ghtkn の agent の見張り（アカウント共通のスレッド）・起動・起動し直し・unlock・ログイン |
+| `crates/ccc2/src/ui/app/github.rs` | PR の欄・承認の窓・PR を作る欄・Project の編集の GitHub の欄・ghtkn の帯と窓 |
+| `crates/ccc2/src/cli.rs` | `ccc2 github-credential`（push のときの credential helper） |
+
+- 読みの順: `GET /pulls/{n}` → `/pulls/{n}/reviews` → `/pulls/{n}/comments` → `/issues/{n}/comments`（どれも ETag 付き。304 は数えない）。
+  どれかが変わった・頼まれた・5 分たったときだけ GraphQL の `reviewThreads` を読む
+- スレッドの「新しい」は、未解決で、Main session に知らせた時点（`notified`）よりコメントが増えたもの。自分の返信を送ったら `notified` を 1 足す
+- 試験: `cargo test -p ccc2-github -p ccc2-mcp -p ccc2`（録画した応答・偽の gh・偽の push。実際の GitHub・ghtkn の agent には触らない）

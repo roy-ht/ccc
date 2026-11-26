@@ -122,6 +122,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 | `~/.ccc2/accounts/<ID>/worktrees/` | Epic 用の git worktree |
 | `~/.ccc2/accounts/<ID>/mcp/` | エージェントに渡す MCP の設定 |
 | `~/.ccc2/accounts/<ID>/logs/` | 片付けた Epic Agent の最後の画面、書き換えられた設定（`tampered-*`） |
+| `~/.ccc2/ghtkn-agent.json`・`~/.ccc2/logs/ghtkn-agent.log` | ccc2 が起動した ghtkn の agent の pid と出力（GitHub 連携で `manage_agent` のときだけ。`docs/ccc2-github-pr.md` 3 章） |
 | macOS の Keychain（サービス名 `ccc2 secret`） | secret の値 |
 
 `CCC2_HOME` で `~/.ccc2` の場所を変えられる（`just dev` は `~/.ccc2-dev`。こちらにも config.json と profile を用意する）。

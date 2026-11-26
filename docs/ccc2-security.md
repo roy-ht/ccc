@@ -22,6 +22,8 @@ EDR（Endpoint Detection and Response）の検知をきっかけに調べた結�
 | ccc2 exec | `ccc2 exec --relay … -- claude …` | エージェントの直前に挟まるプロセス。secret を環境変数で渡し、API の中継（127.0.0.1 の TLS）を動かす。claude と同じだけ生きる |
 | claude | Claude Code（Anthropic が署名） | エージェント本体。利用者の指示で git・gh・ビルドなどを走らせる |
 | ccc2-mcp | `ccc2.app/Contents/MacOS/ccc2-mcp` | claude が MCP サーバーとして起動する。Task Board に報告するための窓口（標準入出力だけで話す） |
+| ghtkn agent（GitHub 連携で設定したときだけ） | 利用者の PATH の `ghtkn agent start` | ghtkn の agent。`manage_agent` のとき GUI が切り離した子として起動する（1.5）。人間が自分で起動したものは使うだけ |
+| ccc2 github-credential | `ccc2 github-credential get` | ccc2 が push するときだけ、git が起こす credential helper。親の ccc2 が渡した pipe から資格情報を読んで git に返す（1.5） |
 
 親子の関係は `ccc2-runtime serve → ccc2-runtime hold → ccc2 exec → claude → (git など)`。
 EDR の画面では、エージェントが走らせたコマンドの親（または祖先）に ccc2-runtime が出る。
@@ -34,6 +36,8 @@ ccc2-runtime は端末アプリと同じ立場で、エージェントの中で�
   claude には `NODE_EXTRA_CA_CERTS` で渡す）
 - 人間への状態の通知を Slack に送るよう設定したとき（2026-11 から）: GUI のプロセス（ccc2）が、利用者が貼った
   Slack の Incoming Webhook の URL（`https://hooks.slack.com/…`）へ HTTPS で POST する。詳しくは 1.3
+- GitHub の PR 連携を Project の設定で入れたとき（2026-11 から）: GUI のプロセス（ccc2）が、その Project のリポジトリの
+  GitHub の API（`api.github.com`、GHES なら `https://<host>/api/v3` と `/api/graphql`）へ HTTPS で読み書きする。詳しくは 1.5
 - ccc2 自身は、そのほかの通信をしない（自動更新もしない）
 
 ### 1.3 Slack の Webhook への送信（状態の通知）
@@ -69,6 +73,22 @@ ccc2 は閉じた Epic の成果を当て先のブランチへ自動でマージ
 
 - コマンドの中身（ネットワークに出るか・何を書き換えるか）は利用者が決める。ccc2 は制限しない
 - コマンドを書かなければ、ccc2 はテストを動かさない（既定は空）
+
+### 1.5 GitHub の PR 連携（Project の設定で入れたときだけ）
+
+PR のレビューを読み、人間が承認した返信・解決・push・PR の作成を送る（`docs/ccc2-github-pr.md`）。既定はすべて切ってある。
+
+| 項目 | 内容 |
+|---|---|
+| 通信する部品 | GUI のプロセス（ccc2）のアカウントごとのスレッド（`crates/ccc2/src/github/`）だけ。hyper ＋ rustls で送る（`curl`・`gh` は使わない）。証明書は API の中継と同じ PEM のファイル（3.2）で確かめ、https だけ、リダイレクトは追わない。エージェント（Main session・Epic Agent）は GitHub と話さず、MCP の道具は Task Board を読み書きするだけ |
+| 宛先 | Project の remote（`origin`）か設定に書いたリポジトリの、記録した PR だけ。PR の URL のリポジトリが違えば読まない |
+| いつ | 人間・Main session が読み直しを頼んだとき、polling を入れた Project でレビュー待ちの PR を定期に（既定 60 秒。ETag の条件付きの読み）、人間が画面で承認したとき（返信・解決・push・PR の作成） |
+| トークンを取る子プロセス | 利用者が選んだ取り方を、シェルを介さず引数の配列で起動する: `gh auth token --hostname <host>`（既定）・`ghtkn get -f json …`・`git credential fill`・利用者が設定に書いたコマンド（例: `op read …`）。標準入力は閉じ（`git credential fill` だけ要求の 3 行を渡す）、標準出力の 1 行目だけを読む。ほかに Keychain の ccc2 の項目（2.2）・起動のときの環境変数・GitHub App の秘密鍵（vault）も選べる |
+| ghtkn の agent | 利用者が「agent を ccc2 に任せる」（`manage_agent`）と設定したときだけ、`ghtkn agent start` を GUI から切り離した子（新しいプロセスグループ）として起動する。launchd には登録しない。ccc2 を閉じても既定では止めない（設定で止めるも選べる）。落ちたら GUI が開いている間だけ 10 分に 3 回まで起動し直す。状態は agent の socket に STATUS だけを送って読む |
+| unlock | ghtkn の agent の unlock は、ccc2 の画面の伏せ字の欄で受けたパスフレーズを、ccc2 が擬似端末（pty）の中で動かす `ghtkn agent unlock --enable-refresh` に書き、すぐメモリから消す。`osascript` などのパスワードを聞くダイアログは使わない。ログイン（device flow）は人間がボタンを押したときだけ `ghtkn auth`（ブラウザを自動では開かない）を動かし、コードと URL を画面に出す |
+| push | 人間が承認したときだけ、ccc2 が `git push` を動かす。資格情報は、ccc2 が作った pipe（CLOEXEC）に書き、git の子にだけ決まった番号の fd で渡し、git が起こす credential helper（ccc2 自身の `ccc2 github-credential get`）が読む。引数・環境変数（fd の番号だけ）・ファイルにトークンを載せない。手元の credential helper（osxkeychain・gh など）はその push では外す（トークンを保存させない） |
+| 秘密 | トークン・パスフレーズは GUI のプロセスのメモリにだけ置く（期限が分からないものは 5 分で捨てる）。ログ・Task Board・画面・通知・エージェントには出さず、外のコマンドの標準エラーを残すときはトークンの形を伏せる |
+| 通知 | Slack・macOS の通知には「GitHub の認証が要ります」「PR の送信の承認待ち」とだけ送る（PR の中身は入れない） |
 
 ## 2. 検知された振る舞いと原因
 
@@ -208,4 +228,8 @@ export しておけば ccc2 が取り込む）が、設定のほうが起動の�
   利用者が設定したときの Slack の Incoming Webhook への POST（中身を出さない短い文だけ。1.3）
 - 環境変数: エージェントの環境は、利用者のログインシェルの環境と同じ（ccc2 は `XDG_*` などの利用者の場所を書き換えない）。
   そのため、エージェントの git は利用者の設定どおりに動く（コミット者名、`commit.gpgsign` による署名など）
+- GitHub の PR 連携（Project で入れたときだけ）: GUI のプロセスだけが GitHub の API と HTTPS で話す。トークンは gh・ghtkn・
+  git credential・利用者のコマンドを子プロセスとして起動して取り、メモリにだけ置く。ghtkn の agent は設定したときだけ
+  切り離した子として起動しうる（launchd は使わない）。unlock は pty の中の `ghtkn agent unlock` にパスフレーズを書く（osascript は使わない）。
+  push のときだけ、git に一時の credential helper（ccc2 自身を pipe 経由で）を渡す（1.5）
 - 署名: 今は ad-hoc（Apple の証明書は無い）。Developer ID で署名・公証すれば、署名が無効という印は消える
