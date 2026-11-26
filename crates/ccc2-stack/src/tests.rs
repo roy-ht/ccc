@@ -875,3 +875,86 @@ fn check_runs_in_a_temporary_worktree() {
             .all(|w| !w.path.ends_with("check-wt"))
     );
 }
+
+/// #113 の形: Epic のブランチが途中で当て先を取り込み（git merge）、当て先が変えた行をさらに変えた。
+/// 記録した分岐の時点（Epic を作った時点）を基準に合わせると衝突に見えるが、実際の分かれ目
+/// （merge-base。取り込んだ当て先の先頭）を基準にすれば衝突しない（ふつうの git merge と同じ）。
+fn branch_that_took_in_target(name: &str) -> (Tmp, Repo, StackItem) {
+    let (tmp, repo) = setup(name);
+    // Epic: 分岐の時点から、a.txt の 2 行目を変える（当て先と同じ所）
+    let mut c = task_change(&repo, &tmp, 1, "a.txt", "1\nepic\n3\n");
+    // 当て先: 同じ行を別の内容に変える（ほかの Epic の成果）
+    fs::write(tmp.path().join("a.txt"), "1\nmain\n3\n").unwrap();
+    git(tmp.path(), &["commit", "-q", "-am", "main changes line 2"]);
+    // Epic のブランチが当て先を取り込み、衝突を直す（当て先の後ろへずらす）
+    let wt = tmp.path().join("wt-1");
+    let st = Command::new("git")
+        .current_dir(&wt)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(["merge", "-q", "main"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!st.success(), "取り込みで衝突する");
+    fs::write(wt.join("a.txt"), "1\nmain\nepic\n3\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "merge main"]);
+    // 取り込んだ後に、当て先と同じ行をさらに変える（#113 の 24 → 25 のずらし）
+    fs::write(wt.join("a.txt"), "1\nmain\nepic2\n3\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "renumber"]);
+    c.head_rev = repo.rev("ccc/task-1").unwrap();
+    (tmp, repo, c)
+}
+
+#[test]
+fn change_that_took_in_target_merges_with_real_merge_base() {
+    let (tmp, repo, c) = branch_that_took_in_target("took-in");
+    // 記録した分岐の時点は、当て先の今の先頭とのmerge-base より古い
+    let mb = repo.merge_base("main", &c.head_rev).unwrap();
+    assert_ne!(mb, c.base_rev);
+    assert_eq!(mb, repo.rev("main").unwrap());
+    let p = repo
+        .prepare_merge("main", std::slice::from_ref(&c))
+        .unwrap()
+        .expect("実際の分かれ目を基準にすれば衝突しない");
+    assert_eq!(
+        repo.tree_of(&p.head).unwrap(),
+        repo.tree_of(&c.head_rev).unwrap(),
+        "Epic のブランチの先頭と同じ中身になる"
+    );
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+        "1\nmain\n3\n",
+        "積み直すだけでは作業ディレクトリは変わらない"
+    );
+    assert!(!repo.is_merged_into("main", &c).unwrap());
+    assert!(
+        repo.replay_conflict("main", std::slice::from_ref(&c))
+            .unwrap()
+            .is_none()
+    );
+    let MergeOutcome::Merged(merged) = repo
+        .merge_into_branch("main", std::slice::from_ref(&c))
+        .unwrap()
+    else {
+        panic!("マージされる");
+    };
+    assert_eq!(
+        repo.tree_of(&merged).unwrap(),
+        repo.tree_of(&p.head).unwrap()
+    );
+    assert!(repo.is_merged_into("main", &c).unwrap());
+}
+
+#[test]
+fn change_that_took_in_target_still_conflicts_with_newer_target_changes() {
+    // 取り込んだ後に当て先がさらに同じ行を変えたら、本当の衝突として返す
+    let (tmp, repo, c) = branch_that_took_in_target("took-in-conflict");
+    fs::write(tmp.path().join("a.txt"), "1\nmain\nmain2\n3\n").unwrap();
+    git(tmp.path(), &["commit", "-q", "-am", "main changes again"]);
+    let r = repo
+        .prepare_merge("main", std::slice::from_ref(&c))
+        .unwrap();
+    let conflict = r.expect_err("本当の衝突");
+    assert_eq!(conflict.files, vec!["a.txt".to_string()]);
+}

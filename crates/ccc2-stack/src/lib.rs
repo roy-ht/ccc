@@ -423,6 +423,8 @@ impl Repo {
     ///   第 1 親からの差分（元の変更＋解消）だけを積み、第 2 親側の元の commit は積まない
     /// - 1 つずつでは積めないとき（途中の commit が衝突するなど）は、Change 全体を 1 つの commit にまとめて
     ///   3-way merge で積む（統合ツリーと同じ判定）。それでも衝突したら、衝突として返す
+    /// - 起点は記録した分岐の時点だが、Epic のブランチが当て先を取り込んで実際の分かれ目が進んでいれば、
+    ///   進んだ方を使う（`change_base`。ふつうの git merge と同じ判定になる）
     ///
     /// `sign` は作るコミットに署名するか（`commit_tree` を参照）。
     fn replay(
@@ -449,7 +451,7 @@ impl Repo {
         sign: bool,
     ) -> Result<std::result::Result<String, ReplayConflict>> {
         let head = self.rev(&c.head_rev)?;
-        let mb = self.rev(&c.base_rev)?;
+        let mb = self.change_base(&c.base_rev, onto, &head)?;
         let mut acc = onto.to_string();
         let mut stepwise = true;
         for commit in self.first_parent_commits(&mb, &head)? {
@@ -514,6 +516,28 @@ impl Repo {
     ) -> Result<Option<ReplayConflict>> {
         // 試しに積むだけ（作ったコミットは捨てる）なので署名しない
         Ok(self.replay(&self.rev(base)?, changes, false)?.err())
+    }
+
+    /// Change（`recorded..head`）を `onto` に合わせるときの基準（3-way merge の起点）。
+    ///
+    /// ふつうは記録した分岐の時点 `recorded` を使う。ただし Epic のブランチが途中で当て先を取り込んだ
+    /// （git merge した）ときは、実際の分かれ目 `git merge-base onto head` が `recorded` より先へ進んでいる。
+    /// そのときは進んだ方を使う（古い基準のままだと、取り込みで直した所や、取り込んだ後に当て先と同じ行を
+    /// 変えた所が、両側の変更に見えて衝突する）。`recorded` が merge-base の祖先でないとき
+    /// （Change を別の Change の上に積んだときなど）は `recorded` のまま。
+    pub fn change_base(&self, recorded: &str, onto: &str, head: &str) -> Result<String> {
+        let recorded = self.rev(recorded)?;
+        let out = self.run(&["merge-base", onto, head], &[])?;
+        let mb = out.stdout.trim();
+        if !out.ok || mb.is_empty() || mb == recorded {
+            return Ok(recorded); // 共通の祖先が無い・同じ
+        }
+        let anc = self.run(&["merge-base", "--is-ancestor", &recorded, mb], &[])?;
+        match anc.code {
+            0 => Ok(mb.to_string()),
+            1 => Ok(recorded),
+            _ => Err(GitError(format!("merge-base: {}", anc.stderr.trim()))),
+        }
     }
 
     /// `base..head` の first-parent の commit（古い順）。
@@ -1000,9 +1024,10 @@ impl Repo {
         if !grep.trim().is_empty() {
             return Ok(true);
         }
-        let mb = self
-            .try_rev(&change.base_rev)
-            .unwrap_or_else(|| base_rev.clone());
+        let mb = match self.try_rev(&change.base_rev) {
+            Some(r) => self.change_base(&r, &base_rev, &head)?,
+            None => base_rev.clone(),
+        };
         if self.commits(&mb, &head)?.is_empty() {
             return Ok(false); // 中身の無い Change
         }

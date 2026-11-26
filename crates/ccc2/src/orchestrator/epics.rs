@@ -548,18 +548,7 @@ impl Orchestrator {
     }
 }
 
-/// 閉じた Epic で、成果をまだ変更スタックに積んでいないか。
-/// Epic Agent の名前が記録されていない Epic（開き直した後、起動に失敗した扱いのまま閉じたなど）は、
-/// worktree が残っているものだけ（積む前に片付いたものを、積めないと知らせ続けないため）。
-pub(super) fn needs_change(t: &Epic) -> bool {
-    t.state == EpicState::Done
-        && !t.change_registered
-        && (t.agent.is_some()
-            || (!t.worktree_done
-                && t.workdir
-                    .as_deref()
-                    .is_some_and(|w| std::path::Path::new(w).is_dir())))
-}
+pub(super) use stack::needs_change;
 
 /// Epic Agent を起こすとき、同じ名前の前の端末をどうするか。
 #[derive(Debug, PartialEq)]

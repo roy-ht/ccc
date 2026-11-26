@@ -63,7 +63,7 @@ git を読む部分は、ccc2 の起動の処理の `stack::adopt_features`（�
 
 - 閉じたときの成果（`change_id` が Epic のもの・解消の Epic のもの・開き直した回のもの）は、Epic が完了してから。
   区切りの成果（`change_checkpoint`）は Epic が動いていてもよい
-- その Change の解消の Epic（`base=resolve:<Change>`）が動いていない
+- その Change の解消の Epic（`base=resolve:<Change>`）が動いていない。閉じていても、成果をまだ Change に記録していなければ待つ（`needs_change`。順番待ちは成果の記録より先に回るので、待たないと古い中身で試して衝突する）
 - `base=epic:<番号>` の Epic の成果は、元の Epic の片付いていない Change が無くなってから
 - 当て先のフィーチャーブランチに載せ替えの衝突の印が無い
 
@@ -78,6 +78,9 @@ git を読む部分は、ccc2 の起動の処理の `stack::adopt_features`（�
 1. 当て先が `HEAD`・無い・取り下げかマージ済みなら、理由を `blocked` に書いて知らせる。
    直接のマージを許さない Project で当て先が幹なら、`held` にする
 2. `Repo::prepare_merge` で当て先の今の先頭の上に積み直す（参照は動かさない）。衝突したら印を付け、直しの Epic を起こす
+   積み直しの起点は Change の分岐の時点（`base_rev`）だが、Epic のブランチが当て先を取り込んで実際の分かれ目
+   （`git merge-base <当て先> <先頭>`）が先へ進んでいれば、進んだ方を使う（`Repo::change_base`。ふつうの `git merge` と同じ判定。
+   取り込みの済んだ所を衝突と見誤らない）。載せ替え・中身が入ったかの判定（`is_merged_into`）も同じ起点を使う
 3. 積み直した結果が今の先頭と同じなら、中身はすでに入っていたとしてマージ済みにする
 4. テストが無ければ `advance`。あれば裏のスレッドで `Repo::run_check` を流し、`blocked` を「マージの前のテストを流しています」にする
 5. `advance` は `Repo::advance_branch` で当て先を fast-forward で進める（マージの commit は作らない）。

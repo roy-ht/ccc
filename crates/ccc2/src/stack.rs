@@ -957,6 +957,21 @@ pub fn process_merge_queue(board: &Board, paths: &Paths, q: &mut MergeQueue) -> 
     out
 }
 
+/// 閉じた Epic で、成果をまだ変更スタックに積んでいないか。
+/// Epic Agent の名前が記録されていない Epic（開き直した後、起動に失敗した扱いのまま閉じたなど）は、
+/// worktree が残っているものだけ（積む前に片付いたものを、積めないと知らせ続けないため）。
+/// ブランチの無い Epic は積まない（積むものが無い）。
+pub fn needs_change(t: &Epic) -> bool {
+    t.state == EpicState::Done
+        && !t.change_registered
+        && t.branch.is_some()
+        && (t.agent.is_some()
+            || (!t.worktree_done
+                && t.workdir
+                    .as_deref()
+                    .is_some_and(|w| std::path::Path::new(w).is_dir())))
+}
+
 /// 順番が来ているか（Epic が閉じている・依存する Epic の成果がマージ済み・当て先が使える）。
 fn ready(board: &Board, epics: &[Epic], all: &[Change], c: &Change) -> bool {
     let Some(e) = c.epic_id.and_then(|id| epics.iter().find(|e| e.id == id)) else {
@@ -969,12 +984,12 @@ fn ready(board: &Board, epics: &[Epic], all: &[Change], c: &Change) -> bool {
     if main_change && e.state != EpicState::Done {
         return false;
     }
-    // 解消の Epic が動いていれば待つ
+    // 解消の Epic が動いていれば待つ。閉じていても、成果をまだ Change に記録していなければ待つ
+    // （記録の前に試すと古い中身のまま衝突し、要らない解消の Epic を起こす）
     let fixing = format!("resolve:{}", c.id);
-    if epics
-        .iter()
-        .any(|x| x.base.as_deref() == Some(fixing.as_str()) && !x.state.is_finished())
-    {
+    if epics.iter().any(|x| {
+        x.base.as_deref() == Some(fixing.as_str()) && (!x.state.is_finished() || needs_change(x))
+    }) {
         return false;
     }
     // base=epic:<番号> で積んだ Epic は、元の Epic の成果がマージされるまで待つ
@@ -1922,6 +1937,7 @@ mod tests {
         board.set_epic_state(t.id, EpicState::Done).unwrap();
         let t = board.get_epic(t.id).unwrap();
         let msg = register_change(&board, &t).unwrap().unwrap();
+        board.set_change_registered(t.id, true).unwrap(); // オーケストレーターと同じく、積んだ印を付ける
         assert!(msg.contains("更新しました"), "{msg}");
 
         // Change は増えず、元の Change が新しいブランチで衝突なしになり、自動でマージされる
@@ -1946,6 +1962,64 @@ mod tests {
                 .any(|x| x.contains(&format!("Epic #{} で解消した内容", fix.id))),
             "解消した結果であることを知らせる: {texts:?}"
         );
+    }
+
+    /// 解消の Epic が閉じてから、その成果を Change に記録するまでの間は、古い Change でマージを試し直さない
+    /// （マージの順番待ちは成果の記録より先に回る。試し直すと古い中身のまま衝突し、要らない解消の Epic を起こしていた）
+    #[test]
+    fn closed_fix_waits_until_its_result_is_registered() {
+        let (_t, repo, board, paths) = setup();
+        let project = board
+            .create_project(&NewProject {
+                name: "p".into(),
+                dir: repo.display().to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mk = |title: &str| NewEpic {
+            cwd: repo.display().to_string(),
+            project_id: Some(project.id),
+            ..NewEpic::new(title, "g")
+        };
+        run_epic(&board, &paths, mk("一"), Some(&project), |wd| {
+            std::fs::write(wd.join("a.txt"), "one\n").unwrap()
+        });
+        run_epic(&board, &paths, mk("二"), Some(&project), |wd| {
+            std::fs::write(wd.join("a.txt"), "two\n").unwrap()
+        });
+        merge_now(&board, &paths);
+        let second = board.list_changes().unwrap()[1].clone();
+        let fixes = || {
+            board
+                .list_epics()
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.base.as_deref() == Some(format!("resolve:{}", second.id).as_str()))
+                .collect::<Vec<_>>()
+        };
+        let fix = fixes().pop().expect("解消の Epic を自動で起こす");
+        assign_worktree(&board, &paths, &fix, Some(&project)).unwrap();
+        let t = board.get_epic(fix.id).unwrap();
+        let wd = PathBuf::from(t.workdir.as_deref().unwrap());
+        std::fs::write(wd.join("a.txt"), "one\ntwo\n").unwrap();
+        // 閉じた（まだ成果を記録していない）
+        board.set_epic_state(t.id, EpicState::Done).unwrap();
+        let texts = merge_now(&board, &paths);
+        assert!(texts.is_empty(), "{texts:?}");
+        assert_eq!(fixes().len(), 1, "2 回目の解消の Epic を起こさない");
+        assert_eq!(
+            board.get_change(second.id).unwrap().state,
+            ChangeState::Stacked
+        );
+        // 成果を記録したら、解消した内容でマージする
+        register_change(&board, &board.get_epic(t.id).unwrap()).unwrap();
+        board.set_change_registered(t.id, true).unwrap();
+        merge_now(&board, &paths);
+        assert_eq!(
+            board.get_change(second.id).unwrap().state,
+            ChangeState::Merged
+        );
+        assert_eq!(git(&repo, &["show", "main:a.txt"]), "one\ntwo\n");
     }
 
     /// 解消の Epic が 2 回続けて失敗したら、自動では起こさない（人間の判断を待つ）
