@@ -32,7 +32,8 @@ lindera-sqlite/
 *.sw?
 
 # Private notes (public リポジトリでは追跡しない)
-changelog/
+# changelog は worktree では本来の場所へのリンクになる（末尾に / を付けるとリンクに効かない）
+changelog
 specs/
 CLAUDE.md
 CLAUDE_CONDUCT.md
