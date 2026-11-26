@@ -19,6 +19,7 @@ mod chat;
 mod clear_recall;
 mod detail;
 mod dev;
+mod github;
 mod header;
 mod layout;
 mod links;
@@ -125,6 +126,8 @@ struct ProjectForm {
     trunk_merge: bool,
     /// PR のマージの方式
     method: PrMergeMethod,
+    /// GitHub 連携の設定（github.rs）
+    gh: GithubSettings,
 }
 
 /// 左のパネルに出すもの。
@@ -305,6 +308,9 @@ pub struct BoardApp {
     /// 「直近の会話の記憶を消す」の確認の窓を開いているか（clear_recall.rs）
     clear_recall_open: bool,
     clear_recall_focus: gpui::FocusHandle,
+    /// GitHub の PR 連携の画面の状態と入力欄（github.rs）
+    gh: github::GhUi,
+    gh_in: github::GhInputs,
     instr_input: Entity<TextInput>,
     main_input: Entity<TextInput>,
     login_input: Entity<TextInput>,
@@ -585,6 +591,8 @@ impl BoardApp {
             main_menu_open: false,
             clear_recall_open: false,
             clear_recall_focus: cx.focus_handle(),
+            gh: Default::default(),
+            gh_in: github::GhInputs::new(cx),
             instr_input,
             main_input,
             login_input,
@@ -1283,6 +1291,7 @@ impl Render for BoardApp {
             .children(self.text_menu_view(cx))
             .children(self.resize_overlay(cx))
             .children(self.clear_recall_dialog(cx))
+            .children(self.ghtkn_dialog(cx))
     }
 }
 

@@ -32,6 +32,7 @@ impl BoardApp {
         self.pf_merge_test
             .update(cx, |i, cx| i.set_text(&merge_test, cx));
         self.pf_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        let gh = self.load_github_form(editing, cx);
         self.project_form = Some(ProjectForm {
             editing,
             error: None,
@@ -41,6 +42,7 @@ impl BoardApp {
             method: p
                 .as_ref()
                 .map_or(PrMergeMethod::Squash, |p| p.pr_merge_method),
+            gh,
         });
         cx.notify();
     }
@@ -80,6 +82,7 @@ impl BoardApp {
         }
         let off = !form.auto_cleanup;
         let (trunk_merge, method) = (form.trunk_merge, form.method);
+        let gh = self.gh_in.settings(&form.gh, cx);
         let trunk = self.pf_trunk.read(cx).text();
         let merge_test = self.pf_merge_test.read(cx).text();
         let res = match form.editing {
@@ -88,6 +91,7 @@ impl BoardApp {
         }
         .and_then(|p| {
             self.board.set_project_auto_cleanup_off(p.id, off)?;
+            self.board.set_project_github(p.id, &gh)?;
             self.board.set_project_branching(
                 p.id,
                 Some(trunk.as_str()),
@@ -622,6 +626,7 @@ impl BoardApp {
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
                         "対象ブランチへマージする前に、積み直した結果で動かすコマンド（任意。CI の代わり）。空白で区切って、シェルを介さずに動かす（| や && などは使えない）。落ちたらマージせず、直しの Epic を自動で起こす",
                     ))
+                    .child(self.github_form_section(cx))
                     .child(field("追加の指示", self.pf_instructions.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
                         "この Project の Epic Agent だけに渡す指示（Markdown）。役割の説明（--append-system-prompt）の後ろに足すので、worktree にファイルは作らない。直すと次に起動する（やり直す・開き直す）Epic Agent から効き、動いている Epic Agent には効かない。Main session には project_focus の結果で見える",

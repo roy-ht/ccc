@@ -44,7 +44,7 @@ pub(super) struct FeatureConfirm {
 /// すぐに行う、フィーチャーブランチへの操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FeatureOp {
-    /// PR にする（今は何もしない。GitHub 連携の Epic で、PR を作り、レビュー中〔凍結〕へ自動で切り替える処理をつなぐ）
+    /// PR にする（GitHub 連携の「PR の作成」を入れた Project なら、PR を作る欄・承認の窓を開く。github.rs）
     Pr,
     /// 分岐元の今の先頭へ載せ替える
     Restack,
@@ -74,13 +74,14 @@ impl BoardApp {
                 .gap_4()
                 .overflow_y_scroll()
                 .child(self.stack_filter_bar(cx))
+                .children(self.ghtkn_bar(cx))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
                         .child(div().flex_1().min_w_0().text_xs().text_color(theme::dim()).child(
-                            "流れ: フィーチャーブランチを作る → Epic の対象ブランチにする（閉じると自動でマージ）→ PR を出す（「PR にする」は GitHub 連携で使えるようになる予定）→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上に載せ替えます（すぐ確かめるなら「今すぐ確かめる」）",
+                            "流れ: フィーチャーブランチを作る → Epic の対象ブランチにする（閉じると自動でマージ）→ PR を出す（「PR にする」。Project の編集で GitHub 連携の「PR の作成」を入れると、ccc2 が push して PR を作る）→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上に載せ替えます（すぐ確かめるなら「今すぐ確かめる」）",
                         ))
                         .child(button(
                             "stack-refresh",
@@ -631,7 +632,7 @@ impl BoardApp {
         let mut buttons: Vec<AnyElement> = vec![];
         if !trunk {
             if f.state == FeatureState::Open {
-                // 今は何もしない（GitHub 連携の Epic で、PR を作ってレビュー中〔凍結〕へ自動で切り替える処理をつなぐ）
+                // GitHub 連携の「PR の作成」を入れた Project なら PR を作る欄を開く（入れていなければ案内だけ）
                 buttons.push(op("pr", "PR にする", theme::accent(), FeatureOp::Pr));
             }
             // 自動で確定できなかった（後継が決まらない）ときだけ出す
@@ -700,6 +701,9 @@ impl BoardApp {
                     cx,
                 ),
             ));
+        }
+        if let Some(pr) = self.pr_section(f, cx) {
+            block = block.child(pr);
         }
         if let Some(confirm) = self.feature_confirm.as_ref().filter(|c| c.ask.id() == id) {
             block = block.child(self.feature_confirm_view(p, feats, f, confirm, cx));
@@ -1220,7 +1224,7 @@ impl BoardApp {
         };
         let res = match op {
             FeatureOp::Pr => {
-                self.request_pr(&f);
+                self.open_pr_form(&f, cx);
                 return;
             }
             FeatureOp::Restack => features::request_restack(&self.board, &f, "human"),
@@ -1235,15 +1239,6 @@ impl BoardApp {
         }
         self.reload();
         cx.notify();
-    }
-
-    /// 「PR にする」。今は何もしない（短い表示だけ）。
-    /// GitHub 連携の Epic で、ここから PR を作り、作れたら `features::mark_in_review` でレビュー中（凍結）へ切り替える。
-    pub(super) fn request_pr(&mut self, f: &Feature) {
-        self.flash(format!(
-            "{} の「PR にする」はまだ使えません（GitHub 連携で入る予定）",
-            f.name
-        ));
     }
 
     /// 確かめの欄を開く（None で閉じる）。
