@@ -1,4 +1,5 @@
-//! 文の中の Epic・Task・レビュー・Bundle・Change の番号のリンク（見つけ方は ui/refs.rs）。
+//! 文の中の Epic・Task・レビュー・Change の番号のリンク（見つけ方は ui/refs.rs）。
+//! Bundle は外したので、過去のやり取りの `Bundle #N` はリンクにせず文字のまま出す。
 //! 実在の判定に使う索引と、押したときに開く処理（Markdown でない文の描き方は text_select.rs）。
 
 use super::*;
@@ -11,7 +12,6 @@ pub(super) struct RefIndex {
     tasks: HashSet<(i64, i64)>,
     /// レビューの番号 → (Epic の番号, Diff か)
     reviews: HashMap<i64, (i64, bool)>,
-    bundles: HashSet<i64>,
     changes: HashSet<i64>,
 }
 
@@ -33,10 +33,6 @@ impl RefIndex {
                 .iter()
                 .map(|r| (r.id, (r.epic_id, r.kind == ReviewKind::Diff)))
                 .collect(),
-            bundles: stacks
-                .iter()
-                .flat_map(|s| s.bundles.iter().map(|b| b.id))
-                .collect(),
             changes: stacks
                 .iter()
                 .flat_map(|s| s.changes.iter().map(|c| c.id))
@@ -49,14 +45,14 @@ impl RefIndex {
             Ref::Epic(n) => self.epics.contains(&n),
             Ref::Task(e, n) => self.tasks.contains(&(e, n)),
             Ref::Review(n) => self.reviews.contains_key(&n),
-            Ref::Bundle(n) => self.bundles.contains(&n),
+            Ref::Bundle(_) => false,
             Ref::Change(n) => self.changes.contains(&n),
         }
     }
 }
 
 impl BoardApp {
-    /// 番号のリンクを押したとき: その Epic・Task・レビュー・Bundle・Change を開く
+    /// 番号のリンクを押したとき: その Epic・Task・レビュー・Change を開く
     /// （通知を押したときと同じく、表示を切り替えてから選ぶ）。
     pub(super) fn open_ref(&mut self, r: Ref, cx: &mut Context<Self>) {
         if !self.refs.known(r) {
@@ -83,10 +79,8 @@ impl BoardApp {
                     self.open_diff_review(n, cx);
                 }
             }
-            Ref::Bundle(n) => {
-                self.view = View::Stack;
-                self.select(Sel::Bundle(n), cx);
-            }
+            // Bundle は外した（known で断るのでここには来ない）
+            Ref::Bundle(_) => {}
             Ref::Change(n) => {
                 self.view = View::Stack;
                 self.select(Sel::Change(n), cx);

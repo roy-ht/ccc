@@ -6,7 +6,7 @@
 - 通知の先: **macOS の通知**（通知センター）と **Slack の Incoming Webhook**
 - **一方向だけ**。通知から答える・承認することはしない（答えは ccc2 の画面で）
 - **文に中身を出さない**。出すのは「どのアカウントの、どの Project の、どの番号が、どんな状態か」だけ
-  - 例: `[Claude Max] ccc の #30 が確認待ちで停止中` / `[LLM 基盤] xxx の Bundle #3 が承認待ち`
+  - 例: `[Claude Max] ccc の #30 が確認待ちで停止中` / `[LLM 基盤] xxx の Change #3 がマージの確認待ち`
   - Epic の題名・本文・相談の中身・ファイル名・コマンドは出さない
 - アカウントの表示名（設定の名前。無ければ ID）を先頭の `[…]` に入れる。各アカウントの ccc2 がそれぞれ通知を出す
 
@@ -22,12 +22,12 @@
 | 人間への質問 | `[A] ccc の #36 が人間の判断待ち（質問）` | Epic Agent が質問（AskUserQuestion）で止まった | 同上 |
 | レビューの依頼 | `[A] ccc の #36 が人間の判断待ち（レビューの依頼）` | やり取り「レビュー依頼」 | レビューに結果を返した・取り下げた |
 | Main session の確認・質問 | `[A] Main session が人間の判断待ち（権限の確認・質問）` | Main session が止まった（OSC 7501） | Main が動き出した |
-| Bundle の承認待ち | `[A] ccc の Bundle #20 が承認待ち` | Bundle の状態「提案中」（自動で進めないもの） | 承認・却下などで状態が変わった |
-| 衝突 | `[A] ccc の #29 の Change が衝突` / `[A] ccc の Bundle #19 が衝突で失敗` | Change の衝突・Bundle の衝突での失敗 | 衝突が解けた |
+| マージの確認待ち | `[A] ccc の Change #20 がマージの確認待ち` | Change の状態「マージの確認待ち」（`hold` の Epic の成果・移行で止めたもの） | 「マージする」・取り下げで状態が変わった |
+| 衝突 | `[A] ccc の #29 の Change が衝突` | Change の衝突の印（自動のマージで当て先と衝突した） | 衝突が解けた |
 | worktree の片付けの判断待ち | `[A] ccc の #29 の worktree が片付けの判断待ち` | 片付けずに残した worktree | worktree が無くなった |
 | 認証切れ | `[A] 認証が切れて停止中（ログインが要る）` | 認証の状態 | ログインした |
 | Epic の完了・失敗・中止 | `[A] ccc の #30 が完了` / `が失敗` / `が中止` | Epic の状態 | （お知らせ。消さない） |
-| Bundle の成功・失敗 | `[A] ccc の Bundle #19 のマージが完了` / `のマージに失敗` / `の PR 用ブランチを作成` | Bundle の結果のやり取り | （お知らせ） |
+| マージの完了・失敗 | `[A] ccc の Change #19 のマージが完了` / `のマージが止まっている` | ccc2 が書いた Change のマージの結果のやり取り（止まっているのは、未コミットの変更・テストの失敗などで待っているもの。衝突は上の行） | （お知らせ） |
 
 - 上の 10 行（確認待ち〜認証切れ）は **要対応**: 片付いたら macOS の通知を通知センターから消す。出す前に片付いたものは出さない
 - 下の 2 行は **お知らせ**: 片付けるものが無い
@@ -42,7 +42,7 @@
   - 片付いたら `resolved_at` を書く。片付いて 7 日経った行は消す
 - **使い始めたとき**（台帳の続きの印 `notify_cursor` が無いとき）は、今ある状態を黙って台帳に書くだけにする（古い完了などを一度に流さない）
 - macOS の通知: GUI のスレッドが vendor の gpui の `show_system_notification`（`UNUserNotificationCenter`）で出す
-  - 押す（本文・「開く」）と、そのアカウントのウィンドウを開いて対象（Epic・Bundle）を選ぶ。ccc2 を終えた後に押しても、起動し直して開く
+  - 押す（本文・「開く」）と、そのアカウントのウィンドウを開いて対象（Epic・Change）を選ぶ。ccc2 を終えた後に押しても、起動し直して開く
   - **そのアカウントのウィンドウを見ている（前にある）ときは出さない**
   - 一度に 5 件以上になったとき（起動し直したときなど）は、1 つにまとめる（「通知が N 件あります」）
   - 静かにする時間は macOS の集中モード（おやすみモード）に任せる
@@ -70,7 +70,7 @@
 | 項目 | 意味 | 既定 |
 |---|---|---|
 | `mac` / `slack` | 通知の先ごとの on/off | どちらも on |
-| `mac_off` / `slack_off` | その先に出さない出来事（`epic_reported` `ask` `permission` `question` `review` `main_blocked` `bundle_proposed` `conflict` `worktree_kept` `auth_expired` `epic_done` `epic_failed` `epic_cancelled` `bundle_done` `bundle_failed`） | 空（すべて出す） |
+| `mac_off` / `slack_off` | その先に出さない出来事（`epic_reported` `ask` `permission` `question` `review` `main_blocked` `bundle_proposed` `conflict` `worktree_kept` `auth_expired` `epic_done` `epic_failed` `epic_cancelled` `bundle_done` `bundle_failed`）。`bundle_proposed`・`bundle_done`・`bundle_failed` は前の Bundle の通知の名前のままで、今はそれぞれマージの確認待ち・マージの完了・マージの失敗（止まっている）を指す（前の設定を引き継ぐため） | 空（すべて出す） |
 | `slack_delay_min` | 要対応を Slack に送るのを遅らせる分数。その時間が経っても片付いていないときだけ送る（画面や macOS の通知で気づいて片付けたものは Slack に出さない）。お知らせは遅らせない | 0（すぐ送る） |
 
 - **Webhook の URL は設定ファイルに書かない**。設定の画面で貼り付けると Keychain（ccc2 の 1 項目）に入る。
@@ -107,7 +107,7 @@
    - 「保存済み（URL は表示しません）」になる
 3. 「試しに通知を出す」を押す → Slack のチャンネルに `[ccc2] 通知の試しです（設定の画面から送りました）` が届き、
    画面に「Slack に送りました（HTTP 200）」と出る。macOS の通知も出る（初めてのときは macOS が許可を聞く）
-4. 実際の出来事で確かめる: 何かの Epic が確認待ちになる（または Bundle を提案させる）と、
+4. 実際の出来事で確かめる: 何かの Epic が確認待ちになる（または `hold` の Epic を閉じて、マージの確認待ちにする）と、
    `[アカウント名] Project の #番号 が確認待ちで停止中` が macOS と Slack に届く。macOS の通知を押すとその Epic が選ばれた画面が開く
    - ウィンドウを前に出して見ているアカウントの出来事は、macOS には出さない（Slack には送る）
 5. 試し終えて止めたいときは、「Slack」を off にするか、「消す」で URL を消す

@@ -29,11 +29,6 @@ impl BoardApp {
                 .get_change(id)
                 .ok()
                 .map(|c| self.change_detail(&c, cx)),
-            Sel::Bundle(id) => self
-                .board
-                .get_bundle(id)
-                .ok()
-                .map(|b| self.bundle_detail(&b, cx)),
         }
     }
 
@@ -150,6 +145,7 @@ impl BoardApp {
                     .child(self.sel_text(format!("Epic #{id}"))),
             )
             .child(chip(t.state.label(), state_color(t.state)))
+            .when(t.hold, |d| d.child(chip("自動マージ OFF", theme::warn())))
             .child(div().flex_1())
             .child(button(
                 "explorer",
@@ -257,8 +253,45 @@ impl BoardApp {
             )
         })
         .when_some(t.known_base_branch().map(str::to_string), |d, b| {
-            d.child(self.meta_row("基準のブランチ", format!("{b}（分岐元・マージ先）")))
+            d.child(self.meta_row(
+                "対象ブランチ",
+                format!(
+                    "{b}{}",
+                    if t.review_fix {
+                        "（レビュー対応）"
+                    } else {
+                        ""
+                    }
+                ),
+            ))
         })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(self.meta_row(
+                    "自動マージ",
+                    if t.hold {
+                        "OFF".to_string()
+                    } else {
+                        "ON".to_string()
+                    },
+                ))
+                .when(!t.state.is_finished(), |d| {
+                    // トグル: 押すと ON / OFF が入れ替わる
+                    d.child(button(
+                        "epic-hold",
+                        if t.hold {
+                            "ON にする"
+                        } else {
+                            "OFF にする"
+                        },
+                        theme::dim(),
+                        cx.listener(move |this, _, _, cx| this.toggle_epic_hold(id, cx)),
+                    ))
+                }),
+        )
         .when_some(t.branch_removed.clone(), |d, h| {
             d.child(self.meta_row(
                 "片付け",
@@ -269,7 +302,7 @@ impl BoardApp {
             ))
         })
         .when_some(t.branch.clone(), |d, b| {
-            d.child(self.meta_row("ブランチ", b))
+            d.child(self.meta_row("一時ブランチ", b))
         })
         .when(!t.depends_on.is_empty(), |d| {
             d.child(
@@ -309,7 +342,7 @@ impl BoardApp {
         .when_some(agent.and_then(|a| a.info.clone()), |d, i| {
             d.child(self.meta_row("状態", i.summary()))
                 .when_some(i.branch.filter(|_| t.branch.is_none()), |d, b| {
-                    d.child(self.meta_row("ブランチ", b))
+                    d.child(self.meta_row("一時ブランチ", b))
                 })
         })
         .when_some(self.usage.get(&id).cloned(), |d, u| {

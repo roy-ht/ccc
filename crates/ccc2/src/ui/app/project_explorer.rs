@@ -79,19 +79,8 @@ mod tests {
 
     fn project(host: Option<&str>, dir: &str) -> Project {
         Project {
-            id: 1,
-            name: "p".into(),
             host: host.map(Into::into),
-            dir: dir.into(),
-            color: 0,
-            created_at: 0,
-            updated_at: 0,
-            shared: vec![],
-            copied: vec![],
-            cleanup: vec![],
-            instructions: String::new(),
-            auto_cleanup_off: false,
-            created_by: "human".into(),
+            ..crate::ui::app::changes::tests::project(1, "p", dir)
         }
     }
 

@@ -541,6 +541,7 @@ fn change_resolve_and_worktree_cleanup() {
             change_id: "cid".into(),
             title: "x".into(),
             base_branch: "main".into(),
+            held: false,
         })
         .unwrap();
     let (err, _) = call(&s, "change_resolve", json!({"change_id": c.id}));
@@ -586,6 +587,7 @@ fn main_drops_a_change_with_a_reason() {
             change_id: "cid".into(),
             title: "会話欄".into(),
             base_branch: "main".into(),
+            held: false,
         })
         .unwrap();
     s.board.set_change_conflict(c.id, Some("a.txt")).unwrap();
@@ -610,14 +612,10 @@ fn main_drops_a_change_with_a_reason() {
         m.body
     );
     assert_eq!(m.author, "main");
-    assert_eq!(
-        s.board.take_stack_rebuilds().unwrap(),
-        vec!["/src/web".to_string()]
-    );
     // 状態は stack_status にも出る（既定の形では件数だけ、state=all で行が出る）・二度は取り下げられない
     let (_, st) = call(&s, "stack_status", json!({}));
     assert!(
-        !st.contains("[取り下げ]") && st.contains("Change（取り下げ 1 件）"),
+        !st.contains("[取り下げ]") && st.contains("省略したもの: 取り下げ 1 件"),
         "{st}"
     );
     let (_, st) = call(&s, "stack_status", json!({"state": "all"}));
@@ -917,7 +915,7 @@ fn closing_checks_criteria_and_waives_with_reason() {
         "epic_reopen",
         json!({"epic_id": id, "reason":"文書も直す"}),
     );
-    assert!(!err && text.contains("前の Change に足されます"), "{text}");
+    assert!(!err && text.contains("前の成果に足されます"), "{text}");
     assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Pending);
     assert!(
         m.board
@@ -1313,55 +1311,6 @@ fn diff_review_carries_line_comments() {
     assert!(err, "{text}");
 }
 
-/// bundle_propose は mode（pr / merge）を選べる。既定は pr。stack_status に mode と基準のブランチが出る
-#[test]
-fn bundle_propose_chooses_pr_or_merge() {
-    let s = with_projects();
-    let c = s
-        .board
-        .add_change(&ccc2_board::NewChange {
-            epic_id: None,
-            repo: "/src/web".into(),
-            branch: "ccc/b/epic-1".into(),
-            base_rev: "a".into(),
-            head_rev: "b".into(),
-            change_id: "cid".into(),
-            title: "x".into(),
-            base_branch: "main".into(),
-        })
-        .unwrap();
-    s.board.set_meta("stack.base:/src/web", "main").unwrap();
-    let (err, text) = call(
-        &s,
-        "bundle_propose",
-        json!({"repo":"/src/web","change_ids":[c.id],"title":"t"}),
-    );
-    assert!(!err && text.contains("PR 用のブランチ"), "{text}");
-    let (err, text) = call(
-        &s,
-        "bundle_propose",
-        json!({"repo":"/src/web","change_ids":[c.id],"title":"t","mode":"merge"}),
-    );
-    assert!(
-        !err && text.contains("マージ") && text.contains("承認を待ちます"),
-        "{text}"
-    );
-    let bs = s.board.list_bundles().unwrap();
-    assert_eq!(bs[0].mode, ccc2_board::BundleMode::Merge);
-    assert_eq!(bs[1].mode, ccc2_board::BundleMode::Pr);
-    let (err, _) = call(
-        &s,
-        "bundle_propose",
-        json!({"repo":"/src/web","change_ids":[c.id],"title":"t","mode":"push"}),
-    );
-    assert!(err);
-    let (_, text) = call(&s, "stack_status", json!({}));
-    assert!(
-        text.contains("mode=merge") && text.contains("/src/web: main"),
-        "{text}"
-    );
-}
-
 /// Task の covers で Epic の完了条件を覆うと、report_done で書かなくても Task の結果で埋まる
 #[test]
 fn task_results_fill_the_report() {
@@ -1424,7 +1373,7 @@ fn instructions_ask_for_coarse_epics_and_tasks() {
         drop["description"]
             .as_str()
             .unwrap()
-            .contains("すでに同じ内容が基準のブランチに取り込まれている古い Change")
+            .contains("人間が「マージしない」と決めた確認待ちのもの")
     );
     assert_eq!(
         drop["inputSchema"]["required"],
@@ -1439,82 +1388,6 @@ fn instructions_ask_for_coarse_epics_and_tasks() {
             .contains("大きめに切る")
     );
     assert_eq!(add["inputSchema"]["required"], json!(["title", "goal"]));
-}
-
-/// stack_status は Bundle を先に並べ、含まれる Change をその下に入れ子にする。Change 側には所属する Bundle が出る。
-/// bundle_retry は失敗した Bundle を同じ番号のまま承認待ちに戻す（新しい Bundle は作らない）
-#[test]
-fn stack_status_nests_changes_under_bundles_and_retries_failed_bundles() {
-    let s = with_projects();
-    let mk = |id: &str, title: &str| {
-        s.board
-            .add_change(&ccc2_board::NewChange {
-                epic_id: None,
-                repo: "/src/web".into(),
-                branch: format!("ccc/b/{id}"),
-                base_rev: "a".into(),
-                head_rev: "b".into(),
-                change_id: id.into(),
-                title: title.into(),
-                base_branch: "main".into(),
-            })
-            .unwrap()
-    };
-    let c1 = mk("c1", "一つ目");
-    let c2 = mk("c2", "二つ目");
-    let _c3 = mk("c3", "三つ目");
-    let (err, _) = call(
-        &s,
-        "bundle_propose",
-        json!({"repo":"/src/web","change_ids":[c1.id, c2.id],"title":"まとめ","mode":"merge"}),
-    );
-    assert!(!err);
-    let (_, text) = call(&s, "stack_status", json!({}));
-    let bundle_at = text.find("bundle #1").unwrap();
-    let change_head = text.find("## 上の Bundle に入っていない Change").unwrap();
-    assert!(bundle_at < change_head, "Bundle が先: {text}");
-    assert!(
-        text.contains(
-            "bundle #1 [提案中] まとめ mode=merge branch=-\n  - change #1 [積み上げ中] 一つ目"
-        ) && text.contains("\n  - change #2 [積み上げ中] 二つ目"),
-        "{text}"
-    );
-    // Change の行は 1 回だけ（Bundle の下に入れ子にしたものは、下の一覧に繰り返さない）
-    assert_eq!(text.matches("change #1 ").count(), 1, "{text}");
-    assert_eq!(text.matches("change #2 ").count(), 1, "{text}");
-    assert!(
-        text.contains("三つ目 (repo /src/web, branch ccc/b/c3, 基準 main) bundles=なし"),
-        "{text}"
-    );
-
-    // 失敗していないものは再挑戦できない
-    let (err, _) = call(&s, "bundle_retry", json!({"bundle_id": 1}));
-    assert!(err);
-    s.board
-        .fail_bundle(
-            1,
-            ccc2_board::BundleFailure::Dirty,
-            "未コミットの変更で中止",
-        )
-        .unwrap();
-    let (_, text) = call(&s, "stack_status", json!({}));
-    assert!(text.contains("失敗の理由=未コミットの変更"), "{text}");
-    let (err, text) = call(&s, "bundle_retry", json!({"bundle_id": 1}));
-    assert!(!err && text.contains("承認待ちに戻しました"), "{text}");
-    let bs = s.board.list_bundles().unwrap();
-    assert_eq!(bs.len(), 1, "新しい Bundle は作らない");
-    assert_eq!(bs[0].id, 1);
-    assert_eq!(bs[0].state, ccc2_board::BundleState::Proposed);
-    let (_, text) = call(&s, "stack_status", json!({}));
-    assert!(text.contains("前回の失敗の理由=未コミットの変更"), "{text}");
-
-    // 衝突したままの Change を含むと断る
-    s.board
-        .fail_bundle(1, ccc2_board::BundleFailure::Conflict, "衝突")
-        .unwrap();
-    s.board.set_change_conflict(c2.id, Some("a.txt")).unwrap();
-    let (err, text) = call(&s, "bundle_retry", json!({"bundle_id": 1}));
-    assert!(err && text.contains("change_resolve"), "{text}");
 }
 
 /// 決まりごと: 共通とアカウントの両方を一覧でき、書けるのはアカウントの分だけ。短期の記憶は足して消せる
@@ -2130,183 +2003,6 @@ fn epic_get_review_is_short_and_full_keeps_everything() {
     assert!(err);
 }
 
-/// stack_status(state=all) は、すべての Bundle・Change の番号・状態・タイトル・ブランチ・基準・衝突・失敗の理由と結果を持つ。
-/// 既定の形は片付いていないものだけ（失敗した Bundle の理由・衝突は必ず出る）で、終わったものは件数だけ
-#[test]
-fn stack_status_all_keeps_every_bundle_and_change() {
-    let s = with_projects();
-    let mk = |id: &str| {
-        s.board
-            .add_change(&ccc2_board::NewChange {
-                epic_id: None,
-                repo: "/src/web".into(),
-                branch: format!("ccc/b/{id}"),
-                base_rev: "a".into(),
-                head_rev: "b".into(),
-                change_id: id.into(),
-                title: format!("{id} の変更"),
-                base_branch: "main".into(),
-            })
-            .unwrap()
-    };
-    let merged = mk("old");
-    let dropped = mk("gone");
-    let open = mk("open");
-    let conflict = mk("clash");
-    let in_failed = mk("retry");
-    let bundle = |ids: Vec<i64>, title: &str| {
-        s.board
-            .propose_bundle(&ccc2_board::NewBundle {
-                repo: "/src/web".into(),
-                title: title.into(),
-                note: String::new(),
-                change_ids: ids,
-                mode: ccc2_board::BundleMode::Pr,
-                auto: false,
-                created_by: "main".into(),
-            })
-            .unwrap()
-    };
-    let done = bundle(vec![merged.id], "済んだもの");
-    s.board
-        .set_bundle_state(
-            done.id,
-            ccc2_board::BundleState::Merged,
-            Some("pr/1"),
-            Some("マージした"),
-        )
-        .unwrap();
-    s.board
-        .set_change_state(merged.id, ccc2_board::ChangeState::Merged, None)
-        .unwrap();
-    s.board.drop_change(dropped.id, "要らない", "main").unwrap();
-    let failed = bundle(vec![in_failed.id], "やり直すもの");
-    s.board
-        .fail_bundle(
-            failed.id,
-            ccc2_board::BundleFailure::Dirty,
-            "未コミットの変更で中止",
-        )
-        .unwrap();
-    s.board
-        .set_change_conflict(conflict.id, Some("src/a.rs"))
-        .unwrap();
-
-    let (_, short) = call(&s, "stack_status", json!({}));
-    let (_, all) = call(&s, "stack_status", json!({"state": "all"}));
-    for c in s.board.list_changes().unwrap() {
-        let line = format!(
-            "change #{} [{}] {} (repo {}, branch {}, 基準 {})",
-            c.id,
-            c.state.label(),
-            c.title,
-            c.repo,
-            c.branch,
-            c.base_branch
-        );
-        assert!(all.contains(&line), "{line}: {all}");
-        if let Some(x) = &c.conflict {
-            assert!(all.contains(&format!("⚠ 衝突: {x}")), "{all}");
-            assert!(
-                short.contains(&format!("⚠ 衝突: {x}")),
-                "衝突は既定の形にも出る: {short}"
-            );
-        }
-        // 片付いていないものは既定の形にも出る
-        assert_eq!(
-            short.contains(&line),
-            c.state.is_open() || c.conflict.is_some(),
-            "{line}: {short}"
-        );
-    }
-    for b in s.board.list_bundles().unwrap() {
-        assert!(
-            all.contains(&format!(
-                "bundle #{} [{}] {} mode=pr",
-                b.id,
-                b.state.label(),
-                b.title
-            )),
-            "{all}"
-        );
-        if let Some(f) = b.failure {
-            assert!(all.contains(f.label()), "{all}");
-        }
-    }
-    assert!(
-        short.contains("失敗の理由=未コミットの変更")
-            && short.contains("結果: 未コミットの変更で中止"),
-        "失敗した Bundle の理由は既定の形にも出る: {short}"
-    );
-    assert!(!short.contains("済んだもの"), "{short}");
-    assert!(
-        short.contains("Bundle（マージ済み 1 件）")
-            && short.contains("Change（取り込み済み 1 件・取り下げ 1 件）"),
-        "{short}"
-    );
-    assert!(all.contains("/src/web: main") && short.contains("/src/web: main"));
-    assert!(short.chars().count() < all.chars().count());
-    // 状態の名前・件数で絞れる
-    let (_, merged_only) = call(&s, "stack_status", json!({"state": "merged"}));
-    assert!(
-        merged_only.contains("済んだもの") && !merged_only.contains("やり直すもの"),
-        "{merged_only}"
-    );
-    let (_, one) = call(&s, "stack_status", json!({"state": "all", "limit": 1}));
-    assert!(one.contains(&format!("change #{} ", in_failed.id)), "{one}");
-    assert!(
-        !one.contains(&format!("change #{} ", open.id)) || one.matches("change #").count() <= 2,
-        "{one}"
-    );
-    let (err, _) = call(&s, "stack_status", json!({"state": "nope"}));
-    assert!(err);
-}
-
-/// bundle_propose は Epic の番号でも呼べる（その Epic の積み上げ中の Change を入れる）。積む前は断る
-#[test]
-fn bundle_propose_by_epic_ids() {
-    let s = with_projects();
-    let (_, _) = call(
-        &s,
-        "epic_create",
-        json!({"project":"web","title":"x","goal":"g","criteria":["c"]}),
-    );
-    let id = s.board.list_epics().unwrap()[0].id;
-    let (err, text) = call(&s, "bundle_propose", json!({"epic_ids":[id],"title":"t"}));
-    assert!(err && text.contains("まだ"), "閉じる前: {text}");
-    s.board.set_epic_state(id, EpicState::Done).unwrap();
-    let (err, text) = call(&s, "bundle_propose", json!({"epic_ids":[id],"title":"t"}));
-    assert!(err && text.contains("まだ積んでいません"), "積む前: {text}");
-    let c = s
-        .board
-        .add_change(&ccc2_board::NewChange {
-            epic_id: Some(id),
-            repo: "/src/web".into(),
-            branch: "ccc/b/epic-1".into(),
-            base_rev: "a".into(),
-            head_rev: "b".into(),
-            change_id: "cid".into(),
-            title: "x".into(),
-            base_branch: "main".into(),
-        })
-        .unwrap();
-    let (err, text) = call(&s, "bundle_propose", json!({"epic_ids":[id],"title":"t"}));
-    assert!(!err, "{text}");
-    let b = &s.board.list_bundles().unwrap()[0];
-    assert_eq!(b.change_ids, vec![c.id]);
-    assert_eq!(b.repo, "/src/web");
-    // change_ids と同じ Bundle ができる（重なりは 1 つにする）
-    let (err, text) = call(
-        &s,
-        "bundle_propose",
-        json!({"repo":"/src/web","change_ids":[c.id],"epic_ids":[id],"title":"t"}),
-    );
-    assert!(!err, "{text}");
-    assert_eq!(s.board.list_bundles().unwrap()[0].change_ids, vec![c.id]);
-    let (err, _) = call(&s, "bundle_propose", json!({"title":"t"}));
-    assert!(err);
-}
-
 /// board_overview の終わった Epic は既定 5 件で、finished で増やせる
 #[test]
 fn board_overview_limits_finished_epics() {
@@ -2461,4 +2157,247 @@ fn project_create_makes_a_local_project_and_refuses_with_reasons() {
         .unwrap();
     assert!(String::from_utf8_lossy(&log.stdout).contains("最初のコミット"));
     assert!(s.board.find_project("fresh").unwrap().by_main());
+}
+
+/// 道具を呼ぶ（golden に記録しない。コミットの値が実行のたびに変わるもの）。
+fn call_raw(s: &Server, name: &str, args: Value) -> (bool, String) {
+    let r = s
+        .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))
+        .unwrap();
+    let res = &r["result"];
+    (
+        res["isError"].as_bool().unwrap_or(false),
+        res["content"][0]["text"].as_str().unwrap_or("").to_string(),
+    )
+}
+
+/// Main session のフィーチャーブランチの道具: 作る・一覧・PR に出した（凍結）・Epic を当てる・マージされた・載せ替えの頼み。
+/// 幹への直接のマージを許さない Project では、幹に当てた Epic を断る
+#[test]
+fn feature_tools_manage_branches_and_targets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let st = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    let board = Board::open_in_memory().unwrap();
+    let p = board
+        .create_project(&NewProject {
+            name: "demo-web".into(),
+            dir: repo.display().to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+    board
+        .set_project_branching(
+            p.id,
+            Some("main"),
+            false,
+            ccc2_board::PrMergeMethod::Squash,
+            "",
+        )
+        .unwrap();
+    let s = server(board, Role::Main);
+    // 幹に当てた Epic は断る（当て先が無いときも）
+    let (err, text) = call_raw(
+        &s,
+        "epic_create",
+        json!({"project":"demo-web","title":"x","goal":"g","criteria":["c"]}),
+    );
+    assert!(
+        err && text.contains("直接のマージを許していない") && text.contains("人間に聞き"),
+        "{text}"
+    );
+    let (err, text) = call_raw(
+        &s,
+        "feature_create",
+        json!({"project":"demo-web","name":"feat/chat"}),
+    );
+    assert!(
+        !err && text.contains("手元にブランチを作りました"),
+        "{text}"
+    );
+    // feat/chat に成果が入る
+    git(&["checkout", "-q", "feat/chat"]);
+    std::fs::write(repo.join("a.txt"), "1\nchat\n").unwrap();
+    git(&["commit", "-q", "-am", "chat"]);
+    git(&["checkout", "-q", "main"]);
+    let (err, text) = call_raw(&s, "feature_list", json!({"project":"demo-web"}));
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("default ブランチへの直接のマージ: 許さない")
+            && text.contains("- main [default]")
+            && text.contains("  - feat/chat [作業中]"),
+        "{text}"
+    );
+    let (err, text) = call_raw(
+        &s,
+        "epic_create",
+        json!({"project":"demo-web","title":"x","goal":"g","criteria":["c"],"feature":"feat/chat"}),
+    );
+    assert!(
+        !err && text.contains("当て先（分岐元・マージ先）は feat/chat"),
+        "{text}"
+    );
+    // PR に出した → 凍結。新しい Epic は断り、レビュー対応だけ受ける
+    // レビュー中（凍結）へは道具では切り替えない（ccc2 が PR を作ったときに自動で切り替える）
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"demo-web","feature":"feat/chat","state":"in_review"}),
+    );
+    assert!(err && text.contains("自動で行います"), "{text}");
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"demo-web","feature":"feat/chat","pr_number":19}),
+    );
+    assert!(!err, "{text}");
+    let p = s.board.find_project("demo-web").unwrap();
+    let f = s.board.project_feature(p.id, "feat/chat").unwrap().unwrap();
+    let text = crate::features::mark_in_review(&s.board, &p, &f).unwrap();
+    assert!(text.contains("レビュー待ち（凍結）"), "{text}");
+    let (err, text) = call_raw(
+        &s,
+        "epic_create",
+        json!({"project":"demo-web","title":"y","goal":"g","criteria":["c"],"feature":"feat/chat"}),
+    );
+    assert!(err && text.contains("子のフィーチャーブランチ"), "{text}");
+    let (err, text) = call_raw(
+        &s,
+        "epic_create",
+        json!({"project":"demo-web","title":"直し","goal":"g","criteria":["c"],"feature":"feat/chat","review_fix":true}),
+    );
+    assert!(!err, "{text}");
+    // 子を作って次の作業を積む
+    let (err, text) = call_raw(
+        &s,
+        "feature_create",
+        json!({"project":"demo-web","name":"feat/next","parent":"feat/chat"}),
+    );
+    assert!(!err && text.contains("分岐元 feat/chat"), "{text}");
+    let (_, text) = call_raw(&s, "feature_list", json!({"project":"demo-web"}));
+    assert!(
+        text.contains("    - feat/next [作業中]") && text.contains("PR #19"),
+        "{text}"
+    );
+    // まだ main に入っていないのでマージ済みにできない（pull を頼む）
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"demo-web","feature":"feat/chat","state":"merged"}),
+    );
+    assert!(err && text.contains("git pull"), "{text}");
+    // squash でマージされた
+    git(&["merge", "-q", "--squash", "feat/chat"]);
+    git(&["commit", "-q", "-m", "chat (#19)"]);
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"demo-web","feature":"feat/chat","state":"merged"}),
+    );
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("feat/chat をマージ済みにしました") && text.contains("feat/next"),
+        "{text}"
+    );
+    assert_eq!(
+        s.board
+            .list_meta(crate::features::RESTACK_REQUEST)
+            .unwrap()
+            .len(),
+        1,
+        "子の載せ替えを頼む"
+    );
+    let (_, text) = call_raw(&s, "feature_list", json!({"project":"demo-web"}));
+    assert!(text.contains("マージ済み・削除 1 本は省略"), "{text}");
+    let (_, text) = call_raw(
+        &s,
+        "feature_restack",
+        json!({"project":"demo-web","feature":"feat/next"}),
+    );
+    assert!(text.contains("載せ替えるよう頼みました"), "{text}");
+    // 削除: ブランチは消さずに canceled/<名前> へ付け替える（同じ名前があれば番号を付ける）
+    for want in ["canceled/feat/old", "canceled/feat/old-2"] {
+        let (err, text) = call_raw(
+            &s,
+            "feature_create",
+            json!({"project":"demo-web","name":"feat/old"}),
+        );
+        assert!(!err, "{text}");
+        let (err, text) = call_raw(
+            &s,
+            "feature_update",
+            json!({"project":"demo-web","feature":"feat/old","state":"abandoned"}),
+        );
+        assert!(!err && text.contains(want), "{text}");
+        let st = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "--verify", "-q", &format!("refs/heads/{want}")])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success(), "{want} がある");
+    }
+    // 戻す: 元の名前に付け直して作業中に。元の名前が使われていれば理由を返す
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"demo-web","feature":"canceled/feat/old-2","state":"open"}),
+    );
+    assert!(!err && text.contains("feat/old に戻し"), "{text}");
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"demo-web","feature":"canceled/feat/old","state":"open"}),
+    );
+    assert!(err && text.contains("戻せません"), "{text}");
+    let (_, text) = call_raw(&s, "feature_list", json!({"project":"demo-web"}));
+    assert!(text.contains("- feat/old [作業中]"), "{text}");
+}
+
+/// merge_approve: マージの確認待ちの成果をマージの順番待ちに入れる（確認待ちでないものは断る）
+#[test]
+fn merge_approve_moves_held_changes_to_the_queue() {
+    let s = with_projects();
+    let c = s
+        .board
+        .add_change(&ccc2_board::NewChange {
+            epic_id: None,
+            repo: "/src/web".into(),
+            branch: "ccc/b/epic-1".into(),
+            base_rev: "a".into(),
+            head_rev: "b".into(),
+            change_id: "cid".into(),
+            title: "x".into(),
+            base_branch: "main".into(),
+            held: true,
+        })
+        .unwrap();
+    let (_, st) = call(&s, "stack_status", json!({}));
+    assert!(st.contains("[マージの確認待ち] x"), "{st}");
+    let (err, text) = call(&s, "merge_approve", json!({"change_id": c.id}));
+    assert!(
+        !err && text.contains("マージの順番待ちに入れました"),
+        "{text}"
+    );
+    assert_eq!(
+        s.board.get_change(c.id).unwrap().state,
+        ccc2_board::ChangeState::Stacked
+    );
+    let (err, _) = call(&s, "merge_approve", json!({"change_id": c.id}));
+    assert!(err, "確認待ちでないものは断る");
 }

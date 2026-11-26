@@ -18,7 +18,6 @@ impl BoardApp {
             ("select", "none") => self.select(Sel::None, cx),
             ("select", "epic") => self.select(Sel::Epic(c.parse().unwrap_or(0)), cx),
             ("select", "change") => self.select(Sel::Change(c.parse().unwrap_or(0)), cx),
-            ("select", "bundle") => self.select(Sel::Bundle(c.parse().unwrap_or(0)), cx),
             // select task 7.2
             ("select", "task") => {
                 if let Some((e, n)) = Board::parse_task_ref(c) {
@@ -56,7 +55,6 @@ impl BoardApp {
                     ("epic", n) => Sel::Epic(n),
                     ("project", n) => Sel::Project(n),
                     ("change", n) => Sel::Change(n),
-                    ("bundle", n) => Sel::Bundle(n),
                     _ => Sel::None,
                 };
                 self.menu = (sel != Sel::None).then(|| (sel, gpui::point(px(700.), px(160.))));
@@ -89,19 +87,8 @@ impl BoardApp {
             ("clear-recall", "cancel") => self.cancel_clear_recall(cx),
             ("clear-recall", "confirm") => self.confirm_clear_recall(cx),
             ("key", _) => self.keys(b, &[c]),
-            // approve <番号> [pr|merge]
-            ("approve", _) => match BundleMode::parse(c) {
-                Some(m) => self.approve_bundle(b.parse().unwrap_or(0), m, cx),
-                None => self.decide_bundle(b.parse().unwrap_or(0), true, cx),
-            },
-            // bundle-retry <番号> [pr|merge]（失敗した Bundle の「再挑戦」ボタン）
-            ("bundle-retry", _) => {
-                let id = b.parse().unwrap_or(0);
-                let mode = BundleMode::parse(c)
-                    .or_else(|| self.board.get_bundle(id).ok().map(|x| x.mode))
-                    .unwrap_or_default();
-                self.retry_bundle(id, mode, cx)
-            }
+            // approve <Change の番号>（マージの確認待ちの Change の「マージする」）
+            ("approve", _) => self.approve_held_change(b.parse().unwrap_or(0), cx),
             // retry 3 [理由と追加の指示]
             ("retry", _) => self.retry_epic(b.parse().unwrap_or(0), c.to_string(), cx),
             ("reopen", _) => self.reopen_epic(b.parse().unwrap_or(0), c.to_string(), cx),
@@ -113,9 +100,6 @@ impl BoardApp {
                 self.ask_drop(id, c.to_string(), cx)
             }
             ("drop-confirm", _) => self.confirm_drop(cx),
-            // pick 3（Change のチェックボックスを押す）/ pick-clear（選択を解除）
-            ("pick", _) => self.toggle_pick(b.parse().unwrap_or(0), cx),
-            ("pick-clear", _) => self.clear_picked(cx),
             ("stack-project", "none") => self.open_stack_for(None, cx),
             ("stack-project", name) => {
                 if let Some(id) = self.projects.iter().find(|p| p.name == name).map(|p| p.id) {
@@ -127,21 +111,50 @@ impl BoardApp {
                 Some(k) => self.toggle_stack_filter(k, cx),
                 None => eprintln!("ccc2: stack-filter の項目が分かりません: {k}"),
             },
-            // bundle-form（選んだ Change を Bundle にする欄を開く・閉じる）
-            ("bundle-form", _) => self.toggle_bundle_form(cx),
-            // bundle-title タイトル（欄に書くだけ）/ bundle-mode pr|merge / bundle-create（作って承認する）
-            ("bundle-title", _) => {
-                let t = format!("{b} {c}").trim().to_string();
-                self.bundle_title.update(cx, |i, cx| i.set_text(&t, cx));
-            }
-            ("bundle-mode", _) => {
-                if self.bundle_form.is_some()
-                    && let Some(m) = BundleMode::parse(b)
-                {
-                    self.bundle_form = Some(m);
+            // ブランチの画面:
+            // feature-form <Project 名>|none（「フィーチャーブランチを作る…」の欄を開く・閉じる）
+            // / feature-name <名前>（欄に書く）/ feature-parent <ブランチの名前>|trunk / feature-default / feature-create
+            ("feature-form", "none") => self.open_feature_form(None, cx),
+            ("feature-form", name) => {
+                if let Some(id) = self.projects.iter().find(|p| p.name == name).map(|p| p.id) {
+                    self.open_feature_form(Some(id), cx)
                 }
             }
-            ("bundle-create", _) => self.create_bundle_from_picked(cx),
+            ("feature-name", _) => {
+                let t = format!("{b} {c}").trim().to_string();
+                self.feature_name.update(cx, |i, cx| i.set_text(&t, cx));
+            }
+            ("feature-parent", "trunk") => self.set_feature_parent(None, cx),
+            ("feature-parent", name) => {
+                let id = self.feature_named(name).map(|f| f.id);
+                self.set_feature_parent(id, cx)
+            }
+            ("feature-create", _) => self.create_feature_from_form(cx),
+            // feature pr|restack|abandon|merged <ブランチの名前>（行のボタン）
+            // / feature-successor <名前>|auto / feature-force / feature-confirm / feature-cancel（確かめの欄）
+            ("feature", op) => match self.feature_named(c).map(|f| f.id) {
+                None => eprintln!("ccc2: ブランチが見つかりません: {c}"),
+                Some(id) => match (op, changes::FeatureOp::parse(op)) {
+                    (_, Some(o)) => self.feature_op(id, o, cx),
+                    ("abandon", _) => self.ask_feature(Some(changes::FeatureAsk::Abandon(id)), cx),
+                    ("merged", _) => self.ask_feature(
+                        Some(changes::FeatureAsk::Merged {
+                            id,
+                            successor: None,
+                            force: false,
+                        }),
+                        cx,
+                    ),
+                    _ => eprintln!("ccc2: feature の操作が分かりません: {op}"),
+                },
+            },
+            ("feature-successor", "auto") => self.set_merge_successor(None, cx),
+            ("feature-successor", name) => self.set_merge_successor(Some(name.to_string()), cx),
+            ("feature-force", _) => self.toggle_merge_force(cx),
+            ("feature-confirm", _) => self.confirm_feature(cx),
+            ("feature-cancel", _) => self.ask_feature(None, cx),
+            // epic-hold <番号>（Epic の詳細の「閉じたら確かめてからマージする」を切り替える）
+            ("epic-hold", _) => self.toggle_epic_hold(b.parse().unwrap_or(0), cx),
             ("human-only", _) => self.human_only = !self.human_only,
             // review <番号> approve|changes <コメント>
             ("review", _) => {

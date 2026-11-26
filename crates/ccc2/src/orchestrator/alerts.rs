@@ -1,7 +1,7 @@
 //! 人間への状態の通知: 出来事を拾って台帳に書き、片付いたものに印を付け、macOS の通知と Slack へ配る。
 //!
-//! - 拾う元: Epic の状態（確認待ち・完了・失敗・中止）、やり取り（相談・レビューの依頼・Bundle の結果）、
-//!   Bundle の状態（承認待ち）、Change の衝突、このスレッドが直接知ったこと（権限の確認・質問で止まった、
+//! - 拾う元: Epic の状態（確認待ち・完了・失敗・中止）、やり取り（相談・レビューの依頼・マージの結果）、
+//!   Change の状態（マージの確認待ち）、Change の衝突、このスレッドが直接知ったこと（権限の確認・質問で止まった、
 //!   Main session が止まった、worktree を片付けずに残した、認証切れ）
 //! - 使い始めたとき（台帳の続きの印が無いとき）は、今ある状態を黙って台帳に書くだけにする（古い出来事を知らせない）
 //! - 文は crate::alerts::sentence（中身を入れない）
@@ -44,16 +44,18 @@ pub(super) fn is_resolved(board: &Board, n: &Notification, now: i64) -> bool {
             .and_then(|id| board.get_review(id).ok())
             .is_none_or(|r| r.state != ReviewState::Requested),
         E::BundleProposed => n
-            .bundle_id
-            .and_then(|id| board.get_bundle(id).ok())
-            .is_none_or(|b| b.state != BundleState::Proposed || b.auto),
+            .key
+            .strip_prefix("held:change:")
+            .and_then(|c| c.parse().ok())
+            .and_then(|id| board.get_change(id).ok())
+            .is_none_or(|c| c.state != ChangeState::Held),
         E::Conflict => match n.key.strip_prefix("conflict:change:") {
             Some(c) => c
                 .parse()
                 .ok()
                 .and_then(|id| board.get_change(id).ok())
                 .is_none_or(|c| c.conflict.is_none()),
-            None => true, // Bundle の衝突は結果のお知らせ
+            None => true,
         },
         E::WorktreeKept => epic().is_none_or(|e| {
             !e.state.is_finished()
@@ -125,15 +127,6 @@ impl Alerter<'_> {
             .map(|p| p.name)
     }
 
-    /// Bundle の Project の名前（含む Change の Epic から）。
-    fn project_of_bundle(&self, b: &Bundle) -> Option<String> {
-        b.change_ids
-            .iter()
-            .filter_map(|c| self.board.get_change(*c).ok())
-            .filter_map(|c| c.epic_id)
-            .find_map(|e| self.project_of_epic(e))
-    }
-
     pub fn epic_subject(&self, id: i64) -> Subject {
         Subject::Epic {
             project: self.project_of_epic(id),
@@ -141,11 +134,10 @@ impl Alerter<'_> {
         }
     }
 
-    fn bundle_subject(&self, b: &Bundle) -> Subject {
-        Subject::Bundle {
-            project: self.project_of_bundle(b),
-            id: b.id,
-            merge: b.mode == BundleMode::Merge,
+    fn change_subject(&self, c: &Change) -> Subject {
+        Subject::Change {
+            project: c.epic_id.and_then(|e| self.project_of_epic(e)),
+            id: c.id,
         }
     }
 
@@ -159,7 +151,6 @@ impl Alerter<'_> {
     ) -> Option<i64> {
         let (epic_id, bundle_id) = match subject {
             Subject::Epic { id, .. } => (Some(*id), None),
-            Subject::Bundle { id, .. } => (None, Some(*id)),
             _ => (None, None),
         };
         let n = NewNotification {
@@ -234,23 +225,25 @@ impl Alerter<'_> {
                         );
                     }
                 }
-                (MessageKind::Report | MessageKind::Failure, None) => {
-                    let Some(b) = m
+                (MessageKind::Report | MessageKind::Decision, _) if m.author == "ccc" => {
+                    // マージの結果（マージした・止まっている）。衝突は Change の状態から拾う
+                    let Some(c) = m
                         .reference
                         .as_deref()
-                        .and_then(|r| r.strip_prefix("bundle:"))
+                        .and_then(|r| r.strip_prefix("change:"))
                         .and_then(|r| r.parse().ok())
-                        .and_then(|id| self.board.get_bundle(id).ok())
+                        .and_then(|id| self.board.get_change(id).ok())
                     else {
                         continue;
                     };
                     let ev = match m.kind {
                         MessageKind::Report => NotifyEvent::BundleDone,
-                        _ if b.failure == Some(BundleFailure::Conflict) => NotifyEvent::Conflict,
-                        _ => NotifyEvent::BundleFailed,
+                        _ if c.conflict.is_some() || c.state != ChangeState::Stacked => continue,
+                        _ if c.blocked.is_some() => NotifyEvent::BundleFailed,
+                        _ => continue,
                     };
-                    let key = format!("bundle-result:{}", m.id);
-                    if let Some(id) = self.raise(key, ev, &self.bundle_subject(&b), false) {
+                    let key = format!("merge-result:{}", m.id);
+                    if let Some(id) = self.raise(key, ev, &self.change_subject(&c), false) {
                         // 結果のお知らせは片付けるものが無い
                         self.log_err(self.board.notification_resolve(id));
                     }
@@ -261,7 +254,7 @@ impl Alerter<'_> {
         self.log_err(self.board.set_meta(CURSOR, &last.to_string()));
     }
 
-    /// Epic・Bundle・Change・認証の状態から拾う。
+    /// Epic・Change・認証の状態から拾う。
     fn collect_states(&self, silent: bool, auth_blocked: bool) {
         if let Ok(epics) = self.board.list_epics() {
             for e in &epics {
@@ -275,15 +268,12 @@ impl Alerter<'_> {
                 }
             }
         }
-        if let Ok(bundles) = self.board.list_bundles() {
-            for b in bundles
-                .iter()
-                .filter(|b| b.state == BundleState::Proposed && !b.auto)
-            {
+        if let Ok(changes) = self.board.list_changes() {
+            for c in changes.iter().filter(|c| c.state == ChangeState::Held) {
                 self.raise(
-                    format!("bundle-proposed:{}", b.id),
+                    format!("held:change:{}", c.id),
                     NotifyEvent::BundleProposed,
-                    &self.bundle_subject(b),
+                    &self.change_subject(c),
                     silent,
                 );
             }
@@ -325,15 +315,20 @@ impl Alerter<'_> {
     }
 
     fn tag_of(&self, n: &Notification) -> String {
-        let subject = match (n.epic_id, n.bundle_id, n.event) {
+        let subject = match (
+            n.epic_id,
+            n.key
+                .strip_prefix("held:change:")
+                .and_then(|c| c.parse().ok()),
+            n.event,
+        ) {
             (Some(e), _, _) => Subject::Epic {
                 project: None,
                 id: e,
             },
-            (_, Some(b), _) => Subject::Bundle {
+            (_, Some(c), _) => Subject::Change {
                 project: None,
-                id: b,
-                merge: false,
+                id: c,
             },
             (_, _, NotifyEvent::MainBlocked) => Subject::Main,
             _ => Subject::Account,

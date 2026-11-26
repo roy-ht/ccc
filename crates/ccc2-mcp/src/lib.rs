@@ -4,6 +4,7 @@
 //! 道具は Task Board（SQLite）に直接書き込む。ccc2 本体がそれを読んで、
 //! Main session への知らせやエージェントへの指示の配送を行う。
 
+pub mod features;
 mod memory;
 mod peers;
 mod tools;

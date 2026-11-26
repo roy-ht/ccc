@@ -4,7 +4,7 @@
 //! ┌ ヘッダー: アカウント（色・レベル）/ 実行基盤 / 表示の切り替え ───────────────────┐
 //! │ア│ 左のパネル:           │ 中央: Task Board（待機・実行中・ │ 右: 選んだ要素の詳細 │
 //! │イ│ Main session との会話 │       要判断・終わったもの）     │ （選んだときだけ）   │
-//! │コ│ / 最近の動き          │       または 履歴 / 変更スタック │                      │
+//! │コ│ / 最近の動き          │       または 履歴 / ブランチ     │                      │
 //! │ン│ / ccc2 の記録         │                                  │                      │
 //! └──┴───────────────────────┴──────────────────────────────────┴──────────────────────┘
 //! ```
@@ -71,7 +71,6 @@ pub enum Sel {
     /// Epic の中の Task（Epic の番号, 連番）
     Task(i64, i64),
     Change(i64),
-    Bundle(i64),
     Project(i64),
 }
 
@@ -82,7 +81,6 @@ impl Sel {
             Sel::Epic(id) => Some(format!("epic:{id}")),
             Sel::Task(e, n) => Some(format!("task:{e}.{n}")),
             Sel::Change(id) => Some(format!("change:{id}")),
-            Sel::Bundle(id) => Some(format!("bundle:{id}")),
             Sel::Project(id) => Some(format!("project:{id}")),
         }
     }
@@ -121,8 +119,12 @@ struct ProjectForm {
     editing: Option<i64>,
     error: Option<String>,
     confirm_delete: bool,
-    /// 取り込み済みの Epic のブランチと worktree を自動で片付ける（既定は入れる）
+    /// マージ済みの Epic のブランチと worktree を自動で片付ける（既定は入れる）
     auto_cleanup: bool,
+    /// 幹への直接のマージを許す（既定は許す）
+    trunk_merge: bool,
+    /// PR のマージの方式
+    method: PrMergeMethod,
 }
 
 /// 左のパネルに出すもの。
@@ -161,6 +163,10 @@ pub struct BoardApp {
     pf_cleanup: Entity<TextInput>,
     /// Project の追加の指示（Markdown。Epic Agent に渡す）
     pf_instructions: Entity<TextInput>,
+    /// Project の幹の名前
+    pf_trunk: Entity<TextInput>,
+    /// Project のマージの前のテスト
+    pf_merge_test: Entity<TextInput>,
     /// Project の欄のスクロール（見出しとボタンの並びの間の、欄の部分）
     pf_scroll: ScrollHandle,
     recent: Vec<Message>,
@@ -220,18 +226,22 @@ pub struct BoardApp {
     drop_input: Entity<TextInput>,
     /// 取り下げの欄を開いている Change（と、確認を待っている理由）
     drop_form: Option<(i64, Option<String>)>,
-    /// 変更スタックの画面のチェックボックスで選んでいる Change（選んだ順。同じリポジトリのものだけ）
-    picked: Vec<i64>,
-    /// 変更スタックの画面の、状態による絞り込み（保存しない。開くたびに積み上げ中だけ）
+    /// 幹とフィーチャーブランチ（ブランチの画面。reload で読み直す）
+    features: Vec<Feature>,
+    /// 分岐元が分岐の時点より進んでいるフィーチャーブランチ（「main の最新を取り込む」を出すもの。ブランチの画面を見ているときだけ調べる）
+    features_behind: std::collections::HashSet<i64>,
+    /// ブランチの画面の「フィーチャーブランチを作る…」の欄
+    feature_form: Option<changes::FeatureForm>,
+    /// 作るフィーチャーブランチの名前
+    feature_name: Entity<TextInput>,
+    /// ブランチの画面の確かめの欄（取り下げ・マージされた）
+    feature_confirm: Option<changes::FeatureConfirm>,
+    /// ブランチの画面の、状態による絞り込み（保存しない。開くたびに片付いていないものだけ）
     stack_filter: stack_filter::StackFilter,
-    /// 変更スタックの画面を、この Project で絞り込む（ボードの未取り込みのマークから開いたとき。保存しない）
+    /// ブランチの画面を、この Project で絞り込む（ボードのマージ待ちのマークから開いたとき。保存しない）
     stack_project: Option<i64>,
-    /// Project ごとの未取り込みの Change の数（変更スタックを読み直すたびに数え直す）
+    /// Project ごとのマージ待ちの Change の数（読み直すたびに数え直す）
     pending: HashMap<i64, pending::Pending>,
-    /// 選んだ Change から Bundle を作る欄を開いているか、と選んでいる mode
-    bundle_form: Option<BundleMode>,
-    /// 選んだ Change から作る Bundle のタイトル
-    bundle_title: Entity<TextInput>,
     /// 詳細の欄のスクロール（画面確認の命令で下まで送るため）
     detail_scroll: ScrollHandle,
     /// アカウントの保存場所（中継の状態・配信の socket）
@@ -355,7 +365,7 @@ impl BoardApp {
             cx,
             "取り下げる理由（例: Change #5 で同じ内容が取り込み済み。Shift+Enter で確認へ）",
         );
-        let bundle_title = input(cx, "Bundle のタイトル（例: 変更スタックの見直し）");
+        let feature_name = input(cx, "ブランチの名前（例: feat/chat-ui。Enter で作る）");
         let review_input = multiline_input(
             cx,
             "レビューのコメント（Shift+Enter で「直してほしい」として送る）",
@@ -384,6 +394,11 @@ impl BoardApp {
             .multiline()
             .max_rows(10)
         });
+        let pf_trunk = input(
+            cx,
+            "例: main（空なら main・master・本体の今のブランチの順に決める）",
+        );
+        let pf_merge_test = input(cx, "例: cargo test --locked（空ならテストしない）");
         let tui_scroll = ScrollHandle::new();
         let term = cx.new(|cx| tui::TermKeys::new(shared.clone(), tui_scroll.clone(), cx));
         let mut subs = vec![];
@@ -395,6 +410,8 @@ impl BoardApp {
             &pf_copied,
             &pf_cleanup,
             &pf_instructions,
+            &pf_trunk,
+            &pf_merge_test,
         ] {
             subs.push(cx.subscribe(i, |this, _, _: &Submitted, cx| this.save_project(cx)));
         }
@@ -423,8 +440,8 @@ impl BoardApp {
                     this.ask_drop(id, ev.0.clone(), cx)
                 }
             }),
-            cx.subscribe(&bundle_title, |this, _, _: &Submitted, cx| {
-                this.create_bundle_from_picked(cx)
+            cx.subscribe(&feature_name, |this, _, _: &Submitted, cx| {
+                this.create_feature_from_form(cx)
             }),
             cx.subscribe(&retry_input, |this, _, ev: &Submitted, cx| {
                 if let Sel::Epic(id) = this.sel {
@@ -483,6 +500,8 @@ impl BoardApp {
             pf_copied,
             pf_cleanup,
             pf_instructions,
+            pf_trunk,
+            pf_merge_test,
             pf_scroll: ScrollHandle::new(),
             recent: vec![],
             links: vec![],
@@ -520,12 +539,14 @@ impl BoardApp {
             retry_input,
             drop_input,
             drop_form: None,
-            picked: vec![],
+            features: vec![],
+            features_behind: Default::default(),
+            feature_form: None,
+            feature_name,
+            feature_confirm: None,
             stack_filter: Default::default(),
             stack_project: None,
             pending: HashMap::new(),
-            bundle_form: None,
-            bundle_title,
             detail_scroll: ScrollHandle::new(),
             paths_dir: paths.dir.clone(),
             chat: ChatStore::open(&paths.chat_db()).ok(),
@@ -630,6 +651,12 @@ impl BoardApp {
             .and_then(|x| x.for_account(&self.account.id))
             .unwrap_or_default();
         self.stacks = stack::overview(&self.board);
+        self.features = self.board.list_features().unwrap_or_default();
+        self.features_behind = if self.view == View::Stack {
+            changes::features_behind(&self.features)
+        } else {
+            Default::default()
+        };
         self.pending = pending::by_project(&self.stacks, &self.epics, &self.projects);
         self.refs = ref_links::RefIndex::build(
             &self.epics,
@@ -642,16 +669,19 @@ impl BoardApp {
         {
             self.stack_project = None;
         }
-        // 選んでいた Change が Bundle にできない状態になったら（取り込み・取り下げ）、選択から外す
-        let stacks = &self.stacks;
-        self.picked.retain(|id| {
-            stacks
+        // 開いている欄の Project・ブランチが消えたら閉じる
+        if let Some(f) = &self.feature_form
+            && !self.projects.iter().any(|p| p.id == f.project_id)
+        {
+            self.feature_form = None;
+        }
+        if let Some(c) = &self.feature_confirm
+            && !self
+                .features
                 .iter()
-                .flat_map(|rs| rs.changes.iter())
-                .any(|c| c.id == *id && c.state.unbundlable_reason().is_none())
-        });
-        if self.picked.is_empty() {
-            self.bundle_form = None;
+                .any(|f| f.id == c.ask.id() && !f.state.is_finished())
+        {
+            self.feature_confirm = None;
         }
         self.reload_thread();
         self.last_reload = Instant::now();
@@ -768,7 +798,6 @@ impl BoardApp {
             Sel::Epic(id) => with_project(id, format!("Epic #{id}")),
             Sel::Task(e, n) => with_project(e, format!("Task #{e}.{n}")),
             Sel::Change(id) => format!("Change #{id}"),
-            Sel::Bundle(id) => format!("Bundle #{id}"),
             Sel::Project(id) => match self.project(id) {
                 Some(p) => format!("Project {}", p.name),
                 None => format!("Project #{id}"),
@@ -1126,7 +1155,7 @@ impl BoardApp {
         match self.board.drop_change(id, &reason, "human") {
             Ok(_) => {
                 self.flash(format!(
-                    "Change #{id} を取り下げました（統合ツリーを作り直します）"
+                    "Change #{id} を取り下げました（対象ブランチにはマージしません）"
                 ));
                 self.drop_form = None;
                 self.drop_input.update(cx, |i, cx| i.clear(cx));
@@ -1137,188 +1166,15 @@ impl BoardApp {
         cx.notify();
     }
 
-    /// Change のチェックボックスを押す（選ぶ・外す）。選べないときは理由を出す。
-    fn toggle_pick(&mut self, id: i64, cx: &mut Context<Self>) {
-        if let Some(i) = self.picked.iter().position(|x| *x == id) {
-            self.picked.remove(i);
-            if self.picked.is_empty() {
-                self.bundle_form = None;
-            }
-        } else {
-            let all: Vec<&Change> = self
-                .stacks
-                .iter()
-                .flat_map(|rs| rs.changes.iter())
-                .collect();
-            match all.iter().find(|c| c.id == id) {
-                None => self.flash(format!("Change #{id} が見つかりません")),
-                Some(c) => match changes::pick_block_reason(c, self.picked_repo()) {
-                    Some(why) => self.flash(format!("Change #{id} は選べません: {why}")),
-                    None => self.picked.push(id),
-                },
-            }
-        }
-        cx.notify();
-    }
-
-    /// 選んでいる Change のリポジトリ（選んでいなければ `None`）。
-    fn picked_repo(&self) -> Option<&str> {
-        let first = *self.picked.first()?;
-        self.stacks
-            .iter()
-            .flat_map(|rs| rs.changes.iter())
-            .find(|c| c.id == first)
-            .map(|c| c.repo.as_str())
-    }
-
-    /// 変更スタックの絞り込みの項目を切り替える。隠れた Change は選択から外す
-    /// （見えないものを選んだまま Bundle を作らないため）。
+    /// ブランチの画面の絞り込みの項目を切り替える。
     fn toggle_stack_filter(&mut self, k: stack_filter::Kind, cx: &mut Context<Self>) {
         self.stack_filter.toggle(k);
-        let n = self
-            .stack_filter
-            .retain_picked(&mut self.picked, &self.stacks);
-        if n > 0 {
-            self.flash(format!(
-                "絞り込みで隠れた Change {n} 件を選択から外しました"
-            ));
-        }
-        if self.picked.is_empty() {
-            self.bundle_form = None;
-        }
         cx.notify();
     }
 
-    /// 変更スタックの絞り込みを既定（積み上げ中だけ）に戻す。
+    /// ブランチの画面の絞り込みを既定（片付いていないものだけ）に戻す。
     fn reset_stack_filter(&mut self, cx: &mut Context<Self>) {
         self.stack_filter = Default::default();
-        cx.notify();
-    }
-
-    /// 選択をすべて解除する（Bundle を作る欄も閉じる）。
-    fn clear_picked(&mut self, cx: &mut Context<Self>) {
-        self.picked.clear();
-        self.bundle_form = None;
-        cx.notify();
-    }
-
-    /// 選んだ Change から Bundle を作る欄を開く・閉じる。
-    fn toggle_bundle_form(&mut self, cx: &mut Context<Self>) {
-        self.bundle_form = match self.bundle_form {
-            Some(_) => None,
-            None if self.picked.is_empty() => {
-                self.flash("Bundle にする Change を選んでください");
-                None
-            }
-            None => Some(BundleMode::Pr),
-        };
-        cx.notify();
-    }
-
-    /// 選んだ Change から、書いたタイトルと選んだ mode で Bundle を作る。
-    /// 人間が画面で作るので承認済みで作り、すぐに PR 用ブランチを作るかマージする（`Board::create_bundle_by_human`）。
-    fn create_bundle_from_picked(&mut self, cx: &mut Context<Self>) {
-        let Some(mode) = self.bundle_form else {
-            return;
-        };
-        let Some(repo) = self.picked_repo().map(str::to_string) else {
-            self.flash("Bundle にする Change を選んでください");
-            cx.notify();
-            return;
-        };
-        // 変更スタックに並んでいる順（積んだ順）にそろえる
-        let order: Vec<i64> = self
-            .stacks
-            .iter()
-            .filter(|rs| rs.repo == repo)
-            .flat_map(|rs| rs.changes.iter().map(|c| c.id))
-            .collect();
-        let mut ids = self.picked.clone();
-        ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
-        let title = self.bundle_title.read(cx).text();
-        match self.board.create_bundle_by_human(&NewBundle {
-            repo,
-            title,
-            note: String::new(),
-            change_ids: ids,
-            mode,
-            auto: false,
-            created_by: "human".into(),
-        }) {
-            Ok(b) => {
-                self.flash(format!(
-                    "Bundle #{} を作りました（承認済み。{}）",
-                    b.id,
-                    match b.mode {
-                        BundleMode::Pr => "PR 用ブランチを作ります",
-                        BundleMode::Merge => "分岐元のブランチへマージします",
-                    }
-                ));
-                self.picked.clear();
-                self.bundle_form = None;
-                self.bundle_title.update(cx, |i, cx| i.clear(cx));
-                self.reload();
-                self.select(Sel::Bundle(b.id), cx);
-            }
-            Err(e) => self.flash(format!("Bundle を作れません: {e}")),
-        }
-        cx.notify();
-    }
-
-    /// 行うこと（PR 用ブランチ / 分岐元へのマージ）を選んで承認する。
-    fn approve_bundle(&mut self, id: i64, mode: BundleMode, cx: &mut Context<Self>) {
-        if let Err(e) = self.board.set_bundle_mode(id, mode) {
-            self.flash(format!("Bundle #{id} を承認できません: {e}"));
-            cx.notify();
-            return;
-        }
-        self.decide_bundle(id, true, cx);
-    }
-
-    /// 失敗した Bundle を、行うことを選んで同じ Bundle のまま再挑戦する。
-    /// 人間がボタンを押すこと自体が承認なので、承認済みとしてすぐに作り直す（`Board::retry_bundle`）。
-    fn retry_bundle(&mut self, id: i64, mode: BundleMode, cx: &mut Context<Self>) {
-        let done = self
-            .board
-            .set_bundle_mode(id, mode)
-            .and_then(|_| self.board.retry_bundle(id, "human"));
-        match done {
-            Ok(_) => self.flash(format!("Bundle #{id} を同じ Bundle のまま再挑戦します")),
-            Err(e) => self.flash(format!("Bundle #{id} を再挑戦できません: {e}")),
-        }
-        self.reload();
-        cx.notify();
-    }
-
-    fn decide_bundle(&mut self, id: i64, approve: bool, cx: &mut Context<Self>) {
-        let state = if approve {
-            BundleState::Approved
-        } else {
-            BundleState::Rejected
-        };
-        if let Err(e) = self.board.set_bundle_state(id, state, None, None) {
-            self.flash(format!("Bundle #{id} の判断を記録できませんでした: {e}"));
-            self.reload();
-            cx.notify();
-            return;
-        }
-        let _ = self.board.add_message(
-            &human_msg(
-                None,
-                MessageKind::Judgment,
-                format!(
-                    "Bundle #{id} を{}しました。",
-                    match (approve, self.board.get_bundle(id).map(|b| b.mode)) {
-                        (false, _) => "却下",
-                        (true, Ok(BundleMode::Merge)) => "承認（分岐元へマージ）",
-                        (true, _) => "承認（PR 用ブランチ）",
-                    }
-                ),
-            )
-            .reference(format!("bundle:{id}"))
-            .notify(!approve),
-        );
-        self.reload();
         cx.notify();
     }
 
@@ -1440,7 +1296,7 @@ impl BoardApp {
                 .p_4()
                 .text_xs()
                 .text_color(theme::dim())
-                .child("ボードで Epic・Task・Change・Bundle を選ぶと、ここに詳細を出します")
+                .child("ボードで Epic・Task・Change を選ぶと、ここに詳細を出します")
                 .into_any_element();
         };
         div()

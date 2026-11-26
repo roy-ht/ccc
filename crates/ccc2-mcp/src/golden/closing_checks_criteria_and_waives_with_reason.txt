@@ -1,6 +1,6 @@
 [main] epic_create {"criteria":["テストが通る","文書を直す"],"goal":"g","priority":"high","project":"web","title":"目標"}
 --> ok
-web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Epic を作成しました: 目標
 =====
@@ -35,7 +35,7 @@ x
 =====
 [main] epic_close {"epic_id":1,"waive":[{"criterion":2,"reason":"別の Epic でやる"}]}
 --> ok
-Epic #1 を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を Change として変更スタックに積み、知らせます。積んだ後は bundle_propose(epic_ids=[1], title=…) で PR・マージの単位にできます（Change の番号を stack_status で調べなくてよい）。
+Epic #1 を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を記録して当て先のブランチへ自動でマージし、結果を知らせます（hold の Epic はマージの確認待ちにします。衝突やテストの失敗は、ccc2 が直しの Epic を自動で起こします）。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Main session が Epic を閉じました。（完了条件 2 を見送り: 別の Epic でやる）
 =====
@@ -45,7 +45,7 @@ reason が必要です
 =====
 [main] epic_reopen {"epic_id":1,"reason":"文書も直す"}
 --> ok
-Epic #1 を開き直しました。ccc2 が Epic Agent を起こし直し、前の会話を続けます。追加の成果は前の Change に足されます。
+Epic #1 を開き直しました。ccc2 が Epic Agent を起こし直し、前の会話を続けます。追加の成果は前の成果に足されます。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Main sessionが Epic を開き直しました。文書も直す
 --- outbox to=epic-1

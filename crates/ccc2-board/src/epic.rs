@@ -21,13 +21,45 @@ impl Board {
                 "基準のブランチ「{b}」は使えません（{why}）"
             )));
         }
+        // 当て先（フィーチャーブランチか幹）。base=epic:<番号> なら、その Epic の当て先を受け継ぐ
+        let parent_target = t
+            .base
+            .as_deref()
+            .and_then(|b| b.strip_prefix("epic:"))
+            .and_then(|n| n.parse::<i64>().ok())
+            .map(|n| self.get_epic(n))
+            .transpose()?
+            .map(|p| p.base_branch.filter(|b| !b.is_empty()));
+        let asked = t
+            .base_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty());
+        if let (Some(a), Some(Some(p))) = (asked, parent_target.as_ref())
+            && a != p
+        {
+            return Err(Error::Invalid(format!(
+                "base の Epic の当て先は {p} です。その Epic の成果の上に積むなら、当て先も同じ {p} にしてください（{a} が指定されました）"
+            )));
+        }
+        // ccc2 が起こす直しの Epic（解消・載せ替えの衝突）は、元の当て先のまま（凍結・幹の決まりは当てはめない）
+        let fixing = t
+            .base
+            .as_deref()
+            .is_some_and(|b| b.starts_with("resolve:") || b.starts_with("restack:"));
+        let target = match (asked, parent_target) {
+            _ if fixing => asked.map(str::to_string),
+            (None, Some(inherited)) => inherited, // 未決なら ccc2 が親の Epic から受け継ぐ
+            _ => self.epic_target(t.project_id, asked, t.review_fix)?,
+        };
         let now = now_ms();
         let tx = self.tx()?;
         tx.execute(
             "INSERT INTO epics (title, goal, state, priority, machine, cwd, base, depends_on,
                                 permission_mode, created_by, created_at, updated_at, project_id,
-                                origin_account, origin_epic_id, origin_link_id, manual, base_branch)
-             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                                origin_account, origin_epic_id, origin_link_id, manual, base_branch,
+                                hold, review_fix)
+             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 t.title.trim(),
                 t.goal,
@@ -44,10 +76,9 @@ impl Board {
                 t.origin.as_ref().and_then(|o| o.epic_id),
                 t.origin.as_ref().map(|o| o.link_id),
                 t.manual,
-                t.base_branch
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|b| !b.is_empty()),
+                target,
+                t.hold as i64,
+                t.review_fix as i64,
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -335,16 +366,14 @@ impl Board {
     }
 
     /// 終わった Epic を待機に戻す（開き直し・やり直しで共通）。Task はそのまま残す。
-    /// この Epic の最後の Change が既に PR になっていれば、次の成果は新しい Change にする。
+    /// この Epic の最後の Change が既にマージ済み（か取り下げ）なら、次の成果は新しい Change にする。
     fn reset_to_pending(&self, id: i64) -> Result<()> {
         let last = self
             .list_changes()?
             .into_iter()
             .filter(|c| c.epic_id == Some(id))
             .max_by_key(|c| c.id);
-        let new_change = last
-            .filter(|c| c.state != ChangeState::Stacked)
-            .map(|c| c.head_rev);
+        let new_change = last.filter(|c| !c.state.is_open()).map(|c| c.head_rev);
         let new_change = new_change.as_deref();
         let tx = self.tx()?;
         tx.execute(
@@ -379,7 +408,7 @@ impl Board {
             format!(
                 "{who}が Epic を開き直しました。{reason}{}",
                 if e.change_round > 0 {
-                    "（前の Change は PR になっているので、追加の成果は新しい Change にします）"
+                    "（前の成果はマージ済みなので、追加の成果は新しい Change にします）"
                 } else {
                     ""
                 }

@@ -1,16 +1,16 @@
 //! 取り込みが済んだ Epic のブランチ（`ccc/<board-id>/epic-<番号>`）と worktree を自動で片付ける
 //! （docs/ccc2-epic-branch-cleanup.md）。
 //!
-//! ccc2 は Change を commit-tree で積み直して取り込むので、Epic のブランチは基準のブランチの祖先にならない。
+//! ccc2 は Change を commit-tree で積み直してマージするので、Epic のブランチは当て先のブランチの祖先にならない。
 //! 人間が履歴を書き換えたり、PR を squash でマージしたりもする。そこで「取り込まれたか」は git の祖先関係ではなく、
-//! 変更スタックの状態で判定する。
+//! マージの記録（Change）の状態で判定する。
 //!
 //! 消してよいのは、次をすべて満たすもの（`judge`）。
 //! - 自分のアカウント（Task Board）の印 `ccc/<board-id>/` が付いたブランチ。ほかのアカウントのものには触れない
 //! - Project の設定で自動の片付けを切っていない
 //! - Epic が終わっていて（完了・失敗・中止）、Epic Agent が動いていない
 //! - その Epic を base にした、まだ終わっていない Epic が無い
-//! - Epic の Change がすべて「取り込み済み」か「取り下げ」で、それを含む Bundle が終わっている
+//! - Epic の Change がすべて「マージ済み」か「取り下げ」になっている
 //!   （Change の無い Epic は、基準のブランチにもほかのブランチにも無いコミットを持たない）
 //! - Change に入っていないコミット（区切りの Change の後の途中の成果など）が無い
 //! - 片付いてから猶予（`GRACE_MS`）が過ぎている（その間は開き直し・やり直しができる）
@@ -190,7 +190,6 @@ struct Ctx<'a> {
     now: i64,
     epics: Vec<Epic>,
     changes: Vec<Change>,
-    bundles: Vec<Bundle>,
     projects: Vec<Project>,
 }
 
@@ -209,7 +208,6 @@ impl<'a> Ctx<'a> {
             now,
             epics: board.list_epics().map_err(s)?,
             changes: board.list_changes().map_err(s)?,
-            bundles: board.list_bundles().map_err(s)?,
             projects: board.list_projects().map_err(s)?,
         })
     }
@@ -261,7 +259,7 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// 変更スタックの上で片付いたか。片付いていれば、片付いた時刻を返す（まだなら None）。
+/// マージの記録の上で片付いたか。片付いていれば、片付いた時刻を返す（まだなら None）。
 /// `heads` には Epic の Change の先頭を足す（Change に入ったコミットを見分けるため）。
 fn settled_at(ctx: &Ctx, e: &Epic, branch: &str, heads: &mut Vec<String>) -> Option<i64> {
     if !e.state.is_finished() {
@@ -283,28 +281,6 @@ fn settled_at(ctx: &Ctx, e: &Epic, branch: &str, heads: &mut Vec<String>) -> Opt
         }
         at = at.max(c.updated_at);
         heads.push(c.head_rev.clone());
-    }
-    let ids: Vec<i64> = mine.iter().map(|c| c.id).collect();
-    for b in ctx
-        .bundles
-        .iter()
-        .filter(|b| b.change_ids.iter().any(|id| ids.contains(id)))
-    {
-        let finished = match b.state {
-            BundleState::Merged | BundleState::Rejected => true,
-            // 失敗した Bundle は再挑戦できる。中の Change がすべて片付いていれば、もう作り直さない
-            BundleState::Failed => b.change_ids.iter().all(|id| {
-                ctx.changes
-                    .iter()
-                    .find(|c| c.id == *id)
-                    .is_none_or(|c| !c.state.is_open())
-            }),
-            BundleState::Proposed | BundleState::Approved | BundleState::Created => false,
-        };
-        if !finished {
-            return None;
-        }
-        at = at.max(b.updated_at);
     }
     Some(at)
 }
@@ -688,26 +664,14 @@ mod tests {
             (self.board.get_epic(e.id).unwrap(), c)
         }
 
-        fn bundle(&self, c: &Change, mode: BundleMode) -> Bundle {
-            self.board
-                .propose_bundle(&NewBundle {
-                    repo: c.repo.clone(),
-                    title: "取り込み".into(),
-                    note: String::new(),
-                    change_ids: vec![c.id],
-                    mode,
-                    auto: false,
-                    created_by: "main".into(),
-                })
-                .unwrap()
-        }
-
+        /// Change を当て先へ自動でマージする（マージの順番待ちを 1 回進める）。
         fn merge(&self, c: &Change) {
-            let b = self.bundle(c, BundleMode::Merge);
-            stack::merge_bundle(&self.board, &b).unwrap();
-            self.board
-                .set_bundle_state(b.id, BundleState::Merged, Some("main"), None)
-                .unwrap();
+            let mut q = stack::MergeQueue::default();
+            stack::process_merge_queue(&self.board, &self.paths, &mut q);
+            assert_eq!(
+                self.board.get_change(c.id).unwrap().state,
+                ChangeState::Merged
+            );
         }
 
         fn patrol_at(&self, now: i64) -> Outcome {
@@ -784,7 +748,7 @@ mod tests {
         assert!(out.removed.is_empty() && out.kept.is_empty());
     }
 
-    /// 人間が PR を squash でマージしても、変更スタックの状態で消せる（同じ内容のコミットは基準のブランチに無い）。
+    /// 人間が成果を squash でマージしても、Change の状態で消せる（同じ内容のコミットは当て先に無い）。
     #[test]
     fn squash_merged_pr_is_removed_by_the_stack_state() {
         let f = setup();
@@ -793,22 +757,17 @@ mod tests {
             git(wd, &["commit", "-q", "-am", "途中"]);
             std::fs::write(wd.join("b.txt"), "b\n").unwrap();
         });
-        let b = f.bundle(&c, BundleMode::Pr);
-        let pr = stack::build_bundle(&f.board, &b).unwrap();
-        f.board
-            .set_bundle_state(b.id, BundleState::Created, Some(&pr), None)
-            .unwrap();
-        // PR を作っただけ（まだ取り込まれていない）なら消さない
+        // まだマージしていないなら消さない
         assert!(f.patrol_at(later()).removed.is_empty());
         assert!(f.has_branch(&f.branch(&e)));
-        // 人間が squash でマージし、さらに署名の付け直しなどで履歴を書き換える
+        // 人間が Epic のブランチを手で squash でマージし、さらに署名の付け直しなどで履歴を書き換える
+        let pr = f.branch(&e);
         git(&f.repo, &["merge", "-q", "--squash", &pr]);
         git(&f.repo, &["commit", "-q", "-m", "squash"]);
         git(
             &f.repo,
             &["commit", "-q", "--amend", "-m", "squash（書き換え）"],
         );
-        stack::refresh_merged_bundles(&f.board).unwrap();
         stack::refresh_merged(&f.board).unwrap();
         assert_eq!(f.board.get_change(c.id).unwrap().state, ChangeState::Merged);
         let out = f.patrol_at(later());
@@ -816,7 +775,7 @@ mod tests {
         assert!(!f.has_branch(&f.branch(&e)));
     }
 
-    /// 取り込み済みでない Change（積み上げ中・提案中の Bundle）の Epic は消さない。知らせもしない。
+    /// マージしていない Change（マージ待ち・マージの確認待ち）の Epic は消さない。知らせもしない。
     #[test]
     fn epic_with_open_change_is_kept() {
         let f = setup();
@@ -825,13 +784,15 @@ mod tests {
         });
         let out = f.patrol_at(later());
         assert!(out.removed.is_empty() && out.kept.is_empty());
-        f.bundle(&c, BundleMode::Merge);
+        f.board
+            .set_change_state(c.id, ChangeState::Held, None)
+            .unwrap();
         let out = f.patrol_at(later());
         assert!(out.removed.is_empty() && out.kept.is_empty());
         assert!(f.has_branch(&f.branch(&e)));
     }
 
-    /// 取り下げた Change の Epic は、Bundle が終わっていれば消せる。提案中の Bundle に入っている間は消さない。
+    /// 取り下げた Change の Epic は消せる。
     #[test]
     fn dropped_change_epic_is_removed() {
         let f = setup();

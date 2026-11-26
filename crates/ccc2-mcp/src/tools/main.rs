@@ -3,9 +3,10 @@
 use super::args::*;
 use super::format::*;
 use super::{Seen, atomic, e, record, record_ref};
+use crate::features;
 use ccc2_board::{
-    Board, BundleMode, Epic, EpicState, MessageKind, NewBundle, NewEpic, NewProject, NewTask,
-    Priority, Project, TaskState,
+    Board, Epic, EpicState, FeatureState, MessageKind, NewEpic, NewProject, NewTask, Priority,
+    Project, TaskState,
 };
 use serde_json::Value;
 
@@ -47,16 +48,31 @@ pub(super) fn epic_get(board: &Board, seen: &Seen, args: &Value) -> Result<Strin
 }
 
 pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<String, String> {
+    // まだ管理していないブランチの名前は、手元にあれば当てて（ccc2 が管理に入れる）、無ければ断る
+    if let Some(f) = opt_str(args, "feature")
+        && let Ok(p) = find_project(board, arg_str(args, "project")?)
+        && board.project_feature(p.id, f.trim()).map_err(e)?.is_none()
+        && let Ok(repo) = features::project_repo(&p)
+        && repo.try_rev(&format!("refs/heads/{}", f.trim())).is_none()
+    {
+        return Err(format!(
+            "{} は Project {} の手元にも、管理しているブランチにもありません。作ってよいか人間に確かめてから feature_create で作ってください",
+            f.trim(),
+            p.name
+        ));
+    }
     let new = NewEpic {
         base: args["base"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_string),
-        base_branch: args["branch"]
+        base_branch: args["feature"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        hold: args["hold"].as_bool().unwrap_or(false),
+        review_fix: args["review_fix"].as_bool().unwrap_or(false),
         depends_on: arg_i64_list(args, "depends_on"),
         permission_mode: args["permission_mode"]
             .as_str()
@@ -89,13 +105,18 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
             p.name,
             epic.id,
             match epic.known_base_branch() {
-                Some(b) => format!("基準のブランチ（分岐元・マージ先）は {b} です。"),
+                Some(b) => format!(
+                    "当て先（分岐元・マージ先）は {b} です。閉じると ccc2 が {b} へ自動でマージします{}。",
+                    if epic.hold {
+                        "（hold なので、マージの確認待ちにします）"
+                    } else {
+                        ""
+                    }
+                ),
                 None => match epic.base.as_deref().and_then(|b| b.strip_prefix("epic:")) {
-                    Some(n) => format!(
-                        "基準のブランチ（分岐元・マージ先）は Epic #{n} のものを受け継ぎます。"
-                    ),
-                    None =>
-                        "基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。".into(),
+                    Some(n) =>
+                        format!("当て先（分岐元・マージ先）は Epic #{n} のものを受け継ぎます。"),
+                    None => "当て先（分岐元・マージ先）は本体の今のブランチになります。".into(),
                 },
             }
         )
@@ -113,8 +134,26 @@ pub(super) fn epic_update(board: &Board, args: &Value, author: &str) -> Result<S
         board.set_epic_priority(epic.id, p).map_err(e)?;
         done.push(format!("優先度を{}に", p.label()));
     }
+    if let Some(f) = opt_str(args, "feature") {
+        let review_fix = args["review_fix"].as_bool().unwrap_or(false);
+        let t = board
+            .set_epic_target(epic.id, Some(f), review_fix)
+            .map_err(e)?;
+        done.push(format!(
+            "当て先を {} に",
+            t.base_branch.as_deref().unwrap_or("?")
+        ));
+    }
+    if let Some(h) = args["hold"].as_bool() {
+        board.set_epic_hold(epic.id, h).map_err(e)?;
+        done.push(if h {
+            "閉じても自動でマージしない（マージの確認待ちにする）ように".to_string()
+        } else {
+            "閉じたら自動でマージするように".to_string()
+        });
+    }
     if done.is_empty() {
-        return Err("変える項目（title / priority）がありません".into());
+        return Err("変える項目（title / priority / feature / hold）がありません".into());
     }
     record(
         board,
@@ -285,8 +324,8 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
         Ok(())
     })?;
     Ok(format!(
-        "Epic #{id} を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を Change として変更スタックに積み、知らせます。\
-         積んだ後は bundle_propose(epic_ids=[{id}], title=…) で PR・マージの単位にできます（Change の番号を stack_status で調べなくてよい）。",
+        "Epic #{id} を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を記録して当て先のブランチへ自動でマージし、結果を知らせます\
+         （hold の Epic はマージの確認待ちにします。衝突やテストの失敗は、ccc2 が直しの Epic を自動で起こします）。",
         id = epic.id
     ))
 }
@@ -300,9 +339,9 @@ pub(super) fn epic_reopen(board: &Board, args: &Value, author: &str) -> Result<S
         "Epic #{} を開き直しました。ccc2 が Epic Agent を起こし直し、前の会話を続けます。追加の成果は{}。",
         epic.id,
         if epic.change_round > 0 {
-            "新しい Change として積まれます"
+            "新しい成果としてマージされます"
         } else {
-            "前の Change に足されます"
+            "前の成果に足されます"
         }
     ))
 }
@@ -453,7 +492,7 @@ pub(super) fn change_drop(board: &Board, args: &Value, author: &str) -> Result<S
         focus_epic(board, t);
     }
     Ok(format!(
-        "Change #{id}「{}」を取り下げました（ブランチ {} は残します）。ccc2 が数秒のうちに統合ツリーを作り直し、後ろの Change の衝突が解けたら知らせます。",
+        "Change #{id}「{}」を取り下げました（ブランチ {} は残します。マージしません）。",
         c.title, c.branch
     ))
 }
@@ -569,105 +608,137 @@ fn stray_list(board: &Board) -> Result<String, String> {
     Ok(out)
 }
 
-pub(super) fn bundle_retry(board: &Board, args: &Value, author: &str) -> Result<String, String> {
-    let b = board
-        .retry_bundle(arg_i64(args, "bundle_id")?, author)
-        .map_err(e)?;
-    Ok(if b.auto {
-        format!(
-            "Bundle #{} を再挑戦にしました。事前の許可があるため、承認を待たずに作り直します。",
-            b.id
-        )
-    } else {
-        format!(
-            "Bundle #{} を承認待ちに戻しました（同じ Bundle のまま再挑戦）。人間が承認すると作り直します。",
-            b.id
-        )
-    })
-}
-
-pub(super) fn bundle_propose(board: &Board, args: &Value, author: &str) -> Result<String, String> {
-    let (repo, change_ids) = bundle_changes(board, args)?;
-    let b = board
-        .propose_bundle(&NewBundle {
-            repo,
-            title: arg_str(args, "title")?.into(),
-            note: args["note"].as_str().unwrap_or("").into(),
-            change_ids,
-            mode: match args["mode"].as_str() {
-                None => BundleMode::Pr,
-                Some(m) => BundleMode::parse(m)
-                    .ok_or_else(|| format!("mode は pr か merge です（{m}）"))?,
-            },
-            auto: args["auto"].as_bool().unwrap_or(false),
-            created_by: author.into(),
-        })
-        .map_err(e)?;
-    let what = match b.mode {
-        BundleMode::Pr => "PR 用のブランチを作ります",
-        BundleMode::Merge => "分岐元のブランチへマージします",
-    };
-    Ok(if b.auto {
-        format!("Bundle #{} を作成しました。承認なしで{what}。", b.id)
-    } else {
-        format!(
-            "Bundle #{} を提案しました。人間の承認を待ちます（承認されたら{what}）。",
-            b.id
-        )
-    })
-}
-
-/// bundle_propose の Change の組とリポジトリ。change_ids に、epic_ids の Epic の積み上げ中の Change を足す。
-/// repo を省いたら、選んだ Change のリポジトリにする。
-fn bundle_changes(board: &Board, args: &Value) -> Result<(String, Vec<i64>), String> {
-    let mut ids = arg_i64_list(args, "change_ids");
-    let epic_ids = arg_i64_list(args, "epic_ids");
-    let changes = if epic_ids.is_empty() {
-        vec![]
-    } else {
-        board.list_changes().map_err(e)?
-    };
-    for n in &epic_ids {
-        let epic = board.get_epic(*n).map_err(e)?;
-        let mine: Vec<&ccc2_board::Change> =
-            changes.iter().filter(|c| c.epic_id == Some(*n)).collect();
-        let stacked: Vec<i64> = mine
-            .iter()
-            .filter(|c| c.state == ccc2_board::ChangeState::Stacked)
+/// マージの確認待ちの成果をマージする（人間が会話で言ったときだけ）。
+pub(super) fn merge_approve(board: &Board, args: &Value, author: &str) -> Result<String, String> {
+    let ids: Vec<i64> = if let Some(n) = args["epic_id"].as_i64() {
+        let v: Vec<i64> = board
+            .list_changes()
+            .map_err(e)?
+            .into_iter()
+            .filter(|c| c.epic_id == Some(n) && c.state == ccc2_board::ChangeState::Held)
             .map(|c| c.id)
             .collect();
-        if stacked.is_empty() {
-            return Err(if !epic.state.is_finished() {
-                format!(
-                    "Epic #{n} はまだ{}です。閉じた後に ccc2 が Change を積みます",
-                    epic.state.label()
-                )
-            } else if mine.is_empty() {
-                format!(
-                    "Epic #{n} の Change はまだ積んでいません（閉じてから数秒で ccc2 が積み、知らせます。変更が無い Epic は積みません）。積んだ知らせが来てから呼んでください"
-                )
-            } else {
-                format!(
-                    "Epic #{n} には積み上げ中の Change がありません（{}）",
-                    mine.iter()
-                        .map(|c| format!("Change #{} は{}", c.id, c.state.label()))
-                        .collect::<Vec<_>>()
-                        .join("、")
-                )
-            });
+        if v.is_empty() {
+            return Err(format!("Epic #{n} にマージの確認待ちの成果はありません"));
         }
-        ids.extend(stacked);
-    }
-    let mut seen = std::collections::HashSet::new();
-    ids.retain(|id| seen.insert(*id));
-    if ids.is_empty() {
-        return Err("change_ids か epic_ids で Change を選んでください".into());
-    }
-    let repo = match opt_str(args, "repo") {
-        Some(r) => r.to_string(),
-        None => board.get_change(ids[0]).map_err(e)?.repo,
+        focus_epic(board, n);
+        v
+    } else {
+        vec![arg_i64(args, "change_id")?]
     };
-    Ok((repo, ids))
+    let mut out = vec![];
+    for id in ids {
+        let c = board.approve_change(id, author).map_err(e)?;
+        out.push(format!(
+            "Change #{}「{}」を {} へのマージの順番待ちに入れました",
+            c.id,
+            c.title,
+            ccc2_board::branch_label(&c.base_branch)
+        ));
+    }
+    Ok(format!("{}。結果は知らせで届きます。", out.join("。")))
+}
+
+fn feature_project(board: &Board, args: &Value) -> Result<Project, String> {
+    let p = find_project(board, arg_str(args, "project")?)?;
+    let _ = board.set_main_focus(p.id);
+    Ok(p)
+}
+
+pub(super) fn feature_list(board: &Board, args: &Value) -> Result<String, String> {
+    let project = match opt_str(args, "project") {
+        Some(n) => {
+            let p = find_project(board, n)?;
+            if p.trunk.is_none() && !p.is_remote() {
+                let _ = features::ensure_trunk(board, &p);
+            }
+            Some(p.id)
+        }
+        None => None,
+    };
+    features(board, project, args["all"].as_bool().unwrap_or(false))
+}
+
+pub(super) fn feature_create(board: &Board, args: &Value, author: &str) -> Result<String, String> {
+    let p = feature_project(board, args)?;
+    let (f, text) =
+        features::create_feature(board, &p, arg_str(args, "name")?, opt_str(args, "parent"))?;
+    record_ref(
+        board,
+        None,
+        MessageKind::System,
+        author,
+        &text,
+        Some(format!("feature:{}", f.id)),
+    )?;
+    Ok(text)
+}
+
+pub(super) fn feature_update(board: &Board, args: &Value, author: &str) -> Result<String, String> {
+    let p = feature_project(board, args)?;
+    let f = features::find(board, &p, arg_str(args, "feature")?)?;
+    let mut out = vec![];
+    let url = opt_str(args, "pr_url");
+    let number = args["pr_number"].as_i64();
+    if url.is_some() || number.is_some() {
+        board.set_feature_pr(f.id, url, number).map_err(e)?;
+        out.push("PR を記録しました".to_string());
+    }
+    if let Some(st) = opt_str(args, "state") {
+        let f = board.get_feature(f.id).map_err(e)?;
+        let text = match FeatureState::parse(st) {
+            // レビュー中（凍結）への切り替えは、ccc2 が PR を作ったときに自動で行う（手で切り替える入口は無い）
+            // 削除したブランチを戻す
+            Some(FeatureState::Open) if f.state == FeatureState::Abandoned => {
+                features::restore(board, &f)?
+            }
+            Some(FeatureState::InReview | FeatureState::Open) => {
+                return Err(
+                    "state は merged・abandoned か、削除したブランチを戻す open です（レビュー中への切り替えは、ccc2 が PR を作ったときに自動で行います）"
+                        .into(),
+                );
+            }
+            Some(FeatureState::Merged) => features::confirm_merged(
+                board,
+                &p,
+                &f,
+                opt_str(args, "successor"),
+                args["force"].as_bool().unwrap_or(false),
+                author,
+            )?,
+            Some(FeatureState::Abandoned) => features::abandon(board, &f)?,
+            None => {
+                return Err(format!(
+                    "state は merged・abandoned・open（削除したブランチを戻す）のどれかです（{st}）"
+                ));
+            }
+        };
+        out.push(text);
+    }
+    if out.is_empty() {
+        return Err("変える項目（state / pr_url / pr_number）がありません".into());
+    }
+    let text = out.join("。");
+    if opt_str(args, "state") != Some("merged") {
+        record_ref(
+            board,
+            None,
+            MessageKind::System,
+            author,
+            &text,
+            Some(format!("feature:{}", f.id)),
+        )?;
+    }
+    Ok(text)
+}
+
+pub(super) fn feature_restack(board: &Board, args: &Value, author: &str) -> Result<String, String> {
+    let p = feature_project(board, args)?;
+    let f = features::find(board, &p, arg_str(args, "feature")?)?;
+    if f.conflict.is_some() {
+        board.set_feature_conflict(f.id, None).map_err(e)?;
+    }
+    features::request_restack(board, &f, author)
 }
 
 pub(crate) fn find_project(board: &Board, name: &str) -> Result<Project, String> {
@@ -691,63 +762,20 @@ pub(crate) fn find_project(board: &Board, name: &str) -> Result<Project, String>
     })
 }
 
-/// 衝突した Change の競合を解消する Epic を作る。元の Change の Epic と同じ Project に作る。
+/// 衝突・テストの失敗で止まっている Change の解消の Epic を作る（自動で起こさなかったときのやり直し）。
 pub(super) fn change_resolve(board: &Board, args: &Value, author: &str) -> Result<String, String> {
     let c = board.get_change(arg_i64(args, "change_id")?).map_err(e)?;
-    if c.conflict.is_none() {
-        return Err(format!("Change #{} は衝突していません", c.id));
-    }
-    let orig = c
-        .epic_id
-        .and_then(|t| board.get_epic(t).ok())
-        .ok_or_else(|| format!("Change #{} の Epic が見つかりません", c.id))?;
-    let project = orig
-        .project_id
-        .and_then(|p| board.get_project(p).ok())
-        .ok_or_else(|| format!("Epic #{} は Project に属していません", orig.id))?;
-    let base = format!("resolve:{}", c.id);
-    if let Some(t) = board
-        .list_epics()
-        .map_err(e)?
-        .into_iter()
-        .find(|t| t.base.as_deref() == Some(base.as_str()) && !t.state.is_finished())
-    {
-        return Err(format!(
-            "Change #{} の競合の解消は、Epic #{} が進めています",
-            c.id, t.id
-        ));
-    }
-    let note = args["note"].as_str().unwrap_or("").trim();
-    let goal = format!(
-        "変更スタックの Change #{}「{}」（Epic #{} の成果）が、先に積まれた変更と衝突しました（{}）。\n\
-         この worktree は統合ツリー（先に積まれた変更を合わせたもの）から作ってあり、Change #{} の変更を合わせる途中（git merge の途中）です。\n\
-         衝突を解消して、両方の変更の意図が生きるようにしてください。終わったら git commit でコミットして report_done で報告してください。\n\
-         どちらの変更を優先するかなど、意味の判断が要るときは ask で相談してください。{}",
-        c.id,
-        c.title,
-        orig.id,
-        c.conflict.as_deref().unwrap_or(""),
-        c.id,
-        if note.is_empty() {
-            String::new()
-        } else {
-            format!("\n\n補足: {note}")
-        }
-    );
-    let new = NewEpic {
-        base: Some(base),
-        cwd: orig.cwd.clone(),
-        criteria: vec![
-            "衝突しているファイルがすべて解消され、両方の変更の意図が生きている".into(),
-            "解消した結果をコミットしてある".into(),
-        ],
-        created_by: author.into(),
-        ..NewEpic::new(format!("Change #{} の競合を解消: {}", c.id, c.title), goal)
+    let why = match (&c.conflict, &c.blocked) {
+        (Some(f), _) => features::FixWhy::Conflict(f),
+        (None, Some(b)) if b.starts_with("テストの失敗") => features::FixWhy::TestFailed(b),
+        _ => return Err(format!("Change #{} は衝突していません", c.id)),
     };
-    let (t, _) = create_in_project(board, &project.name, &orig.cwd, new)?;
+    let note = args["note"].as_str().unwrap_or("");
+    let t = features::start_change_fix(board, &c, why, note, author, false)?;
+    focus_epic(board, t.id);
     Ok(format!(
-        "{} の Epic #{} として、Change #{} の競合の解消を始めます。終わると Change #{} が更新されます。",
-        project.name, t.id, c.id, c.id
+        "Epic #{} として、Change #{} の解消を始めます。終わると Change #{} が更新され、ccc2 がもう一度自動でマージします。",
+        t.id, c.id, c.id
     ))
 }
 

@@ -1,17 +1,11 @@
-//! 変更スタック（specs/ccc2/change-stack.md）を git の標準機能だけで扱う。
+//! Epic の成果のマージと、フィーチャーブランチの載せ替え（specs/ccc2/feature-branches.md）を git の標準機能だけで扱う。
 //!
-//! - タスクの作業場所は `git worktree` で作り、ブランチは `ccc/<board-id>/task-<id>`
-//! - 統合ツリーと PR 用ブランチは、作業ディレクトリを使わずに
+//! - Epic の作業場所は `git worktree` で作り、ブランチは `ccc/<board-id>/epic-<id>`
+//! - 当て先のブランチへの積み直しと載せ替えは、作業ディレクトリを使わずに
 //!   `git merge-tree --write-tree` と `git commit-tree` だけで作る（ユーザーの作業を汚さない）
-//! - 統合ツリーは `refs/ccc/<board-id>/integration` に置く（`integration_ref`）
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-/// 統合ツリーの参照名（Task Board ごと）。
-pub fn integration_ref(board_id: &str) -> String {
-    format!("refs/ccc/{board_id}/integration")
-}
 pub const TRAILER: &str = "Ccc-Change";
 
 /// git の設定に名前・メールが無いときに、ccc2 がするコミットに使う名前とメール。
@@ -385,66 +379,6 @@ impl Repo {
         self.git(&["update-ref", name, rev]).map(|_| ())
     }
 
-    /// Stack の Change を順に `base` に合わせ、統合ツリーを作る。
-    /// 合わせられない Change は飛ばして、衝突したファイルを返す。
-    pub fn build_integration(
-        &self,
-        base: &str,
-        changes: &[StackItem],
-        ref_name: &str,
-    ) -> Result<Integration> {
-        let base_rev = self.rev(base)?;
-        let mut acc = base_rev.clone();
-        let mut results = Vec::new();
-        for c in changes {
-            let head = match self.try_rev(&c.head_rev) {
-                Some(h) => h,
-                None => {
-                    results.push((c.id, Err(vec![format!("{} が見つかりません", c.head_rev)])));
-                    continue;
-                }
-            };
-            let mb = self
-                .try_rev(&c.base_rev)
-                .unwrap_or_else(|| base_rev.clone());
-            match self.merge_tree(&mb, &acc, &head)? {
-                Merged::Clean(tree) => {
-                    acc = self.commit_tree(
-                        &tree,
-                        &[&acc, &head],
-                        &format!("ccc2 統合: {}", c.title),
-                        None,
-                        false, // 人間が見るブランチには入らない
-                    )?;
-                    results.push((c.id, Ok(())));
-                }
-                Merged::Conflict(files) => results.push((c.id, Err(files))),
-            }
-        }
-        self.update_ref(ref_name, &acc)?;
-        Ok(Integration {
-            base_rev,
-            head: acc,
-            results,
-        })
-    }
-
-    /// 選んだ Change を `base` の上に 1 コミットずつ積み直し、PR 用のブランチを作る。
-    /// 各コミットには `Ccc-Change` trailer を付ける。
-    pub fn build_bundle_branch(
-        &self,
-        base: &str,
-        branch: &str,
-        changes: &[StackItem],
-    ) -> Result<String> {
-        let acc = match self.replay(&self.rev(base)?, changes, true)? {
-            Ok(acc) => acc,
-            Err(c) => return Err(GitError(c.to_string())),
-        };
-        self.update_ref(&format!("refs/heads/{branch}"), &acc)?;
-        Ok(acc)
-    }
-
     /// 選んだ Change を `base_rev` の上に積み直す（trailer 付き）。
     /// 積めたら先頭の commit、衝突したらその場所を返す（どちらも参照は動かさない）。
     ///
@@ -495,7 +429,11 @@ impl Repo {
                 continue; // 既に入っている変更
             }
             let (author, body) = self.author_of(&commit.rev)?;
-            let msg = with_trailer(&body, &c.change_id);
+            let msg = if c.change_id.is_empty() {
+                body
+            } else {
+                with_trailer(&body, &c.change_id)
+            };
             acc = self.commit_tree(&tree, &[&acc], &msg, Some(&author), sign)?;
         }
         if stepwise {
@@ -508,7 +446,11 @@ impl Repo {
                     return Ok(Ok(onto.to_string()));
                 }
                 let (author, _) = self.author_of(&head)?;
-                let msg = with_trailer(&c.title, &c.change_id);
+                let msg = if c.change_id.is_empty() {
+                    c.title.clone()
+                } else {
+                    with_trailer(&c.title, &c.change_id)
+                };
                 Ok(Ok(self.commit_tree(
                     &tree,
                     &[onto],
@@ -557,40 +499,41 @@ impl Repo {
             .collect())
     }
 
-    /// 選んだ Change を、ブランチ `branch`（worktree の分岐元のブランチ）へ直接マージする。
-    ///
-    /// - Change を `branch` の先頭の上に積み直し（PR 用ブランチと同じ commit）、それを合わせるマージの commit を作る
-    /// - 衝突したら何も変えずに `MergeOutcome::Conflict` を返す
-    /// - `branch` がどこかの worktree で開かれていれば、その作業ディレクトリに未コミットの変更が無いときだけ
-    ///   `git merge --ff-only` で進める（変更があれば何も変えずに `Dirty`。進めると上書きされる管理していないファイルも含む）。
-    ///   開かれていなければ参照だけを進める
-    pub fn merge_into_branch(
+    /// Change を、ブランチ `branch`（Epic の当て先）の今の先頭の上に積み直す（参照は動かさない）。
+    /// 積めたら `Prepared`（積む前の先頭と、積み直した先頭）、衝突したら `Err` に場所を返す。
+    /// 中身がすでに入っていれば、積み直した先頭は積む前の先頭と同じになる。
+    pub fn prepare_merge(
         &self,
         branch: &str,
         changes: &[StackItem],
-        message: &str,
-    ) -> Result<MergeOutcome> {
+    ) -> Result<std::result::Result<Prepared, ReplayConflict>> {
         let full = format!("refs/heads/{branch}");
         let base_rev = self
             .try_rev(&full)
             .ok_or_else(|| GitError(format!("ブランチ {branch} がありません")))?;
-        let acc = match self.replay(&base_rev, changes, true)? {
-            Ok(acc) => acc,
-            Err(c) => return Ok(MergeOutcome::Conflict(c)),
-        };
-        if acc == base_rev {
-            return Ok(MergeOutcome::AlreadyMerged);
+        Ok(self
+            .replay(&base_rev, changes, true)?
+            .map(|head| Prepared { base_rev, head }))
+    }
+
+    /// ブランチ `branch` を `from` から `to` へ進める（fast-forward。`to` は `from` の子孫）。
+    /// - `branch` がどこかの worktree で開かれていれば、その作業ディレクトリに未コミットの変更が無いときだけ
+    ///   `git merge --ff-only` で進める（変更があれば何も変えずに `Dirty`。進めると上書きされる管理していないファイルも含む）。
+    ///   開かれていなければ参照だけを進める
+    /// - 途中でほかの誰かが `branch` を進めていたら `Moved`（何も変えない。積み直しからやり直す）
+    pub fn advance_branch(&self, branch: &str, from: &str, to: &str) -> Result<Advance> {
+        let full = format!("refs/heads/{branch}");
+        if self.try_rev(&full).as_deref() != Some(from) {
+            return Ok(Advance::Moved);
         }
-        let tree = self.tree_of(&acc)?;
-        let merge = self.commit_tree(&tree, &[&base_rev, &acc], message, None, true)?;
         match self.worktree_of(&full)? {
             Some(dir) => {
                 let wt = Repo { root: dir.clone() };
-                let dirty = wt.blocking_changes(&base_rev, &merge)?;
+                let dirty = wt.blocking_changes(from, to)?;
                 if !dirty.is_empty() {
-                    return Ok(MergeOutcome::Dirty(dir, dirty));
+                    return Ok(Advance::Dirty(dir, dirty));
                 }
-                let out = wt.run(&["merge", "--ff-only", "-q", &merge], &[])?;
+                let out = wt.run(&["merge", "--ff-only", "-q", to], &[])?;
                 if !out.ok {
                     return Err(GitError(format!(
                         "{} で {branch} を進められません: {}",
@@ -601,10 +544,196 @@ impl Repo {
             }
             None => {
                 // 途中でほかの誰かが進めていたら失敗させる（古い値を確かめて書き換える）
-                self.git(&["update-ref", &full, &merge, &base_rev])?;
+                self.git(&["update-ref", &full, to, from])?;
             }
         }
-        Ok(MergeOutcome::Merged(merge))
+        Ok(Advance::Done)
+    }
+
+    /// Change を、ブランチ `branch`（Epic の当て先）へマージする（積み直してから fast-forward で進める。
+    /// マージの commit は作らず、歴史をまっすぐにする。どの Epic の成果かは `Ccc-Change` trailer で分かる）。
+    ///
+    /// - 衝突したら何も変えずに `MergeOutcome::Conflict` を返す
+    /// - 開いている作業ディレクトリに未コミットの変更があれば何も変えずに `Dirty`（`advance_branch`）
+    pub fn merge_into_branch(&self, branch: &str, changes: &[StackItem]) -> Result<MergeOutcome> {
+        let p = match self.prepare_merge(branch, changes)? {
+            Ok(p) => p,
+            Err(c) => return Ok(MergeOutcome::Conflict(c)),
+        };
+        if p.head == p.base_rev {
+            return Ok(MergeOutcome::AlreadyMerged);
+        }
+        Ok(match self.advance_branch(branch, &p.base_rev, &p.head)? {
+            Advance::Done => MergeOutcome::Merged(p.head),
+            Advance::Dirty(dir, files) => MergeOutcome::Dirty(dir, files),
+            Advance::Moved => {
+                return Err(GitError(format!(
+                    "マージの途中で {branch} が動きました（もう一度試してください）"
+                )));
+            }
+        })
+    }
+
+    /// フィーチャーブランチ `branch` を `onto` の上に載せ替える（`git rebase --onto <onto> <fork> <branch>` と同じ結果を、
+    /// 作業ディレクトリを使わずに作る）。載せ替えるのは `fork`（分岐の時点）より後の、first-parent でたどったコミット。
+    ///
+    /// - 積めたら古い先頭を `backup`（`refs/ccc/...`）に残し、ブランチを新しい先頭に動かす（開いている作業ディレクトリも、
+    ///   未コミットの変更が無いときだけ一緒に動かす）
+    /// - 衝突したら何も変えずに `Conflict`。未コミットの変更があれば何も変えずに `Dirty`
+    pub fn restack_branch(
+        &self,
+        branch: &str,
+        fork: &str,
+        onto: &str,
+        backup: &str,
+    ) -> Result<Restack> {
+        let full = format!("refs/heads/{branch}");
+        let old = self
+            .try_rev(&full)
+            .ok_or_else(|| GitError(format!("ブランチ {branch} がありません")))?;
+        let onto_rev = self.rev(onto)?;
+        let fork_rev = self.rev(fork)?;
+        if fork_rev == onto_rev {
+            return Ok(Restack::UpToDate(old));
+        }
+        let item = StackItem {
+            id: 0,
+            change_id: String::new(), // 載せ替えでは説明を変えない
+            title: format!("{branch} の載せ替え"),
+            base_rev: fork_rev,
+            head_rev: old.clone(),
+        };
+        let new = match self.replay(&onto_rev, std::slice::from_ref(&item), true)? {
+            Ok(n) => n,
+            Err(c) => return Ok(Restack::Conflict(c)),
+        };
+        if let Some(dir) = self.worktree_of(&full)? {
+            let wt = Repo { root: dir.clone() };
+            let dirty = wt.blocking_changes(&old, &new)?;
+            if !dirty.is_empty() {
+                return Ok(Restack::Dirty(dir, dirty));
+            }
+            if !wt.uncommitted()?.is_empty() {
+                return Ok(Restack::Dirty(dir, wt.uncommitted()?));
+            }
+            self.update_ref(backup, &old)?;
+            let out = wt.run(&["reset", "--keep", "-q", &new], &[])?;
+            if !out.ok {
+                return Err(GitError(format!(
+                    "{} で {branch} を載せ替えられません: {}",
+                    dir.display(),
+                    out.stderr.trim()
+                )));
+            }
+        } else {
+            self.update_ref(backup, &old)?;
+            self.git(&["update-ref", &full, &new, &old])?;
+        }
+        Ok(Restack::Done {
+            old,
+            new,
+            onto: onto_rev,
+        })
+    }
+
+    /// 載せ替えの衝突を直す worktree で、`fork..head` のコミットを今の先頭の上に積む途中にする（`git cherry-pick`）。
+    /// 衝突したファイルを返す（空なら最後まで積めた）。
+    pub fn start_cherry_pick(&self, fork: &str, head: &str) -> Result<Vec<String>> {
+        let out = self.run(
+            &[
+                "-c",
+                "core.editor=true",
+                "cherry-pick",
+                "--allow-empty",
+                &format!("{fork}..{head}"),
+            ],
+            &[],
+        )?;
+        if out.ok {
+            return Ok(vec![]);
+        }
+        let files: Vec<String> = self
+            .git(&["diff", "--name-only", "--diff-filter=U"])?
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if files.is_empty() {
+            return Err(GitError(format!("cherry-pick: {}", out.stderr.trim())));
+        }
+        Ok(files)
+    }
+
+    /// `rev` を一時の worktree（`dir`。終わったら消す）に取り出し、`cmd`（空白で区切った引数。シェルを介さない）を流す。
+    /// `prepare` は取り出した直後に呼ぶ（共有するディレクトリのリンクを置くなど）。
+    /// `timeout` を過ぎたら止めて失敗とする。結果と出力の末尾（`tail_lines` 行）を返す。
+    pub fn run_check(
+        &self,
+        rev: &str,
+        dir: &Path,
+        cmd: &str,
+        timeout: std::time::Duration,
+        tail_lines: usize,
+        prepare: &dyn Fn(&Path),
+    ) -> Result<CheckOutcome> {
+        let args: Vec<&str> = cmd.split_whitespace().collect();
+        let Some((prog, rest)) = args.split_first() else {
+            return Ok(CheckOutcome {
+                ok: true,
+                tail: String::new(),
+            });
+        };
+        if dir.exists() {
+            let _ = self.run(
+                &["worktree", "remove", "--force", &dir.display().to_string()],
+                &[],
+            );
+        }
+        let d = dir.display().to_string();
+        self.git(&["worktree", "add", "--detach", "-q", &d, rev])?;
+        prepare(dir);
+        let log = dir.join(".ccc2-check.log");
+        let result = (|| -> Result<CheckOutcome> {
+            let f = std::fs::File::create(&log).map_err(|e| GitError(e.to_string()))?;
+            let f2 = f.try_clone().map_err(|e| GitError(e.to_string()))?;
+            let mut child = Command::new(prog)
+                .args(rest)
+                .current_dir(dir)
+                .stdin(Stdio::null())
+                .stdout(f)
+                .stderr(f2)
+                .spawn()
+                .map_err(|e| GitError(format!("{prog} を起動できません: {e}")))?;
+            let deadline = std::time::Instant::now() + timeout;
+            let status = loop {
+                if let Some(st) = child.try_wait().map_err(|e| GitError(e.to_string()))? {
+                    break Some(st);
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            };
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            let tail = lines[lines.len().saturating_sub(tail_lines)..].join("\n");
+            Ok(match status {
+                Some(st) => CheckOutcome {
+                    ok: st.success(),
+                    tail,
+                },
+                None => CheckOutcome {
+                    ok: false,
+                    tail: format!(
+                        "{tail}\n（{} 秒で終わらなかったので止めました）",
+                        timeout.as_secs()
+                    ),
+                },
+            })
+        })();
+        let _ = self.run(&["worktree", "remove", "--force", &d], &[]);
+        result
     }
 
     /// この作業ディレクトリを `from` から `to` へ進める妨げになる、コミットされていない変更（パスの一覧）。
@@ -928,6 +1057,16 @@ impl Repo {
             .collect())
     }
 
+    /// ローカルのブランチの名前を変える（worktree で開いていても、その worktree ごと付け替わる）。
+    pub fn rename_branch(&self, from: &str, to: &str) -> Result<()> {
+        self.git(&["branch", "-m", from, to]).map(|_| ())
+    }
+
+    /// 2 つのコミットの merge-base。
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<String> {
+        Ok(self.git(&["merge-base", a, b])?.trim().to_string())
+    }
+
     /// コミットの時刻（コミッターの時刻。ミリ秒）。
     pub fn commit_time_ms(&self, rev: &str) -> Result<i64> {
         let out = self.git(&["log", "-1", "--format=%ct", rev])?;
@@ -1212,10 +1351,51 @@ impl std::fmt::Display for ReplayConflict {
     }
 }
 
-/// 分岐元のブランチへのマージの結果。
+/// 積み直した結果（`Repo::prepare_merge`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prepared {
+    /// 積む前のブランチの先頭
+    pub base_rev: String,
+    /// 積み直した先頭（中身がすでに入っていれば `base_rev` と同じ）
+    pub head: String,
+}
+
+/// ブランチを進めた結果（`Repo::advance_branch`）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Advance {
+    Done,
+    /// 開いている作業ディレクトリに未コミットの変更がある（何も変えていない）
+    Dirty(PathBuf, Vec<String>),
+    /// 途中でブランチが動いた（何も変えていない）
+    Moved,
+}
+
+/// 載せ替えの結果（`Repo::restack_branch`）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Restack {
+    Done {
+        old: String,
+        new: String,
+        onto: String,
+    },
+    /// 分岐の時点がすでに載せ替え先の先頭（何も変えていない。今の先頭を返す）
+    UpToDate(String),
+    Conflict(ReplayConflict),
+    Dirty(PathBuf, Vec<String>),
+}
+
+/// マージの前のテストの結果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckOutcome {
+    pub ok: bool,
+    /// 出力の末尾
+    pub tail: String,
+}
+
+/// 当て先のブランチへのマージの結果。
 #[derive(Debug, Clone, PartialEq)]
 pub enum MergeOutcome {
-    /// マージした（マージの commit）
+    /// マージした（進めた後の先頭）
     Merged(String),
     /// 中身はすでにブランチに入っていた（何もしていない）
     AlreadyMerged,
@@ -1226,7 +1406,7 @@ pub enum MergeOutcome {
     Dirty(PathBuf, Vec<String>),
 }
 
-/// 統合ツリーや PR ブランチの材料になる Change。
+/// 積み直しの材料になる Change（`change_id` が空なら trailer を付けない）。
 #[derive(Debug, Clone)]
 pub struct StackItem {
     pub id: i64,
@@ -1234,14 +1414,6 @@ pub struct StackItem {
     pub title: String,
     pub base_rev: String,
     pub head_rev: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct Integration {
-    pub base_rev: String,
-    pub head: String,
-    /// Change ごとの結果。Err は衝突したファイル。
-    pub results: Vec<(i64, std::result::Result<(), Vec<String>>)>,
 }
 
 /// `.` から `exclude` を除く pathspec。

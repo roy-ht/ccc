@@ -12,6 +12,7 @@ mod criteria;
 mod db;
 mod epic;
 pub mod exchange;
+mod feature;
 pub mod files;
 mod level;
 pub mod memory;

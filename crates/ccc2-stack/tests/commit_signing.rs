@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ccc2_stack::{MergeOutcome, Repo, StackItem, integration_ref};
+use ccc2_stack::{MergeOutcome, Repo, StackItem};
 
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -175,19 +175,17 @@ fn commit_tree_signs_only_branches_humans_see() {
     // 1. commit.gpgsign = true
     set_global(&global, &gpg_config(&gpg, "true"));
     let f = make(&[]);
-    // 統合ツリー: 署名しない（gpg を呼ばない）
-    let integ = f
-        .repo
-        .build_integration("main", &f.items, &integration_ref("t"))
-        .unwrap();
-    assert!(!signed(&f.root, &integ.head), "統合ツリーに署名が付いた");
-    // 試しの積み直し: 署名しない
+    // 試しの積み直し: 署名しない（gpg を呼ばない）
     assert!(f.repo.replay_conflict("main", &f.items).unwrap().is_none());
-    assert_eq!(calls(&log), 0, "統合ツリー・試しの積み直しで gpg を呼んだ");
-    // PR 用ブランチ: 積み直したコミットすべてに署名する
+    assert_eq!(calls(&log), 0, "試しの積み直しで gpg を呼んだ");
+    // 当て先への積み直し: 積み直したコミットすべてに署名する
     let head = f
         .repo
-        .build_bundle_branch("main", "pr-1", &f.items)
+        .prepare_merge("main", &f.items)
+        .and_then(|p| {
+            p.map(|p| p.head)
+                .map_err(|c| ccc2_stack::GitError(c.to_string()))
+        })
         .unwrap();
     assert!(signed(&f.root, &head));
     assert!(signed(&f.root, &format!("{head}^")));
@@ -199,21 +197,13 @@ fn commit_tree_signs_only_branches_humans_see() {
             .lines()
             .all(|l| l.contains("fake-key")),
     );
-    // 分岐元のブランチへのマージ: 積み直したコミットとマージのコミットに署名する
-    let merged = match f
-        .repo
-        .merge_into_branch("main", &f.items[..1], "merge")
-        .unwrap()
-    {
+    // 当て先のブランチへのマージ: 積み直したコミットに署名する（マージのコミットは作らない）
+    let merged = match f.repo.merge_into_branch("main", &f.items[..1]).unwrap() {
         MergeOutcome::Merged(rev) => rev,
         other => panic!("マージできない: {other:?}"),
     };
-    assert!(signed(&f.root, &merged), "マージのコミットに署名が無い");
-    assert!(
-        signed(&f.root, &format!("{merged}^2")),
-        "積み直したコミットに署名が無い"
-    );
-    assert_eq!(calls(&log), 4);
+    assert!(signed(&f.root, &merged), "積み直したコミットに署名が無い");
+    assert_eq!(calls(&log), 3);
 
     // 2. commit.gpgsign が false（リポジトリの設定で全体の true を打ち消す）・無い → 署名しない
     for (local, global_extra) in [
@@ -224,18 +214,19 @@ fn commit_tree_signs_only_branches_humans_see() {
         let f = make(&local);
         let head = f
             .repo
-            .build_bundle_branch("main", "pr-1", &f.items)
+            .prepare_merge("main", &f.items)
+            .and_then(|p| {
+                p.map(|p| p.head)
+                    .map_err(|c| ccc2_stack::GitError(c.to_string()))
+            })
             .unwrap();
         assert!(!signed(&f.root, &head));
-        let MergeOutcome::Merged(merged) = f
-            .repo
-            .merge_into_branch("main", &f.items[..1], "merge")
-            .unwrap()
+        let MergeOutcome::Merged(merged) = f.repo.merge_into_branch("main", &f.items[..1]).unwrap()
         else {
             panic!("マージできない");
         };
         assert!(!signed(&f.root, &merged));
-        assert_eq!(calls(&log), 4, "署名しない設定で gpg を呼んだ");
+        assert_eq!(calls(&log), 3, "署名しない設定で gpg を呼んだ");
     }
 
     // 3. 署名に失敗する → 理由の分かる失敗。署名なしのコミット・参照の変更を残さない
@@ -249,7 +240,11 @@ fn commit_tree_signs_only_branches_humans_see() {
     let main_before = f.repo.rev("main").unwrap();
     let e = f
         .repo
-        .build_bundle_branch("main", "pr-1", &f.items)
+        .prepare_merge("main", &f.items)
+        .and_then(|p| {
+            p.map(|p| p.head)
+                .map_err(|c| ccc2_stack::GitError(c.to_string()))
+        })
         .unwrap_err()
         .to_string();
     assert!(e.contains("署名できません"), "{e}");
@@ -260,7 +255,7 @@ fn commit_tree_signs_only_branches_humans_see() {
     );
     let e = f
         .repo
-        .merge_into_branch("main", &f.items[..1], "merge")
+        .merge_into_branch("main", &f.items[..1])
         .unwrap_err()
         .to_string();
     assert!(e.contains("No secret key"), "{e}");
@@ -269,10 +264,8 @@ fn commit_tree_signs_only_branches_humans_see() {
         main_before,
         "失敗したのに main が進んだ"
     );
-    // 統合ツリーは署名しないので、作れる
-    f.repo
-        .build_integration("main", &f.items, &integration_ref("t"))
-        .unwrap();
+    // 試しの積み直しは署名しないので、できる
+    assert!(f.repo.replay_conflict("main", &f.items).unwrap().is_none());
 
     // 4. 入力を待って終わらない gpg → 時間切れで止めて失敗にする
     let slow = h.join("slow-gpg");
@@ -284,7 +277,11 @@ fn commit_tree_signs_only_branches_humans_see() {
     let t = Instant::now();
     let e = f
         .repo
-        .build_bundle_branch("main", "pr-1", &f.items)
+        .prepare_merge("main", &f.items)
+        .and_then(|p| {
+            p.map(|p| p.head)
+                .map_err(|c| ccc2_stack::GitError(c.to_string()))
+        })
         .unwrap_err()
         .to_string();
     assert!(
@@ -317,7 +314,11 @@ fn commit_tree_signs_only_branches_humans_see() {
     let f = make(&[]);
     let head = f
         .repo
-        .build_bundle_branch("main", "pr-1", &f.items)
+        .prepare_merge("main", &f.items)
+        .and_then(|p| {
+            p.map(|p| p.head)
+                .map_err(|c| ccc2_stack::GitError(c.to_string()))
+        })
         .unwrap();
     assert!(
         raw_commit(&f.root, &head).contains("gpgsig -----BEGIN SSH SIGNATURE-----"),

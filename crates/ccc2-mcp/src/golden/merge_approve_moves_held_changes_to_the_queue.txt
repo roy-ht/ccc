@@ -1,0 +1,16 @@
+[main] stack_status {}
+--> ok
+## Epic の成果（Change。閉じた Epic は当て先のブランチへ自動でマージする）
+- change #1 [マージの確認待ち] x (当て先 main, branch ccc/b/epic-1)
+マージの確認待ちのものは、人間が決めたとおりに merge_approve か change_drop で片付けます。
+
+=====
+[main] merge_approve {"change_id":1}
+--> ok
+Change #1「x」を main へのマージの順番待ちに入れました。結果は知らせで届きます。
+--- message epic=None kind=System author=main ref=Some("change:1") notify=0
+Main sessionが Change #1「x」のマージを決めました。main へ自動でマージします
+=====
+[main] merge_approve {"change_id":1}
+--> error
+invalid: Change #1 はマージ待ちです（マージできるのはマージの確認待ちの Change だけ）

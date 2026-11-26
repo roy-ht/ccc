@@ -6,8 +6,8 @@ macOS デスクトップアプリです（旧 ccc を Agent Orchestration 中心
 - **Main session**: 人間が話しかける相手。依頼をタスクに分け、Task Agent に任せ、結果をまとめて伝えます
 - **Task Board**: タスクと報告・連絡・相談が集まるメイン画面。要素をクリックして「質問（→ Main session）」
   「指示（→ 担当の Task Agent）」ができます。権限の確認もここで許可・拒否します
-- **変更スタック**: タスクの成果（Change）をリポジトリごとに積み、PR の単位（Bundle）とは切り離して管理します。
-  統合ツリーで全部を合わせた状態を確かめ、Main session が提案した Bundle を人間が承認すると PR 用ブランチができます
+- **ブランチとマージ**: Project ごとに幹とフィーチャーブランチを管理し、タスクを閉じるとその成果を当て先のブランチへ自動でマージします。
+  衝突やテストの失敗は解消のタスクを自動で起こし、PR がマージされたら上に積んだブランチを載せ替えます（push と PR の作成は人間）
 - **実行基盤**: エージェントは常駐プロセスの中で動き続けます。アプリを閉じても止まりません
 - **アカウントの分離**: Claude のアカウント設定ごとに、Task Board・実行基盤・作業場所を分け、別ウィンドウで開きます
 
@@ -47,7 +47,7 @@ open ~/Applications/ccc2.app
 | `crates/ccc2-rt` | 実行基盤とのやり取り（JSON-RPC） |
 | `crates/ccc2-relay` | claude と API の間に置く中継（TLS。応答の文章とトークン数だけを写し取る） |
 | `crates/ccc2-secrets` | secret の保存（macOS のキーチェーン） |
-| `crates/ccc2-stack` | 変更スタック（git の標準機能だけで実装） |
+| `crates/ccc2-stack` | 成果の積み直し・マージ・載せ替え（git の標準機能だけで実装） |
 | `crates/ccc2-runtime` | 実行基盤の常駐プロセス |
 | `crates/herdr-core`, `crates/ghostty-vt` | 取り込んだ [herdr-core](https://github.com/herdrdev/herdr-core)（変更点は `crates/herdr-core/CCC2-CHANGES.md`） |
 | `crates/ccc-sshkit` ほか | 旧 ccc から流用予定の ssh・gpg relay・認証まわり（まだビルド対象外） |

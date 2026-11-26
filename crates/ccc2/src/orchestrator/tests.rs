@@ -876,6 +876,7 @@ mod alert_flow {
                 fork_base: None,
             })
             .unwrap();
+        // hold の Epic の成果（マージの確認待ち）
         let c = board
             .add_change(&NewChange {
                 epic_id: Some(id),
@@ -886,17 +887,7 @@ mod alert_flow {
                 change_id: "x1".into(),
                 title: format!("Change {SECRET}"),
                 base_branch: "main".into(),
-            })
-            .unwrap();
-        let b = board
-            .propose_bundle(&NewBundle {
-                repo: "/src/ccc".into(),
-                title: format!("Bundle {SECRET}"),
-                note: SECRET.into(),
-                change_ids: vec![c.id],
-                mode: BundleMode::Merge,
-                auto: false,
-                created_by: "main".into(),
+                held: true,
             })
             .unwrap();
         a.collect(false);
@@ -906,29 +897,37 @@ mod alert_flow {
             [
                 format!("[LLM 基盤] ccc の #{id} が人間の判断待ち（相談）"),
                 format!("[LLM 基盤] ccc の #{id} が人間の判断待ち（レビューの依頼）"),
-                format!("[LLM 基盤] ccc の Bundle #{} が承認待ち", b.id),
+                format!("[LLM 基盤] ccc の Change #{} がマージの確認待ち", c.id),
             ]
         );
-        // マージに失敗した結果（やり取りから）
+        // 人間が決めてマージ待ちにし、ccc2 のマージが止まった（やり取りから）
+        board.approve_change(c.id, "human").unwrap();
         board
-            .fail_bundle(b.id, BundleFailure::Other, &format!("失敗 {SECRET}"))
+            .set_change_blocked(c.id, Some(&format!("その他: 失敗 {SECRET}")))
             .unwrap();
-        msg(
-            &board,
-            None,
-            MessageKind::Failure,
-            Some(format!("bundle:{}", b.id)),
-        );
+        board
+            .add_message(&NewMessage {
+                epic_id: Some(id),
+                kind: MessageKind::Decision,
+                author: "ccc".into(),
+                body: format!("止まった {SECRET}"),
+                reference: Some(format!("change:{}", c.id)),
+                notify_main: true,
+            })
+            .unwrap();
         a.collect(false);
         let lines = a.plan_slack(&s, true, now_ms());
         assert_eq!(
             lines,
-            [format!("[LLM 基盤] ccc の Bundle #{} のマージに失敗", b.id)]
+            [format!(
+                "[LLM 基盤] ccc の Change #{} のマージが止まっている",
+                c.id
+            )]
         );
         for n in board.notifications_open().unwrap() {
             assert!(!n.text.contains(SECRET) && !n.text.contains("secret-file"));
         }
-        // 承認待ちは失敗した時点で片付いている
+        // マージの確認待ちは、人間が決めた時点で片付いている
         assert!(
             !board
                 .notifications_open()

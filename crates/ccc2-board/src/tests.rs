@@ -137,152 +137,47 @@ fn questions_and_answers_follow_reference() {
 }
 
 #[test]
-fn bundles_require_same_repo() {
+fn changes_are_upserted_and_held_ones_wait_for_approval() {
     let b = Board::open_in_memory().unwrap();
-    let mk = |repo: &str, id: &str| NewChange {
-        epic_id: None,
-        repo: repo.into(),
+    let e = b.create_epic(&epic("会話欄")).unwrap();
+    let mk = |id: &str, held: bool| NewChange {
+        epic_id: Some(e.id),
+        repo: "/r1".into(),
         branch: "b".into(),
         base_rev: "a".into(),
         head_rev: "c".into(),
         change_id: id.into(),
         title: id.into(),
         base_branch: "main".into(),
+        held,
     };
-    let c1 = b.add_change(&mk("/r1", "x1")).unwrap();
-    let c2 = b.add_change(&mk("/r2", "x2")).unwrap();
-    let ok = b.propose_bundle(&NewBundle {
-        repo: "/r1".into(),
-        title: "t".into(),
-        note: String::new(),
-        change_ids: vec![c1.id],
-        mode: BundleMode::Pr,
-        auto: false,
-        created_by: "main".into(),
-    });
-    assert!(ok.is_ok());
-    // 承認したときに行うことは、提案中なら変えられる。済んだものは変えられない
-    let ok = ok.unwrap();
-    assert_eq!(ok.mode, BundleMode::Pr);
-    b.set_bundle_mode(ok.id, BundleMode::Merge).unwrap();
-    assert_eq!(b.get_bundle(ok.id).unwrap().mode, BundleMode::Merge);
-    b.set_bundle_state(ok.id, BundleState::Merged, Some("main"), None)
+    let c1 = b.add_change(&mk("x1", false)).unwrap();
+    assert_eq!(c1.state, ChangeState::Stacked);
+    // 同じ change_id の追加は更新になる（解消の後など。衝突の印と待っている理由は消える）
+    b.set_change_conflict(c1.id, Some("a.txt")).unwrap();
+    b.set_change_blocked(c1.id, Some("未コミットの変更"))
         .unwrap();
-    assert!(b.set_bundle_mode(ok.id, BundleMode::Pr).is_err());
-    let bad = b.propose_bundle(&NewBundle {
-        repo: "/r1".into(),
-        title: "t".into(),
-        note: String::new(),
-        change_ids: vec![c1.id, c2.id],
-        mode: BundleMode::Pr,
-        auto: false,
-        created_by: "main".into(),
-    });
-    assert!(bad.is_err());
-    // 同じ change_id の追加は更新になる
     let again = b
         .add_change(&NewChange {
             head_rev: "d".into(),
-            ..mk("/r1", "x1")
+            ..mk("x1", false)
         })
         .unwrap();
     assert_eq!(again.id, c1.id);
     assert_eq!(again.head_rev, "d");
-}
-
-#[test]
-fn human_creates_an_approved_bundle_from_selected_changes() {
-    let b = Board::open_in_memory().unwrap();
-    let mk = |repo: &str, id: &str| NewChange {
-        epic_id: None,
-        repo: repo.into(),
-        branch: format!("b-{id}"),
-        base_rev: "a".into(),
-        head_rev: "c".into(),
-        change_id: id.into(),
-        title: id.into(),
-        base_branch: "main".into(),
-    };
-    let c1 = b.add_change(&mk("/r1", "x1")).unwrap();
-    let c2 = b.add_change(&mk("/r1", "x2")).unwrap();
-    let merged = b.add_change(&mk("/r1", "x3")).unwrap();
-    let dropped = b.add_change(&mk("/r1", "x4")).unwrap();
-    let other = b.add_change(&mk("/r2", "y1")).unwrap();
-    let pr_ready = b.add_change(&mk("/r1", "x5")).unwrap();
-    b.set_change_state(merged.id, ChangeState::Merged, None)
-        .unwrap();
-    b.drop_change(dropped.id, "要らない", "human").unwrap();
-    b.set_change_state(pr_ready.id, ChangeState::Bundled, None)
-        .unwrap();
-    let new = |ids: Vec<i64>, title: &str, mode: BundleMode| NewBundle {
-        repo: "/r1".into(),
-        title: title.into(),
-        note: String::new(),
-        change_ids: ids,
-        mode,
-        auto: true,
-        created_by: "main".into(),
-    };
-    let before = b.list_bundles().unwrap().len();
-    // Bundle にできない組み合わせは、どれも作らずに理由を返す
-    let err = |r: Result<Bundle>| r.unwrap_err().to_string();
-    assert!(err(b.create_bundle_by_human(&new(vec![], "t", BundleMode::Pr))).contains("選んで"));
+    assert!(again.conflict.is_none() && again.blocked.is_none());
+    // hold の Epic の成果はマージの確認待ち。人間か Main session が決めるとマージ待ちになる
+    let held = b.add_change(&mk("x2", true)).unwrap();
+    assert_eq!(held.state, ChangeState::Held);
     assert!(
-        err(b.create_bundle_by_human(&new(vec![c1.id], "  ", BundleMode::Pr))).contains("タイトル")
+        b.approve_change(c1.id, "main").is_err(),
+        "確認待ちでないものは断る"
     );
-    assert!(
-        err(b.create_bundle_by_human(&new(vec![c1.id, merged.id], "t", BundleMode::Pr)))
-            .contains("取り込み済み")
-    );
-    assert!(
-        err(b.create_bundle_by_human(&new(vec![c1.id, dropped.id], "t", BundleMode::Pr)))
-            .contains("取り下げ")
-    );
-    assert!(
-        err(b.create_bundle_by_human(&new(vec![c1.id, other.id], "t", BundleMode::Pr)))
-            .contains("別のリポジトリ")
-    );
-    assert!(
-        err(b.create_bundle_by_human(&new(vec![c1.id, c1.id], "t", BundleMode::Pr)))
-            .contains("重なって")
-    );
-    // Main session の提案も同じ判定で断る
-    assert!(
-        b.propose_bundle(&new(vec![merged.id], "t", BundleMode::Pr))
-            .is_err()
-    );
-    assert!(
-        b.propose_bundle(&new(vec![dropped.id], "t", BundleMode::Pr))
-            .is_err()
-    );
-    assert_eq!(b.list_bundles().unwrap().len(), before);
-
-    // 積み上げ中と PR 準備済みの Change からは作れる。人間が作ったものは承認済み
-    let made = b
-        .create_bundle_by_human(&new(
-            vec![c1.id, c2.id, pr_ready.id],
-            " 画面で作った ",
-            BundleMode::Merge,
-        ))
-        .unwrap();
-    assert_eq!(made.state, BundleState::Approved);
-    assert_eq!(made.mode, BundleMode::Merge);
-    assert_eq!(made.title, "画面で作った");
-    assert_eq!(made.created_by, "human");
-    assert!(!made.auto);
-    assert_eq!(made.change_ids, vec![c1.id, c2.id, pr_ready.id]);
-    let pr = b
-        .create_bundle_by_human(&new(vec![c2.id], "PR", BundleMode::Pr))
-        .unwrap();
-    assert_eq!((pr.state, pr.mode), (BundleState::Approved, BundleMode::Pr));
-    // 人間の判断として残り、Main session に知らせる
-    let msgs = b.pending_main_notifications().unwrap();
-    let m = msgs
-        .iter()
-        .find(|m| m.reference.as_deref() == Some(&format!("bundle:{}", made.id)))
-        .expect("人間が作った記録");
+    let ok = b.approve_change(held.id, "human").unwrap();
+    assert_eq!(ok.state, ChangeState::Stacked);
+    let m = b.messages_for_epic(e.id).unwrap().pop().unwrap();
+    assert_ne!(m.notify_main, 0, "人間が決めたら Main session に知らせる");
     assert_eq!(m.kind, MessageKind::Judgment);
-    assert!(m.body.contains("承認しました"), "{}", m.body);
 }
 
 #[test]
@@ -298,25 +193,11 @@ fn dropping_a_change_needs_a_reason_and_leaves_a_record() {
         change_id: id.into(),
         title: id.into(),
         base_branch: "main".into(),
+        held: false,
     };
     let c1 = b.add_change(&mk("x1")).unwrap();
-    let c2 = b.add_change(&mk("x2")).unwrap();
     let c3 = b.add_change(&mk("x3")).unwrap();
     b.set_change_conflict(c1.id, Some("a.txt")).unwrap();
-    let bundle = |ids: Vec<i64>| {
-        b.propose_bundle(&NewBundle {
-            repo: "/r".into(),
-            title: "t".into(),
-            note: String::new(),
-            change_ids: ids,
-            mode: BundleMode::Pr,
-            auto: false,
-            created_by: "main".into(),
-        })
-        .unwrap()
-    };
-    let both = bundle(vec![c1.id, c2.id]);
-    let only = bundle(vec![c1.id]);
 
     // 理由は必須
     assert!(b.drop_change(c1.id, "  ", "main").is_err());
@@ -330,39 +211,12 @@ fn dropping_a_change_needs_a_reason_and_leaves_a_record() {
     assert!(m.body.contains("Change #1"), "{}", m.body);
     assert_eq!(m.reference.as_deref(), Some("change:1"));
     assert_eq!(m.notify_main, 0);
-    // 提案中の Bundle から外し、空になったものは却下にする
-    assert_eq!(b.get_bundle(both.id).unwrap().change_ids, vec![c2.id]);
-    let only = b.get_bundle(only.id).unwrap();
-    assert_eq!(only.state, BundleState::Rejected);
-    assert!(only.change_ids.is_empty());
-    // 統合ツリーの作り直しを頼む（受け取ったら消える）
-    assert_eq!(b.take_stack_rebuilds().unwrap(), vec!["/r".to_string()]);
-    assert!(b.take_stack_rebuilds().unwrap().is_empty());
-    // 二度は取り下げられない・取り下げたものは Bundle にできない
+    // 二度は取り下げられない・マージ済みは取り下げられない
     assert!(b.drop_change(c1.id, "again", "main").is_err());
-    assert!(
-        b.propose_bundle(&NewBundle {
-            repo: "/r".into(),
-            title: "t".into(),
-            note: String::new(),
-            change_ids: vec![c1.id],
-            mode: BundleMode::Pr,
-            auto: false,
-            created_by: "main".into(),
-        })
-        .is_err()
-    );
-
-    // PR 用ブランチを作った Change・承認済みの Bundle に入っている Change は拒む
-    b.set_change_state(c2.id, ChangeState::Bundled, None)
+    let merged = b.add_change(&mk("x4")).unwrap();
+    b.set_change_state(merged.id, ChangeState::Merged, None)
         .unwrap();
-    assert!(b.drop_change(c2.id, "r", "main").is_err());
-    let approved = bundle(vec![c3.id]);
-    b.set_bundle_state(approved.id, BundleState::Approved, None, None)
-        .unwrap();
-    assert!(b.drop_change(c3.id, "r", "human").is_err());
-    b.set_bundle_state(approved.id, BundleState::Rejected, None, None)
-        .unwrap();
+    assert!(b.drop_change(merged.id, "r", "main").is_err());
     // 人間が取り下げたときは Main session に知らせる
     b.drop_change(c3.id, "要らなくなった", "human").unwrap();
     let m = b.messages_for_epic(e.id).unwrap().pop().unwrap();
@@ -383,6 +237,7 @@ fn a_change_being_resolved_cannot_be_dropped() {
             change_id: "x".into(),
             title: "x".into(),
             base_branch: "main".into(),
+            held: false,
         })
         .unwrap();
     let r = b
@@ -807,6 +662,7 @@ fn reopen_a_done_epic() {
         change_id: cid.into(),
         title: "t".into(),
         base_branch: "main".into(),
+        held: false,
     };
     let c = b.add_change(&change("c1", "abc123")).unwrap();
     // 前の Change がまだ積み上げ中なら、同じ Change に足す
@@ -820,10 +676,9 @@ fn reopen_a_done_epic() {
         b.list_criteria(e.id).unwrap()[1].state,
         CriterionState::Waived
     );
-    // 前の Change が PR になっていれば、新しい Change にして起点を進める
+    // 前の Change がマージ済みなら、新しい Change にして起点を進める
     b.set_epic_state(e.id, EpicState::Done).unwrap();
-    b.set_change_state(c.id, ChangeState::Bundled, None)
-        .unwrap();
+    b.set_change_state(c.id, ChangeState::Merged, None).unwrap();
     let again = b.reopen_epic(e.id).unwrap();
     assert_eq!(again.change_round, 1);
     assert_eq!(again.base_rev.as_deref(), Some("abc123"));
@@ -1263,8 +1118,15 @@ fn v6_database_keeps_tasks_and_bundles() {
     assert!(e.retry_brief.is_none());
     assert_eq!((t.goal.as_str(), t.result.as_str()), ("", ""));
     assert!(t.covers.is_empty());
-    assert_eq!(b.list_bundles().unwrap()[0].mode, BundleMode::Pr);
-    assert_eq!(b.list_bundles().unwrap()[0].failure, None);
+    // 終わっていない Bundle は移行で却下にした（行は残る）
+    let (state, result): (String, String) = b
+        .conn
+        .query_row("SELECT state, result FROM bundles", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(state, "rejected");
+    assert!(result.contains("Bundle を外したため"), "{result}");
     // 完了条件の無い古い Task は、結果なしで done にできる
     b.update_task(
         1,
@@ -1477,104 +1339,29 @@ fn open_changes_exclude_merged_and_dropped() {
         change_id: id.into(),
         title: id.into(),
         base_branch: "main".into(),
+        held: false,
     };
     let c1 = b.add_change(&mk("x1")).unwrap();
     let c2 = b.add_change(&mk("x2")).unwrap();
-    // 取り込み済みと取り下げだけなら 0 件（ヘッダーの「変更スタック N」の不具合）
+    // マージ済みと取り下げだけなら 0 件（ヘッダーの数の不具合）
     b.set_change_state(c1.id, ChangeState::Merged, None)
         .unwrap();
     b.drop_change(c2.id, "要らなくなった", "main").unwrap();
     assert_eq!(count_open_changes(&b.list_changes().unwrap()), 0);
-    // 積み上げ中と PR 準備済みは数える
+    // マージ待ちとマージの確認待ちは数える
     let c3 = b.add_change(&mk("x3")).unwrap();
     let c4 = b.add_change(&mk("x4")).unwrap();
-    b.set_change_state(c4.id, ChangeState::Bundled, None)
-        .unwrap();
+    b.set_change_state(c4.id, ChangeState::Held, None).unwrap();
     assert_eq!(b.get_change(c3.id).unwrap().state, ChangeState::Stacked);
     assert_eq!(count_open_changes(&b.list_changes().unwrap()), 2);
     // 判定の表
     for s in ChangeState::ALL {
-        let want = matches!(s, ChangeState::Stacked | ChangeState::Bundled);
+        let want = matches!(s, ChangeState::Stacked | ChangeState::Held);
         assert_eq!(s.is_open(), want, "{s:?}");
     }
 }
 
-/// 失敗した Bundle は同じ Bundle 番号のまま再挑戦できる。人間は承認済みに、Main session は承認待ちに戻す。
-/// 失敗の理由は前回の理由として残り、作り終えたら消える。衝突したままの Change を含むときは断る
-#[test]
-fn failed_bundle_is_retried_as_the_same_bundle() {
-    let b = Board::open_in_memory().unwrap();
-    let c = b
-        .add_change(&NewChange {
-            epic_id: None,
-            repo: "/r".into(),
-            branch: "b".into(),
-            base_rev: "a".into(),
-            head_rev: "c".into(),
-            change_id: "x".into(),
-            title: "x".into(),
-            base_branch: "main".into(),
-        })
-        .unwrap();
-    let bundle = b
-        .propose_bundle(&NewBundle {
-            repo: "/r".into(),
-            title: "t".into(),
-            note: String::new(),
-            change_ids: vec![c.id],
-            mode: BundleMode::Merge,
-            auto: false,
-            created_by: "main".into(),
-        })
-        .unwrap();
-    assert!(
-        b.retry_bundle(bundle.id, "main").is_err(),
-        "失敗していないものは再挑戦しない"
-    );
-
-    b.fail_bundle(bundle.id, BundleFailure::Dirty, "未コミットの変更")
-        .unwrap();
-    let got = b.get_bundle(bundle.id).unwrap();
-    assert_eq!(got.state, BundleState::Failed);
-    assert_eq!(got.failure, Some(BundleFailure::Dirty));
-
-    // Main session は承認待ちに戻す
-    let r = b.retry_bundle(bundle.id, "main").unwrap();
-    assert_eq!(r.id, bundle.id);
-    assert_eq!(r.state, BundleState::Proposed);
-    assert_eq!(
-        r.failure,
-        Some(BundleFailure::Dirty),
-        "前回の理由として残す"
-    );
-    assert_eq!(
-        b.list_bundles().unwrap().len(),
-        1,
-        "新しい Bundle は作らない"
-    );
-
-    // 衝突の印が残る Change を含むときは断る
-    b.fail_bundle(bundle.id, BundleFailure::Conflict, "衝突")
-        .unwrap();
-    b.set_change_conflict(c.id, Some("a.txt")).unwrap();
-    let e = b.retry_bundle(bundle.id, "human").unwrap_err().to_string();
-    assert!(e.contains("change_resolve"), "{e}");
-    // 解消したら、人間は承認済みにできる（ボタンを押すこと自体が承認）
-    b.set_change_conflict(c.id, None).unwrap();
-    let r = b.retry_bundle(bundle.id, "human").unwrap();
-    assert_eq!(r.state, BundleState::Approved);
-    assert_eq!(b.list_bundles().unwrap().len(), 1);
-    let m = b
-        .messages_for_reference(&format!("bundle:{}", bundle.id))
-        .unwrap();
-    assert!(m.iter().any(|m| m.body.contains("再挑戦を承認")), "{m:?}");
-
-    b.set_bundle_state(bundle.id, BundleState::Merged, Some("main"), Some("ok"))
-        .unwrap();
-    assert_eq!(b.get_bundle(bundle.id).unwrap().failure, None);
-}
-
-/// 取り下げの記録の文と、外した Bundle の結果の文をそのまま確かめる（組み替えで変えないため）。
+/// 取り下げの記録の文をそのまま確かめる（組み替えで変えないため）。
 #[test]
 fn drop_change_writes_the_same_text() {
     let b = Board::open_in_memory().unwrap();
@@ -1588,49 +1375,25 @@ fn drop_change_writes_the_same_text() {
         change_id: id.into(),
         title: id.into(),
         base_branch: "main".into(),
+        held: false,
     };
     let c1 = b.add_change(&mk("x1")).unwrap();
     let c2 = b.add_change(&mk("x2")).unwrap();
     let c3 = b.add_change(&mk("x3")).unwrap();
-    let bundle = |ids: Vec<i64>| {
-        b.propose_bundle(&NewBundle {
-            repo: "/r".into(),
-            title: "t".into(),
-            note: String::new(),
-            change_ids: ids,
-            mode: BundleMode::Pr,
-            auto: false,
-            created_by: "main".into(),
-        })
-        .unwrap()
-    };
-    let shrinks = bundle(vec![c1.id, c2.id]);
-    let empties = bundle(vec![c1.id]);
-
-    // Main session が取り下げる: 片方の Bundle は縮み、もう片方は空になって却下
+    let _ = c2;
+    // Main session が取り下げる
     b.drop_change(c1.id, " 重複 ", "main").unwrap();
     let m = b.messages_for_epic(e.id).unwrap().pop().unwrap();
     assert_eq!(
         m.body,
-        "Main sessionが Change #1「x1」を取り下げました。理由: 重複（ブランチ br-x1 は残します）。Bundle #2（空になったので却下）・Bundle #1 から外しました"
+        "Main sessionが Change #1「x1」を取り下げました。理由: 重複（ブランチ br-x1 は残します）"
     );
     assert_eq!(m.kind, MessageKind::System);
     assert_eq!(m.author, "main");
     assert_eq!(m.notify_main, 0);
     assert_eq!(m.reference.as_deref(), Some("change:1"));
-    let s = b.get_bundle(shrinks.id).unwrap();
-    assert_eq!(s.state, BundleState::Proposed);
-    assert_eq!(s.change_ids, vec![c2.id]);
-    assert_eq!(s.result, None);
-    let t = b.get_bundle(empties.id).unwrap();
-    assert_eq!(t.state, BundleState::Rejected);
-    assert!(t.change_ids.is_empty());
-    assert_eq!(
-        t.result.as_deref(),
-        Some("Change #1 を取り下げたため、中身が無くなりました")
-    );
 
-    // 人間が取り下げる（Bundle に入っていない）
+    // 人間が取り下げる
     b.drop_change(c3.id, "要らない", "human").unwrap();
     let m = b.messages_for_epic(e.id).unwrap().pop().unwrap();
     assert_eq!(

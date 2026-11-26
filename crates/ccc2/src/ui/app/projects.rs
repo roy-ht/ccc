@@ -26,12 +26,21 @@ impl BoardApp {
         self.pf_cleanup.update(cx, |i, cx| i.set_text(&cleanup, cx));
         self.pf_instructions
             .update(cx, |i, cx| i.set_text(&instructions, cx));
+        let trunk = p.as_ref().and_then(|p| p.trunk.clone()).unwrap_or_default();
+        let merge_test = p.as_ref().map(|p| p.merge_test.clone()).unwrap_or_default();
+        self.pf_trunk.update(cx, |i, cx| i.set_text(&trunk, cx));
+        self.pf_merge_test
+            .update(cx, |i, cx| i.set_text(&merge_test, cx));
         self.pf_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.project_form = Some(ProjectForm {
             editing,
             error: None,
             confirm_delete: false,
             auto_cleanup: p.as_ref().is_none_or(|p| !p.auto_cleanup_off),
+            trunk_merge: p.as_ref().is_none_or(|p| p.trunk_merge),
+            method: p
+                .as_ref()
+                .map_or(PrMergeMethod::Squash, |p| p.pr_merge_method),
         });
         cx.notify();
     }
@@ -70,12 +79,22 @@ impl BoardApp {
             return;
         }
         let off = !form.auto_cleanup;
+        let (trunk_merge, method) = (form.trunk_merge, form.method);
+        let trunk = self.pf_trunk.read(cx).text();
+        let merge_test = self.pf_merge_test.read(cx).text();
         let res = match form.editing {
             Some(id) => self.board.update_project(id, &np),
             None => self.board.create_project(&np),
         }
         .and_then(|p| {
             self.board.set_project_auto_cleanup_off(p.id, off)?;
+            self.board.set_project_branching(
+                p.id,
+                Some(trunk.as_str()),
+                trunk_merge,
+                method,
+                &merge_test,
+            )?;
             self.board.get_project(p.id)
         });
         match res {
@@ -517,9 +536,9 @@ impl BoardApp {
                             .child(button(
                                 "pf-auto-cleanup",
                                 if f.auto_cleanup {
-                                    "☑ 取り込みが済んだ Epic のブランチと worktree を自動で片付ける"
+                                    "☑ マージが済んだ Epic のブランチと worktree を自動で片付ける"
                                 } else {
-                                    "☐ 取り込みが済んだ Epic のブランチと worktree を自動で片付ける"
+                                    "☐ マージが済んだ Epic のブランチと worktree を自動で片付ける"
                                 },
                                 theme::dim(),
                                 cx.listener(|this, _, _, cx| {
@@ -531,7 +550,77 @@ impl BoardApp {
                             )),
                     )
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                        "Epic の Change が取り込み済み（または取り下げ）になり、Bundle も終わってから 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を消し、名前と先頭のコミットを Main session に知らせる。消した後は開き直し・やり直しはできない。コミットされていない変更などがあれば消さずに知らせる",
+                        "Epic の Change がマージ済み（または取り下げ）になってから 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を消し、名前と先頭のコミットを Main session に知らせる。消した後は開き直し・やり直しはできない。コミットされていない変更などがあれば消さずに知らせる",
+                    ))
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "ブランチ: Epic は default ブランチかフィーチャーブランチのどれかを対象ブランチにし、閉じると ccc2 がそこへ自動でマージします。",
+                    ))
+                    .child(field("default", self.pf_trunk.clone()))
+                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                        "PR のマージ先になる基準のブランチ（手元のリポジトリのブランチの名前）",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("default への\n直接のマージ"))
+                            .child(button(
+                                "pf-trunk-merge-on",
+                                if f.trunk_merge { "● 許す" } else { "○ 許す" },
+                                if f.trunk_merge { theme::ok() } else { theme::dim() },
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(f) = this.project_form.as_mut() {
+                                        f.trunk_merge = true;
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(button(
+                                "pf-trunk-merge-off",
+                                if f.trunk_merge { "○ 許さない" } else { "● 許さない" },
+                                if f.trunk_merge { theme::dim() } else { theme::ok() },
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(f) = this.project_form.as_mut() {
+                                        f.trunk_merge = false;
+                                    }
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                        "許さないと、Epic の対象ブランチは必ずフィーチャーブランチになり、default ブランチには PR を通してだけ入る（ccc2 は default ブランチに直接マージしない）",
+                    ))
+                    .child({
+                        let mut row = div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("PR のマージの\n方式"));
+                        for m in PrMergeMethod::ALL.iter().copied() {
+                            let on = f.method == m;
+                            row = row.child(button(
+                                &format!("pf-method-{}", m.as_str()),
+                                &format!("{}{}", if on { "● " } else { "○ " }, m.label()),
+                                if on { theme::ok() } else { theme::dim() },
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(f) = this.project_form.as_mut() {
+                                        f.method = m;
+                                    }
+                                    cx.notify();
+                                }),
+                            ));
+                        }
+                        row
+                    })
+                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                        "PR がマージされたことに気づく判定の順と、知らせの文に使う",
+                    ))
+                    .child(field("マージの前の\nテスト", self.pf_merge_test.clone()))
+                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                        "対象ブランチへマージする前に、積み直した結果で動かすコマンド（任意。CI の代わり）。空白で区切って、シェルを介さずに動かす（| や && などは使えない）。落ちたらマージせず、直しの Epic を自動で起こす",
                     ))
                     .child(field("追加の指示", self.pf_instructions.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(

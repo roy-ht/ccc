@@ -176,8 +176,11 @@ pub fn call(
         (Role::Main, "change_drop") => main::change_drop(board, args, author),
         (Role::Main, "project_cleanup") => main::project_cleanup(board, args),
         (Role::Main, "worktree_cleanup") => main::worktree_cleanup(board, args),
-        (Role::Main, "bundle_retry") => main::bundle_retry(board, args, author),
-        (Role::Main, "bundle_propose") => main::bundle_propose(board, args, author),
+        (Role::Main, "merge_approve") => main::merge_approve(board, args, author),
+        (Role::Main, "feature_list") => main::feature_list(board, args),
+        (Role::Main, "feature_create") => main::feature_create(board, args, author),
+        (Role::Main, "feature_update") => main::feature_update(board, args, author),
+        (Role::Main, "feature_restack") => main::feature_restack(board, args, author),
         (Role::Worker { epic_id }, "my_epic") => {
             format::epic_detail(board, *epic_id, format::View::Full, None)
         }

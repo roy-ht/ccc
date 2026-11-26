@@ -1,6 +1,6 @@
 [main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"会話欄"}
 --> ok
-web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Epic を作成しました: 会話欄
 =====
@@ -14,38 +14,26 @@ invalid: 取り下げる理由を書いてください
 =====
 [main] change_drop {"change_id":1,"reason":"Change #5 で同じ内容が取り込み済み"}
 --> ok
-Change #1「会話欄」を取り下げました（ブランチ ccc/b/epic-1 は残します）。ccc2 が数秒のうちに統合ツリーを作り直し、後ろの Change の衝突が解けたら知らせます。
+Change #1「会話欄」を取り下げました（ブランチ ccc/b/epic-1 は残します。マージしません）。
 --- message epic=Some(1) kind=System author=main ref=Some("change:1") notify=0
 Main sessionが Change #1「会話欄」を取り下げました。理由: Change #5 で同じ内容が取り込み済み（ブランチ ccc/b/epic-1 は残します）
 =====
 [main] stack_status {}
 --> ok
-省略したもの: Change（取り下げ 1 件）。全部は stack_status(state=all) で、状態ごとは state=<状態の名前> で見られます。
+省略したもの: 取り下げ 1 件。全部は stack_status(state=all) で、状態ごとは state=<状態の名前> で見られます。
 
-## Bundle（PR・マージの単位。含まれる Change を下に並べる）
-- （まだありません）
-
-## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
+## Epic の成果（Change。閉じた Epic は当て先のブランチへ自動でマージする）
 - （ありません）
-
-## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
-- /src/web: （まだ片付いていない Change はありません）
-基準のブランチが違う Change は、同じ Bundle に入れられません。
+マージの確認待ちのものは、人間が決めたとおりに merge_approve か change_drop で片付けます。
 
 =====
 [main] stack_status {"state":"all"}
 --> ok
-## Bundle（PR・マージの単位。含まれる Change を下に並べる）
-- （まだありません）
-
-## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
-- change #1 [取り下げ] 会話欄 (epic #1, repo /src/web, branch ccc/b/epic-1, 基準 main) bundles=なし
-
-## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
-- /src/web: （まだ片付いていない Change はありません）
-基準のブランチが違う Change は、同じ Bundle に入れられません。
+## Epic の成果（Change。閉じた Epic は当て先のブランチへ自動でマージする）
+- change #1 [取り下げ] 会話欄 (epic #1, 当て先 main, branch ccc/b/epic-1)
+マージの確認待ちのものは、人間が決めたとおりに merge_approve か change_drop で片付けます。
 
 =====
 [main] change_drop {"change_id":1,"reason":"again"}
 --> error
-invalid: Change #1 は取り下げです（取り下げられるのは積み上げ中の Change だけ）
+invalid: Change #1 は取り下げです（取り下げられるのはマージ待ち・マージの確認待ちの Change だけ）

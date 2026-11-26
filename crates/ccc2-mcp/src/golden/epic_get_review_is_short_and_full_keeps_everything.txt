@@ -1,6 +1,6 @@
 [main] epic_create {"criteria":["テストが通る","文書を直す","速くなる"],"goal":"## 目的\n一覧の表示を速くする\n\n## 注意\n見た目は変えない","project":"web","title":"速くする"}
 --> ok
-web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Epic を作成しました: 速くする
 =====
@@ -337,7 +337,7 @@ Task #1.3 を更新しました（完了）。すべての Task が終わりま�
 =====
 [main] epic_close {"epic_id":1,"waive":[{"criterion":2,"reason":"次の Epic で直す"}]}
 --> ok
-Epic #1 を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を Change として変更スタックに積み、知らせます。積んだ後は bundle_propose(epic_ids=[1], title=…) で PR・マージの単位にできます（Change の番号を stack_status で調べなくてよい）。
+Epic #1 を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を記録して当て先のブランチへ自動でマージし、結果を知らせます（hold の Epic はマージの確認待ちにします。衝突やテストの失敗は、ccc2 が直しの Epic を自動で起こします）。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Main session が Epic を閉じました。（完了条件 2 を見送り: 次の Epic で直す）
 =====
