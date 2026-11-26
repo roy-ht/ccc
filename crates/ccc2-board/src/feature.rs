@@ -119,6 +119,16 @@ impl Board {
         Ok(())
     }
 
+    /// 記録の名前を変える（削除で手元のブランチを canceled/… に付け替えたとき・戻したとき）。
+    /// `canceled_from` は削除したときの元の名前（戻したら None）。
+    pub fn rename_feature(&self, id: i64, name: &str, canceled_from: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE features SET name = ?2, canceled_from = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, name, canceled_from, now_ms()],
+        )?;
+        Ok(())
+    }
+
     /// 載せ替えの衝突の印を付ける・消す。
     pub fn set_feature_conflict(&self, id: i64, conflict: Option<&str>) -> Result<()> {
         self.conn.execute(
@@ -166,17 +176,8 @@ impl Board {
         Ok(())
     }
 
-    /// Project の既定の当て先を変える（None で外す）。
-    pub fn set_default_feature(&self, project_id: i64, name: Option<&str>) -> Result<()> {
-        self.conn.execute(
-            "UPDATE projects SET default_feature = ?2, updated_at = ?3 WHERE id = ?1",
-            params![project_id, name, now_ms()],
-        )?;
-        Ok(())
-    }
-
     /// Epic の当て先を決める（作るとき・当て先を変えるとき）。決まった名前を返す（None は ccc2 が後で決める）。
-    /// - 指定が無ければ、Project の既定の当て先
+    /// - 指定が無ければ決めない（ccc2 が本体の今のブランチにする。対象ブランチは Main session が毎回決める）
     /// - 幹への直接のマージを許さない Project で、幹に当てる（または当て先が決まらない）なら断る
     /// - レビュー待ち（凍結中）のブランチは、レビュー対応（`review_fix`）のときだけ
     /// - マージ済み・取り下げのブランチには当てない
@@ -193,8 +194,7 @@ impl Board {
         let name = name
             .map(str::trim)
             .filter(|n| !n.is_empty())
-            .map(str::to_string)
-            .or_else(|| p.default_feature.clone());
+            .map(str::to_string);
         let open_list = || -> Result<String> {
             let v: Vec<String> = self
                 .project_features(pid)?
@@ -211,7 +211,7 @@ impl Board {
         let Some(name) = name else {
             if !p.trunk_merge && p.trunk.is_some() {
                 return Err(Error::Invalid(format!(
-                    "Project {} は幹への直接のマージを許していないので、当て先のフィーチャーブランチを選んでください（作業中: {}）。無ければ feature_create で作ってください",
+                    "Project {} は default ブランチへの直接のマージを許していないので、対象ブランチ（feature）にフィーチャーブランチを指定してください（作業中: {}）。分からなければ人間に聞き、無ければ feature_create で作ってください",
                     p.name,
                     open_list()?
                 )));
@@ -229,7 +229,7 @@ impl Board {
                 .is_some_and(|f| f.is_trunk());
         if is_trunk && !p.trunk_merge {
             return Err(Error::Invalid(format!(
-                "Project {} は幹 {name} への直接のマージを許していません。フィーチャーブランチを選んでください（作業中: {}）。無ければ feature_create で作ってください",
+                "Project {} は default ブランチ {name} への直接のマージを許していません。対象ブランチにフィーチャーブランチを指定してください（作業中: {}）。分からなければ人間に聞き、無ければ feature_create で作ってください",
                 p.name,
                 open_list()?
             )));

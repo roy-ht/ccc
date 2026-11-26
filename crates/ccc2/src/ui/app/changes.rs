@@ -7,10 +7,8 @@ use ccc2_mcp::features;
 /// 「フィーチャーブランチを作る…」の欄。
 pub(super) struct FeatureForm {
     pub project_id: i64,
-    /// 分岐元（None は幹）
+    /// 分岐元（None は default ブランチ）
     pub parent: Option<i64>,
-    /// 既定の当て先にするか
-    pub default: bool,
     pub error: Option<String>,
 }
 
@@ -46,12 +44,8 @@ pub(super) struct FeatureConfirm {
 /// すぐに行う、フィーチャーブランチへの操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FeatureOp {
-    /// PR に出した（レビュー待ち）
-    InReview,
-    /// 作業に戻す
-    Open,
-    /// 既定の当て先にする
-    Default,
+    /// PR にする（今は何もしない。GitHub 連携の Epic で、PR を作り、レビュー中〔凍結〕へ自動で切り替える処理をつなぐ）
+    Pr,
     /// 分岐元の今の先頭へ載せ替える
     Restack,
 }
@@ -60,9 +54,7 @@ impl FeatureOp {
     /// 開発用の命令（`feature <操作> <名前>`）で使う名前。
     pub(super) fn parse(s: &str) -> Option<FeatureOp> {
         match s {
-            "review" => Some(FeatureOp::InReview),
-            "open" => Some(FeatureOp::Open),
-            "default" => Some(FeatureOp::Default),
+            "pr" => Some(FeatureOp::Pr),
             "restack" => Some(FeatureOp::Restack),
             _ => None,
         }
@@ -87,10 +79,9 @@ impl BoardApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().text_xs().text_color(theme::dim()).child(
-                            "マージの状況と「マージされたようです」の判定は 1 分ごとに行います",
+                        .child(div().flex_1().min_w_0().text_xs().text_color(theme::dim()).child(
+                            "流れ: フィーチャーブランチを作る → Epic を当てる（閉じると自動でマージ）→ GitHub で PR を作ったら「PR を作った（凍結する）」→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上に載せ替えます（すぐ確かめるなら「今すぐ確かめる」）",
                         ))
-                        .child(div().flex_1())
                         .child(button(
                             "stack-refresh",
                             "今すぐ確かめる",
@@ -115,7 +106,7 @@ impl BoardApp {
                     .border_1()
                     .border_color(theme::border())
                     .text_color(theme::dim())
-                    .child("ブランチはまだありません。Project を作ると、その幹とフィーチャーブランチをここで管理できます。Epic を閉じると、その成果が Change として当て先のブランチへ自動でマージされます。"),
+                    .child("ブランチはまだありません。Project を作ると、その default ブランチとフィーチャーブランチをここで管理できます。Epic を閉じると、その成果が Change として対象ブランチへ自動でマージされます。"),
             );
         }
         for p in ps {
@@ -161,7 +152,7 @@ impl BoardApp {
                 for (rs, shown) in repos {
                     list = list.child(div().mt_1().text_xs().text_color(theme::dim()).child(
                         format!(
-                            "リポジトリ {}（当て先 {}）",
+                            "リポジトリ {}（対象ブランチ {}）",
                             short_path(&rs.repo),
                             if rs.bases.is_empty() {
                                 "?".to_string()
@@ -374,7 +365,7 @@ impl BoardApp {
                     c.base_branch.clone()
                 };
                 let what = if p.trunk.as_deref() == Some(c.base_branch.as_str()) {
-                    "幹"
+                    "default"
                 } else {
                     "管理していないブランチ"
                 };
@@ -383,7 +374,7 @@ impl BoardApp {
                         .mt_1()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(format!("当て先 {name}（{what}）"))
+                        .child(format!("対象ブランチ {name}（{what}）"))
                         .into_any_element(),
                 );
             }
@@ -395,7 +386,7 @@ impl BoardApp {
                     .text_xs()
                     .text_color(theme::dim())
                     .child(if feats.is_empty() {
-                        "ブランチの記録はまだありません（フィーチャーブランチを作るか、Epic を当てると幹を記録します）"
+                        "ブランチの記録はまだありません（フィーチャーブランチを作るか、Epic を作ると default ブランチを記録します）"
                     } else {
                         "絞り込みで見せる状態のものはありません"
                     })
@@ -444,16 +435,16 @@ impl BoardApp {
             )
             .child(chip(
                 &format!(
-                    "幹 {}",
+                    "default {}",
                     p.trunk.as_deref().unwrap_or("（まだ決めていません）")
                 ),
                 theme::dim(),
             ))
             .child(chip(
                 if p.trunk_merge {
-                    "幹への直接のマージ: 許す"
+                    "default ブランチへの直接のマージ: 許す"
                 } else {
-                    "幹への直接のマージ: 許さない"
+                    "default ブランチへの直接のマージ: 許さない"
                 },
                 if p.trunk_merge {
                     theme::dim()
@@ -542,7 +533,6 @@ impl BoardApp {
     ) -> AnyElement {
         let id = f.id;
         let trunk = f.is_trunk();
-        let is_default = p.default_feature.as_deref() == Some(f.name.as_str());
         let open_changes = mine.iter().filter(|c| c.state.is_open()).count();
         let epics: Vec<i64> = self
             .epics
@@ -554,9 +544,10 @@ impl BoardApp {
             })
             .map(|e| e.id)
             .collect();
-        let hint = f.state == FeatureState::InReview && f.merged_hint.is_some();
+        // マージされたと分かったのに、自動で確定できなかった（後継が決まらない）
+        let hint = !f.state.is_finished() && f.merged_hint.is_some();
         let state_chip = if trunk {
-            chip("幹", feature_color(f))
+            chip("default", feature_color(f))
         } else {
             chip(f.state.label(), feature_color(f))
         };
@@ -587,9 +578,6 @@ impl BoardApp {
                     .child(f.name.clone()),
             )
             .child(state_chip)
-            .when(is_default, |d| {
-                d.child(chip("★ 既定の当て先", theme::accent()))
-            })
             .when_some(f.pr_number, |d, n| {
                 d.child(chip(&format!("PR #{n}"), theme::dim()))
             })
@@ -597,7 +585,10 @@ impl BoardApp {
                 d.child(chip("PR", theme::dim()))
             })
             .when(hint, |d| {
-                d.child(chip("マージされたようです", theme::warn()))
+                d.child(chip(
+                    "マージされたようです（確定には後継の選択が要る）",
+                    theme::warn(),
+                ))
             })
             .when(f.conflict.is_some(), |d| {
                 d.child(chip("載せ替えの衝突", theme::danger()))
@@ -638,60 +629,44 @@ impl BoardApp {
             .into_any_element()
         };
         let mut buttons: Vec<AnyElement> = vec![];
-        if trunk {
-            if p.trunk_merge && !is_default {
-                buttons.push(op(
-                    "default",
-                    "既定にする",
-                    theme::dim(),
-                    FeatureOp::Default,
-                ));
+        if !trunk {
+            if f.state == FeatureState::Open {
+                // 今は何もしない（GitHub 連携の Epic で、PR を作ってレビュー中〔凍結〕へ自動で切り替える処理をつなぐ）
+                buttons.push(op("pr", "PR にする", theme::accent(), FeatureOp::Pr));
             }
-        } else {
-            match f.state {
-                FeatureState::Open => {
-                    buttons.push(op(
-                        "review",
-                        "PR に出した",
+            // 自動で確定できなかった（後継が決まらない）ときだけ出す
+            if hint {
+                buttons.push(
+                    button(
+                        &key("merged"),
+                        "マージを確定…",
                         theme::warn(),
-                        FeatureOp::InReview,
-                    ));
-                    if !is_default {
-                        buttons.push(op(
-                            "default",
-                            "既定にする",
-                            theme::dim(),
-                            FeatureOp::Default,
-                        ));
-                    }
-                }
-                FeatureState::InReview => {
-                    buttons.push(op("open", "作業に戻す", theme::dim(), FeatureOp::Open));
-                    buttons.push(
-                        button(
-                            &key("merged"),
-                            "マージされた…",
-                            if hint { theme::warn() } else { theme::ok() },
-                            cx.listener(move |this, _, _, cx| {
-                                this.ask_feature(
-                                    Some(FeatureAsk::Merged {
-                                        id,
-                                        successor: None,
-                                        force: false,
-                                    }),
-                                    cx,
-                                )
-                            }),
-                        )
-                        .into_any_element(),
-                    );
-                }
-                _ => {}
+                        cx.listener(move |this, _, _, cx| {
+                            this.ask_feature(
+                                Some(FeatureAsk::Merged {
+                                    id,
+                                    successor: None,
+                                    force: false,
+                                }),
+                                cx,
+                            )
+                        }),
+                    )
+                    .into_any_element(),
+                );
             }
-            if !f.state.is_finished() {
+            // 分岐元が進んでいるときだけ（マージの後の載せ替えは自動）
+            if f.state == FeatureState::Open
+                && (self.features_behind.contains(&id) || f.conflict.is_some())
+            {
+                let parent = f
+                    .parent_id
+                    .and_then(|pid| feats.iter().find(|x| x.id == pid))
+                    .map(|x| x.name.clone())
+                    .unwrap_or_else(|| "分岐元".into());
                 buttons.push(op(
                     "restack",
-                    "載せ替える",
+                    &format!("{parent} の最新を取り込む"),
                     theme::dim(),
                     FeatureOp::Restack,
                 ));
@@ -700,7 +675,7 @@ impl BoardApp {
                 buttons.push(
                     button(
                         &key("abandon"),
-                        "取り下げ…",
+                        "削除…",
                         theme::danger(),
                         cx.listener(move |this, _, _, cx| {
                             this.ask_feature(Some(FeatureAsk::Abandon(id)), cx)
@@ -739,7 +714,7 @@ impl BoardApp {
         block.into_any_element()
     }
 
-    /// 「取り下げ…」「マージされた…」の確かめの欄。
+    /// 「使わない（取り下げ）…」「マージを確定…」の確かめの欄。
     fn feature_confirm_view(
         &self,
         p: &Project,
@@ -763,11 +738,11 @@ impl BoardApp {
                 panel = panel
                     .border_color(theme::danger())
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                        "{} を取り下げます。よろしいですか？",
+                        "{} を削除します。よろしいですか？",
                         f.name
                     )))
                     .child(div().text_xs().text_color(theme::dim()).child(
-                        "ブランチは消しません。当たっている終わっていない Epic か、片付いていない Change があると取り下げられません（先に付け替えるか、中止・取り下げしてください）。",
+                        "手元の git のブランチは消さずに、canceled/<元の名前> に名前を変えます（同じ名前があれば末尾に番号を付けます）。当たっている終わっていない Epic か、片付いていない Change があると削除できません（先に付け替えるか、中止・取り下げしてください）。",
                     ));
             }
             FeatureAsk::Merged {
@@ -906,7 +881,7 @@ impl BoardApp {
             );
         }
         let (label, color) = match confirm.ask {
-            FeatureAsk::Abandon(_) => ("取り下げる", theme::danger()),
+            FeatureAsk::Abandon(_) => ("削除する", theme::danger()),
             FeatureAsk::Merged { .. } => ("マージ済みにする", theme::ok()),
         };
         panel
@@ -976,7 +951,7 @@ impl BoardApp {
             .child(button(
                 "feature-parent-trunk",
                 &format!(
-                    "{}幹 {trunk_name}",
+                    "{}default {trunk_name}",
                     if form.parent.is_none() {
                         "● "
                     } else {
@@ -1038,22 +1013,6 @@ impl BoardApp {
             .child(div().text_xs().text_color(theme::muted()).child(
                 "手元のリポジトリに、分岐元の今の先頭からブランチを作ります（push はしません）。同じ名前のブランチがすでにあれば、それを管理に入れます。レビュー待ちのブランチから分けると、その PR の中身の上に積めます（マージされた後に載せ替えます）。",
             ))
-            .child(
-                div().flex().child(button(
-                    "feature-form-default",
-                    &format!(
-                        "{} 既定の当て先にする（当て先を決めずに作る Epic がここに当たる）",
-                        if form.default { "☑" } else { "☐" }
-                    ),
-                    theme::dim(),
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(f) = this.feature_form.as_mut() {
-                            f.default = !f.default;
-                        }
-                        cx.notify();
-                    }),
-                )),
-            )
             .when_some(form.error.clone(), |d, e| {
                 d.child(
                     div()
@@ -1199,7 +1158,6 @@ impl BoardApp {
         self.feature_form = pid.map(|project_id| FeatureForm {
             project_id,
             parent: None,
-            default: false,
             error: None,
         });
         if pid.is_none() {
@@ -1229,7 +1187,6 @@ impl BoardApp {
             .parent
             .and_then(|id| self.features.iter().find(|f| f.id == id))
             .map(|f| f.name.clone());
-        let default = form.default;
         let name = self.feature_name.read(cx).text();
         if name.trim().is_empty() {
             if let Some(f) = self.feature_form.as_mut() {
@@ -1238,7 +1195,7 @@ impl BoardApp {
             cx.notify();
             return;
         }
-        match features::create_feature(&self.board, &p, &name, parent.as_deref(), default) {
+        match features::create_feature(&self.board, &p, &name, parent.as_deref()) {
             Ok((f, text)) => {
                 self.tell_main(None, format!("feature:{}", f.id), &text);
                 self.flash(text);
@@ -1255,43 +1212,38 @@ impl BoardApp {
         cx.notify();
     }
 
-    /// フィーチャーブランチへの、確かめずに行う操作（PR に出した・作業に戻す・既定にする・載せ替える）。
+    /// フィーチャーブランチへの、確かめずに行う操作（PR にする・分岐元の最新を取り込む）。
     pub(super) fn feature_op(&mut self, id: i64, op: FeatureOp, cx: &mut Context<Self>) {
         let Ok(f) = self.board.get_feature(id) else {
             self.flash(format!("ブランチ #{id} が見つかりません"));
             return;
         };
-        let Some(p) = f.project_id.and_then(|pid| self.project(pid)).cloned() else {
-            self.flash(format!("{} の Project が分かりません", f.name));
-            return;
-        };
         let res = match op {
-            FeatureOp::InReview => features::mark_in_review(&self.board, &p, &f),
-            FeatureOp::Open => features::mark_open(&self.board, &f),
+            FeatureOp::Pr => {
+                self.request_pr(&f);
+                return;
+            }
             FeatureOp::Restack => features::request_restack(&self.board, &f, "human"),
-            FeatureOp::Default => self
-                .board
-                .set_default_feature(p.id, Some(&f.name))
-                .map(|_| {
-                    format!(
-                        "{} を Project {} の既定の当て先にしました（当て先を決めずに作る Epic はここに当たります）",
-                        f.name, p.name
-                    )
-                })
-                .map_err(|e| e.to_string()),
         };
         match res {
             Ok(text) => {
                 self.tell_main(None, format!("feature:{id}"), &text);
                 self.flash(text);
-                if op == FeatureOp::Restack {
-                    let _ = self.tx.send(Cmd::RefreshStack);
-                }
+                let _ = self.tx.send(Cmd::RefreshStack);
             }
             Err(e) => self.flash(e),
         }
         self.reload();
         cx.notify();
+    }
+
+    /// 「PR にする」。今は何もしない（短い表示だけ）。
+    /// GitHub 連携の Epic で、ここから PR を作り、作れたら `features::mark_in_review` でレビュー中（凍結）へ切り替える。
+    pub(super) fn request_pr(&mut self, f: &Feature) {
+        self.flash(format!(
+            "{} の「PR にする」はまだ使えません（GitHub 連携で入る予定）",
+            f.name
+        ));
     }
 
     /// 確かめの欄を開く（None で閉じる）。
@@ -1506,7 +1458,7 @@ impl BoardApp {
             .child(self.meta_row("リポジトリ", short_path(&c.repo)))
             .child(self.meta_row("ブランチ", c.branch.clone()))
             .child(self.meta_row(
-                "当て先",
+                "対象ブランチ",
                 if c.base_branch.is_empty() {
                     "（分からない）".to_string()
                 } else {
@@ -1529,7 +1481,7 @@ impl BoardApp {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(self.sel_text("閉じても自動でマージしない印（hold）のある Epic の成果です。「マージする」で当て先へ自動でマージし、「取り下げる…」でマージせずに片付けます。")),
+                        .child(self.sel_text("閉じても自動でマージしない印（hold）のある Epic の成果です。「マージする」で対象ブランチへ自動でマージし、「取り下げる…」でマージせずに片付けます。")),
                 )
             })
             .when_some(c.blocked.clone(), |d, why| {
@@ -1549,7 +1501,7 @@ impl BoardApp {
                         .rounded_lg()
                         .border_1()
                         .border_color(theme::danger())
-                        .child(self.sel_text(format!("当て先のブランチと衝突しています: {f}（ccc2 が解消の Epic を自動で起こします。自動で起こさなかったときは Main session の change_resolve でやり直せます）"))),
+                        .child(self.sel_text(format!("対象ブランチと衝突しています: {f}（ccc2 が解消の Epic を自動で起こします。自動で起こさなかったときは Main session の change_resolve でやり直せます）"))),
                 )
             })
             .when(c.state == ChangeState::Dropped, |d| {
@@ -1557,7 +1509,7 @@ impl BoardApp {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(self.sel_text("取り下げた Change です。当て先にはマージしません。ブランチは残してあります（理由はやり取りの記録にあります）")),
+                        .child(self.sel_text("取り下げた Change です。対象ブランチにはマージしません。ブランチは残してあります（理由はやり取りの記録にあります）")),
                 )
             })
             .when_some(form, |d, reason| {
@@ -1586,8 +1538,8 @@ impl BoardApp {
                     .text_xs()
                     .text_color(theme::dim())
                     .child(self.sel_text(
-                    "取り下げた Change は当て先のブランチにマージしません。ブランチは消しません。",
-                )),
+                        "取り下げた Change は対象ブランチにマージしません。ブランチは消しません。",
+                    )),
             );
         match reason {
             None => {
@@ -1645,6 +1597,32 @@ fn change_color(s: ChangeState) -> Rgba {
 }
 
 /// ブランチの状態の色（作業中は青・レビュー待ちは黄・マージ済みと取り下げは灰・載せ替えの衝突は赤）。
+/// 分岐元が分岐の時点より進んでいる（作業中・レビュー待ちの）フィーチャーブランチ。
+pub(super) fn features_behind(feats: &[Feature]) -> std::collections::HashSet<i64> {
+    let mut out = std::collections::HashSet::new();
+    for f in feats
+        .iter()
+        .filter(|f| !f.is_trunk() && !f.state.is_finished())
+    {
+        let (Some(pid), Some(fork)) = (f.parent_id, f.fork_rev.as_deref()) else {
+            continue;
+        };
+        let Some(parent) = feats.iter().find(|x| x.id == pid) else {
+            continue;
+        };
+        let repo = ccc2_stack::Repo {
+            root: std::path::PathBuf::from(&f.repo),
+        };
+        if repo
+            .try_rev(&format!("refs/heads/{}", parent.name))
+            .is_some_and(|h| h != fork)
+        {
+            out.insert(f.id);
+        }
+    }
+    out
+}
+
 pub(super) fn feature_color(f: &Feature) -> Rgba {
     if f.conflict.is_some() {
         return theme::danger();
@@ -1731,7 +1709,6 @@ pub(super) mod tests {
             trunk_merge: true,
             pr_merge_method: PrMergeMethod::Squash,
             merge_test: String::new(),
-            default_feature: None,
         }
     }
 
@@ -1814,7 +1791,12 @@ pub(super) mod tests {
 
     #[test]
     fn feature_ops_parse() {
-        assert_eq!(FeatureOp::parse("review"), Some(FeatureOp::InReview));
+        assert_eq!(FeatureOp::parse("pr"), Some(FeatureOp::Pr));
+        assert_eq!(
+            FeatureOp::parse("review"),
+            None,
+            "凍結を手で切り替える入口は無い"
+        );
         assert_eq!(FeatureOp::parse("restack"), Some(FeatureOp::Restack));
         assert_eq!(FeatureOp::parse("x"), None);
         assert_eq!(

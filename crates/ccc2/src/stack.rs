@@ -2,7 +2,7 @@
 //!
 //! Epic ごとに「当て先」（基準のブランチ。フィーチャーブランチか幹。`epics.base_branch`。Change も積んだ Epic のものを持つ）を持つ。
 //! 当て先は worktree の分岐元であり、閉じた Epic の成果を自動でマージする先でもある（specs/ccc2/feature-branches.md）。
-//! - 既定は Project の既定の当て先。無ければ、Epic を作ったときの本体の今のブランチ（ccc2 が作られた直後に決めて覚える）
+//! - Main session が epic_create のたびに指定する。指定が無ければ、Epic を作ったときの本体の今のブランチ（ccc2 が作られた直後に決めて覚える）
 //! - 人間が指定したら、そのブランチ（epic_create の `feature`）
 //! - `base=epic:<番号>` なら、その Epic の当て先を受け継ぐ
 //! - 前からある Epic・Change は、前のリポジトリごとの基準のブランチ（`meta` の `stack.base:<repo>`）を受け継ぐ
@@ -1251,7 +1251,6 @@ pub fn refresh_merged(board: &Board) -> Result<Vec<String>, String> {
 /// 今あるデータからフィーチャーブランチへ移る（起動したとき・Epic が知らない当て先の名前を持ったとき。何度行っても同じ結果）。
 /// - Project ごとに幹を決め、Epic の当て先の名前のうち幹でないものを、作業中のフィーチャーブランチとして登録する
 ///   （分岐元は幹、分岐の時点は幹との merge-base。手元に無いブランチは取り下げとして登録する）
-/// - 既定の当て先が無ければ、最も新しい Epic の当て先にする
 /// - 初めて移ったときは、移った結果を Main session に 1 度知らせる
 pub fn adopt_features(board: &Board) -> Vec<String> {
     let mut out = vec![];
@@ -1353,29 +1352,9 @@ pub fn adopt_features(board: &Board) -> Vec<String> {
                 ));
             }
         }
-        if p.default_feature.is_none() {
-            let newest = mine
-                .iter()
-                .filter_map(|e| e.known_base_branch().map(|b| (e.id, b.to_string())))
-                .filter(|(_, b)| b != "HEAD")
-                .max_by_key(|(id, _)| *id)
-                .map(|(_, b)| b);
-            let pick = newest
-                .filter(|b| {
-                    board
-                        .project_feature(p.id, b)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|f| !f.state.is_finished() && (!f.is_trunk() || p.trunk_merge))
-                })
-                .or_else(|| p.trunk_merge.then(|| trunk.name.clone()));
-            if let Some(b) = &pick {
-                let _ = board.set_default_feature(p.id, Some(b));
-            }
-        }
         if !added.is_empty() {
             let t = format!(
-                "Project {}: 幹 {}・フィーチャーブランチ {} を登録しました",
+                "Project {}: default ブランチ {}・フィーチャーブランチ {} を登録しました",
                 p.name,
                 trunk.name,
                 added.join("・")
@@ -1389,7 +1368,10 @@ pub fn adopt_features(board: &Board) -> Vec<String> {
             .as_deref()
             == Some("0")
         {
-            summary.push(format!("Project {}: 幹 {}", p.name, trunk.name));
+            summary.push(format!(
+                "Project {}: default ブランチ {}",
+                p.name, trunk.name
+            ));
         }
     }
     if board
@@ -1411,7 +1393,7 @@ pub fn adopt_features(board: &Board) -> Vec<String> {
             .map(|c| format!("#{}", c.id))
             .collect();
         let t = format!(
-            "フィーチャーブランチの管理に移りました（Bundle は外し、閉じた Epic は当て先へ自動でマージします）。{}。{}Bundle の提案などは却下にしました。手元に残った PR 用ブランチ（ccc/<board-id>/pr-*）と統合ツリーの参照は消していません。幹への直接のマージは、どの Project も「許す」にしてあります。PR を通してだけ入れる Project（例: main へ squash マージするもの）は、人間に画面の Project の編集で「許さない」にしてもらってください",
+            "フィーチャーブランチの管理に移りました（Bundle は外し、閉じた Epic は当て先へ自動でマージします）。{}。{}Bundle の提案などは却下にしました。手元に残った PR 用ブランチ（ccc/<board-id>/pr-*）と統合ツリーの参照は消していません。default ブランチへの直接のマージは、どの Project も「許す」にしてあります。PR を通してだけ入れる Project（例: main へ squash マージするもの）は、人間に画面の Project の編集で「許さない」にしてもらってください",
             if summary.is_empty() {
                 "Project はありません".to_string()
             } else {
@@ -2316,15 +2298,13 @@ mod tests {
     fn epic_on_a_feature_branch_merges_into_it() {
         let (_t, repo, board, paths) = setup();
         let p = project_in(&board, &repo, false);
-        let (f, text) =
-            ccc2_mcp::features::create_feature(&board, &p, "feat/chat", None, true).unwrap();
+        let (f, text) = ccc2_mcp::features::create_feature(&board, &p, "feat/chat", None).unwrap();
         assert!(text.contains("分岐元 main"), "{text}");
         assert_eq!(
             f.parent_id,
             Some(board.project_feature(p.id, "main").unwrap().unwrap().id)
         );
         let p = board.get_project(p.id).unwrap();
-        assert_eq!(p.default_feature.as_deref(), Some("feat/chat"));
         // 幹には当てられない（許さない Project）
         let mk = |feature: Option<&str>| NewEpic {
             cwd: repo.display().to_string(),
@@ -2340,9 +2320,11 @@ mod tests {
             e.contains("直接のマージを許していません") && e.contains("feat/chat"),
             "{e}"
         );
-        // 省くと既定の当て先
+        // 対象ブランチを省くと断る（Main session が毎回決める。許さない Project では幹にならない）
+        let e = board.create_epic(&mk(None)).unwrap_err().to_string();
+        assert!(e.contains("人間に聞き"), "{e}");
         let main_before = git(&repo, &["rev-parse", "main"]);
-        let ep = run_epic(&board, &paths, mk(None), Some(&p), |wd| {
+        let ep = run_epic(&board, &paths, mk(Some("feat/chat")), Some(&p), |wd| {
             std::fs::write(wd.join("a.txt"), "1\nchat\n").unwrap()
         });
         assert_eq!(ep.base_branch.as_deref(), Some("feat/chat"));
@@ -2406,12 +2388,12 @@ mod tests {
     }
 
     /// PR に出したブランチ P が main に squash でマージされた後、その上に積んだ C を main の上に載せ替える。
-    /// 「マージされたようです」は知らせるだけで、確定は人間か Main session。P に残った Epic は後継の C へ付け替える
+    /// マージされたと分かったら自動で確定する。P に残った Epic は後継の C へ付け替える
     #[test]
     fn stacked_branch_is_restacked_after_the_pr_is_squash_merged() {
         let (_t, repo, board, paths) = setup();
         let p = project_in(&board, &repo, false);
-        let (pf, _) = ccc2_mcp::features::create_feature(&board, &p, "feat/p", None, true).unwrap();
+        let (pf, _) = ccc2_mcp::features::create_feature(&board, &p, "feat/p", None).unwrap();
         let p = board.get_project(p.id).unwrap();
         let mk = |title: &str, feature: &str| NewEpic {
             cwd: repo.display().to_string(),
@@ -2426,7 +2408,7 @@ mod tests {
         // PR に出し、子のフィーチャーブランチを作って次の作業を積む
         ccc2_mcp::features::mark_in_review(&board, &p, &board.get_feature(pf.id).unwrap()).unwrap();
         let (cf, _) =
-            ccc2_mcp::features::create_feature(&board, &p, "feat/c", Some("feat/p"), true).unwrap();
+            ccc2_mcp::features::create_feature(&board, &p, "feat/c", Some("feat/p")).unwrap();
         assert_eq!(
             cf.fork_rev,
             Some(git(&repo, &["rev-parse", "feat/p"]).trim().to_string())
@@ -2445,25 +2427,24 @@ mod tests {
         // 人間が main に squash でマージし、手元の main を最新にした（ccc2 は fetch しない）
         git(&repo, &["merge", "-q", "--squash", "feat/p"]);
         git(&repo, &["commit", "-q", "-m", "P (#19)"]);
+        // マージされたと分かったら、自動で確定する（後継は子が 1 つなのでその子）
         let texts = ccc2_mcp::features::detect_merged(&board).unwrap();
         assert_eq!(texts.len(), 1, "{texts:?}");
-        assert!(texts[0].contains("マージされたようです"), "{}", texts[0]);
+        assert!(texts[0].contains("自動で確定しました"), "{}", texts[0]);
+        assert!(texts[0].contains("feat/c に付け替えました"), "{}", texts[0]);
         assert!(
             ccc2_mcp::features::detect_merged(&board)
                 .unwrap()
                 .is_empty(),
             "1 度だけ"
         );
-        assert_eq!(
-            board.get_feature(pf.id).unwrap().state,
-            FeatureState::InReview,
-            "気づいただけでは確定しない"
-        );
-        // 人間に確かめてから確定する
-        let pf = board.get_feature(pf.id).unwrap();
-        let text =
-            ccc2_mcp::features::confirm_merged(&board, &p, &pf, None, false, "main").unwrap();
-        assert!(text.contains("feat/c に付け替えました"), "{text}");
+        let m = board
+            .recent_messages(5)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body.contains("マージ済みにしました"))
+            .unwrap();
+        assert!(m.notify_main != 0, "Main session に知らせる");
         let pf = board.get_feature(pf.id).unwrap();
         assert_eq!(pf.state, FeatureState::Merged);
         assert_eq!(
@@ -2474,10 +2455,6 @@ mod tests {
             board.get_epic(left.id).unwrap().base_branch.as_deref(),
             Some("feat/c"),
             "残っていた Epic は後継へ"
-        );
-        assert_eq!(
-            board.get_project(p.id).unwrap().default_feature.as_deref(),
-            Some("feat/c")
         );
         // 載せ替えはオーケストレーターが頼みを受けて行う
         let reqs = board
@@ -2518,8 +2495,7 @@ mod tests {
     fn restack_conflict_is_fixed_by_an_automatic_epic() {
         let (_t, repo, board, paths) = setup();
         let p = project_in(&board, &repo, true);
-        let (pf, _) =
-            ccc2_mcp::features::create_feature(&board, &p, "feat/p", None, false).unwrap();
+        let (pf, _) = ccc2_mcp::features::create_feature(&board, &p, "feat/p", None).unwrap();
         // P と C と main が同じ行を変える
         git(&repo, &["checkout", "-q", "feat/p"]);
         std::fs::write(repo.join("a.txt"), "p\n").unwrap();
@@ -2527,8 +2503,7 @@ mod tests {
         git(&repo, &["checkout", "-q", "main"]);
         ccc2_mcp::features::mark_in_review(&board, &p, &board.get_feature(pf.id).unwrap()).unwrap();
         let (cf, _) =
-            ccc2_mcp::features::create_feature(&board, &p, "feat/c", Some("feat/p"), false)
-                .unwrap();
+            ccc2_mcp::features::create_feature(&board, &p, "feat/c", Some("feat/p")).unwrap();
         git(&repo, &["checkout", "-q", "feat/c"]);
         std::fs::write(repo.join("a.txt"), "p\nc\n").unwrap();
         git(&repo, &["commit", "-q", "-am", "c"]);
@@ -2740,10 +2715,53 @@ mod tests {
             state("feat/gone"),
             Some((FeatureKind::Feature, FeatureState::Abandoned))
         );
-        // 最も新しい Epic の当て先は取り下げなので、既定の当て先は幹
-        assert_eq!(p.default_feature.as_deref(), Some("main"));
         // 何度行っても同じ（知らせ直さない）
         assert!(adopt_features(&board).is_empty());
         assert_eq!(board.project_features(p.id).unwrap().len(), 3);
+    }
+
+    /// マージされたと分かっても、後継のブランチが決まらない（残った Epic があり、子が 2 つ）ときは確定せず、1 度だけ聞く
+    #[test]
+    fn merge_detection_asks_when_the_successor_is_unclear() {
+        let (_t, repo, board, _paths) = setup();
+        let p = project_in(&board, &repo, false);
+        let (pf, _) = ccc2_mcp::features::create_feature(&board, &p, "feat/p", None).unwrap();
+        git(&repo, &["checkout", "-q", "feat/p"]);
+        std::fs::write(repo.join("a.txt"), "p\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "p"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        let p = board.get_project(p.id).unwrap();
+        ccc2_mcp::features::mark_in_review(&board, &p, &board.get_feature(pf.id).unwrap()).unwrap();
+        for n in ["feat/x", "feat/y"] {
+            ccc2_mcp::features::create_feature(&board, &p, n, Some("feat/p")).unwrap();
+        }
+        board
+            .create_epic(&NewEpic {
+                cwd: repo.display().to_string(),
+                project_id: Some(p.id),
+                base_branch: Some("feat/p".into()),
+                review_fix: true,
+                ..NewEpic::new("直し", "g")
+            })
+            .unwrap();
+        git(&repo, &["merge", "-q", "--squash", "feat/p"]);
+        git(&repo, &["commit", "-q", "-m", "P"]);
+        let texts = ccc2_mcp::features::detect_merged(&board).unwrap();
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        assert!(
+            texts[0].contains("自動では確定できませんでした"),
+            "{}",
+            texts[0]
+        );
+        assert_eq!(
+            board.get_feature(pf.id).unwrap().state,
+            FeatureState::InReview
+        );
+        assert!(
+            ccc2_mcp::features::detect_merged(&board)
+                .unwrap()
+                .is_empty(),
+            "1 度だけ"
+        );
     }
 }

@@ -661,13 +661,8 @@ pub(super) fn feature_list(board: &Board, args: &Value) -> Result<String, String
 
 pub(super) fn feature_create(board: &Board, args: &Value, author: &str) -> Result<String, String> {
     let p = feature_project(board, args)?;
-    let (f, text) = features::create_feature(
-        board,
-        &p,
-        arg_str(args, "name")?,
-        opt_str(args, "parent"),
-        args["default"].as_bool().unwrap_or(false),
-    )?;
+    let (f, text) =
+        features::create_feature(board, &p, arg_str(args, "name")?, opt_str(args, "parent"))?;
     record_ref(
         board,
         None,
@@ -689,28 +684,20 @@ pub(super) fn feature_update(board: &Board, args: &Value, author: &str) -> Resul
         board.set_feature_pr(f.id, url, number).map_err(e)?;
         out.push("PR を記録しました".to_string());
     }
-    if args["default"].as_bool() == Some(true) {
-        if f.state.is_finished() {
-            return Err(format!(
-                "{} は{}なので既定の当て先にできません",
-                f.name,
-                f.state.label()
-            ));
-        }
-        if f.is_trunk() && !p.trunk_merge {
-            return Err(format!(
-                "Project {} は幹への直接のマージを許していないので、幹 {} は既定の当て先にできません",
-                p.name, f.name
-            ));
-        }
-        board.set_default_feature(p.id, Some(&f.name)).map_err(e)?;
-        out.push(format!("{} を既定の当て先にしました", f.name));
-    }
     if let Some(st) = opt_str(args, "state") {
         let f = board.get_feature(f.id).map_err(e)?;
         let text = match FeatureState::parse(st) {
-            Some(FeatureState::InReview) => features::mark_in_review(board, &p, &f)?,
-            Some(FeatureState::Open) => features::mark_open(board, &f)?,
+            // レビュー中（凍結）への切り替えは、ccc2 が PR を作ったときに自動で行う（手で切り替える入口は無い）
+            // 削除したブランチを戻す
+            Some(FeatureState::Open) if f.state == FeatureState::Abandoned => {
+                features::restore(board, &f)?
+            }
+            Some(FeatureState::InReview | FeatureState::Open) => {
+                return Err(
+                    "state は merged・abandoned か、削除したブランチを戻す open です（レビュー中への切り替えは、ccc2 が PR を作ったときに自動で行います）"
+                        .into(),
+                );
+            }
             Some(FeatureState::Merged) => features::confirm_merged(
                 board,
                 &p,
@@ -722,14 +709,14 @@ pub(super) fn feature_update(board: &Board, args: &Value, author: &str) -> Resul
             Some(FeatureState::Abandoned) => features::abandon(board, &f)?,
             None => {
                 return Err(format!(
-                    "state は in_review / open / merged / abandoned のどれかです（{st}）"
+                    "state は merged・abandoned・open（削除したブランチを戻す）のどれかです（{st}）"
                 ));
             }
         };
         out.push(text);
     }
     if out.is_empty() {
-        return Err("変える項目（state / pr_url / pr_number / default）がありません".into());
+        return Err("変える項目（state / pr_url / pr_number）がありません".into());
     }
     let text = out.join("。");
     if opt_str(args, "state") != Some("merged") {

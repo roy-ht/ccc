@@ -119,13 +119,12 @@ pub fn find(board: &Board, p: &Project, name: &str) -> Result<Feature, String> {
 
 /// フィーチャーブランチを作る（手元のブランチを分岐元の今の先頭から作る）。
 /// 同じ名前のブランチがすでにあれば、それを管理に入れる（分岐の時点は分岐元との merge-base）。
-/// `parent` の既定は幹。`default` なら既定の当て先にする。
+/// `parent` の既定は default ブランチ（幹）。
 pub fn create_feature(
     board: &Board,
     p: &Project,
     name: &str,
     parent: Option<&str>,
-    default: bool,
 ) -> Result<(Feature, String), String> {
     let name = name.trim();
     if let Some(why) = ccc2_board::bad_branch_name(name) {
@@ -176,20 +175,12 @@ pub fn create_feature(
             state: None,
         })
         .map_err(e)?;
-    if default {
-        board.set_default_feature(p.id, Some(name)).map_err(e)?;
-    }
     Ok((
         f,
         format!(
-            "フィーチャーブランチ {name} を作りました（分岐元 {}・分岐の時点 {}）。{what}{}",
+            "フィーチャーブランチ {name} を作りました（分岐元 {}・分岐の時点 {}）。{what}",
             parent.name,
             &fork[..fork.len().min(10)],
-            if default {
-                "。既定の当て先にしました"
-            } else {
-                ""
-            }
         ),
     ))
 }
@@ -211,14 +202,11 @@ pub fn mark_in_review(board: &Board, p: &Project, f: &Feature) -> Result<String,
     board
         .set_feature_state(f.id, FeatureState::InReview, Some(&head))
         .map_err(e)?;
-    let mut text = format!(
+    let text = format!(
         "{} をレビュー待ち（凍結）にしました（PR の時点 {}）。新しい作業は子のフィーチャーブランチを作って積みます。レビューの指摘の直しだけ review_fix=true で当てられます",
         f.name,
         &head[..head.len().min(10)]
     );
-    if p.default_feature.as_deref() == Some(f.name.as_str()) {
-        text.push_str("。この Project の既定の当て先なので、次の作業の前に子のフィーチャーブランチを作って既定にしてください");
-    }
     Ok(text)
 }
 
@@ -237,11 +225,12 @@ pub fn mark_open(board: &Board, f: &Feature) -> Result<String, String> {
     Ok(format!("{} を作業中に戻しました", f.name))
 }
 
-/// 取り下げる（ブランチは消さない）。当たっている終わっていない Epic と、片付いていない Change があれば断る。
+/// 削除する（状態は abandoned）。手元のブランチは消さずに `canceled/<元の名前>` へ付け替える
+/// （同じ名前があれば末尾に -2・-3… を付ける）。当たっている終わっていない Epic と、片付いていない Change があれば断る。
 pub fn abandon(board: &Board, f: &Feature) -> Result<String, String> {
     if f.is_trunk() || f.state.is_finished() {
         return Err(format!(
-            "{} は{}なので取り下げられません",
+            "{} は{}なので削除できません",
             f.name,
             f.state_label()
         ));
@@ -255,10 +244,80 @@ pub fn abandon(board: &Board, f: &Feature) -> Result<String, String> {
             ids(&changes.iter().map(|c| c.id).collect::<Vec<_>>())
         ));
     }
+    let mut renamed = None;
+    if let Some(p) = f.project_id.and_then(|id| board.get_project(id).ok())
+        && let Ok(repo) = project_repo(&p)
+        && branch_exists(&repo, &f.name)
+    {
+        let base = format!("canceled/{}", f.name);
+        let mut to = base.clone();
+        let mut n = 2;
+        while branch_exists(&repo, &to) || board.find_feature(&f.repo, &to).map_err(e)?.is_some() {
+            to = format!("{base}-{n}");
+            n += 1;
+        }
+        repo.rename_branch(&f.name, &to).map_err(e)?;
+        board.rename_feature(f.id, &to, Some(&f.name)).map_err(e)?;
+        renamed = Some(to);
+    }
     board
         .set_feature_state(f.id, FeatureState::Abandoned, None)
         .map_err(e)?;
-    Ok(format!("{} を取り下げました（ブランチは残します）", f.name))
+    Ok(match renamed {
+        Some(to) => format!(
+            "{} を削除しました（手元のブランチは消さずに {to} に名前を変えました）",
+            f.name
+        ),
+        None => format!(
+            "{} を削除しました（手元にブランチはありませんでした）",
+            f.name
+        ),
+    })
+}
+
+/// 削除したフィーチャーブランチを戻す（canceled/… を元の名前に付け直し、作業中にする）。
+/// 元の名前のブランチが手元にある・管理している終わっていないブランチの名前と重なるときは理由を返す。
+pub fn restore(board: &Board, f: &Feature) -> Result<String, String> {
+    if f.state != FeatureState::Abandoned {
+        return Err(format!(
+            "{} は{}です（戻せるのは削除したブランチだけ）",
+            f.name,
+            f.state_label()
+        ));
+    }
+    let orig = f
+        .canceled_from
+        .clone()
+        .or_else(|| f.name.strip_prefix("canceled/").map(str::to_string))
+        .unwrap_or_else(|| f.name.clone());
+    if let Some(other) = board.find_feature(&f.repo, &orig).map_err(e)?
+        && other.id != f.id
+    {
+        return Err(format!(
+            "元の名前 {orig} は、ほかのフィーチャーブランチ（{}）が使っているので戻せません",
+            other.state_label()
+        ));
+    }
+    let p = f
+        .project_id
+        .and_then(|id| board.get_project(id).ok())
+        .ok_or_else(|| format!("{} の Project が分かりません", f.name))?;
+    let repo = project_repo(&p)?;
+    if orig != f.name {
+        if branch_exists(&repo, &orig) {
+            return Err(format!(
+                "元の名前のブランチ {orig} が手元にすでにあるので戻せません（feature_create で、そのブランチを管理に入れられます）"
+            ));
+        }
+        if branch_exists(&repo, &f.name) {
+            repo.rename_branch(&f.name, &orig).map_err(e)?;
+        }
+    }
+    board.rename_feature(f.id, &orig, None).map_err(e)?;
+    board
+        .set_feature_state(f.id, FeatureState::Open, None)
+        .map_err(e)?;
+    Ok(format!("{} を {orig} に戻し、作業中にしました", f.name))
 }
 
 fn ids(v: &[i64]) -> String {
@@ -413,26 +472,10 @@ pub fn confirm_merged(
             }
         ));
     }
-    if p.default_feature.as_deref() == Some(f.name.as_str()) {
-        let next = succ
-            .as_ref()
-            .map(|s| s.name.clone())
-            .or_else(|| p.trunk_merge.then(|| parent.name.clone()));
-        board
-            .set_default_feature(p.id, next.as_deref())
-            .map_err(e)?;
-        parts.push(match next {
-            Some(n) => format!("既定の当て先を {n} にしました"),
-            None => {
-                "既定の当て先を外しました（次の Epic の前にフィーチャーブランチを選んでください）"
-                    .into()
-            }
-        });
-    }
     let text = parts.join("。");
     board
         .add_message(&NewMessage {
-            notify_main: by == "human",
+            notify_main: by != "main",
             author: by.into(),
             kind: if by == "human" {
                 MessageKind::Judgment
@@ -813,15 +856,15 @@ pub fn start_change_fix(
     Ok(ep)
 }
 
-/// 「マージされたようです」の確かめ（5.1）。レビュー待ちのブランチの中身が手元の分岐元に入っていれば、
-/// 同じ先頭について 1 度だけ Main session と画面に知らせる。知らせた文を返す。
+/// マージの検知（5.1）。作業中・レビュー待ちのフィーチャーブランチ（分岐してから中身を積んだもの）の中身が手元の分岐元に入っていれば、自動でマージ済みに確定し、
+/// 子の載せ替えを頼む（Main session と画面に知らせる）。後継が決まらないときは確定せず、同じ先頭について 1 度だけ聞く。
+/// 知らせた文を返す。
 pub fn detect_merged(board: &Board) -> Result<Vec<String>, String> {
     let mut out = vec![];
-    for f in board
-        .list_features()
-        .map_err(e)?
-        .into_iter()
-        .filter(|f| f.state == FeatureState::InReview)
+    for f in
+        board.list_features().map_err(e)?.into_iter().filter(|f| {
+            !f.is_trunk() && matches!(f.state, FeatureState::Open | FeatureState::InReview)
+        })
     {
         let Some(p) = f.project_id.and_then(|id| board.get_project(id).ok()) else {
             continue;
@@ -839,26 +882,47 @@ pub fn detect_merged(board: &Board) -> Result<Vec<String>, String> {
         if f.merged_hint.as_deref() == Some(head.as_str()) {
             continue;
         }
+        // 分岐してから何も積んでいないブランチは、分岐元の祖先なので「入った」ように見える。中身が積まれてから見る
+        if f.fork_rev.as_deref() == Some(head.as_str())
+            || repo
+                .merge_base(&parent.name, &f.name)
+                .is_ok_and(|mb| mb == head)
+                && f.fork_rev.is_none()
+        {
+            continue;
+        }
         if let Ok(Some(how)) = repo.branch_merged_into(&parent.name, &f.name) {
             board
                 .set_feature_merged_hint(f.id, Some(&head))
                 .map_err(e)?;
-            let t = format!(
-                "{} の中身が手元の {} に入っているので、PR がマージされたようです（{}）。人間に確かめてから feature_update(state=merged) で確定してください（確定すると、上に積んだブランチを載せ替えます）",
-                f.name,
-                parent.name,
-                how.label()
-            );
-            board
-                .add_message(&msg(
-                    None,
-                    MessageKind::Decision,
-                    t.clone(),
-                    format!("feature:{}", f.id),
-                    true,
-                ))
-                .map_err(e)?;
-            out.push(t);
+            // マージされたと分かったら自動で確定し、子の載せ替えまで行う（人間の判断。設計 5.1）。
+            // 後継のブランチが決まらない（残っている Epic・成果があり、子が 1 つでない）ときだけ人間に聞く
+            match confirm_merged(board, &p, &f, None, false, "ccc") {
+                Ok(t) => {
+                    out.push(format!(
+                        "PR がマージされたので自動で確定しました（{}）。{t}",
+                        how.label()
+                    ));
+                }
+                Err(why) => {
+                    let t = format!(
+                        "{} の中身が手元の {} に入っているので、PR がマージされたようです（{}）。ただし自動では確定できませんでした: {why}。後継のブランチを決めて、画面の「マージを確定…」か feature_update(state=merged, successor=…) で確定してください",
+                        f.name,
+                        parent.name,
+                        how.label()
+                    );
+                    board
+                        .add_message(&msg(
+                            None,
+                            MessageKind::Decision,
+                            t.clone(),
+                            format!("feature:{}", f.id),
+                            true,
+                        ))
+                        .map_err(e)?;
+                    out.push(t);
+                }
+            }
         }
     }
     Ok(out)

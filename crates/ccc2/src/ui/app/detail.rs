@@ -256,10 +256,14 @@ impl BoardApp {
         })
         .when_some(t.known_base_branch().map(str::to_string), |d, b| {
             d.child(self.meta_row(
-                "当て先",
+                "対象ブランチ",
                 format!(
-                    "{b}（worktree の分岐元。閉じたらここへ自動でマージ）{}",
-                    if t.review_fix { "・レビュー対応" } else { "" }
+                    "{b}{}",
+                    if t.review_fix {
+                        "（レビュー対応）"
+                    } else {
+                        ""
+                    }
                 ),
             ))
         })
@@ -268,23 +272,24 @@ impl BoardApp {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(self.meta_row(
-                    "マージ",
+                .child(self.meta_row(
+                    "自動マージ",
                     if t.hold {
-                        "閉じても自動でマージせず、マージの確認待ちにする（ブランチの画面の「マージする」で決める）".to_string()
+                        "OFF".to_string()
                     } else {
-                        "閉じたら当て先へ自動でマージする".to_string()
+                        "ON".to_string()
                     },
-                )))
+                ))
                 .when(!t.state.is_finished(), |d| {
+                    // トグル: 押すと ON / OFF が入れ替わる
                     d.child(button(
                         "epic-hold",
                         if t.hold {
-                            "自動でマージする"
+                            "ON にする"
                         } else {
-                            "確かめてからマージする"
+                            "OFF にする"
                         },
-                        if t.hold { theme::dim() } else { theme::warn() },
+                        theme::dim(),
                         cx.listener(move |this, _, _, cx| this.toggle_epic_hold(id, cx)),
                     ))
                 }),
@@ -299,7 +304,7 @@ impl BoardApp {
             ))
         })
         .when_some(t.branch.clone(), |d, b| {
-            d.child(self.meta_row("ブランチ", b))
+            d.child(self.meta_row("一時ブランチ", b))
         })
         .when(!t.depends_on.is_empty(), |d| {
             d.child(
@@ -339,7 +344,7 @@ impl BoardApp {
         .when_some(agent.and_then(|a| a.info.clone()), |d, i| {
             d.child(self.meta_row("状態", i.summary()))
                 .when_some(i.branch.filter(|_| t.branch.is_none()), |d, b| {
-                    d.child(self.meta_row("ブランチ", b))
+                    d.child(self.meta_row("一時ブランチ", b))
                 })
         })
         .when_some(self.usage.get(&id).cloned(), |d, u| {

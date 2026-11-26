@@ -27,7 +27,7 @@ impl Kind {
         match self {
             Kind::Open => "片付いていない",
             Kind::Merged => "マージ済み",
-            Kind::Dropped => "取り下げ",
+            Kind::Dropped => "取り下げ・削除",
         }
     }
 
@@ -171,6 +171,7 @@ pub(super) mod tests {
             merged_hint: None,
             created_at: 0,
             updated_at: 0,
+            canceled_from: None,
         }
     }
 

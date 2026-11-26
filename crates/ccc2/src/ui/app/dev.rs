@@ -129,13 +129,8 @@ impl BoardApp {
                 let id = self.feature_named(name).map(|f| f.id);
                 self.set_feature_parent(id, cx)
             }
-            ("feature-default", _) => {
-                if let Some(f) = self.feature_form.as_mut() {
-                    f.default = !f.default;
-                }
-            }
             ("feature-create", _) => self.create_feature_from_form(cx),
-            // feature review|open|default|restack|abandon|merged <ブランチの名前>（行のボタン）
+            // feature pr|restack|abandon|merged <ブランチの名前>（行のボタン）
             // / feature-successor <名前>|auto / feature-force / feature-confirm / feature-cancel（確かめの欄）
             ("feature", op) => match self.feature_named(c).map(|f| f.id) {
                 None => eprintln!("ccc2: ブランチが見つかりません: {c}"),

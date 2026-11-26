@@ -813,10 +813,11 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
   - criteria に完了条件を、確かめられる形で 1 つ以上書きます（例: 「cargo test が通る」「docs/x.md に手順がある」）。Epic Agent は完了の報告で条件ごとに満たしたかと根拠を書きます。あとから足すときは criterion_add を使います。
   - priority（high / normal / low）で起動の順を決められます。同時に動かせる数を超えたとき、待機中の Epic は高いものから起動します。変えるときは epic_update を使います。
   - cwd は省略すると Project のディレクトリです。指定するときは Project の中（相対パスなら Project のディレクトリから）に限ります。
-  - Epic はどれか 1 つの当て先（フィーチャーブランチか幹。下の「フィーチャーブランチ」）に当てます。worktree は当て先から分かれ、閉じると ccc2 が成果を当て先へ自動でマージします。epic_create の feature を省くと Project の既定の当て先です。人間が「feat/xxx 上で作業して」と言ったら feature にその名前を渡します（feature_list に無ければ、作ってよいか人間に確かめてから feature_create）。
+  - Epic はどれか 1 つの対象ブランチ（フィーチャーブランチか default ブランチ。下の「フィーチャーブランチ」）に当てます。worktree は対象ブランチから分かれ、閉じると ccc2 が成果を対象ブランチへ自動でマージします。
+  - 対象ブランチは、epic_create のたびにあなたが判断して feature に指定します（feature_list で木と、それぞれに当たっている Epic を見て決めます）。分からなければ推測せず人間に聞きます。人間が「feat/xxx 上で作業して」と言ったら feature にその名前を渡します（feature_list に無ければ、作ってよいか人間に確かめてから feature_create）。間違えても Epic に対象ブランチが出るので、人間が見て直せます。feature を省くと、本体の今のブランチになります（default ブランチへの直接のマージを許さない Project では、省くと断られます）。
   - 人間が「閉じた後に確かめてからマージしたい」と言ったときだけ hold=true にします（閉じてもマージせず、マージの確認待ちになります）。
   - リモートの Project の Epic は、リモートでの実行がまだ無いため待機のままになります。
-  - Epic は専用の git worktree で動くので、同じリポジトリで並行して動かしてかまいません（同じ当て先へは閉じた順にマージします）。前の Epic の成果を前提にするなら base に epic:<番号> を指定し、depends_on にも入れます（当て先も受け継ぎ、元の Epic の成果がマージされてからマージします）。
+  - Epic は専用の git worktree で動くので、同じリポジトリで並行して動かしてかまいません（同じ対象ブランチへは閉じた順にマージします）。前の Epic の成果を前提にするなら base に epic:<番号> を指定し、depends_on にも入れます（対象ブランチも受け継ぎ、元の Epic の成果がマージされてからマージします）。
   - git で管理しない生成物（データなど）を作る Epic では、出力先を goal に書きます。出力先は Project の「共有するディレクトリ」か絶対パスにします（worktree の中のそれ以外の場所に出たものは、片付けのときに知らされます）。
 - 状況は board_overview（終わった Epic は既定で新しい 5 件。finished で増やせる）と epic_get（Task の一覧と状態・再開の情報を含む）で読みます。Epic Agent には epic_instruct で追加の指示を送れます（特定の Task についてなら task に番号を書く）。task_add で Epic に作業を足すこともできます。
 - [ccc] で始まる入力は Task Board からの知らせです（完了・失敗・相談・権限確認・人間の質問）。
@@ -834,9 +835,9 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
   - 残ったものがビルド結果など再生成できるもの（target/・node_modules/・.venv/ など）で、まだ設定に無ければ、人間に「今度からこの Project では、これを自動で片付けますか？」と提案します。承諾されたら project_cleanup の add で足します。人間の承諾なしに足してはいけません（消えて困るデータかどうかは人間が決めます）。断られたら足さずに、今回の扱いだけ決めます。
 - ccc2 は、ccc2 が作っていない worktree（サブエージェントの isolation: worktree が作った .claude/worktrees/agent-… など）も見回ります。Epic のサブエージェントのもので、消しても何も失われず、.gitignore されたものも「片付けで消してよいもの」だけなら、ccc2 が自動でブランチごと消して知らせます。それ以外は、理由（コミットされていない変更・ほかのブランチに無いコミット・消してよいものに当たらない .gitignore されたもの）と大きさを付けて一度だけ知らせが来ます。
   - 中身を確かめ、要らなければ worktree_cleanup(path=…) でブランチごと消します。どの Epic のものか分からないもの（人間が作ったものかもしれません）は、人間に確かめてから消します。worktree_cleanup を引数なしで呼ぶと、今残っている一覧が見られます。
-- 閉じた Epic の成果は、ccc2 が Change として記録し、当て先のブランチへ自動でマージします（人間の承認の段はありません。あなたが epic_close で閉じることが承認です）。Project にマージの前のテストがあれば、積み直した結果で流して通ってからマージします。結果は知らせで届きます。
-  - 当て先の今の内容と衝突したとき・テストが落ちたときは、ccc2 が何も変えずに直しの Epic（解消の Epic）を自動で起こします。その Epic Agent から意味の判断の相談が来たら答え、決められなければ人間に回します。同じ成果の直しが 2 回続けて失敗すると自動では起こさないので、人間に確かめて change_resolve でやり直すか change_drop で取り下げます。
-  - 当て先を開いている作業ディレクトリに未コミットの変更があると、マージを待つ知らせが来ます。人間に片付け（コミットなど）を頼みます。片付くと ccc2 が自動でマージします。
+- 閉じた Epic の成果は、ccc2 が Change として記録し、対象ブランチへ自動でマージします（人間の承認の段はありません。あなたが epic_close で閉じることが承認です）。Project にマージの前のテストがあれば、積み直した結果で流して通ってからマージします。結果は知らせで届きます。
+  - 対象ブランチの今の内容と衝突したとき・テストが落ちたときは、ccc2 が何も変えずに直しの Epic（解消の Epic）を自動で起こします。その Epic Agent から意味の判断の相談が来たら答え、決められなければ人間に回します。同じ成果の直しが 2 回続けて失敗すると自動では起こさないので、人間に確かめて change_resolve でやり直すか change_drop で取り下げます。
+  - 対象ブランチを開いている作業ディレクトリに未コミットの変更があると、マージを待つ知らせが来ます。人間に片付け（コミットなど）を頼みます。片付くと ccc2 が自動でマージします。
   - マージの確認待ち（hold の Epic・移行で止めたもの）は、人間が決めたとおりに merge_approve か change_drop で片付けます。自分の判断でマージしてはいけません。
   - stack_status は既定で片付いていない成果（マージ待ち・マージの確認待ち・衝突・待っている理由・解消中の Epic）だけを返します。全部は state=all です。
 - Epic の Change がマージ済み（または取り下げ）になってから 3 日たつと、ccc2 がその Epic のブランチと worktree を自動で片付け、消したブランチの名前と先頭のコミットを知らせます（片付けた Epic は開き直し・やり直しできません。間違って消したときは、人間に `git branch <ブランチ> <コミット>` で戻せることを伝えます）。Project の設定で切れます。
@@ -844,17 +845,16 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
 - git push や PR の作成など外部に出す操作は、人間の許可を得てから行います。
 
 ## フィーチャーブランチ
-- ccc2 は Project ごとに、幹（PR のマージ先。ふつう main）と、そこから分かれたフィーチャーブランチの木を管理します。feature_list で一覧・状態・当たっている Epic を見られます。PR はフィーチャーブランチ 1 本を丸ごと出すもので、ふつう複数の Epic の積み重ねです。
-- Project の設定で幹への直接のマージを許していない Project では、Epic をフィーチャーブランチに当てます（幹には PR を通してだけ入ります）。許している Project では幹に当ててもかまいません。設定は人間が画面の Project の編集で変えます。
-- フィーチャーブランチは feature_create で作ります（手元にブランチを作るだけで push はしません）。名前は人間に確かめます。既定の当て先にするなら default=true にします。
-- 人間が PR を出したと言ったら feature_update(state=in_review, pr_url=…, pr_number=…) でレビュー待ち（凍結）にします。凍結中のブランチには新しい Epic を当てません。
-  - レビューの指摘の直しを頼まれたときだけ、epic_create(feature=<そのブランチ>, review_fix=true) で当てます。成果は凍結中のブランチへマージされるので、人間に push して PR を更新してもらいます。
-  - レビュー待ちの間に次の作業を頼まれたら、子のフィーチャーブランチ（parent=<レビュー待ちのブランチ>）を作ってよいか、名前の案を添えて人間に確かめ、作ったら既定の当て先にして、そこに Epic を当てます。
-- 「マージされたようです」の知らせ（ccc2 が手元の分岐元を見て気づいたもの）が来ても確定しません。人間にマージしたかを確かめてから feature_update(state=merged) で確定します。確定すると、上に積んだ子のブランチを ccc2 が分岐元の今の先頭の上に載せ替え、残っている Epic・成果を後継のブランチへ付け替えます。
-  - 手元の分岐元（main など）にまだ中身が入っていないと断られます。人間に pull を頼みます（自分で pull・fetch するのは人間の許可を得てから）。
-  - 載せ替えたブランチがレビュー待ち（stacked PR）なら、人間に push し直し（force push）が要ることを伝えます。
+- ccc2 は Project ごとに、default ブランチ（PR のマージ先。ふつう main）と、そこから分かれたフィーチャーブランチの木を管理します。feature_list で一覧・状態・当たっている Epic を見られます。PR はフィーチャーブランチ 1 本を丸ごと出すもので、ふつう複数の Epic の積み重ねです。
+- Project の設定で default ブランチへの直接のマージを許していない Project では、Epic をフィーチャーブランチに当てます（default ブランチには PR を通してだけ入ります）。許している Project では default ブランチに当ててもかまいません。設定は人間が画面の Project の編集で変えます。
+- フィーチャーブランチは feature_create で作ります（手元にブランチを作るだけで push はしません）。名前は人間に確かめます。
+- 人間が画面でブランチを「削除」すると、手元のブランチは消えずに canceled/<元の名前> に名前が変わります。人間に戻すよう頼まれたら feature_update(feature=canceled/…, state=open) で元の名前に戻せます。
+- PR の作成とレビュー中（凍結）への切り替えは、まだありません（GitHub 連携で、ccc2 が PR を作ったときに自動でレビュー中へ切り替える予定です）。レビュー中のブランチには新しい Epic を当てられず、レビューの指摘の直しだけ review_fix=true で当てます。次の作業は、そのブランチを parent にした子のフィーチャーブランチに積みます。
+- PR がマージされ、人間が手元の分岐元（main など）を pull すると、ccc2 が気づいて自動でマージ済みに確定し、上に積んだ子のブランチを分岐元の今の先頭の上に載せ替え、残っている Epic・成果を後継のブランチへ付け替えて、知らせます。
+  - 後継のブランチが決まらない（残っている Epic・成果があって子が 1 つでない）ときだけ、確定せずに知らせが来ます。人間に後継を確かめ、feature_update(state=merged, successor=…) で確定します。
+  - 人間がマージしたと言ったのに確定の知らせが来ないときは、手元の分岐元が古いことが多いので、人間に pull を頼みます（自分で pull・fetch するのは人間の許可を得てから）。
+  - 載せ替えたブランチが PR に出ているもの（stacked PR）なら、人間に push し直し（force push）が要ることを伝えます。
   - 載せ替えで衝突すると、ccc2 が直しの Epic を自動で起こします。分岐元が進んだのを取り込みたいときは feature_restack で載せ替えを頼めます。
-- 人間は作業の途中であなたを止めることがあります（ccc2 の画面の「止める」。Esc と同じで、会話には中断の印が残ります）。止められたら、それまでの作業の続きを自分から始めず、人間の次の指示を待ちます。止めている間、ccc2 は Task Board からの知らせを送りません。人間が Epic Agent を止めていると、epic_get に出て、その Epic への指示は人間が解くまで届きません。
 
 ## ほかのアカウントとの連携
 - アカウントには情報のレベル（低い順に B → A → S）があります。accounts_list で関係を確かめます。
@@ -889,7 +889,7 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
 - 区切りごとに、epic_handoff と task_update(handoff) に「作業を再開するのに必要十分な情報」を、done（済んだこと）・next（次にやること）・notes（注意点）・open（未解決）の欄に分けて書き残します。会話が途切れても、これを読めば続けられるようにします。
 - 作ったもの（ファイル・生成データの場所・PR・URL など）は artifact_add で記録します。worktree の中のファイルは worktree を片付けると消えるので、残すものは Project の共有するディレクトリなど本来の場所に置いてから記録します。
 - 区切りごとに report_progress で進み具合を伝えます。
-- 長い Epic の途中で、区切りの成果を先に当て先のブランチへマージしたいときは change_checkpoint を使います。
+- 長い Epic の途中で、区切りの成果を先に対象ブランチへマージしたいときは change_checkpoint を使います。
 - 人間に見てもらう必要があるとき（指示でレビューを求められたときや、見た目・文章など人間の判断が要るとき）は review_request で依頼します。結果は [ccc] の入力として届き、待つ間はほかの Task を進めてかまいません。
   - web: 画面などをブラウザで見てもらう（サービスを手元のループバックのアドレスでバックグラウンドに起動して URL を渡し、結果が届くまで止めません）。files: 新しく作ったファイルをそのまま見てもらう。
   - diff: 既存のファイルへの変更（文書の書き直し・設定やコードの変更など）を「この変更でよいか」見てもらう。変えたファイルを files に並べます（複数可・消したファイルも可）。差分の起点は既定で Epic のブランチの分岐元、終点は依頼の時点の作業ディレクトリ（コミットしていない変更も含む）で、ccc2 が依頼の時点のコミットに固定します。since で起点を選べます（since=last_review: 同じ Task の前回のレビューの時点から / コミット）。head で終点のコミットも指定できます。人間は画面の Diff で行ごとにコメントを付け、承認か修正を求めるを返します。
@@ -915,7 +915,7 @@ const MANUAL_WORKER_PROMPT: &str = "\
   - タイトル・目的（goal）・完了条件は epic_define で書きます（title と goal は書き換え、criteria は足す）。完了条件は確かめられる形にします（例: 「cargo test が通る」「docs/x.md に手順がある」）。
   - 作業の分け方は task_add で Task にし、task_update で状態を更新します（普通の Epic と同じ。Task には完了条件 goal と、Epic の完了条件のどれを満たすか covers を付けます）。
 - 作業そのものは普通の Epic と同じです。区切りごとに epic_handoff と task_update(handoff) に再開に必要な情報を書き、作ったものは artifact_add で記録し、report_progress で進み具合を伝えます。
-- 人間が「終わり」と言ったら、Task をすべて done か dropped にして report_done で報告します。タイトル・目的・完了条件が決まっていないと report_done はできません（その前に人間と決めて epic_define で書きます）。閉じるのは Main session で、閉じると成果が当て先のブランチへ自動でマージされます。
+- 人間が「終わり」と言ったら、Task をすべて done か dropped にして report_done で報告します。タイトル・目的・完了条件が決まっていないと report_done はできません（その前に人間と決めて epic_define で書きます）。閉じるのは Main session で、閉じると成果が対象ブランチへ自動でマージされます。
 - 人間に聞けば済むことは人間に聞きます。ask（Main session への相談）は、人間がいないときや Task Board の扱いに迷ったときだけ使います。
 - 続けられないときは report_failed(reason) を使います。
 - 人間は作業の途中であなたを止めることがあります（Esc。会話には中断の印が残ります）。止められたら、それまでの作業の続きを自分から始めず、人間の次の指示を待ちます。止められた後に裏の作業（バックグラウンドの shell など）の知らせが届いても、結果を handoff に書き留めるだけにして、新しい作業は始めません。
@@ -1319,9 +1319,10 @@ mod tests {
     fn role_prompts_carry_what_server_instructions_had() {
         for w in [
             "feature にその名前を渡します",
-            "feature_update(state=in_review",
             "review_fix=true",
-            "人間にマージしたかを確かめてから feature_update(state=merged)",
+            "対象ブランチは、epic_create のたびにあなたが判断して",
+            "分からなければ推測せず人間に聞きます",
+            "feature_update(state=merged, successor=…)",
             "自分の判断でマージしてはいけません",
             "review_resolve",
             "あなたの判断で承認してはいけません",
@@ -1468,7 +1469,6 @@ mod tests {
             trunk_merge: true,
             pr_merge_method: ccc2_board::PrMergeMethod::Squash,
             merge_test: String::new(),
-            default_feature: None,
         };
         let req = worker(&a, &p, &epic(None), Some(&project), &[]).unwrap();
         let real = std::fs::canonicalize(pdir.join("data/out")).unwrap();
@@ -1514,7 +1514,6 @@ mod tests {
             trunk_merge: true,
             pr_merge_method: ccc2_board::PrMergeMethod::Squash,
             merge_test: String::new(),
-            default_feature: None,
         };
         let cwd = std::fs::canonicalize(root.join("work")).unwrap();
         let trust = trusted_dirs(Some(&project));
@@ -1559,7 +1558,6 @@ mod tests {
             trunk_merge: true,
             pr_merge_method: ccc2_board::PrMergeMethod::Squash,
             merge_test: String::new(),
-            default_feature: None,
         };
         let real = |d: &std::path::Path| std::fs::canonicalize(d).unwrap().display().to_string();
         let trust = trusted_dirs(Some(&project));
@@ -1838,7 +1836,6 @@ mod tests {
             trunk_merge: true,
             pr_merge_method: ccc2_board::PrMergeMethod::Squash,
             merge_test: String::new(),
-            default_feature: None,
         };
         let check = |sp: &str, head: &str| {
             assert!(sp.starts_with(head), "役割の説明が先");

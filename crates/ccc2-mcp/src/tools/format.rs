@@ -600,12 +600,7 @@ pub(super) fn stack(board: &Board, args: &serde_json::Value) -> Result<String, S
 }
 
 /// feature_list の 1 本の行（木の深さ `depth`）。
-fn feature_line(
-    board: &Board,
-    f: &Feature,
-    depth: usize,
-    default: Option<&str>,
-) -> Result<String, String> {
+fn feature_line(board: &Board, f: &Feature, depth: usize) -> Result<String, String> {
     let epics: Vec<String> = board
         .list_epics()
         .map_err(e)?
@@ -632,9 +627,6 @@ fn feature_line(
         })
         .collect();
     let mut s = format!("{}- {} [{}]", "  ".repeat(depth), f.name, f.state_label());
-    if default == Some(f.name.as_str()) {
-        s.push_str(" ★既定の当て先");
-    }
     if let Some(n) = f.pr_number {
         s.push_str(&format!(" PR #{n}"));
     }
@@ -679,7 +671,7 @@ pub(super) fn features(board: &Board, project: Option<i64>, all: bool) -> Result
             continue;
         }
         out.push_str(&format!(
-            "## {}（幹 {}・幹への直接のマージ: {}・PR のマージの方式: {}{}）\n",
+            "## {}（default ブランチ {}・default ブランチへの直接のマージ: {}・PR のマージの方式: {}{}）\n",
             p.name,
             p.trunk.as_deref().unwrap_or("未決定"),
             if p.trunk_merge {
@@ -708,31 +700,22 @@ pub(super) fn features(board: &Board, project: Option<i64>, all: bool) -> Result
             parent: Option<i64>,
             depth: usize,
             all: bool,
-            default: Option<&str>,
             out: &mut String,
         ) -> Result<(), String> {
             for f in mine.iter().filter(|f| f.parent_id == parent) {
                 if !all && f.state.is_finished() {
                     continue;
                 }
-                out.push_str(&feature_line(board, f, depth, default)?);
-                walk(board, mine, Some(f.id), depth + 1, all, default, out)?;
+                out.push_str(&feature_line(board, f, depth)?);
+                walk(board, mine, Some(f.id), depth + 1, all, out)?;
             }
             Ok(())
         }
-        walk(
-            board,
-            &mine,
-            None,
-            0,
-            all,
-            p.default_feature.as_deref(),
-            &mut out,
-        )?;
+        walk(board, &mine, None, 0, all, &mut out)?;
         // 分岐元が終わって並ばなかったもの（念のため）
         if hidden > 0 {
             out.push_str(&format!(
-                "（マージ済み・取り下げ {hidden} 本は省略。all=true で見られます）\n"
+                "（マージ済み・削除 {hidden} 本は省略。all=true で見られます）\n"
             ));
         }
     }

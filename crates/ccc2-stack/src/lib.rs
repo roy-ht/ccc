@@ -1057,6 +1057,11 @@ impl Repo {
             .collect())
     }
 
+    /// ローカルのブランチの名前を変える（worktree で開いていても、その worktree ごと付け替わる）。
+    pub fn rename_branch(&self, from: &str, to: &str) -> Result<()> {
+        self.git(&["branch", "-m", from, to]).map(|_| ())
+    }
+
     /// 2 つのコミットの merge-base。
     pub fn merge_base(&self, a: &str, b: &str) -> Result<String> {
         Ok(self.git(&["merge-base", a, b])?.trim().to_string())

@@ -553,9 +553,9 @@ impl BoardApp {
                         "Epic の Change がマージ済み（または取り下げ）になってから 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を消し、名前と先頭のコミットを Main session に知らせる。消した後は開き直し・やり直しはできない。コミットされていない変更などがあれば消さずに知らせる",
                     ))
                     .child(div().text_xs().text_color(theme::dim()).child(
-                        "ブランチ: Epic は幹かフィーチャーブランチのどれかに当たり、閉じると ccc2 がそこへ自動でマージします。",
+                        "ブランチ: Epic は default ブランチかフィーチャーブランチのどれかを対象ブランチにし、閉じると ccc2 がそこへ自動でマージします。",
                     ))
-                    .child(field("幹", self.pf_trunk.clone()))
+                    .child(field("default", self.pf_trunk.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
                         "PR のマージ先になる基準のブランチ（手元のリポジトリのブランチの名前）",
                     ))
@@ -565,7 +565,7 @@ impl BoardApp {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("幹への直接の\nマージ"))
+                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("default への\n直接のマージ"))
                             .child(button(
                                 "pf-trunk-merge-on",
                                 if f.trunk_merge { "● 許す" } else { "○ 許す" },
@@ -590,7 +590,7 @@ impl BoardApp {
                             )),
                     )
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                        "許さないと、Epic は必ずフィーチャーブランチに当て、幹には PR を通してだけ入る（ccc2 は幹に直接マージしない）",
+                        "許さないと、Epic の対象ブランチは必ずフィーチャーブランチになり、default ブランチには PR を通してだけ入る（ccc2 は default ブランチに直接マージしない）",
                     ))
                     .child({
                         let mut row = div()
@@ -620,7 +620,7 @@ impl BoardApp {
                     ))
                     .child(field("マージの前の\nテスト", self.pf_merge_test.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                        "当て先へマージする前に、積み直した結果で動かすコマンド（任意。CI の代わり）。空白で区切って、シェルを介さずに動かす（| や && などは使えない）。落ちたらマージせず、直しの Epic を自動で起こす",
+                        "対象ブランチへマージする前に、積み直した結果で動かすコマンド（任意。CI の代わり）。空白で区切って、シェルを介さずに動かす（| や && などは使えない）。落ちたらマージせず、直しの Epic を自動で起こす",
                     ))
                     .child(field("追加の指示", self.pf_instructions.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(

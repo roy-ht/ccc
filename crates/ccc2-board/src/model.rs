@@ -383,7 +383,7 @@ pub fn count_open_changes<'a>(changes: impl IntoIterator<Item = &'a Change>) -> 
 }
 
 text_enum!(FeatureKind {
-    Trunk => "trunk", "幹";
+    Trunk => "trunk", "default";
     Feature => "feature", "フィーチャーブランチ";
 });
 
@@ -391,7 +391,7 @@ text_enum!(FeatureState {
     Open => "open", "作業中";
     InReview => "in_review", "レビュー待ち";
     Merged => "merged", "マージ済み";
-    Abandoned => "abandoned", "取り下げ";
+    Abandoned => "abandoned", "削除";
 });
 
 impl FeatureState {
@@ -969,10 +969,12 @@ pub struct Feature {
     pub merged_hint: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 削除したときの元の名前（手元のブランチを canceled/… に付け替えたもの。戻すときに使う）
+    pub canceled_from: Option<String>,
 }
 
 impl Feature {
-    pub(crate) const COLUMNS: &'static str = "id, project_id, repo, name, kind, parent_id, fork_rev, state, pr_rev, merged_rev, pr_url, pr_number, conflict, merged_hint, created_at, updated_at";
+    pub(crate) const COLUMNS: &'static str = "id, project_id, repo, name, kind, parent_id, fork_rev, state, pr_rev, merged_rev, pr_url, pr_number, conflict, merged_hint, created_at, updated_at, canceled_from";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Feature {
@@ -992,6 +994,7 @@ impl Feature {
             merged_hint: r.get(13)?,
             created_at: r.get(14)?,
             updated_at: r.get(15)?,
+            canceled_from: r.get(16)?,
         })
     }
 
@@ -1002,7 +1005,7 @@ impl Feature {
     /// 画面・報告に出す状態（幹は「幹」）。
     pub fn state_label(&self) -> &'static str {
         if self.is_trunk() {
-            "幹"
+            "default"
         } else {
             self.state.label()
         }
@@ -1084,9 +1087,6 @@ pub struct Project {
     /// マージの前のテスト（空なら流さない。空白で区切って、シェルを介さずに動かす）
     #[serde(default)]
     pub merge_test: String,
-    /// 既定の当て先（幹かフィーチャーブランチの名前）
-    #[serde(default)]
-    pub default_feature: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -1107,7 +1107,7 @@ pub const PROJECT_BY_HUMAN: &str = "human";
 pub const PROJECT_BY_MAIN: &str = "main";
 
 impl Project {
-    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off, created_by, trunk, trunk_merge, pr_merge_method, merge_test, default_feature";
+    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off, created_by, trunk, trunk_merge, pr_merge_method, merge_test";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Project {
@@ -1129,7 +1129,6 @@ impl Project {
             pr_merge_method: PrMergeMethod::parse(&r.get::<_, String>(15)?)
                 .unwrap_or(PrMergeMethod::Squash),
             merge_test: r.get(16)?,
-            default_feature: r.get(17)?,
         })
     }
 

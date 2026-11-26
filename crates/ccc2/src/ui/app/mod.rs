@@ -228,6 +228,8 @@ pub struct BoardApp {
     drop_form: Option<(i64, Option<String>)>,
     /// 幹とフィーチャーブランチ（ブランチの画面。reload で読み直す）
     features: Vec<Feature>,
+    /// 分岐元が分岐の時点より進んでいるフィーチャーブランチ（「main の最新を取り込む」を出すもの。ブランチの画面を見ているときだけ調べる）
+    features_behind: std::collections::HashSet<i64>,
     /// ブランチの画面の「フィーチャーブランチを作る…」の欄
     feature_form: Option<changes::FeatureForm>,
     /// 作るフィーチャーブランチの名前
@@ -538,6 +540,7 @@ impl BoardApp {
             drop_input,
             drop_form: None,
             features: vec![],
+            features_behind: Default::default(),
             feature_form: None,
             feature_name,
             feature_confirm: None,
@@ -649,6 +652,11 @@ impl BoardApp {
             .unwrap_or_default();
         self.stacks = stack::overview(&self.board);
         self.features = self.board.list_features().unwrap_or_default();
+        self.features_behind = if self.view == View::Stack {
+            changes::features_behind(&self.features)
+        } else {
+            Default::default()
+        };
         self.pending = pending::by_project(&self.stacks, &self.epics, &self.projects);
         self.refs = ref_links::RefIndex::build(
             &self.epics,
@@ -1147,7 +1155,7 @@ impl BoardApp {
         match self.board.drop_change(id, &reason, "human") {
             Ok(_) => {
                 self.flash(format!(
-                    "Change #{id} を取り下げました（当て先にはマージしません）"
+                    "Change #{id} を取り下げました（対象ブランチにはマージしません）"
                 ));
                 self.drop_form = None;
                 self.drop_input.update(cx, |i, cx| i.clear(cx));

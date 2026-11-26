@@ -84,7 +84,7 @@ pub(crate) const LAYOUT: Layout = Layout {
         //       kind: trunk / feature、state: open / in_review / merged / abandoned
         //       parent_id: 分岐元（幹は NULL）、fork_rev: 分岐の時点、pr_rev: PR の時点、merged_rev: マージの時点
         //       conflict: 載せ替えの衝突の印、merged_hint: 「マージされたようです」と知らせた先頭のコミット
-        //     projects: 幹の名前・幹への直接のマージ（1 = 許す）・PR のマージの方式・マージの前のテスト・既定の当て先
+        //     projects: 幹の名前・幹への直接のマージ（1 = 許す）・PR のマージの方式・マージの前のテスト（default_feature は使わなくなった列。読まない）
         //     epics.hold: 閉じても自動でマージしない（マージの確認待ちにする）/ epics.review_fix: 凍結中のブランチへのレビュー対応
         //     changes.blocked: マージを待っている理由（未コミットの変更・テストの失敗など）/ changes.attempts: 解消の失敗の回数
         //     終わっていない Bundle は却下にし、終わっていない Change は勝手にマージせずマージの確認待ち（held）にする
@@ -124,6 +124,8 @@ pub(crate) const LAYOUT: Layout = Layout {
              WHERE state IN ('stacked', 'bundled');
          INSERT INTO meta (key, value) VALUES ('features.migrated_notice', '0')
              ON CONFLICT(key) DO NOTHING;",
+        // 22: 削除したフィーチャーブランチの元の名前（削除で手元のブランチを canceled/… に付け替えたとき。戻すときに使う）
+        "ALTER TABLE features ADD COLUMN canceled_from TEXT;",
     ],
 };
 

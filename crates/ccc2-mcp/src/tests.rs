@@ -2218,14 +2218,13 @@ fn feature_tools_manage_branches_and_targets() {
         json!({"project":"oute","title":"x","goal":"g","criteria":["c"]}),
     );
     assert!(
-        err && text.contains("直接のマージを許していません")
-            || text.contains("当て先のフィーチャーブランチを選んでください"),
+        err && text.contains("直接のマージを許していない") && text.contains("人間に聞き"),
         "{text}"
     );
     let (err, text) = call_raw(
         &s,
         "feature_create",
-        json!({"project":"oute","name":"feat/chat","default":true}),
+        json!({"project":"oute","name":"feat/chat"}),
     );
     assert!(
         !err && text.contains("手元にブランチを作りました"),
@@ -2239,27 +2238,38 @@ fn feature_tools_manage_branches_and_targets() {
     let (err, text) = call_raw(&s, "feature_list", json!({"project":"oute"}));
     assert!(!err, "{text}");
     assert!(
-        text.contains("幹への直接のマージ: 許さない")
-            && text.contains("- main [幹]")
-            && text.contains("  - feat/chat [作業中] ★既定の当て先"),
+        text.contains("default ブランチへの直接のマージ: 許さない")
+            && text.contains("- main [default]")
+            && text.contains("  - feat/chat [作業中]"),
         "{text}"
     );
     let (err, text) = call_raw(
         &s,
         "epic_create",
-        json!({"project":"oute","title":"x","goal":"g","criteria":["c"]}),
+        json!({"project":"oute","title":"x","goal":"g","criteria":["c"],"feature":"feat/chat"}),
     );
     assert!(
         !err && text.contains("当て先（分岐元・マージ先）は feat/chat"),
         "{text}"
     );
     // PR に出した → 凍結。新しい Epic は断り、レビュー対応だけ受ける
+    // レビュー中（凍結）へは道具では切り替えない（ccc2 が PR を作ったときに自動で切り替える）
     let (err, text) = call_raw(
         &s,
         "feature_update",
-        json!({"project":"oute","feature":"feat/chat","state":"in_review","pr_number":19}),
+        json!({"project":"oute","feature":"feat/chat","state":"in_review"}),
     );
-    assert!(!err && text.contains("レビュー待ち（凍結）"), "{text}");
+    assert!(err && text.contains("自動で行います"), "{text}");
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"oute","feature":"feat/chat","pr_number":19}),
+    );
+    assert!(!err, "{text}");
+    let p = s.board.find_project("oute").unwrap();
+    let f = s.board.project_feature(p.id, "feat/chat").unwrap().unwrap();
+    let text = crate::features::mark_in_review(&s.board, &p, &f).unwrap();
+    assert!(text.contains("レビュー待ち（凍結）"), "{text}");
     let (err, text) = call_raw(
         &s,
         "epic_create",
@@ -2276,12 +2286,12 @@ fn feature_tools_manage_branches_and_targets() {
     let (err, text) = call_raw(
         &s,
         "feature_create",
-        json!({"project":"oute","name":"feat/next","parent":"feat/chat","default":true}),
+        json!({"project":"oute","name":"feat/next","parent":"feat/chat"}),
     );
     assert!(!err && text.contains("分岐元 feat/chat"), "{text}");
     let (_, text) = call_raw(&s, "feature_list", json!({"project":"oute"}));
     assert!(
-        text.contains("    - feat/next [作業中] ★既定の当て先") && text.contains("PR #19"),
+        text.contains("    - feat/next [作業中]") && text.contains("PR #19"),
         "{text}"
     );
     // まだ main に入っていないのでマージ済みにできない（pull を頼む）
@@ -2313,13 +2323,50 @@ fn feature_tools_manage_branches_and_targets() {
         "子の載せ替えを頼む"
     );
     let (_, text) = call_raw(&s, "feature_list", json!({"project":"oute"}));
-    assert!(text.contains("マージ済み・取り下げ 1 本は省略"), "{text}");
+    assert!(text.contains("マージ済み・削除 1 本は省略"), "{text}");
     let (_, text) = call_raw(
         &s,
         "feature_restack",
         json!({"project":"oute","feature":"feat/next"}),
     );
     assert!(text.contains("載せ替えるよう頼みました"), "{text}");
+    // 削除: ブランチは消さずに canceled/<名前> へ付け替える（同じ名前があれば番号を付ける）
+    for want in ["canceled/feat/old", "canceled/feat/old-2"] {
+        let (err, text) = call_raw(
+            &s,
+            "feature_create",
+            json!({"project":"oute","name":"feat/old"}),
+        );
+        assert!(!err, "{text}");
+        let (err, text) = call_raw(
+            &s,
+            "feature_update",
+            json!({"project":"oute","feature":"feat/old","state":"abandoned"}),
+        );
+        assert!(!err && text.contains(want), "{text}");
+        let st = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "--verify", "-q", &format!("refs/heads/{want}")])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success(), "{want} がある");
+    }
+    // 戻す: 元の名前に付け直して作業中に。元の名前が使われていれば理由を返す
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"oute","feature":"canceled/feat/old-2","state":"open"}),
+    );
+    assert!(!err && text.contains("feat/old に戻し"), "{text}");
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"oute","feature":"canceled/feat/old","state":"open"}),
+    );
+    assert!(err && text.contains("戻せません"), "{text}");
+    let (_, text) = call_raw(&s, "feature_list", json!({"project":"oute"}));
+    assert!(text.contains("- feat/old [作業中]"), "{text}");
 }
 
 /// merge_approve: マージの確認待ちの成果をマージの順番待ちに入れる（確認待ちでないものは断る）
