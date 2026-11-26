@@ -13,6 +13,7 @@ mod branch_cleanup;
 mod cli;
 mod config;
 mod dev;
+mod github;
 mod launch;
 mod levels;
 mod links;

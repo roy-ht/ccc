@@ -125,6 +125,8 @@ pub fn open_account(id: &str, cx: &mut App) -> Result<(), String> {
         .name(format!("ccc2-orchestrator-{}", account.id))
         .spawn(move || orch.run())
         .map_err(|e| e.to_string())?;
+    // GitHub の PR 連携（連携を入れた Project があるときだけ GitHub と話す）
+    crate::github::spawn(&account.id, paths.board_db());
 
     let window = open_board_window(&account, paths.clone(), shared.clone(), tx.clone(), cx)
         .inspect_err(|_| {

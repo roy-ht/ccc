@@ -79,6 +79,42 @@ pub struct Account {
     /// `claude auth login` に足す引数（例: `["--sso"]`）。
     #[serde(default)]
     pub login_args: Vec<String>,
+    /// GitHub の PR 連携（トークンの取り方の定義。値は書かない。specs/ccc2/github-pr-review.md 3.2）
+    #[serde(default, skip_serializing_if = "GithubAccount::is_empty")]
+    pub github: GithubAccount,
+}
+
+/// アカウントの GitHub の設定。取り方は ccc2 が実行するコマンドを含むので、エージェントが書き換えられない
+/// この設定ファイルに置く（画面の Project の編集で、Project ごとに名前を選ぶ）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct GithubAccount {
+    /// 取り方の名前 → 定義。`default` が無ければ `gh`（github.com）を `default` とみなす
+    #[serde(default)]
+    pub token_sources: BTreeMap<String, ccc2_github::SourceDef>,
+}
+
+impl GithubAccount {
+    pub fn is_empty(&self) -> bool {
+        self.token_sources.is_empty()
+    }
+
+    /// 名前の取り方（`default` は書いていなければ gh）。
+    pub fn source(&self, name: &str) -> Option<ccc2_github::SourceDef> {
+        self.token_sources.get(name).cloned().or_else(|| {
+            (name == "default").then(|| ccc2_github::SourceDef::Gh {
+                host: "github.com".into(),
+            })
+        })
+    }
+
+    /// 選べる取り方の名前（`default` を必ず含む）。
+    pub fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.token_sources.keys().cloned().collect();
+        if !v.iter().any(|n| n == "default") {
+            v.insert(0, "default".into());
+        }
+        v
+    }
 }
 
 fn default_level() -> Level {
@@ -119,6 +155,7 @@ impl Account {
             secrets: BTreeMap::new(),
             auth: AuthMode::Auto,
             login_args: vec![],
+            github: GithubAccount::default(),
         }
     }
 

@@ -90,7 +90,8 @@ pub trait Transport: Send + Sync {
     fn send(&self, req: &Request) -> Result<Response, TransportError>;
 }
 
-/// 録画した応答を返す通信（試験用）。`(method, URL の頭)` が合う最初の応答を返す。
+/// 録画した応答を返す通信（試験用）。`(method, URL)` が合う最初の応答を返す（URL は完全に一致か、
+/// 末尾の `*` までの頭が一致）。
 /// 送られた要求は `sent` に残る（Authorization の値は残さず、付いていたかだけを残す）。
 #[derive(Default)]
 pub struct Recorded {
@@ -156,7 +157,13 @@ impl Transport for Recorded {
         let mut q = self.replies.lock().unwrap();
         if let Some(i) = q
             .iter()
-            .position(|(m, u, _)| *m == req.method && req.url.starts_with(u.as_str()))
+            .position(|(m, u, _)| {
+                *m == req.method
+                    && match u.strip_suffix('*') {
+                        Some(head) => req.url.starts_with(head),
+                        None => req.url == *u,
+                    }
+            })
         {
             return Ok(q.remove(i).unwrap().2);
         }

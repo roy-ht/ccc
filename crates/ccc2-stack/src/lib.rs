@@ -118,6 +118,14 @@ impl Repo {
         self.rev(rev).ok()
     }
 
+    /// remote の URL（`git remote get-url`。手元の設定を読むだけで、通信はしない）。
+    pub fn remote_url(&self, name: &str) -> Option<String> {
+        self.git(&["remote", "get-url", name])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
     pub fn current_branch(&self) -> Option<String> {
         self.git(&["symbolic-ref", "--short", "-q", "HEAD"])
             .ok()

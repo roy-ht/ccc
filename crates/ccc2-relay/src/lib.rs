@@ -5,12 +5,14 @@
 //! - `sse`: 応答から文章とトークン数だけを読み取る
 //! - `hub`: 読み取った文章を ccc2 の画面へ配る（unix socket）
 //! - `webhook`: 状態の通知を Slack の Incoming Webhook へ送る（中継とは別。GUI のプロセスが使う）
+//! - `fetch`: HTTPS の要求を 1 回送る（GitHub の API 用。GUI のプロセスが使う）
 //! - `tool`: 道具の呼び出しの入力から、人間に答えてもらうときに出す中身だけを取り出す
 //!
 //! `ccc2 exec --relay …` が claude の親プロセスとしてこれを動かす。中継は claude と同じだけ生き、
 //! claude が終われば一緒に終わる。中継が壊れたら claude も止める。
 
 pub mod cert;
+pub mod fetch;
 pub mod hub;
 pub mod proxy;
 pub mod sse;

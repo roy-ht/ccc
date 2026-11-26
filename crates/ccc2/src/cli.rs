@@ -16,6 +16,11 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
         Some("exec") => Some(exec(&args[2..])),
         Some("secret") => Some(secret(&args[2..])),
         Some("statusline") => Some(crate::statusline::command()),
+        // ccc2 が push するときに git が起こす credential helper（親の ccc2 が渡した pipe から読む。github/mod.rs）
+        Some("github-credential") => Some(ccc2_github::push::credential_helper_main(
+            args.get(2).map(String::as_str).unwrap_or(""),
+            &mut std::io::stdout(),
+        )),
         Some("--help-migration") => {
             print!("{}", migration_guide());
             Some(0)

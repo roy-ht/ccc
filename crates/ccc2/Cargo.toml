@@ -15,6 +15,8 @@ ccc2-rt = { path = "../ccc2-rt" }
 ccc2-stack = { path = "../ccc2-stack" }
 ccc2-secrets = { path = "../ccc2-secrets" }
 ccc2-relay = { path = "../ccc2-relay" }
+# GitHub の PR 連携（トークンの口・API・ghtkn の支え・push。通信は ccc2-relay の fetch）
+ccc2-github = { path = "../ccc2-github" }
 # フィーチャーブランチの操作（git と Task Board の両方を触るもの。画面・オーケストレーターと Main session の道具で同じものを使う）
 ccc2-mcp = { path = "../ccc2-mcp" }
 libc = "0.2"

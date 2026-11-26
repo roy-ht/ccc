@@ -435,7 +435,7 @@ fn request_debug_and_errors_do_not_leak_token() {
     assert!(!format!("{req:?}").contains("SECRET"));
     // GitHub の文にトークンが入っていても伏せる
     let t = Recorded::new();
-    t.reply(Method::Get, "https://api.github.com", Response::json(422, &format!(r#"{{"message":"bad {TOKEN}"}}"#), &[]));
+    t.reply(Method::Get, "https://api.github.com*", Response::json(422, &format!(r#"{{"message":"bad {TOKEN}"}}"#), &[]));
     let api = Api { transport: &t, auth: &auth, etags: &etags, now_ms: 0 };
     let e = api.pull(&repo(), 1).unwrap_err().to_string();
     assert!(!e.contains("SECRET") && e.contains("ghu_***"), "{e}");
