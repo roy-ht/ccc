@@ -2746,12 +2746,22 @@ mod tests {
         // 両方の成果が入っていて、二重には入っていない
         assert_eq!(git(&repo, &["show", "feat/chat:a.txt"]), "1\nfrom-a\n");
         assert_eq!(git(&repo, &["show", "feat/chat:sub/x.txt"]), "x\nfrom-b\n");
-        let log = git(&repo, &["log", "--format=%B", &format!("{fork}..feat/chat")]);
-        let trailers: Vec<&str> = log.lines().filter(|l| l.starts_with("Ccc-Change: ")).collect();
+        let log = git(
+            &repo,
+            &["log", "--format=%B", &format!("{fork}..feat/chat")],
+        );
+        let trailers: Vec<&str> = log
+            .lines()
+            .filter(|l| l.starts_with("Ccc-Change: "))
+            .collect();
         assert_eq!(trailers.len(), 2, "{log}");
         assert_ne!(trailers[0], trailers[1]);
         assert_eq!(
-            git(&repo, &["rev-list", "--count", &format!("{fork}..feat/chat")]).trim(),
+            git(
+                &repo,
+                &["rev-list", "--count", &format!("{fork}..feat/chat")]
+            )
+            .trim(),
             "2"
         );
         // もう一度回しても何も起きない
@@ -2773,7 +2783,10 @@ mod tests {
         assert!(got.iter().any(|t| t.contains("自動で確定")), "{got:?}");
         let na = a.project_feature(pa.id, "feat/next").unwrap().unwrap();
         let r = ccc2_mcp::features::restack(&a, &na).unwrap();
-        assert!(r.texts.iter().any(|t| t.contains("載せ替えました")), "{r:?}");
+        assert!(
+            r.texts.iter().any(|t| t.contains("載せ替えました")),
+            "{r:?}"
+        );
         let head_after_a = git(&repo, &["rev-parse", "feat/next"]);
         // B は確定し直さず、載せ替えも二重に行わない（印の分岐の時点を読んで、もう最新だと分かる）
         let got = ccc2_mcp::features::detect_merged(&b).unwrap();
@@ -2790,7 +2803,10 @@ mod tests {
         );
         let fa = a.project_feature(pa.id, "feat/chat").unwrap().unwrap();
         let fb = b.project_feature(pb.id, "feat/chat").unwrap().unwrap();
-        assert_eq!((fa.state, fb.state), (FeatureState::Merged, FeatureState::Merged));
+        assert_eq!(
+            (fa.state, fb.state),
+            (FeatureState::Merged, FeatureState::Merged)
+        );
     }
 
     /// 載せ替えで衝突したら、何も変えずに印を付け、直しの Epic を自動で起こす。直しの Epic を閉じると、

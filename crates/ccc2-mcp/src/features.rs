@@ -199,7 +199,9 @@ pub fn restack(board: &Board, f: &Feature) -> Result<RestackReport, String> {
 pub fn finish_restack_fix(board: &Board, epic: &Epic, feature_id: i64) -> Result<String, String> {
     let f = board.get_feature(feature_id).map_err(e)?;
     let p = project_of(board, &f)?;
-    crate::shared::with_shared(board, &p, || finish_restack_fix_inner(board, epic, feature_id))
+    crate::shared::with_shared(board, &p, || {
+        finish_restack_fix_inner(board, epic, feature_id)
+    })
 }
 
 /// ほかのアカウントがマージ済みにしたブランチに残っている、自分の Epic・成果を後継へ付け替える。
@@ -1242,7 +1244,10 @@ pub fn forget(board: &Board, p: &Project, f: &Feature) -> Result<String, String>
         if !kids.is_empty() {
             t.push_str(&format!(
                 "。子 {} の分岐元を {} にしました（親の候補は feature_migrate で見られます）",
-                kids.iter().map(|k| k.name.clone()).collect::<Vec<_>>().join("・"),
+                kids.iter()
+                    .map(|k| k.name.clone())
+                    .collect::<Vec<_>>()
+                    .join("・"),
                 trunk.name
             ));
         }
@@ -1272,7 +1277,10 @@ fn parent_candidate(repo: &Repo, name: &str, others: &[String], default: &str) -
     let heads: Vec<(String, String)> = others
         .iter()
         .filter(|o| o.as_str() != name)
-        .filter_map(|o| repo.try_rev(&format!("refs/heads/{o}")).map(|h| (o.clone(), h)))
+        .filter_map(|o| {
+            repo.try_rev(&format!("refs/heads/{o}"))
+                .map(|h| (o.clone(), h))
+        })
         .filter(|(_, h)| *h != head && repo.is_ancestor(h, &head).unwrap_or(false))
         .collect();
     // 最も近い: ほかの候補のどれの祖先でもないもの
@@ -1370,12 +1378,16 @@ pub fn migrate(board: &Board, p: &Project, apply: bool) -> Result<String, String
                 format!("git に無い default の記録 {n} の登録を外す（子は default の下へ）")
             }
             MigrateStep::Reopen(n) => format!("手元にある {n} を、削除から作業中に戻す"),
-            MigrateStep::Reparent(n, to) => format!("{n} の分岐元を {to} にする（手元のブランチの包含関係からの候補）"),
+            MigrateStep::Reparent(n, to) => {
+                format!("{n} の分岐元を {to} にする（手元のブランチの包含関係からの候補）")
+            }
         };
         let mut text = format!(
             "Project {} の移行の計画（共有の印: {}）:",
             p.name,
-            repo.shared_path().map(|x| x.display().to_string()).unwrap_or_default()
+            repo.shared_path()
+                .map(|x| x.display().to_string())
+                .unwrap_or_default()
         );
         if steps.is_empty() {
             text.push_str("\n- 直すところはありません");
@@ -1397,7 +1409,13 @@ pub fn migrate(board: &Board, p: &Project, apply: bool) -> Result<String, String
         for s in &steps {
             let r = match s {
                 MigrateStep::SetDefault(t) => board
-                    .set_project_branching(p.id, Some(t), p.trunk_merge, p.pr_merge_method, &p.merge_test)
+                    .set_project_branching(
+                        p.id,
+                        Some(t),
+                        p.trunk_merge,
+                        p.pr_merge_method,
+                        &p.merge_test,
+                    )
                     .map_err(e)
                     .and_then(|_| {
                         let p2 = board.get_project(p.id).map_err(e)?;
@@ -1439,5 +1457,7 @@ pub fn set_pr(
     url: Option<&str>,
     number: Option<i64>,
 ) -> Result<(), String> {
-    crate::shared::with_shared(board, p, || board.set_feature_pr(f.id, url, number).map_err(e))
+    crate::shared::with_shared(board, p, || {
+        board.set_feature_pr(f.id, url, number).map_err(e)
+    })
 }

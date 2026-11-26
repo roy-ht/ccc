@@ -265,7 +265,9 @@ fn sync_in(
                 board
                     .set_feature_kind(f.id, FeatureKind::Feature)
                     .map_err(e)?;
-                notes.push(format!("{name} を default ブランチからフィーチャーブランチに直しました"));
+                notes.push(format!(
+                    "{name} を default ブランチからフィーチャーブランチに直しました"
+                ));
             }
             if f.parent_id != Some(parent_id) || f.fork_rev != sb.fork {
                 let fork = sb.fork.clone().or(f.fork_rev.clone()).unwrap_or_default();
@@ -461,18 +463,21 @@ fn sync_out(
     let names: HashSet<&str> = rows.iter().map(|f| f.name.as_str()).collect();
     let listed: HashSet<String> = file.branches.items.keys().cloned().collect();
     let default = file.branches.default.clone();
-    let known_parent = |n: &str| {
-        listed.contains(n) || default.as_deref() == Some(n) || branch_exists(repo, n)
-    };
+    let known_parent =
+        |n: &str| listed.contains(n) || default.as_deref() == Some(n) || branch_exists(repo, n);
     for f in &rows {
         let old = file.branches.items.get(&f.name);
         let entry = entry_of(board, f, old, &my, &known_parent)?;
         match old {
             Some(o) if same(o, &entry) => {}
             Some(_) => {
-                file.branches
-                    .items
-                    .insert(f.name.clone(), SharedBranch { updated_at: now, ..entry });
+                file.branches.items.insert(
+                    f.name.clone(),
+                    SharedBranch {
+                        updated_at: now,
+                        ..entry
+                    },
+                );
             }
             // 印に無いものは、git にあるときだけ足す
             None if branch_exists(repo, &f.name) => {

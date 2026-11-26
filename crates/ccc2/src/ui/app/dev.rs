@@ -140,10 +140,8 @@ impl BoardApp {
                     (_, Some(o)) => self.feature_op(id, o, cx),
                     ("abandon", _) => self.ask_feature(Some(changes::FeatureAsk::Abandon(id)), cx),
                     ("forget", _) => self.ask_feature(Some(changes::FeatureAsk::Forget(id)), cx),
-                    ("reparent", _) => self.ask_feature(
-                        Some(changes::FeatureAsk::Reparent { id, parent: None }),
-                        cx,
-                    ),
+                    ("reparent", _) => self
+                        .ask_feature(Some(changes::FeatureAsk::Reparent { id, parent: None }), cx),
                     ("merged", _) => self.ask_feature(
                         Some(changes::FeatureAsk::Merged {
                             id,

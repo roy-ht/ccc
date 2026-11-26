@@ -108,8 +108,9 @@ fn two_accounts_see_the_same_branch_tree() {
     // 合わせたことは Main session に知らせる
     let msgs = b.recent_messages(100).unwrap();
     assert!(
-        msgs.iter()
-            .any(|m| m.notify_main != 0 && m.body.contains("共通の印") && m.body.contains("feat/next")),
+        msgs.iter().any(|m| m.notify_main != 0
+            && m.body.contains("共通の印")
+            && m.body.contains("feat/next")),
         "{:?}",
         msgs.iter().map(|m| &m.body).collect::<Vec<_>>()
     );
@@ -155,12 +156,21 @@ fn two_accounts_see_the_same_branch_tree() {
     // default ブランチを変えると伝わる（git にあるものだけ）
     git(&repo, &["branch", "develop", "main"]);
     shared::with_shared(&b, &pb, || {
-        b.set_project_branching(pb.id, Some("develop"), false, ccc2_board::PrMergeMethod::Squash, "")
-            .map_err(|e| e.to_string())
+        b.set_project_branching(
+            pb.id,
+            Some("develop"),
+            false,
+            ccc2_board::PrMergeMethod::Squash,
+            "",
+        )
+        .map_err(|e| e.to_string())
     })
     .unwrap();
     shared::sync(&a, &pa).unwrap();
-    assert_eq!(a.get_project(pa.id).unwrap().trunk.as_deref(), Some("develop"));
+    assert_eq!(
+        a.get_project(pa.id).unwrap().trunk.as_deref(),
+        Some("develop")
+    );
 }
 
 /// git に無い default ブランチは印に書かない。印に default があれば、自分の記録の古い default は「古い default の登録」になり、
@@ -186,7 +196,10 @@ fn missing_default_is_not_shared_and_can_be_forgotten() {
     shared::sync(&b, &pb).unwrap();
     let text = shared_text(&repo);
     assert!(!text.contains("\"default\": \"feat/ghost\""), "{text}");
-    assert!(!text.contains("feat/ghost"), "git に無いものは書かない: {text}");
+    assert!(
+        !text.contains("feat/ghost"),
+        "git に無いものは書かない: {text}"
+    );
 
     // A が main を default にすると、B の default も main になり、feat/ghost は古い登録として知らせる
     let (a, pa) = account("aaaaaa", &repo, Some("main"));
@@ -237,7 +250,7 @@ fn shared_file_holds_no_epic_content() {
             project_id: Some(pa.id),
             base_branch: Some("feat/chat".into()),
             criteria: vec![format!("{secret}の完了条件")],
-            ..NewEpic::new(&format!("{secret}のタイトル"), secret)
+            ..NewEpic::new(format!("{secret}のタイトル"), secret)
         })
         .unwrap();
     a.add_message(&ccc2_board::NewMessage {
@@ -255,13 +268,15 @@ fn shared_file_holds_no_epic_content() {
 
     let text = shared_text(&repo);
     assert!(!text.contains("架空の秘密"), "{text}");
-    assert!(!text.contains("example.invalid"), "PR の URL も入れない: {text}");
+    assert!(
+        !text.contains("example.invalid"),
+        "PR の URL も入れない: {text}"
+    );
     assert!(!text.contains("Epic"), "{text}");
     // キーは決めたものだけ
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let keys = |o: &serde_json::Value| -> Vec<String> {
-        o.as_object().unwrap().keys().cloned().collect()
-    };
+    let keys =
+        |o: &serde_json::Value| -> Vec<String> { o.as_object().unwrap().keys().cloned().collect() };
     for k in keys(&v) {
         assert!(["version", "branches"].contains(&k.as_str()), "{k}");
     }
@@ -332,9 +347,15 @@ fn reparent_containment_and_migration() {
         serde_json::json!({"project":"demo-web"}),
     );
     assert!(!err, "{plan}");
-    assert!(plan.contains("default ブランチを feat/ghost から main にする"), "{plan}");
+    assert!(
+        plan.contains("default ブランチを feat/ghost から main にする"),
+        "{plan}"
+    );
     assert!(plan.contains("feat/ghost の登録を外す"), "{plan}");
-    assert!(plan.contains("feat/chat の分岐元を feat/agent にする"), "{plan}");
+    assert!(
+        plan.contains("feat/chat の分岐元を feat/agent にする"),
+        "{plan}"
+    );
     assert!(plan.contains("feat/paper の分岐元を main にする"), "{plan}");
     assert!(plan.contains("feat/agent → feat/chat"), "{plan}");
     assert!(plan.contains("これは計画です"), "{plan}");
@@ -376,7 +397,10 @@ fn reparent_containment_and_migration() {
         "feature_update",
         serde_json::json!({"project":"demo-web","feature":"feat/paper","parent":"feat/chat"}),
     );
-    assert!(!err && t.contains("feat/paper の分岐元を main から feat/chat に付け替えました"), "{t}");
+    assert!(
+        !err && t.contains("feat/paper の分岐元を main から feat/chat に付け替えました"),
+        "{t}"
+    );
     assert_eq!(parent_of("feat/paper"), "feat/chat");
 
     // ほかのアカウントは印から同じ木を読む

@@ -153,12 +153,33 @@ ccc2 の外で当て先に入った Change（人間が手でマージしたな�
 
 衝突は今までどおり Change の衝突の印から拾う。macOS の通知の tag の種類は `change`。
 
+## 6.1 アカウントをまたいだ共有（Epic #118）
+
+仕様は `specs/ccc2/feature-branches.md` 12 章。
+
+- 印: `<git-common-dir>/.ccc2/shared.json`（`ccc2_stack::SharedFile`。`branches.default` と `branches.items`）。ロック: `.ccc2/lock`（`Repo::lock`。flock。同じスレッドの中では重ねて取れる）。
+  印とロックを 1 つのディレクトリにまとめ、ロックを印のファイルにかけないのは、印を一時ファイルから rename で置き換えるため
+- `ccc2_mcp::shared::with_shared(board, project, op)`: ロック → 印を読んで board.db を合わせる（`sync_in`。直したら Main に知らせる）→ `op` → board.db を印に書き戻す（`sync_out`）。
+  同じスレッドで重ねて呼ぶと、外側の中なので `op` だけを行う（中で読み直すと、外側の操作の途中の記録を印で戻してしまうため）
+- `features.rs` の公開の操作（`create_feature`・`mark_in_review`・`mark_open`・`abandon`・`restore`・`confirm_merged`・`restack`・`finish_restack_fix`・`set_pr`・`reparent`・`forget`・`migrate`）は、本体（`*_inner`）を `with_shared` で包む。
+  `detect_merged` はブランチごとに包む。`adopt_features` は Project ごとに包む（起動・1 分ごとの取り込み）
+- **印の外で木の項目（名前・種類・分岐元・分岐の時点・状態・PR の番号・default）を書き換えないこと**。次の見回りで印の値に戻される。
+  画面の Project の編集（default）・GitHub 連携の PR の番号の記録も `with_shared` / `features::set_pr` を通す
+- 載せ替えの衝突（`features.conflict`）は Board ごとの記録。自分の衝突は印の `restack_by` に自分の board-id として書き、ほかの Board の `restack_by` は
+  `shared::OTHER_FIX` で始まる文を自分の `conflict` に入れる（それで、載せ替え・マージの順番待ちが止まる）
+- マージ（`stack::merge_one`）は `prepare_merge` 〜 `advance` を `Repo::lock` の中で行う。テストの後の `advance` もロックの中。取れなければ次の呼び出しでやり直す
+- 木を直す: `features::reparent`・`features::forget`（`Board::delete_feature`）・`features::migrate`（`MigrateStep`）・`features::detect_contained`（meta `features.contained:<番号>` に知らせた先頭）。
+  古い default の記録は meta `features.stale_trunk:<番号>` で 1 度だけ知らせる。画面は `ui/app/changes.rs` の `FeatureAsk::Reparent`・`FeatureAsk::Forget`
+- テスト: `crates/ccc2-mcp/src/shared_tests.rs`（2 つの Board で同じ木・印に Epic の中身が無い・登録を外す・付け替え・移行・restack_by）、
+  `stack::tests::two_accounts_merge_into_the_same_feature_branch`、`ccc2-stack` の `shared::tests`
+
 ## 7. どこにコードがあるか
 
 | 場所 | 中身 |
 |---|---|
 | `crates/ccc2-board/src/feature.rs` | フィーチャーブランチの記録・Epic をどこに当ててよいかの判定（`epic_target`）・付け替え（`retarget`） |
 | `crates/ccc2-board/src/schema.rs` | 移行の手順 21 |
+| `crates/ccc2-mcp/src/shared.rs`・`crates/ccc2-stack/src/shared.rs` | アカウント共通の印（6.1） |
 | `crates/ccc2-mcp/src/features.rs` | 作る・状態を変える・マージ済みと確定する・載せ替え・直しの Epic・検知（道具・画面・オーケストレーターで共通） |
 | `crates/ccc2-mcp/src/tools/` | `feature_list`・`feature_create`・`feature_update`・`feature_restack`・`merge_approve`・`stack_status` など |
 | `crates/ccc2/src/stack.rs` | `process_merge_queue`・`register_change`・`adopt_features`・直しの Epic の worktree（`prepare_worktree`） |

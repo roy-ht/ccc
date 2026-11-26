@@ -743,16 +743,16 @@ impl Hub {
         };
         self.board.save_pr_read(&rec).map_err(|e| e.to_string())?;
         // 記録した PR に URL が無ければ埋める
-        if f.pr_url.is_none() || f.pr_number.is_none() {
-            if let Some(p) = f.project_id.and_then(|id| self.board.get_project(id).ok()) {
-                let _ = ccc2_mcp::features::set_pr(
-                    &self.board,
-                    &p,
-                    &f,
-                    Some(info.url.as_str()).filter(|u| !u.is_empty()),
-                    Some(n),
-                );
-            }
+        if (f.pr_url.is_none() || f.pr_number.is_none())
+            && let Some(p) = f.project_id.and_then(|id| self.board.get_project(id).ok())
+        {
+            let _ = ccc2_mcp::features::set_pr(
+                &self.board,
+                &p,
+                f,
+                Some(info.url.as_str()).filter(|u| !u.is_empty()),
+                Some(n),
+            );
         }
         let unresolved = self
             .board
