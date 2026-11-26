@@ -235,17 +235,24 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "feature_update",
-                "フィーチャーブランチの状態を変える・PR を記録する。state: merged（PR がマージされた。手元の分岐元に中身が入っているかを確かめ、上に積んだブランチを載せ替え、残っている Epic・成果を後継へ付け替える）/ abandoned（削除。手元のブランチは消さずに canceled/<元の名前> に名前を変える）/ open（削除したブランチを戻す。人間に頼まれたときだけ。feature には canceled/… の今の名前を書く）。ふつう merged は ccc2 が手元の分岐元を見て自動で確定するので、使うのは、自動で確定できなかったとき（後継のブランチが決まらない）と、人間がマージしたと言ったのにまだ確定していないときだけ。レビュー中（凍結）への切り替えは、ccc2 が PR を作ったときに自動で行うもので、この道具では切り替えない。",
+                "フィーチャーブランチの状態・分岐元を変える・PR を記録する。parent: 分岐元を付け替える（木が間違っているとき。分岐の時点は新しい分岐元との merge-base。ブランチの中身は変えない）。state: forget（git に無いブランチの登録を外す。git に存在しない default ブランチの記録など。子は default の下へ）/ merged（PR がマージされた。手元の分岐元に中身が入っているかを確かめ、上に積んだブランチを載せ替え、残っている Epic・成果を後継へ付け替える）/ abandoned（削除。手元のブランチは消さずに canceled/<元の名前> に名前を変える）/ open（削除したブランチを戻す。人間に頼まれたときだけ。feature には canceled/… の今の名前を書く）。ふつう merged は ccc2 が手元の分岐元を見て自動で確定するので、使うのは、自動で確定できなかったとき（後継のブランチが決まらない）と、人間がマージしたと言ったのにまだ確定していないときだけ。レビュー中（凍結）への切り替えは、ccc2 が PR を作ったときに自動で行うもので、この道具では切り替えない。",
                 json!({
                     "project": s("Project の名前"),
                     "feature": s("ブランチの名前"),
-                    "state": {"type": "string", "enum": ["merged", "abandoned", "open"]},
+                    "state": {"type": "string", "enum": ["merged", "abandoned", "open", "forget"]},
+                    "parent": s("新しい分岐元（default ブランチかフィーチャーブランチの名前。任意）"),
                     "pr_url": s("PR の URL（任意）"),
                     "pr_number": int("PR の番号（任意）"),
                     "successor": s("merged のとき: 残っている Epic・成果を付け替える後継のブランチ（省くと、子が 1 つならその子）"),
                     "force": {"type": "boolean", "description": "merged のとき: 手元の分岐元に中身が入っていなくてもマージ済みにする（子は載せ替えない）。人間が決めたときだけ"},
                 }),
                 &["project", "feature"],
+            ),
+            tool(
+                "feature_migrate",
+                "フィーチャーブランチの木を、アカウント共通の印（git の共通のディレクトリの下の .ccc2/shared.json）の仕組みに移す・直す。git に無い default ブランチ・その登録・手元にあるのに削除になっているブランチ・手元のブランチの包含関係から出した分岐元の候補・中身がほかのブランチに入りきっているブランチを一覧にする。apply=false（既定）は計画だけ。人間に見せて承諾を得てから apply=true で行う（行った結果は印に書かれ、ほかのアカウントの ccc2 が取り込む）。",
+                json!({"project": s("Project の名前"), "apply": {"type": "boolean", "description": "計画を行う（既定 false = 計画だけ）"}}),
+                &["project"],
             ),
             tool(
                 "feature_restack",

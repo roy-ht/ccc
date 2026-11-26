@@ -181,6 +181,7 @@ pub fn call(
         (Role::Main, "feature_list") => main::feature_list(board, args),
         (Role::Main, "feature_create") => main::feature_create(board, args, author),
         (Role::Main, "feature_update") => main::feature_update(board, args, author),
+        (Role::Main, "feature_migrate") => main::feature_migrate(board, args),
         (Role::Main, "feature_restack") => main::feature_restack(board, args, author),
         (Role::Worker { epic_id }, "my_epic") => {
             format::epic_detail(board, *epic_id, format::View::Full, None)

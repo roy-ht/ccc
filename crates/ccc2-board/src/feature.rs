@@ -129,6 +129,42 @@ impl Board {
         Ok(())
     }
 
+    /// 種類を変える（共有の印に合わせて、古い幹の記録をフィーチャーブランチにする・幹にするとき）。
+    /// 幹にするときは分岐元を外す。
+    pub fn set_feature_kind(&self, id: i64, kind: FeatureKind) -> Result<()> {
+        self.conn.execute(
+            "UPDATE features SET kind = ?2, parent_id = CASE WHEN ?2 = 'trunk' THEN NULL ELSE parent_id END,
+                    state = CASE WHEN ?2 = 'trunk' THEN 'open' ELSE state END, updated_at = ?3 WHERE id = ?1",
+            params![id, kind.as_str(), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// 状態をそのまま書く（共有の印に合わせるとき。幹でも断らず、PR・マージの時点は変えない）。
+    pub fn set_feature_state_raw(&self, id: i64, state: FeatureState) -> Result<()> {
+        self.conn.execute(
+            "UPDATE features SET state = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, state.as_str(), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// PR の番号をそのまま書く（None なら消す。共有の印に合わせるとき）。
+    pub fn set_feature_pr_number(&self, id: i64, number: Option<i64>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE features SET pr_number = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, number, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// 記録を消す（登録を外す。git に無いブランチだけ。子の付け替えは呼ぶ側が先に行う）。
+    pub fn delete_feature(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM features WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     /// 載せ替えの衝突の印を付ける・消す。
     pub fn set_feature_conflict(&self, id: i64, conflict: Option<&str>) -> Result<()> {
         self.conn.execute(

@@ -876,6 +876,11 @@ pub fn process_merge_queue(board: &Board, paths: &Paths, q: &mut MergeQueue) -> 
                 let repo = Repo {
                     root: PathBuf::from(&c.repo),
                 };
+                // 進めるのはロックの中で。取れなければ積み直しからやり直す（テストも流し直す）
+                let Ok(_lock) = repo.lock(ccc2_stack::LOCK_WAIT) else {
+                    let _ = board.set_change_blocked(c.id, None);
+                    continue;
+                };
                 out.extend(advance(board, &repo, &c, &r.base_rev, &r.head, q, true));
             }
             Ok(res) => out.extend(test_failed(board, &c, &res.tail)),
@@ -1067,6 +1072,11 @@ fn merge_one(board: &Board, paths: &Paths, c: &Change, q: &mut MergeQueue) -> Ve
             );
         }
     }
+    // 当て先への積み直し〜進めるまでは、リポジトリ共通のロックの中で行う（ほかのアカウントの ccc2 と同時に進めない）。
+    // 取れなければ次の呼び出しでやり直す
+    let Ok(_lock) = repo.lock(ccc2_stack::LOCK_WAIT) else {
+        return vec![];
+    };
     let prepared = match repo.prepare_merge(&base, &items(&[c])) {
         Ok(Ok(p)) => p,
         Ok(Err(conflict)) => {
@@ -1376,119 +1386,12 @@ pub fn adopt_features(board: &Board) -> Vec<String> {
     let epics = board.list_epics().unwrap_or_default();
     let mut summary = vec![];
     for p in projects.iter().filter(|p| !p.is_remote()) {
-        let Ok(repo) = ccc2_mcp::features::project_repo(p) else {
-            continue;
-        };
-        let mine: Vec<&Epic> = epics
-            .iter()
-            .filter(|e| e.project_id == Some(p.id))
-            .collect();
-        let named: Vec<String> = mine
-            .iter()
-            .filter_map(|e| match e.base_branch.as_deref() {
-                Some("") => legacy_base(board, &repo.root.display().to_string()),
-                Some(b) => Some(b.to_string()),
-                None => None,
-            })
-            .filter(|b| b != "HEAD")
-            .collect();
-        let p = if p.trunk.is_none() {
-            // 幹: Epic の当て先に main / master があればそれ、無ければ最も多く使われている当て先
-            let trunk = ["main", "master"]
-                .into_iter()
-                .find(|t| named.iter().any(|b| b == t))
-                .map(str::to_string)
-                .or_else(|| {
-                    let mut counts: Vec<(usize, &String)> = vec![];
-                    for b in &named {
-                        match counts.iter_mut().find(|(_, x)| *x == b) {
-                            Some(c) => c.0 += 1,
-                            None => counts.push((1, b)),
-                        }
-                    }
-                    counts.sort_by_key(|c| std::cmp::Reverse(c.0));
-                    counts.first().map(|(_, b)| (*b).clone())
-                })
-                .unwrap_or_else(|| ccc2_mcp::features::trunk_name(p, &repo));
-            if board
-                .set_project_branching(
-                    p.id,
-                    Some(&trunk),
-                    p.trunk_merge,
-                    p.pr_merge_method,
-                    &p.merge_test,
-                )
-                .is_err()
-            {
-                continue;
-            }
-            board.get_project(p.id).unwrap_or_else(|_| p.clone())
-        } else {
-            p.clone()
-        };
-        let Ok(trunk) = ccc2_mcp::features::ensure_trunk(board, &p) else {
-            continue;
-        };
-        let mut added = vec![];
-        let mut seen = std::collections::HashSet::new();
-        for name in named.iter().filter(|b| **b != trunk.name) {
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            if board.project_feature(p.id, name).ok().flatten().is_some() {
-                continue;
-            }
-            let exists = branch_exists(&repo, name);
-            let fork = exists
-                .then(|| repo.merge_base(&trunk.name, name).ok())
-                .flatten();
-            if board
-                .add_feature(&NewFeature {
-                    project_id: Some(p.id),
-                    repo: repo.root.display().to_string(),
-                    name: name.clone(),
-                    kind: Some(FeatureKind::Feature),
-                    parent_id: Some(trunk.id),
-                    fork_rev: fork,
-                    state: Some(if exists {
-                        FeatureState::Open
-                    } else {
-                        FeatureState::Abandoned
-                    }),
-                })
-                .is_ok()
-            {
-                added.push(format!(
-                    "{name}（{}）",
-                    if exists {
-                        "作業中"
-                    } else {
-                        "手元に無いので取り下げ"
-                    }
-                ));
-            }
-        }
-        if !added.is_empty() {
-            let t = format!(
-                "Project {}: default ブランチ {}・フィーチャーブランチ {} を登録しました",
-                p.name,
-                trunk.name,
-                added.join("・")
-            );
-            out.push(t.clone());
-            summary.push(t);
-        } else if board
-            .get_meta("features.migrated_notice")
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some("0")
-        {
-            summary.push(format!(
-                "Project {}: default ブランチ {}",
-                p.name, trunk.name
-            ));
-        }
+        // アカウント共通の印を開いて（ロックの中で、印に合わせてから）登録する。取れなければ次の見回りで
+        let _ = ccc2_mcp::shared::with_shared(board, p, || {
+            let p = board.get_project(p.id).map_err(|e| e.to_string())?;
+            adopt_project(board, &p, &epics, &mut out, &mut summary);
+            Ok(())
+        });
     }
     if board
         .get_meta("features.migrated_notice")
@@ -1528,6 +1431,129 @@ pub fn adopt_features(board: &Board) -> Vec<String> {
         out.push(t);
     }
     out
+}
+
+/// 1 つの Project の、今あるデータからの移り（`adopt_features` の中身）。
+fn adopt_project(
+    board: &Board,
+    p: &Project,
+    epics: &[Epic],
+    out: &mut Vec<String>,
+    summary: &mut Vec<String>,
+) {
+    let Ok(repo) = ccc2_mcp::features::project_repo(p) else {
+        return;
+    };
+    let mine: Vec<&Epic> = epics
+        .iter()
+        .filter(|e| e.project_id == Some(p.id))
+        .collect();
+    let named: Vec<String> = mine
+        .iter()
+        .filter_map(|e| match e.base_branch.as_deref() {
+            Some("") => legacy_base(board, &repo.root.display().to_string()),
+            Some(b) => Some(b.to_string()),
+            None => None,
+        })
+        .filter(|b| b != "HEAD")
+        .collect();
+    let p = if p.trunk.is_none() {
+        // 幹: Epic の当て先に main / master があればそれ、無ければ最も多く使われている当て先
+        let trunk = ["main", "master"]
+            .into_iter()
+            .find(|t| named.iter().any(|b| b == t))
+            .map(str::to_string)
+            .or_else(|| {
+                let mut counts: Vec<(usize, &String)> = vec![];
+                for b in &named {
+                    match counts.iter_mut().find(|(_, x)| *x == b) {
+                        Some(c) => c.0 += 1,
+                        None => counts.push((1, b)),
+                    }
+                }
+                counts.sort_by_key(|c| std::cmp::Reverse(c.0));
+                counts.first().map(|(_, b)| (*b).clone())
+            })
+            .unwrap_or_else(|| ccc2_mcp::features::trunk_name(p, &repo));
+        if board
+            .set_project_branching(
+                p.id,
+                Some(&trunk),
+                p.trunk_merge,
+                p.pr_merge_method,
+                &p.merge_test,
+            )
+            .is_err()
+        {
+            return;
+        }
+        board.get_project(p.id).unwrap_or_else(|_| p.clone())
+    } else {
+        p.clone()
+    };
+    let Ok(trunk) = ccc2_mcp::features::ensure_trunk(board, &p) else {
+        return;
+    };
+    let mut added = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for name in named.iter().filter(|b| **b != trunk.name) {
+        if !seen.insert(name.clone()) {
+            return;
+        }
+        if board.project_feature(p.id, name).ok().flatten().is_some() {
+            return;
+        }
+        let exists = branch_exists(&repo, name);
+        let fork = exists
+            .then(|| repo.merge_base(&trunk.name, name).ok())
+            .flatten();
+        if board
+            .add_feature(&NewFeature {
+                project_id: Some(p.id),
+                repo: repo.root.display().to_string(),
+                name: name.clone(),
+                kind: Some(FeatureKind::Feature),
+                parent_id: Some(trunk.id),
+                fork_rev: fork,
+                state: Some(if exists {
+                    FeatureState::Open
+                } else {
+                    FeatureState::Abandoned
+                }),
+            })
+            .is_ok()
+        {
+            added.push(format!(
+                "{name}（{}）",
+                if exists {
+                    "作業中"
+                } else {
+                    "手元に無いので取り下げ"
+                }
+            ));
+        }
+    }
+    if !added.is_empty() {
+        let t = format!(
+            "Project {}: default ブランチ {}・フィーチャーブランチ {} を登録しました",
+            p.name,
+            trunk.name,
+            added.join("・")
+        );
+        out.push(t.clone());
+        summary.push(t);
+    } else if board
+        .get_meta("features.migrated_notice")
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("0")
+    {
+        summary.push(format!(
+            "Project {}: default ブランチ {}",
+            p.name, trunk.name
+        ));
+    }
 }
 
 /// 画面に出すための、リポジトリごとのまとめ。

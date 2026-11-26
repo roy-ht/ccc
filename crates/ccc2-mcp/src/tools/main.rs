@@ -707,10 +707,17 @@ pub(super) fn feature_update(board: &Board, args: &Value, author: &str) -> Resul
     let url = opt_str(args, "pr_url");
     let number = args["pr_number"].as_i64();
     if url.is_some() || number.is_some() {
-        board.set_feature_pr(f.id, url, number).map_err(e)?;
+        features::set_pr(board, &p, &f, url, number)?;
         out.push("PR を記録しました".to_string());
     }
-    if let Some(st) = opt_str(args, "state") {
+    if let Some(parent) = opt_str(args, "parent") {
+        let f = board.get_feature(f.id).map_err(e)?;
+        out.push(features::reparent(board, &p, &f, parent)?);
+    }
+    if opt_str(args, "state") == Some("forget") {
+        let f = board.get_feature(f.id).map_err(e)?;
+        out.push(features::forget(board, &p, &f)?);
+    } else if let Some(st) = opt_str(args, "state") {
         let f = board.get_feature(f.id).map_err(e)?;
         let text = match FeatureState::parse(st) {
             // レビュー中（凍結）への切り替えは、ccc2 が PR を作ったときに自動で行う（手で切り替える入口は無い）
@@ -735,14 +742,14 @@ pub(super) fn feature_update(board: &Board, args: &Value, author: &str) -> Resul
             Some(FeatureState::Abandoned) => features::abandon(board, &f)?,
             None => {
                 return Err(format!(
-                    "state は merged・abandoned・open（削除したブランチを戻す）のどれかです（{st}）"
+                    "state は merged・abandoned・open（削除したブランチを戻す）・forget（git に無いブランチの登録を外す）のどれかです（{st}）"
                 ));
             }
         };
         out.push(text);
     }
     if out.is_empty() {
-        return Err("変える項目（state / pr_url / pr_number）がありません".into());
+        return Err("変える項目（state / parent / pr_url / pr_number）がありません".into());
     }
     let text = out.join("。");
     if opt_str(args, "state") != Some("merged") {
@@ -756,6 +763,11 @@ pub(super) fn feature_update(board: &Board, args: &Value, author: &str) -> Resul
         )?;
     }
     Ok(text)
+}
+
+pub(super) fn feature_migrate(board: &Board, args: &Value) -> Result<String, String> {
+    let p = feature_project(board, args)?;
+    features::migrate(board, &p, args["apply"].as_bool().unwrap_or(false))
 }
 
 pub(super) fn feature_restack(board: &Board, args: &Value, author: &str) -> Result<String, String> {

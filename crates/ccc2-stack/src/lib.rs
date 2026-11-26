@@ -6,6 +6,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+mod shared;
+pub use shared::*;
+
 pub const TRAILER: &str = "Ccc-Change";
 
 /// git の設定に名前・メールが無いときに、ccc2 がするコミットに使う名前とメール。

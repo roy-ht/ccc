@@ -24,12 +24,19 @@ pub(super) enum FeatureAsk {
         successor: Option<String>,
         force: bool,
     },
+    /// 分岐元を付け替える（新しい分岐元の名前。None はまだ選んでいない）
+    Reparent { id: i64, parent: Option<String> },
+    /// 登録を外す（git に無いブランチ。古い default の記録など）
+    Forget(i64),
 }
 
 impl FeatureAsk {
     pub(super) fn id(&self) -> i64 {
         match self {
-            FeatureAsk::Abandon(id) | FeatureAsk::Merged { id, .. } => *id,
+            FeatureAsk::Abandon(id)
+            | FeatureAsk::Forget(id)
+            | FeatureAsk::Merged { id, .. }
+            | FeatureAsk::Reparent { id, .. } => *id,
         }
     }
 }
@@ -547,7 +554,11 @@ impl BoardApp {
             .collect();
         // マージされたと分かったのに、自動で確定できなかった（後継が決まらない）
         let hint = !f.state.is_finished() && f.merged_hint.is_some();
-        let state_chip = if trunk {
+        // 今の default でない幹の記録（default を変えた後に残った古い登録）
+        let stale = trunk && p.trunk.as_deref() != Some(f.name.as_str());
+        let state_chip = if stale {
+            chip("古い default の登録", theme::warn())
+        } else if trunk {
             chip("default", feature_color(f))
         } else {
             chip(f.state.label(), feature_color(f))
@@ -686,6 +697,32 @@ impl BoardApp {
                 );
             }
         }
+        if !trunk && !f.state.is_finished() {
+            buttons.push(
+                button(
+                    &key("reparent"),
+                    "親を付け替える…",
+                    theme::dim(),
+                    cx.listener(move |this, _, _, cx| {
+                        this.ask_feature(Some(FeatureAsk::Reparent { id, parent: None }), cx)
+                    }),
+                )
+                .into_any_element(),
+            );
+        }
+        if stale {
+            buttons.push(
+                button(
+                    &key("forget"),
+                    "登録を外す…",
+                    theme::warn(),
+                    cx.listener(move |this, _, _, cx| {
+                        this.ask_feature(Some(FeatureAsk::Forget(id)), cx)
+                    }),
+                )
+                .into_any_element(),
+            );
+        }
         row = row.children(buttons);
         let mut block = div()
             .flex()
@@ -748,6 +785,78 @@ impl BoardApp {
                     .child(div().text_xs().text_color(theme::dim()).child(
                         "手元の git のブランチは消さずに、canceled/<元の名前> に名前を変えます（同じ名前があれば末尾に番号を付けます）。当たっている終わっていない Epic か、片付いていない Change があると削除できません（先に付け替えるか、中止・取り下げしてください）。",
                     ));
+            }
+            FeatureAsk::Forget(_) => {
+                panel = panel
+                    .border_color(theme::warn())
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                        "{} の登録を外します。よろしいですか？",
+                        f.name
+                    )))
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "git に無いブランチの記録だけを外せます（git のブランチは触りません）。子のフィーチャーブランチは default ブランチの下に付け替えます。当たっている Epic・片付いていない Change があると外せません。ほかのアカウントの ccc2 にも、共有の印を通して伝わります。",
+                    ));
+            }
+            FeatureAsk::Reparent { parent: chosen, .. } => {
+                let cur = f
+                    .parent_id
+                    .and_then(|pid| feats.iter().find(|x| x.id == pid))
+                    .map_or("（分からない）".to_string(), |x| x.name.clone());
+                // 選べるもの: 終わっていない、自分と子孫でないブランチ（今の default を先に。古い default の登録は除く）
+                let below = |x: &Feature| {
+                    let mut cur = x.parent_id;
+                    let mut n = 0;
+                    while let Some(pid) = cur {
+                        if pid == id {
+                            return true;
+                        }
+                        n += 1;
+                        if n > 64 {
+                            break;
+                        }
+                        cur = feats.iter().find(|y| y.id == pid).and_then(|y| y.parent_id);
+                    }
+                    false
+                };
+                let mut cands: Vec<&Feature> = feats
+                    .iter()
+                    .copied()
+                    .filter(|x| {
+                        x.id != id
+                            && !x.state.is_finished()
+                            && !below(x)
+                            && (!x.is_trunk() || p.trunk.as_deref() == Some(x.name.as_str()))
+                    })
+                    .collect();
+                cands.sort_by_key(|x| !x.is_trunk());
+                let mut pick = div().flex().flex_wrap().items_center().gap_2().child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child("新しい分岐元"),
+                );
+                for (i, c) in cands.iter().enumerate() {
+                    let on = chosen.as_deref() == Some(c.name.as_str());
+                    let name = c.name.clone();
+                    pick = pick.child(button(
+                        &format!("reparent-{id}-{i}"),
+                        &format!("{}{}", if on { "● " } else { "○ " }, c.name),
+                        if on { theme::ok() } else { theme::dim() },
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_reparent_choice(name.clone(), cx)
+                        }),
+                    ));
+                }
+                panel = panel
+                    .border_color(theme::accent())
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                        "{} の分岐元を付け替えます（今は {cur}）",
+                        f.name
+                    )))
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "記録の分岐元と分岐の時点（新しい分岐元との merge-base）だけを変えます。ブランチの中身は変えません（載せ替えたいときは、付け替えた後に「最新を取り込む」）。ほかのアカウントの ccc2 にも、共有の印を通して伝わります。",
+                    ))
+                    .child(pick);
             }
             FeatureAsk::Merged {
                 successor, force, ..
@@ -886,6 +995,8 @@ impl BoardApp {
         }
         let (label, color) = match confirm.ask {
             FeatureAsk::Abandon(_) => ("削除する", theme::danger()),
+            FeatureAsk::Forget(_) => ("登録を外す", theme::warn()),
+            FeatureAsk::Reparent { .. } => ("付け替える", theme::accent()),
             FeatureAsk::Merged { .. } => ("マージ済みにする", theme::ok()),
         };
         panel
@@ -1259,6 +1370,18 @@ impl BoardApp {
         cx.notify();
     }
 
+    pub(super) fn set_reparent_choice(&mut self, name: String, cx: &mut Context<Self>) {
+        if let Some(FeatureConfirm {
+            ask: FeatureAsk::Reparent { parent, .. },
+            error,
+        }) = self.feature_confirm.as_mut()
+        {
+            *parent = Some(name);
+            *error = None;
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_merge_force(&mut self, cx: &mut Context<Self>) {
         if let Some(FeatureConfirm {
             ask: FeatureAsk::Merged { force, .. },
@@ -1289,6 +1412,17 @@ impl BoardApp {
         };
         let res = match &confirm.ask {
             FeatureAsk::Abandon(_) => features::abandon(&self.board, &f).inspect(|text| {
+                self.tell_main(None, format!("feature:{id}"), text);
+            }),
+            FeatureAsk::Forget(_) => features::forget(&self.board, &p, &f).inspect(|text| {
+                self.tell_main(None, format!("feature:{id}"), text);
+            }),
+            FeatureAsk::Reparent { parent: None, .. } => {
+                Err("新しい分岐元を選んでください".to_string())
+            }
+            FeatureAsk::Reparent {
+                parent: Some(to), ..
+            } => features::reparent(&self.board, &p, &f, to).inspect(|text| {
                 self.tell_main(None, format!("feature:{id}"), text);
             }),
             // confirm_merged は中でやり取りに記録して Main session に知らせる（重ねて書かない）

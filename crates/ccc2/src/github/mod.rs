@@ -744,11 +744,15 @@ impl Hub {
         self.board.save_pr_read(&rec).map_err(|e| e.to_string())?;
         // 記録した PR に URL が無ければ埋める
         if f.pr_url.is_none() || f.pr_number.is_none() {
-            let _ = self.board.set_feature_pr(
-                f.id,
-                Some(info.url.as_str()).filter(|u| !u.is_empty()),
-                Some(n),
-            );
+            if let Some(p) = f.project_id.and_then(|id| self.board.get_project(id).ok()) {
+                let _ = ccc2_mcp::features::set_pr(
+                    &self.board,
+                    &p,
+                    &f,
+                    Some(info.url.as_str()).filter(|u| !u.is_empty()),
+                    Some(n),
+                );
+            }
         }
         let unresolved = self
             .board
@@ -1083,9 +1087,8 @@ impl Hub {
             })
             .map_err(|e| e.to_string())?;
         let number = c.number.ok_or("PR の番号が返りませんでした")?;
-        self.board
-            .set_feature_pr(f.id, Some(&c.url), Some(number))
-            .map_err(|e| e.to_string())?;
+        // 番号はアカウント共通の印にも書く（印の中で書かないと、次の見回りで印に戻される）
+        ccc2_mcp::features::set_pr(&self.board, &p, &f, Some(&c.url), Some(number))?;
         let f = self.board.get_feature(f.id).map_err(|e| e.to_string())?;
         let frozen = ccc2_mcp::features::mark_in_review(&self.board, &p, &f)?;
         let _ = local;

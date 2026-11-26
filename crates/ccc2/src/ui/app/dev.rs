@@ -132,13 +132,18 @@ impl BoardApp {
                 self.set_feature_parent(id, cx)
             }
             ("feature-create", _) => self.create_feature_from_form(cx),
-            // feature pr|restack|abandon|merged <ブランチの名前>（行のボタン）
-            // / feature-successor <名前>|auto / feature-force / feature-confirm / feature-cancel（確かめの欄）
+            // feature pr|restack|abandon|merged|forget|reparent <ブランチの名前>（行のボタン）
+            // / feature-successor <名前>|auto / feature-reparent-to <名前> / feature-force / feature-confirm / feature-cancel（確かめの欄）
             ("feature", op) => match self.feature_named(c).map(|f| f.id) {
                 None => eprintln!("ccc2: ブランチが見つかりません: {c}"),
                 Some(id) => match (op, changes::FeatureOp::parse(op)) {
                     (_, Some(o)) => self.feature_op(id, o, cx),
                     ("abandon", _) => self.ask_feature(Some(changes::FeatureAsk::Abandon(id)), cx),
+                    ("forget", _) => self.ask_feature(Some(changes::FeatureAsk::Forget(id)), cx),
+                    ("reparent", _) => self.ask_feature(
+                        Some(changes::FeatureAsk::Reparent { id, parent: None }),
+                        cx,
+                    ),
                     ("merged", _) => self.ask_feature(
                         Some(changes::FeatureAsk::Merged {
                             id,
@@ -152,6 +157,7 @@ impl BoardApp {
             },
             ("feature-successor", "auto") => self.set_merge_successor(None, cx),
             ("feature-successor", name) => self.set_merge_successor(Some(name.to_string()), cx),
+            ("feature-reparent-to", name) => self.set_reparent_choice(name.to_string(), cx),
             ("feature-force", _) => self.toggle_merge_force(cx),
             ("feature-confirm", _) => self.confirm_feature(cx),
             ("feature-cancel", _) => self.ask_feature(None, cx),

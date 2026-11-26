@@ -92,13 +92,21 @@ impl BoardApp {
         .and_then(|p| {
             self.board.set_project_auto_cleanup_off(p.id, off)?;
             self.board.set_project_github(p.id, &gh)?;
-            self.board.set_project_branching(
-                p.id,
-                Some(trunk.as_str()),
-                trunk_merge,
-                method,
-                &merge_test,
-            )?;
+            // default ブランチはアカウント共通の印にも書く（印の中で変えないと、次の見回りで印に戻される）
+            let set = || {
+                self.board
+                    .set_project_branching(
+                        p.id,
+                        Some(trunk.as_str()),
+                        trunk_merge,
+                        method,
+                        &merge_test,
+                    )
+                    .map_err(|e| e.to_string())
+            };
+            if let Err(why) = ccc2_mcp::shared::with_shared(&self.board, &p, set) {
+                return Err(ccc2_board::Error::Invalid(why));
+            }
             self.board.get_project(p.id)
         });
         match res {

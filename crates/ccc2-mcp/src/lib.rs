@@ -10,6 +10,7 @@ pub mod github;
 mod memory;
 mod peers;
 pub mod pr_review;
+pub mod shared;
 mod tools;
 
 use ccc2_board::Board;
