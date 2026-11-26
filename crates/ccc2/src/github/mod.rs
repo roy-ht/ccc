@@ -8,6 +8,7 @@
 //! GitHub と話すのはこのプロセス（GUI）だけ。エージェントの道具は Task Board を読み書きするだけ。
 
 pub mod ghtkn;
+mod review;
 #[cfg(test)]
 mod tests;
 pub mod transport;
@@ -17,7 +18,7 @@ use crate::msg::{CccMsg, ccc_msg};
 use ccc2_board::github::{GH_CREATE, GH_REFRESH, GH_SEND, GH_SOURCE};
 use ccc2_board::*;
 use ccc2_github::api::{Api, ApiError, Auth, Etags};
-use ccc2_github::push::PushSpec;
+use ccc2_github::push::{FetchSpec, PushSpec};
 use ccc2_github::remote::{Repo, parse_pr_url};
 use ccc2_github::source::{Ctx, Exec, SecretReader, SourceDef};
 use ccc2_github::{SourceState, Token, Tokens, Transport};
@@ -32,6 +33,8 @@ const SEND_GAP_MS: u64 = 1000;
 /// push の口（試験では差し替える）。
 pub trait Pusher: Send + Sync {
     fn push(&self, token: &Token, spec: &PushSpec) -> Result<String, String>;
+    /// 他の人の PR を手元の ref に取り込む。
+    fn fetch(&self, token: &Token, spec: &FetchSpec) -> Result<String, String>;
     /// 手元のブランチの先頭（無ければ None）。
     fn head(&self, repo_dir: &std::path::Path, branch: &str) -> Option<String>;
 }
@@ -54,6 +57,22 @@ impl Pusher for GitPusher {
             token,
             spec,
             std::time::Duration::from_secs(300),
+        )
+    }
+    fn fetch(&self, token: &Token, spec: &FetchSpec) -> Result<String, String> {
+        let helper =
+            std::env::current_exe().map_err(|e| format!("ccc2 の場所が分かりません: {e}"))?;
+        let git = ccc2_github::source::SystemExec {
+            path: Some(crate::search_path::current().into()),
+        }
+        .which("git")
+        .ok_or("git が見つかりません")?;
+        ccc2_github::push::fetch(
+            &git,
+            &helper,
+            token,
+            spec,
+            std::time::Duration::from_secs(600),
         )
     }
     fn head(&self, repo_dir: &std::path::Path, branch: &str) -> Option<String> {
@@ -465,6 +484,8 @@ impl Hub {
                 self.process_feature(&p, &g, f, now);
             }
         }
+        // 他の人の PR のレビュー（取り込み・取り込み直し・承認した送信）
+        self.process_reviews(now);
         // PR の作成の頼み（画面の承認から）
         if let Ok(reqs) = self.board.list_meta(GH_CREATE) {
             for (key, _) in reqs {

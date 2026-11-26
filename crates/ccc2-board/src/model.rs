@@ -449,6 +449,9 @@ pub struct NewEpic {
     /// 凍結中のブランチへのレビュー対応（凍結中のブランチに当てるときだけ）
     #[serde(default)]
     pub review_fix: bool,
+    /// 他の人の PR のレビュー用の Epic にする（PR の番号。ccc2 本体が取り込むまで起動しない）
+    #[serde(default)]
+    pub review_pr: Option<i64>,
 }
 
 fn default_creator() -> String {
@@ -479,6 +482,7 @@ impl NewEpic {
             base_branch: None,
             hold: false,
             review_fix: false,
+            review_pr: None,
         }
     }
 

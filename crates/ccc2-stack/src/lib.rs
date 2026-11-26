@@ -166,6 +166,20 @@ impl Repo {
         })
     }
 
+    /// ブランチを作らずに、`rev` のコミットで worktree を作る（detached HEAD。他の人の PR のレビュー用）。
+    /// もうあればそのまま。
+    pub fn create_detached_worktree(&self, path: &Path, rev: &str) -> Result<()> {
+        if path.join(".git").exists() {
+            return Ok(());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| GitError(e.to_string()))?;
+        }
+        let rev = self.rev(rev)?;
+        self.git(&["worktree", "add", "--detach", &path.display().to_string(), &rev])
+            .map(|_| ())
+    }
+
     pub fn remove_worktree(&self, path: &Path) -> Result<()> {
         self.git(&["worktree", "remove", "--force", &path.display().to_string()])
             .map(|_| ())
@@ -385,6 +399,14 @@ impl Repo {
 
     pub fn update_ref(&self, name: &str, rev: &str) -> Result<()> {
         self.git(&["update-ref", name, rev]).map(|_| ())
+    }
+
+    /// ref を消す（無ければ何もしない）。
+    pub fn delete_ref(&self, name: &str) -> Result<()> {
+        if self.try_rev(name).is_none() {
+            return Ok(());
+        }
+        self.git(&["update-ref", "-d", name]).map(|_| ())
     }
 
     /// 選んだ Change を `base_rev` の上に積み直す（trailer 付き）。

@@ -63,6 +63,10 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
             ]
         }
         Role::Worker { epic_id } => {
+            // 他の人の PR のレビュー用の Epic
+            if board.pr_review_target(*epic_id).ok().flatten().is_some() {
+                return crate::pr_review::list();
+            }
             let Some((_, g)) = worker_target(board, *epic_id) else {
                 return vec![];
             };
@@ -117,6 +121,11 @@ pub fn call(
     args: &Value,
 ) -> Option<Result<String, String>> {
     let author = role.author();
+    if let Role::Worker { epic_id } = role
+        && name.starts_with("pr_review_")
+    {
+        return crate::pr_review::call(board, *epic_id, name, args);
+    }
     Some(match (role, name) {
         (Role::Main, "pr_status") => pr_status(board, args),
         (Role::Main, "pr_refresh") => pr_refresh(board, args),

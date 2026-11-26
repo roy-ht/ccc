@@ -44,6 +44,8 @@ pub struct GithubSettings {
     pub push: bool,
     /// フィーチャーブランチから PR を作る
     pub create_pr: bool,
+    /// 他の人の PR のレビュー（取り込み・下書き・承認した送信）
+    pub review_prs: bool,
 }
 
 impl Default for GithubSettings {
@@ -58,6 +60,7 @@ impl Default for GithubSettings {
             replies: false,
             push: false,
             create_pr: false,
+            review_prs: false,
         }
     }
 }
@@ -74,6 +77,9 @@ impl GithubSettings {
     }
     pub fn push_on(&self) -> bool {
         self.enabled && self.replies && self.push
+    }
+    pub fn review_prs_on(&self) -> bool {
+        self.enabled && self.review_prs
     }
     pub fn create_on(&self) -> bool {
         self.enabled && self.create_pr

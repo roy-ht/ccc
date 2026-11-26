@@ -113,6 +113,10 @@ pub struct PrInfo {
     pub head_sha: String,
     pub base_ref: String,
     pub author: String,
+    /// PR の説明
+    pub body: String,
+    /// 先頭のブランチ（fork なら `owner:branch`）
+    pub head_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +159,26 @@ pub struct Thread {
     pub can_resolve: bool,
     pub diff_hunk: String,
     pub comments: Vec<ThreadComment>,
+}
+
+/// 送るレビュー（`POST /pulls/{n}/reviews` の中身）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReviewOut {
+    pub commit_id: String,
+    pub body: String,
+    /// APPROVE / REQUEST_CHANGES / COMMENT
+    pub event: String,
+    pub comments: Vec<ReviewCommentOut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewCommentOut {
+    pub path: String,
+    pub line: i64,
+    /// RIGHT / LEFT
+    pub side: String,
+    pub start_line: Option<i64>,
+    pub body: String,
 }
 
 /// 書いた結果（作ったものの id と URL）。
@@ -569,6 +593,40 @@ impl<'a> Api<'a> {
         })
     }
 
+    /// レビューを 1 つ送る（`POST /pulls/{n}/reviews`。行ごとのコメントも同時に）。
+    pub fn submit_review(&self, repo: &Repo, number: i64, r: &ReviewOut) -> Result<Created, ApiError> {
+        let comments: Vec<Value> = r
+            .comments
+            .iter()
+            .map(|c| {
+                let mut o = json!({"path": c.path, "line": c.line, "side": c.side, "body": c.body});
+                if let Some(st) = c.start_line {
+                    o["start_line"] = json!(st);
+                    o["start_side"] = json!(c.side);
+                }
+                o
+            })
+            .collect();
+        let body = json!({
+            "commit_id": r.commit_id,
+            "body": r.body,
+            "event": r.event,
+            "comments": comments,
+        });
+        let (res, _) = self.send(
+            Method::Post,
+            &repo.rest(&format!("/pulls/{number}/reviews")),
+            Some(body.to_string()),
+            None,
+        )?;
+        let v = Self::parse(&res)?;
+        Ok(Created {
+            id: v["id"].as_i64().unwrap_or(0),
+            url: s(&v["html_url"]),
+            number: None,
+        })
+    }
+
     /// 権限を確かめる（3.4 章）: リポジトリと、あれば PR を読む。書いて試すことはしない。
     pub fn check(&self, repo: &Repo, number: Option<i64>) -> Result<Check, ApiError> {
         let (res, token) = self.send(Method::Get, &repo.rest(""), None, None)?;
@@ -611,6 +669,8 @@ pub fn pr_info(v: &Value) -> PrInfo {
         head_sha: s(&v["head"]["sha"]),
         base_ref: s(&v["base"]["ref"]),
         author: login(&v["user"]),
+        body: s(&v["body"]),
+        head_label: s(&v["head"]["label"]),
     }
 }
 

@@ -33,9 +33,38 @@ impl Orchestrator {
             self.log(format!("Epic #{}: {body}", t.id));
             self.post(ccc_msg(Some(t.id), MessageKind::System, body).notify(notify));
         }
+        // 他の人の PR のレビュー用の Epic: 閉じたら（Epic Agent が止まってから）残りがあっても worktree を消し、
+        // 取り込んだ ref も消す。Change は作らない（specs/ccc2/github-pr-review-others.md 7 章）
+        let reviews: std::collections::HashSet<i64> = self
+            .board
+            .pr_review_targets()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| {
+                if r.state != ccc2_board::FetchState::Cleaned
+                    && let Some(t) = epics.iter().find(|e| e.id == r.epic_id)
+                    && t.state.is_finished()
+                    && !self.agent(&t.agent_name()).is_some_and(|a| a.live)
+                {
+                    let body = match stack::finish_review_epic(&self.board, t) {
+                        Ok(done) if done.is_empty() => None,
+                        Ok(done) => Some(format!(
+                            "レビュー用の Epic の片付け: {}（Change は作っていません）",
+                            done.join("・")
+                        )),
+                        Err(e) => Some(format!("レビュー用の Epic を片付けられません: {e}")),
+                    };
+                    self.check(self.board.set_worktree_done(t.id, true));
+                    if let Some(b) = body {
+                        self.post(ccc_msg(Some(t.id), MessageKind::System, b));
+                    }
+                }
+                r.epic_id
+            })
+            .collect();
         for t in epics
             .iter()
-            .filter(|t| t.state.is_finished() && t.workdir.is_some())
+            .filter(|t| t.state.is_finished() && t.workdir.is_some() && !reviews.contains(&t.id))
         {
             let asked = t.cleanup_requested;
             let done = t.worktree_done;
@@ -122,6 +151,15 @@ impl Orchestrator {
                     && !self.base_tried.contains(&e.id)
             })
             .collect();
+        // 他の人の PR のレビュー用の Epic には当て先が無い（どこにもマージしない）
+        let reviews: std::collections::HashSet<i64> = self
+            .board
+            .pr_review_targets()
+            .unwrap_or_default()
+            .iter()
+            .map(|r| r.epic_id)
+            .collect();
+        let todo: Vec<&Epic> = todo.into_iter().filter(|e| !reviews.contains(&e.id)).collect();
         for e in todo {
             match stack::epic_base_branch(&self.board, e) {
                 Ok(b) => self.log(format!("Epic #{}: 基準のブランチを {b} にしました", e.id)),
@@ -282,8 +320,20 @@ impl Orchestrator {
         if missing {
             if ccc2_stack::Repo::discover(std::path::Path::new(&epic.cwd)).is_ok() {
                 let project = epic.project_id.and_then(|p| self.board.get_project(p).ok());
-                let notes =
-                    stack::assign_worktree(&self.board, &self.paths, &epic, project.as_ref())?;
+                // 他の人の PR のレビュー用の Epic は、取り込んだ先頭で（ブランチを作らずに）
+                let review = self.board.pr_review_target(epic.id).ok().flatten();
+                let notes = match &review {
+                    Some(t) => stack::assign_review_worktree(
+                        &self.board,
+                        &self.paths,
+                        &epic,
+                        project.as_ref(),
+                        t,
+                    )?,
+                    None => {
+                        stack::assign_worktree(&self.board, &self.paths, &epic, project.as_ref())?
+                    }
+                };
                 if !notes.is_empty() {
                     self.post(ccc_msg(
                         Some(epic.id),

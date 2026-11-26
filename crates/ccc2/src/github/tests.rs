@@ -6,11 +6,11 @@ use ccc2_github::http::{Method, Recorded, Response};
 use ccc2_github::source::Output;
 use std::time::Duration;
 
-const TOKEN: &str = "gho_HUBSECREThubsecret1234567890";
+pub(super) const TOKEN: &str = "gho_HUBSECREThubsecret1234567890";
 
-struct FakeGh {
-    calls: Mutex<u32>,
-    fail: bool,
+pub(super) struct FakeGh {
+    pub(super) calls: Mutex<u32>,
+    pub(super) fail: bool,
 }
 
 impl Exec for FakeGh {
@@ -40,9 +40,12 @@ impl Exec for FakeGh {
 }
 
 #[derive(Default)]
-struct FakePush {
-    pushes: Mutex<Vec<PushSpec>>,
-    head: Mutex<Option<String>>,
+pub(super) struct FakePush {
+    pub(super) pushes: Mutex<Vec<PushSpec>>,
+    pub(super) head: Mutex<Option<String>>,
+    /// fetch の元にする手元のリポジトリ（偽物の GitHub。`refs/pull/<n>/head` を置いておく）
+    pub(super) remote: Mutex<Option<std::path::PathBuf>>,
+    pub(super) fetches: Mutex<Vec<FetchSpec>>,
 }
 
 impl Pusher for FakePush {
@@ -51,12 +54,28 @@ impl Pusher for FakePush {
         self.pushes.lock().unwrap().push(spec.clone());
         Ok("ok".into())
     }
+    fn fetch(&self, token: &Token, spec: &FetchSpec) -> Result<String, String> {
+        assert_eq!(token.secret(), TOKEN);
+        self.fetches.lock().unwrap().push(spec.clone());
+        let remote = self.remote.lock().unwrap().clone().ok_or("remote が無い")?;
+        let mut args = vec!["fetch".to_string(), "--no-tags".into(), remote.display().to_string()];
+        args.extend(spec.refspecs.iter().cloned());
+        let o = ccc2_stack::local_git(&spec.dir)
+            .args(&args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if o.status.success() {
+            Ok("ok".into())
+        } else {
+            Err(String::from_utf8_lossy(&o.stderr).to_string())
+        }
+    }
     fn head(&self, _d: &std::path::Path, _b: &str) -> Option<String> {
         self.head.lock().unwrap().clone()
     }
 }
 
-struct NoSecrets;
+pub(super) struct NoSecrets;
 impl SecretReader for NoSecrets {
     fn get(&self, _: &str) -> Result<Option<String>, String> {
         Ok(None)

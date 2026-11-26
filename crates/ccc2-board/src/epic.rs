@@ -47,7 +47,22 @@ impl Board {
             .base
             .as_deref()
             .is_some_and(|b| b.starts_with("resolve:") || b.starts_with("restack:"));
+        // 他の人の PR のレビュー用の Epic: 当て先は無く（どこにもマージしない）、同じ PR の Epic は 1 つだけ
+        if let Some(n) = t.review_pr {
+            let Some(pid) = t.project_id else {
+                return Err(Error::Invalid(
+                    "PR のレビュー用の Epic には Project が要ります".into(),
+                ));
+            };
+            if asked.is_some() || t.base.is_some() || t.review_fix || t.manual {
+                return Err(Error::Invalid(
+                    "PR のレビュー用の Epic には feature・base・review_fix は付けられません（PR の先頭で作業し、どこにもマージしません）".into(),
+                ));
+            }
+            self.check_pr_review_free(pid, n, None)?;
+        }
         let target = match (asked, parent_target) {
+            _ if t.review_pr.is_some() => None,
             _ if fixing => asked.map(str::to_string),
             (None, Some(inherited)) => inherited, // 未決なら ccc2 が親の Epic から受け継ぐ
             _ => self.epic_target(t.project_id, asked, t.review_fix)?,
@@ -82,6 +97,13 @@ impl Board {
             ],
         )?;
         let id = tx.last_insert_rowid();
+        if let (Some(n), Some(pid)) = (t.review_pr, t.project_id) {
+            tx.execute(
+                "INSERT INTO pr_review_targets (epic_id, project_id, number, state, data, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'pending', '{}', ?4, ?4)",
+                params![id, pid, n, now],
+            )?;
+        }
         for (i, c) in t
             .criteria
             .iter()
@@ -526,10 +548,19 @@ impl Board {
             .filter(|t| t.state == EpicState::Done)
             .map(|t| t.id)
             .collect();
+        // レビュー用の Epic は、ccc2 本体が PR を取り込むまで起動しない
+        let fetching: std::collections::HashSet<i64> = self
+            .pr_review_targets()?
+            .into_iter()
+            .filter(|t| t.state != pr_review::FetchState::Ready)
+            .map(|t| t.epic_id)
+            .collect();
         let mut ready: Vec<Epic> = all
             .into_iter()
             .filter(|t| {
-                t.state == EpicState::Pending && t.depends_on.iter().all(|d| done.contains(d))
+                t.state == EpicState::Pending
+                    && !fetching.contains(&t.id)
+                    && t.depends_on.iter().all(|d| done.contains(d))
             })
             .collect();
         ready.sort_by_key(|t| (t.priority.rank(), t.id));

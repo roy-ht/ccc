@@ -301,6 +301,107 @@ pub fn assign_worktree(
     Ok(place.notes)
 }
 
+/// 他の人の PR のレビュー用の Epic の worktree を用意して記録する（specs/ccc2/github-pr-review-others.md 3 章）。
+/// 取り込んだ PR の先頭で detached HEAD として作り、Epic のブランチは作らない（フィーチャーブランチの木に入れない。
+/// ブランチが無いので、閉じても Change を作らず、どこにもマージしない）。成果の起点は差分の起点（merge-base）。
+pub fn assign_review_worktree(
+    board: &Board,
+    paths: &Paths,
+    epic: &Epic,
+    project: Option<&Project>,
+    target: &ccc2_board::PrReviewTarget,
+) -> Result<Vec<String>, String> {
+    let cwd = canonical(Path::new(&epic.cwd));
+    let repo = Repo::discover(&cwd).map_err(|e| e.to_string())?;
+    let main = Repo {
+        root: repo.main_root().map_err(|e| e.to_string())?,
+    };
+    let head = ccc2_board::pr_review::pr_ref(target.number, "head");
+    if main.try_rev(&head).is_none() {
+        return Err(format!(
+            "PR #{} の取り込んだ先頭（{head}）がありません",
+            target.number
+        ));
+    }
+    let path = paths.worktree_for(&main.root, epic.id);
+    main.create_detached_worktree(&path, &head)
+        .map_err(|e| e.to_string())?;
+    let rel_cwd = cwd.strip_prefix(&repo.root).unwrap_or(Path::new(""));
+    let mut place = Workplace {
+        workdir: if rel_cwd.as_os_str().is_empty() {
+            path.clone()
+        } else {
+            path.join(rel_cwd)
+        },
+        branch: String::new(),
+        base_rev: target.data.merge_base.clone(),
+        extras: vec![],
+        notes: vec![format!(
+            "PR #{} の先頭 {} を detached HEAD で取り出しました（差分の起点 {}）",
+            target.number,
+            short_rev(&target.data.head_sha),
+            short_rev(&target.data.merge_base)
+        )],
+    };
+    if let Some(p) = project {
+        place_extras(&repo.root, &path, p, &mut place);
+    }
+    board
+        .set_epic_workdir(
+            epic.id,
+            &place.workdir.display().to_string(),
+            None,
+            Some(&place.base_rev),
+        )
+        .map_err(|e| e.to_string())?;
+    board
+        .set_worktree_extras(epic.id, &place.extras)
+        .map_err(|e| e.to_string())?;
+    Ok(place.notes)
+}
+
+/// レビュー用の Epic を閉じたときの片付け: worktree を残りがあっても消し、取り込んだ ref を消す。
+/// 同じ PR の閉じていない別のレビュー用の Epic があれば ref は残す。
+pub fn finish_review_epic(board: &Board, epic: &Epic) -> Result<Vec<String>, String> {
+    let Some(t) = board.pr_review_target(epic.id).map_err(|e| e.to_string())? else {
+        return Ok(vec![]);
+    };
+    let mut done = vec![];
+    match finish_worktree(epic, &[], true)? {
+        Finished::Removed | Finished::Cleaned(_) => done.push("worktree を消しました".to_string()),
+        _ => {}
+    }
+    let others = board
+        .pr_review_targets()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .any(|o| {
+            o.epic_id != epic.id
+                && o.project_id == t.project_id
+                && o.number == t.number
+                && board
+                    .get_epic(o.epic_id)
+                    .is_ok_and(|e| !e.state.is_finished())
+        });
+    if !others && let Ok(repo) = Repo::discover(&canonical(Path::new(&epic.cwd))) {
+        let main = Repo {
+            root: repo.main_root().map_err(|e| e.to_string())?,
+        };
+        for which in ["head", "base"] {
+            let r = ccc2_board::pr_review::pr_ref(t.number, which);
+            main.delete_ref(&r).map_err(|e| e.to_string())?;
+        }
+        done.push(format!(
+            "{} を消しました",
+            ccc2_board::pr_review::pr_ref(t.number, "*")
+        ));
+    }
+    board
+        .set_pr_review_fetch(epic.id, ccc2_board::FetchState::Cleaned, None, None)
+        .map_err(|e| e.to_string())?;
+    Ok(done)
+}
+
 /// シンボリックリンクなどをたどった実際のパス（無ければそのまま）。
 fn canonical(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())

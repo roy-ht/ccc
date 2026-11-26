@@ -61,6 +61,18 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
             p.name
         ));
     }
+    // 他の人の PR のレビュー用の Epic（Project の GitHub 連携で「他の人の PR のレビュー」を入れたときだけ）
+    let review_pr = args["review_pr"].as_i64();
+    if review_pr.is_some() {
+        let p = find_project(board, arg_str(args, "project")?)?;
+        let g = board.project_github(p.id).map_err(e)?;
+        if !g.review_prs_on() {
+            return Err(format!(
+                "Project {} は GitHub 連携の「他の人の PR のレビュー」を入れていません。人間に画面の Project の編集で入れてもらってください",
+                p.name
+            ));
+        }
+    }
     let threads = arg_i64_list(args, "pr_threads");
     if !threads.is_empty() && !args["review_fix"].as_bool().unwrap_or(false) {
         return Err("pr_threads は review_fix=true の Epic にだけ付けられます".into());
@@ -77,6 +89,7 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
             .map(str::to_string),
         hold: args["hold"].as_bool().unwrap_or(false),
         review_fix: args["review_fix"].as_bool().unwrap_or(false),
+        review_pr,
         depends_on: arg_i64_list(args, "depends_on"),
         permission_mode: args["permission_mode"]
             .as_str()
@@ -101,6 +114,12 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
     } else {
         "\nこの Project の追加の指示（project_focus で全文を読めます）も Epic Agent に渡ります。"
     };
+    if let Some(n) = review_pr {
+        return Ok(format!(
+            "{} の Epic #{} を PR #{n} のレビュー用に作成しました。ccc2 が PR を取り込んでから（refs/ccc/pr/{n}/head）、その先頭で Epic Agent を起動します。Change は作らず、どこにもマージしません。下書きは人間が画面で承認したときだけ ccc2 が送ります。{extra}",
+            p.name, epic.id
+        ));
+    }
     Ok(if p.is_remote() {
         format!(
             "{} の Epic #{} を作成しました。リモートでの実行はまだ対応していないため、Epic Agent は起動せず待機のままになります。{extra}",

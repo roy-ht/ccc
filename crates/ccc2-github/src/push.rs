@@ -1,4 +1,4 @@
-//! その場限りの資格情報で git push する（5.4 章）。
+//! その場限りの資格情報で git push・fetch する（5.4 章。fetch は他の人の PR の取り込み）。
 //!
 //! トークンは引数・環境変数・ファイルに載せない。ccc2 が作った pipe に書き、git が起こす
 //! credential helper（ccc2 自身の `github-credential` の口）がその fd から読んで git に返す。
@@ -28,30 +28,34 @@ pub struct PushSpec {
     pub lease: Option<String>,
 }
 
+/// その場限りの資格情報で動かす git の前置き（手元の credential helper を外し、ccc2 自身を helper にする）。
+fn credential_args(url: &str, helper: &Path) -> Vec<String> {
+    let host = url
+        .strip_prefix("https://")
+        .and_then(|r| r.split('/').next())
+        .unwrap_or("github.com");
+    let helper_cmd = format!(
+        "!'{}' github-credential",
+        helper.display().to_string().replace('\'', "'\\''")
+    );
+    vec![
+        "-c".to_string(),
+        format!("credential.https://{host}.helper="),
+        "-c".into(),
+        "credential.helper=".into(),
+        "-c".into(),
+        format!("credential.helper={helper_cmd}"),
+        "-c".into(),
+        "credential.interactive=never".into(),
+    ]
+}
+
 impl PushSpec {
     /// git に渡す引数（`git` の後ろ）。`helper` は credential helper として動かす ccc2 の実行ファイル。
     pub fn args(&self, helper: &Path) -> Vec<String> {
-        let host = self
-            .url
-            .strip_prefix("https://")
-            .and_then(|r| r.split('/').next())
-            .unwrap_or("github.com");
-        let helper_cmd = format!(
-            "!'{}' github-credential",
-            helper.display().to_string().replace('\'', "'\\''")
-        );
-        let mut a = vec![
-            "-c".to_string(),
-            format!("credential.https://{host}.helper="),
-            "-c".into(),
-            "credential.helper=".into(),
-            "-c".into(),
-            format!("credential.helper={helper_cmd}"),
-            "-c".into(),
-            "credential.interactive=never".into(),
-            "push".into(),
-            "--porcelain".into(),
-        ];
+        let mut a = credential_args(&self.url, helper);
+        a.push("push".into());
+        a.push("--porcelain".into());
         if let Some(l) = &self.lease {
             a.push(format!("--force-with-lease=refs/heads/{}:{l}", self.remote));
         }
@@ -64,6 +68,33 @@ impl PushSpec {
     }
 }
 
+/// 他の人の PR を手元の ref に取り込む（`git fetch <url> <refspec>…`）。
+#[derive(Debug, Clone)]
+pub struct FetchSpec {
+    /// 手元のリポジトリ
+    pub dir: std::path::PathBuf,
+    /// 取る元の https の URL（資格情報は入れない）
+    pub url: String,
+    /// `+refs/pull/12/head:refs/ccc/pr/12/head` など
+    pub refspecs: Vec<String>,
+}
+
+impl FetchSpec {
+    pub fn args(&self, helper: &Path) -> Vec<String> {
+        let mut a = credential_args(&self.url, helper);
+        // タグ・submodule は取らない（PR の先頭と base だけ）
+        a.extend([
+            "fetch".into(),
+            "--no-tags".into(),
+            "--no-recurse-submodules".into(),
+            "--no-write-fetch-head".into(),
+            self.url.clone(),
+        ]);
+        a.extend(self.refspecs.iter().cloned());
+        a
+    }
+}
+
 /// push する。成功なら git の出力の要約（伏せ字済み）。
 pub fn push(
     git: &Path,
@@ -71,6 +102,29 @@ pub fn push(
     token: &Token,
     spec: &PushSpec,
     timeout: Duration,
+) -> Result<String, String> {
+    run(git, &spec.dir, &spec.args(helper), token, timeout, "push")
+}
+
+/// fetch する。成功なら git の出力の要約（伏せ字済み）。
+pub fn fetch(
+    git: &Path,
+    helper: &Path,
+    token: &Token,
+    spec: &FetchSpec,
+    timeout: Duration,
+) -> Result<String, String> {
+    run(git, &spec.dir, &spec.args(helper), token, timeout, "fetch")
+}
+
+/// トークンを pipe で渡して git を動かす。
+fn run(
+    git: &Path,
+    dir: &Path,
+    args: &[String],
+    token: &Token,
+    timeout: Duration,
+    what: &str,
 ) -> Result<String, String> {
     use std::os::fd::FromRawFd;
     use std::os::unix::process::CommandExt;
@@ -99,8 +153,8 @@ pub fn push(
         // ここで書く側を閉じる（helper は EOF まで読む）
     }
     let mut c = Command::new(git);
-    c.args(spec.args(helper))
-        .current_dir(&spec.dir)
+    c.args(args)
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -155,8 +209,8 @@ pub fn push(
         .join(" / ");
     match status {
         Some(s) if s.success() => Ok(summary),
-        Some(_) => Err(format!("git push が失敗しました: {summary}")),
-        None => Err("git push が終わりません（時間切れ）".into()),
+        Some(_) => Err(format!("git {what} が失敗しました: {summary}")),
+        None => Err(format!("git {what} が終わりません（時間切れ）")),
     }
 }
 

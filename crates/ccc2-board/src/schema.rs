@@ -172,6 +172,48 @@ pub(crate) const LAYOUT: Layout = Layout {
              created_at  INTEGER NOT NULL,
              updated_at  INTEGER NOT NULL
          );",
+        // 24: 他の人の PR のレビュー用の Epic（specs/ccc2/github-pr-review-others.md。pr_review.rs）
+        //     pr_review_targets: Epic と PR の結び付きと取り込んだ中身（state: pending / ready / failed / cleaned）
+        //     pr_review_drafts: 全体のコメント・判定・動作確認の結果（state: draft / approved / sent / failed / dropped。
+        //       approved にするのは画面の人間の承認だけ）
+        //       reviewed_sha: 下書きがどの先頭に対するものか / revisions: 版の記録（JSON: n・sha・changes・at）
+        //     pr_review_comments: 行ごとのコメントの下書き（rev: 最後に書いた版）
+        "CREATE TABLE pr_review_targets (
+             epic_id     INTEGER PRIMARY KEY REFERENCES epics(id),
+             project_id  INTEGER NOT NULL,
+             number      INTEGER NOT NULL,
+             state       TEXT NOT NULL,
+             data        TEXT NOT NULL,
+             error       TEXT,
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );
+         CREATE TABLE pr_review_drafts (
+             epic_id     INTEGER PRIMARY KEY REFERENCES epics(id),
+             body        TEXT NOT NULL,
+             event       TEXT,
+             verification TEXT NOT NULL,
+             append_verification INTEGER NOT NULL DEFAULT 1,
+             reviewed_sha TEXT,
+             revisions   TEXT NOT NULL DEFAULT '[]',
+             state       TEXT NOT NULL,
+             result      TEXT,
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );
+         CREATE TABLE pr_review_comments (
+             id          INTEGER PRIMARY KEY,
+             epic_id     INTEGER NOT NULL REFERENCES epics(id),
+             path        TEXT NOT NULL,
+             line        INTEGER NOT NULL,
+             side        TEXT NOT NULL,
+             start_line  INTEGER,
+             body        TEXT NOT NULL,
+             author      TEXT NOT NULL,
+             rev         INTEGER NOT NULL DEFAULT 1,
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );",
     ],
 };
 

@@ -68,6 +68,7 @@ pub fn list(role: &Role) -> Vec<Value> {
                     "feature": s("当て先（フィーチャーブランチか幹の名前）。worktree の分岐元で、閉じたら ccc2 が自動でここへマージする。人間が「feat/xxx 上で作業して」と言ったら、その名前を渡す（feature_list に無ければ、作ってよいか人間に確かめてから feature_create）。対象ブランチは epic_create のたびに判断して指定する（分からなければ人間に聞く）。省略時は本体の今のブランチ（base=epic:<番号> ならその Epic の当て先）。レビュー待ちのブランチは review_fix=true のときだけ。幹への直接のマージを許さない Project では幹を選べない"),
                     "review_fix": {"type": "boolean", "description": "レビュー待ち（凍結中）のブランチに、レビューの指摘の直しとして当てる（人間がレビューの直しを頼んだときだけ）"},
                     "pr_threads": {"type": "array", "items": {"type": "integer"}, "description": "review_fix のとき、直す対象の PR のスレッドの番号（pr_status・知らせの #。GitHub 連携を入れた Project だけ。省くと未解決のすべて）"},
+                    "review_pr": {"type": "integer", "description": "他の人の PR の動作確認とレビューをする Epic にする（PR の番号。人間がレビューを頼んだときだけ。GitHub 連携で「他の人の PR のレビュー」を入れた Project だけ）。ccc2 が PR を取り込んでその先頭で Epic Agent を起動する。feature・base・review_fix とは一緒に使えない。Change は作らず、どこにもマージしない"},
                     "hold": {"type": "boolean", "description": "閉じても自動でマージせず、マージの確認待ちにする（人間が「確かめてからマージしたい」と言ったときだけ）"},
                     "base": s("worktree の起点。省略時は当て先の先頭。epic:<番号> でその Epic の成果の上に積む（当て先も受け継ぐ）"),
                     "depends_on": {"type": "array", "items": {"type": "integer"}, "description": "先に完了している必要がある Epic "},

@@ -6,6 +6,7 @@
 
 pub mod features;
 pub mod github;
+pub mod pr_review;
 mod memory;
 mod peers;
 mod tools;
