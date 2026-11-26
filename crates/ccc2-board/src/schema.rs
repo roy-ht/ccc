@@ -214,6 +214,17 @@ pub(crate) const LAYOUT: Layout = Layout {
              created_at  INTEGER NOT NULL,
              updated_at  INTEGER NOT NULL
          );",
+        // 25: Main session が人間に出す質問のフォーム（form.rs・docs/ccc2-forms.md）。spec・answer は JSON
+        "CREATE TABLE forms (
+             id          INTEGER PRIMARY KEY,
+             epic_id     INTEGER,
+             spec        TEXT NOT NULL,
+             state       TEXT NOT NULL,
+             answer      TEXT,
+             created_at  INTEGER NOT NULL,
+             closed_at   INTEGER
+         );
+         CREATE INDEX forms_state ON forms(state);",
     ],
 };
 

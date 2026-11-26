@@ -19,6 +19,7 @@ mod chat;
 mod clear_recall;
 mod detail;
 mod dev;
+mod forms;
 mod github;
 mod header;
 mod layout;
@@ -322,6 +323,14 @@ pub struct BoardApp {
     profile_error: Option<String>,
     last_read: HashMap<String, Instant>,
     flash: Flash,
+    /// Main session が出した質問のフォーム（答え待ちと、最近のもの。forms.rs）
+    forms: Vec<Form>,
+    /// 答え待ちのフォームの、答える途中の状態（フォームの番号ごと）
+    form_drafts: HashMap<i64, forms::FormDraft>,
+    /// 会話の欄でフォームを描いた位置（会話の欄の何番目の子か。番号のボタンで飛ぶため）
+    form_slots: std::cell::RefCell<HashMap<i64, usize>>,
+    /// 番号のボタンで頼まれた、フォームへの移動（描いた後に行う）
+    form_jump: Option<i64>,
     _subs: Vec<Subscription>,
 }
 
@@ -605,6 +614,10 @@ impl BoardApp {
             profile_error: None,
             last_read: HashMap::new(),
             flash: Flash::default(),
+            forms: vec![],
+            form_drafts: HashMap::new(),
+            form_slots: Default::default(),
+            form_jump: None,
             _subs: subs,
         };
         app.reload();
@@ -695,6 +708,7 @@ impl BoardApp {
         {
             self.feature_confirm = None;
         }
+        self.reload_forms();
         self.reload_thread();
         self.last_reload = Instant::now();
     }

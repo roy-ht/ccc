@@ -701,7 +701,8 @@ mod tests {
                 }
             }
             drop(f);
-            self.store.ingest_all().unwrap();
+            // 消す基準は最後に取り込んだ行の時刻（壁時計にすると、記録が古くなった日から落ちる）
+            self.store.ingest_all_at(self.now).unwrap();
         }
 
         fn rest(&mut self) {
@@ -897,7 +898,7 @@ mod shape_tests {
         std::fs::write(&path, body).unwrap();
         let s = ChatStore::open_in_memory().unwrap();
         s.watch(path.to_str().unwrap(), "main", None).unwrap();
-        s.ingest_all().unwrap();
+        s.ingest_all_at(NOW).unwrap();
         (s, dir)
     }
 

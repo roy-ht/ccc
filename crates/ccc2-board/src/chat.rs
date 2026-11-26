@@ -184,6 +184,12 @@ impl ChatStore {
 
     /// 覚えている transcript の、前回より後ろを取り込む。取り込んだ件数を返す。
     pub fn ingest_all(&self) -> crate::Result<usize> {
+        self.ingest_all_at(crate::now_ms())
+    }
+
+    /// `ingest_all` の本体。古い裏の作業の記録を消す基準の時刻を `now` で渡す
+    /// （試験は記録の時刻で固定する。壁時計だと、記録が古くなった日から消えて結果が変わる）。
+    pub(crate) fn ingest_all_at(&self, now: i64) -> crate::Result<usize> {
         let files: Vec<(String, String, Option<i64>, i64)> = {
             query_list(
                 &self.conn,
@@ -197,7 +203,7 @@ impl ChatStore {
             self.backfill_topics(&path, offset)?;
             n += self.ingest_file(&path, &agent, epic, offset)?;
         }
-        crate::background::prune(&self.conn, crate::now_ms())?;
+        crate::background::prune(&self.conn, now)?;
         Ok(n)
     }
 

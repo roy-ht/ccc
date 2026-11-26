@@ -102,6 +102,12 @@ impl ChatFollow {
         *self = ChatFollow::default();
     }
 
+    /// 人間が会話の途中の位置へ移った（フォームの番号のボタン）。上へスクロールしたときと同じく追いかけをやめる。
+    pub fn hold(&mut self) {
+        self.follow = false;
+        self.last_down = false;
+    }
+
     /// 定期の読み直しごとに呼ぶ。`at_bottom` は前に描いたときに最下段にいたか。
     pub fn tick(
         &mut self,
@@ -193,6 +199,8 @@ impl BoardApp {
         if changed || act.notify {
             cx.notify();
         }
+        self.forms_sync(cx);
+        self.apply_form_jump(cx);
     }
 
     /// Main session の会話の、claude の応答ごとの話題（読み込んだ範囲より前の道具から、最初の対象も決める）。
@@ -292,7 +300,8 @@ impl BoardApp {
         let known: &dyn Fn(Ref) -> bool = &known;
         let images = self.chat_images(agent);
         let images = images.as_ref();
-        let mut list = div().flex().flex_col().gap_2().p_2();
+        // 会話の欄の子は直に並べる（フォームの番号のボタンで、その子の位置へ飛ぶため。forms.rs）
+        let mut list = Items::default();
         if self.chat_msgs.is_empty() && self.preview.shown().is_empty() {
             list = list.child(
                 div()
@@ -303,7 +312,7 @@ impl BoardApp {
         }
         // 道具の連続は 1 行にまとめる
         let mut tools: Vec<String> = vec![];
-        let flush = |list: gpui::Div, tools: &mut Vec<String>| {
+        let flush = |list: Items, tools: &mut Vec<String>| {
             if tools.is_empty() {
                 return list;
             }
@@ -312,7 +321,49 @@ impl BoardApp {
             list.child(line)
         };
         let fold_ccc = agent == launch::MAIN;
+        // Main session が出したフォームは、出した時刻の位置に挟む（会話の始まりより前のものは、答え待ちだけ先頭に出す）
+        let mut forms: std::collections::VecDeque<&ccc2_board::Form> = if fold_ccc {
+            let first = self.chat_msgs.first().map_or(0, |m| m.created_at);
+            let mut v: Vec<&ccc2_board::Form> = self
+                .forms
+                .iter()
+                .filter(|f| f.created_at >= first || f.state == ccc2_board::FormState::Open)
+                .collect();
+            v.sort_by_key(|f| (f.created_at, f.id));
+            v.into()
+        } else {
+            Default::default()
+        };
+        let mut slots = HashMap::new();
+        let mut put_forms = |list: Items,
+                             tools: &mut Vec<String>,
+                             before: Option<i64>,
+                             key: i64,
+                             cx: &mut Context<Self>| {
+            let mut list = list;
+            let mut n = 0;
+            while let Some(f) = forms
+                .front()
+                .filter(|f| before.is_none_or(|t| f.created_at < t))
+            {
+                let f = *f;
+                forms.pop_front();
+                list = flush(list, tools);
+                slots.insert(f.id, list.0.len());
+                n += 1;
+                let c = forms::FormCtx {
+                    sel,
+                    known,
+                    key: key + 500 + n * 100,
+                };
+                list = list.child(self.form_card(f, &c, cx));
+            }
+            list
+        };
+        let mut prev_key = 0;
         for m in &self.chat_msgs {
+            list = put_forms(list, &mut tools, Some(m.created_at), prev_key, cx);
+            prev_key = m.id * PARTS;
             if m.role == ChatRole::Tool {
                 // 道具の結果から話題の材料だけを残した行（名前が無い）は出さない
                 if !m.text.is_empty() {
@@ -374,7 +425,9 @@ impl BoardApp {
                 role => list = list.child(bubble(sel, known, images, key, role, &m.text, at, cx)),
             }
         }
+        list = put_forms(list, &mut tools, None, prev_key, cx);
         list = flush(list, &mut tools);
+        *self.form_slots.borrow_mut() = slots;
         // 書き終わったが、まだ履歴に無い返答
         if let Some((at, text)) = &self.preview.done
             && at.elapsed() < DONE_GRACE
@@ -493,7 +546,11 @@ impl BoardApp {
                                     this.chat_select.mouse_up(e.position);
                                 }),
                             )
-                            .child(list),
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_2()
+                            .children(list.0),
                     )
                     // 上へスクロールしている間に新しい出力が来たら「最新へ」を出す
                     .when(self.chat_follow.unseen, |d| {
@@ -514,6 +571,18 @@ impl BoardApp {
                         )
                     }),
             )
+            // 答え待ちのフォームへ飛ぶ番号のボタン（会話の欄の左下。会話の文に重ならないよう欄の下に置く。forms.rs）
+            .when_some(self.form_links(cx), |d, l| {
+                d.child(
+                    div()
+                        .flex()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(theme::border())
+                        .child(l),
+                )
+            })
             .when_some(notice, |d, n| {
                 d.child(
                     div()
@@ -921,6 +990,17 @@ fn is_reply_key(key: i64, role_of: &dyn Fn(i64) -> Option<ChatRole>) -> bool {
     key >= DONE_KEY || role_of(key.div_euclid(PARTS)) == Some(ChatRole::Assistant)
 }
 
+/// 会話の欄に直に並べる子（`child` で足していく）。
+#[derive(Default)]
+struct Items(Vec<AnyElement>);
+
+impl Items {
+    fn child(mut self, e: impl IntoElement) -> Self {
+        self.0.push(e.into_any_element());
+        self
+    }
+}
+
 fn tool_line(tools: &[String]) -> AnyElement {
     div()
         .text_xs()
@@ -1182,7 +1262,7 @@ fn copy_link(id: String, label: &str, text: String, cx: &mut Context<BoardApp>) 
 /// 見出し・コードブロック以外の文では、実在する Epic・Task・レビューなどの番号をリンクにする（ui/refs.rs）。
 ///
 /// `images` があれば、文の中の画像のファイル（読んでよい場所の中のもの）を、そのまとまりの下にその場で出す。
-fn markdown_view(
+pub(super) fn markdown_view(
     sel: &Selection,
     known: &dyn Fn(Ref) -> bool,
     images: Option<&ChatImages>,
