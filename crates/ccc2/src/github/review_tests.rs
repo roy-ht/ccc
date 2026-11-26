@@ -223,7 +223,10 @@ fn main_messages(env: &Env2) -> Vec<String> {
 
 fn worktree_head(env: &Env2) -> String {
     let e = env.hub.board.get_epic(env.epic).unwrap();
-    git(Path::new(e.workdir.as_deref().unwrap()), &["rev-parse", "HEAD"])
+    git(
+        Path::new(e.workdir.as_deref().unwrap()),
+        &["rev-parse", "HEAD"],
+    )
 }
 
 #[test]
@@ -246,7 +249,13 @@ fn a_review_epic_fetches_drafts_follows_the_head_and_sends_only_after_approval()
     // ブランチは作らない（フィーチャーブランチの木に入れない）
     assert!(!git(&env.proj, &["branch", "-a"]).contains("pr"));
     assert_eq!(
-        env.hub.board.ready_epics().unwrap().iter().map(|e| e.id).collect::<Vec<_>>(),
+        env.hub
+            .board
+            .ready_epics()
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
         vec![env.epic]
     );
 
@@ -258,15 +267,19 @@ fn a_review_epic_fetches_drafts_follows_the_head_and_sends_only_after_approval()
     let epic = env.hub.board.get_epic(env.epic).unwrap();
     assert_eq!(epic.branch, None);
     assert_eq!(worktree_head(&env), b);
-    let wd = PathBuf::from(epic.workdir.clone().unwrap());
+    let wd = PathBuf::from(epic.workdir.unwrap());
     assert!(git(&wd, &["status", "--porcelain", "-b"]).contains("HEAD (no branch)"));
 
     // ③ 下書き（Epic Agent の道具）
     let info = tool(&env, "pr_review_info", json!({})).unwrap();
     assert!(info.contains("src/a.rs（+2 −2）"), "{info}");
     assert!(info.contains("other-reviewer"), "{info}");
-    let err = tool(&env, "pr_review_comment", json!({"path": "src/a.rs", "line": 11, "body": "x"}))
-        .unwrap_err();
+    let err = tool(
+        &env,
+        "pr_review_comment",
+        json!({"path": "src/a.rs", "line": 11, "body": "x"}),
+    )
+    .unwrap_err();
     assert!(err.contains("差分の外"), "{err}");
     let r = tool(
         &env,
@@ -308,12 +321,21 @@ fn a_review_epic_fetches_drafts_follows_the_head_and_sends_only_after_approval()
     assert_eq!(worktree_head(&env), d_sha);
     let inbox = agent_inbox(&env);
     assert_eq!(inbox.len(), 1);
-    assert!(inbox[0].contains(&format!("git diff {b}..{d_sha}")), "{}", inbox[0]);
+    assert!(
+        inbox[0].contains(&format!("git diff {b}..{d_sha}")),
+        "{}",
+        inbox[0]
+    );
     // 古い先頭の下書きは承認できない
     let err = env.hub.board.approve_review_draft(env.epic).unwrap_err();
     assert!(err.to_string().contains("見直し"), "{err}");
     // Agent の見直し: 要らなくなったコメントを消し、新しい指摘を足し、変化を書いて版を進める
-    tool(&env, "pr_review_comment", json!({"id": c15_id, "delete": true})).unwrap();
+    tool(
+        &env,
+        "pr_review_comment",
+        json!({"id": c15_id, "delete": true}),
+    )
+    .unwrap();
     tool(
         &env,
         "pr_review_comment",
@@ -330,13 +352,21 @@ fn a_review_epic_fetches_drafts_follows_the_head_and_sends_only_after_approval()
     .unwrap();
     assert!(r.contains("第 2 版"), "{r}");
     let draft = tool(&env, "pr_review_draft", json!({})).unwrap();
-    assert!(draft.contains("第 1 版") && draft.contains("15 行目の指摘を消し"), "{draft}");
+    assert!(
+        draft.contains("第 1 版") && draft.contains("15 行目の指摘を消し"),
+        "{draft}"
+    );
 
     // ⑤ 人間が承認 → 送る直前に先頭がまた進んでいた → 送らずに取り込み直す
     env.hub.board.approve_review_draft(env.epic).unwrap();
     let e_sha = advance(
         &env,
-        &[(5, "LINE 5"), (15, "LINE 15"), (8, "LINE 8"), (12, "LINE 12")],
+        &[
+            (5, "LINE 5"),
+            (15, "LINE 15"),
+            (8, "LINE 8"),
+            (12, "LINE 12"),
+        ],
         "E",
     );
     pull_only(&env.rec, &e_sha); // 送る直前の確かめ
@@ -388,13 +418,16 @@ fn a_review_epic_fetches_drafts_follows_the_head_and_sends_only_after_approval()
     assert!(body["body"].as_str().unwrap().contains("## 動作確認"));
     let cs = body["comments"].as_array().unwrap();
     assert_eq!(cs.len(), 2);
-    assert!(cs.iter().all(|c| c["side"] == "RIGHT" && c["path"] == "src/a.rs"));
+    assert!(
+        cs.iter()
+            .all(|c| c["side"] == "RIGHT" && c["path"] == "src/a.rs")
+    );
     let d = env.hub.board.review_draft(env.epic).unwrap();
     assert_eq!(d.state, ReviewDraftState::Sent);
     assert!(
-        main_messages(&env)
-            .iter()
-            .any(|m| m.contains("レビュー（Request changes・行ごとのコメント 2 件") && m.contains("pullrequestreview-77")),
+        main_messages(&env).iter().any(|m| m
+            .contains("レビュー（Request changes・行ごとのコメント 2 件")
+            && m.contains("pullrequestreview-77")),
         "{:?}",
         main_messages(&env)
     );
@@ -431,7 +464,12 @@ fn a_review_epic_fetches_drafts_follows_the_head_and_sends_only_after_approval()
             .is_empty()
     );
     assert_eq!(
-        env.hub.board.pr_review_target(env.epic).unwrap().unwrap().state,
+        env.hub
+            .board
+            .pr_review_target(env.epic)
+            .unwrap()
+            .unwrap()
+            .state,
         FetchState::Cleaned
     );
     assert!(env.hub.board.list_changes().unwrap_or_default().is_empty());

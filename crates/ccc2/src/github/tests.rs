@@ -58,7 +58,11 @@ impl Pusher for FakePush {
         assert_eq!(token.secret(), TOKEN);
         self.fetches.lock().unwrap().push(spec.clone());
         let remote = self.remote.lock().unwrap().clone().ok_or("remote が無い")?;
-        let mut args = vec!["fetch".to_string(), "--no-tags".into(), remote.display().to_string()];
+        let mut args = vec![
+            "fetch".to_string(),
+            "--no-tags".into(),
+            remote.display().to_string(),
+        ];
         args.extend(spec.refspecs.iter().cloned());
         let o = ccc2_stack::local_git(&spec.dir)
             .args(&args)

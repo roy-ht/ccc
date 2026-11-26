@@ -498,15 +498,14 @@ impl DiffReview {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child(match self.pr.as_ref().and_then(|p| p.meta.get(i)) {
-                                Some(m) => format!("💬 {}{}", c.place(), pr::p_label(m, self.pr.as_ref())),
-                                None => format!("💬 {}", c.place()),
-                            }),
-                    )
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        match self.pr.as_ref().and_then(|p| p.meta.get(i)) {
+                            Some(m) => {
+                                format!("💬 {}{}", c.place(), pr::p_label(m, self.pr.as_ref()))
+                            }
+                            None => format!("💬 {}", c.place()),
+                        },
+                    ))
                     .child(div().text_sm().child(c.text.clone())),
             )
             .when(self.done.is_none() && self.pr.is_some(), |d| {

@@ -272,35 +272,40 @@ impl BoardApp {
         })
         // 他の人の PR のレビュー用の Epic はどこにもマージしないので、自動マージの行を出さない
         .when(review_pr, |d| {
-            d.child(self.meta_row("マージ", "しない（他の人の PR のレビュー用の Epic）".to_string()))
+            d.child(self.meta_row(
+                "マージ",
+                "しない（他の人の PR のレビュー用の Epic）".to_string(),
+            ))
         })
-        .when(!review_pr, |d| d.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(self.meta_row(
-                    "自動マージ",
-                    if t.hold {
-                        "OFF".to_string()
-                    } else {
-                        "ON".to_string()
-                    },
-                ))
-                .when(!t.state.is_finished(), |d| {
-                    // トグル: 押すと ON / OFF が入れ替わる
-                    d.child(button(
-                        "epic-hold",
+        .when(!review_pr, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.meta_row(
+                        "自動マージ",
                         if t.hold {
-                            "ON にする"
+                            "OFF".to_string()
                         } else {
-                            "OFF にする"
+                            "ON".to_string()
                         },
-                        theme::dim(),
-                        cx.listener(move |this, _, _, cx| this.toggle_epic_hold(id, cx)),
                     ))
-                }),
-        ))
+                    .when(!t.state.is_finished(), |d| {
+                        // トグル: 押すと ON / OFF が入れ替わる
+                        d.child(button(
+                            "epic-hold",
+                            if t.hold {
+                                "ON にする"
+                            } else {
+                                "OFF にする"
+                            },
+                            theme::dim(),
+                            cx.listener(move |this, _, _, cx| this.toggle_epic_hold(id, cx)),
+                        ))
+                    }),
+            )
+        })
         .when_some(t.branch_removed.clone(), |d, h| {
             d.child(self.meta_row(
                 "片付け",

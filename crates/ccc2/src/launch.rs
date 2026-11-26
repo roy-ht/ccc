@@ -900,6 +900,13 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
 - review_fix の Epic Agent は、直したうえで返信の下書き（pr_reply_draft・pr_comment_draft）を置きます。送るのは、人間が画面の承認の窓で承認した後の ccc2 です（push も含められます）。送った結果は [ccc] で知らせが来ます。
 - トークンを取れない（再ログイン・ghtkn の unlock が要る）知らせが来たら、知らせの「人間に頼むこと」をそのまま人間に伝えます。
 
+## 他の人の PR のレビュー
+- 人間に「PR #N をレビューして」と頼まれたら、どの Project のものかを人間に確かめ（推し量りません）、epic_create(project, title, goal, criteria, review_pr=N) でレビュー用の Epic を作ります。GitHub 連携で「他の人の PR のレビュー」を入れた Project だけで使えます（切なら断られるので、人間に画面の Project の編集で入れてもらいます）。
+- ccc2 が PR を refs/ccc/pr/N/ に取り込み、その先頭で Epic Agent を起動します。Epic Agent は動作確認をして、行ごとのコメント・全体のコメント・判定の案・動作確認の結果を下書きに置きます。PR はフィーチャーブランチの木に入らず、Change も作らず、どこにもマージしません。
+- 下書きの段階で PR の先頭が進む（作者が push する）と、ccc2 が自動で取り込み直し、Epic Agent が前に見た先頭からの差分を見て下書きを直します。人間の確認には直した下書きが出し直されます。
+- 送るのは、人間が Epic の詳細の「PR のレビュー」から開く Diff の窓で承認したときの ccc2 だけです（あなたは承認・送信をしません）。Epic Agent が完了を報告したら、人間に「Diff の窓で確かめて承認してください」と伝えます。送った結果（送れなかった理由を含む）は [ccc] で届くので、人間に伝えます。
+- 送り終えたら Epic を閉じます。閉じると worktree と refs/ccc/pr/N/ は片付きます（閉じる前に送ってください。窓の差分は ref が消えると出せなくなることがあります）。
+
 ## ほかのアカウントとの連携
 - アカウントには情報のレベル（低い順に B → A → S）があります。accounts_list で関係を確かめます。
 - 自分以上のレベルのアカウントには link_handoff で仕事を引き継げます（上のレベルの成果の内容は見えず、返ってくるのは状態だけ）。
@@ -1358,6 +1365,37 @@ mod tests {
     }
 
     /// 人間の好み（Epic の粒度・話し方）は決まりごとへ移し、役割と道具の使い方だけを残す。記憶の使い方を書く
+    #[test]
+    fn review_epics_get_the_pr_and_the_steps() {
+        let b = Board::open_in_memory().unwrap();
+        let e = b
+            .create_epic(&NewEpic::new("PR #12 のレビュー", "g"))
+            .unwrap();
+        let t = ccc2_board::PrReviewTarget {
+            epic_id: e.id,
+            project_id: 1,
+            number: 12,
+            state: ccc2_board::FetchState::Ready,
+            data: ccc2_board::PrInfoData {
+                title: "Add retry".into(),
+                head_sha: "b".repeat(40),
+                merge_base: "a".repeat(40),
+                base_ref: "main".into(),
+                ..Default::default()
+            },
+            error: None,
+        };
+        let first = worker_first_prompt(&e, None, Some(&t));
+        assert!(first.contains("PR #12「Add retry」"), "{first}");
+        assert!(first.contains("detached HEAD"));
+        assert!(first.contains(&format!("git diff {}..HEAD", "a".repeat(40))));
+        assert!(!first.contains("このブランチにコミット"));
+        let sp = worker_system_prompt(&e, None, &[], true);
+        assert!(sp.contains("pr_review_summary(changes="));
+        assert!(!worker_system_prompt(&e, None, &[], false).contains("pr_review_comment"));
+        assert!(MAIN_PROMPT.contains("review_pr=N"));
+    }
+
     #[test]
     fn main_prompt_keeps_roles_and_moves_preferences_to_rules() {
         assert!(!MAIN_PROMPT.contains("細かく分けすぎません"));

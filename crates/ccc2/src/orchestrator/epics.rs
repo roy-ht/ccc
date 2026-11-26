@@ -159,7 +159,10 @@ impl Orchestrator {
             .iter()
             .map(|r| r.epic_id)
             .collect();
-        let todo: Vec<&Epic> = todo.into_iter().filter(|e| !reviews.contains(&e.id)).collect();
+        let todo: Vec<&Epic> = todo
+            .into_iter()
+            .filter(|e| !reviews.contains(&e.id))
+            .collect();
         for e in todo {
             match stack::epic_base_branch(&self.board, e) {
                 Ok(b) => self.log(format!("Epic #{}: 基準のブランチを {b} にしました", e.id)),

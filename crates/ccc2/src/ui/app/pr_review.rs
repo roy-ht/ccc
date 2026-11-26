@@ -59,7 +59,10 @@ impl BoardApp {
                     ),
             )
             .child(
-                div().text_xs().text_color(theme::dim()).child(self.sel_text(&format!(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child(self.sel_text(format!(
                     "作者 {}・{} ← 先頭 {}・判定の案 {}・行ごとのコメント {n} 件{}",
                     d.author,
                     d.base_ref,
@@ -73,7 +76,12 @@ impl BoardApp {
                 ))),
             );
         if let Some(r) = &draft.result {
-            col = col.child(div().text_xs().text_color(theme::dim()).child(self.sel_text(r)));
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child(self.sel_text(r)),
+            );
         }
         let mut row = div().flex().gap_2();
         if target.state == FetchState::Ready || target.state == FetchState::Cleaned {
@@ -106,7 +114,9 @@ impl BoardApp {
     /// Diff の窓を PR のレビューの形で開く。
     pub(super) fn open_pr_review(&mut self, epic_id: i64, cx: &mut Context<Self>) {
         let Ok(Some(t)) = self.board.pr_review_target(epic_id) else {
-            self.flash(format!("Epic #{epic_id} はレビュー用の Epic ではありません"));
+            self.flash(format!(
+                "Epic #{epic_id} はレビュー用の Epic ではありません"
+            ));
             return;
         };
         let Some(e) = self.epic(epic_id).cloned() else {
@@ -129,7 +139,13 @@ impl BoardApp {
             .filter(|w| std::path::Path::new(w).is_dir())
             .unwrap_or_else(|| p.dir.clone());
         let files: Vec<String> = ccc2_stack::local_git(std::path::Path::new(&dir))
-            .args(["diff", "--name-only", "--no-renames", &d.merge_base, &d.head_sha])
+            .args([
+                "diff",
+                "--name-only",
+                "--no-renames",
+                &d.merge_base,
+                &d.head_sha,
+            ])
             .output()
             .ok()
             .filter(|o| o.status.success())
@@ -235,9 +251,7 @@ impl BoardApp {
                         "人間が PR #{number} のレビューの下書きに直しを求めました: {}",
                         text.trim()
                     );
-                    let live = self
-                        .epic(epic_id)
-                        .is_some_and(|e| !e.state.is_finished());
+                    let live = self.epic(epic_id).is_some_and(|e| !e.state.is_finished());
                     if live {
                         let _ = b.enqueue(
                             &format!("epic-{epic_id}"),
@@ -255,7 +269,9 @@ impl BoardApp {
                         self.tell_main(
                             Some(epic_id),
                             format!("epic:{epic_id}"),
-                            &format!("{body}（Epic は終わっているので、開き直すか指示してください）"),
+                            &format!(
+                                "{body}（Epic は終わっているので、開き直すか指示してください）"
+                            ),
                         );
                         Ok("Epic は終わっているので、Main session に伝えました".into())
                     }

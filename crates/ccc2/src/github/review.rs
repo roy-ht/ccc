@@ -39,10 +39,7 @@ impl Hub {
             .board
             .get_project(t.project_id)
             .map_err(|e| e.to_string())?;
-        let g = self
-            .board
-            .project_github(p.id)
-            .map_err(|e| e.to_string())?;
+        let g = self.board.project_github(p.id).map_err(|e| e.to_string())?;
         if !g.review_prs_on() {
             return Err(format!(
                 "Project {} は GitHub 連携の「他の人の PR のレビュー」を入れていません（人間が画面の Project の編集で入れます）",
@@ -144,9 +141,9 @@ impl Hub {
             .and_then(|(p, g, repo)| self.fetch_pr(t, &p, &g, &repo, now));
         match r {
             Ok(d) => {
-                let _ = self
-                    .board
-                    .set_pr_review_fetch(t.epic_id, FetchState::Ready, Some(&d), None);
+                let _ =
+                    self.board
+                        .set_pr_review_fetch(t.epic_id, FetchState::Ready, Some(&d), None);
                 self.post(ccc_msg(
                     Some(t.epic_id),
                     MessageKind::System,
@@ -182,8 +179,7 @@ impl Hub {
     /// 下書きの段階の Epic の PR の先頭を、polling の間隔で読む（ETag 付き）。進んでいれば取り込み直す。
     fn watch_head(&mut self, t: &PrReviewTarget, now: i64) {
         let d = self.board.review_draft(t.epic_id).ok();
-        if d
-            .as_ref()
+        if d.as_ref()
             .is_some_and(|d| matches!(d.state, ReviewDraftState::Sent | ReviewDraftState::Dropped))
         {
             return;
@@ -260,7 +256,10 @@ impl Hub {
         };
         let head_ref = pr_ref(t.number, "head");
         let wt_text = match &moved {
-            Ok(()) => format!("worktree は新しい先頭 {} に進めました", short_rev(&data.head_sha)),
+            Ok(()) => format!(
+                "worktree は新しい先頭 {} に進めました",
+                short_rev(&data.head_sha)
+            ),
             Err(e) => format!(
                 "worktree を進められませんでした（{e}）。手元の変更を片付けてから `git checkout --detach {head_ref}` で進めてください"
             ),
@@ -335,7 +334,12 @@ impl Hub {
                     ),
                 );
             }
-            self.refetch(&t, &info.head_sha, "送る直前に PR の先頭が進んでいたので送っていません", now);
+            self.refetch(
+                &t,
+                &info.head_sha,
+                "送る直前に PR の先頭が進んでいたので送っていません",
+                now,
+            );
             self.report_review(
                 &t,
                 false,

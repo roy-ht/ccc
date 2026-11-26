@@ -176,8 +176,14 @@ impl Repo {
             std::fs::create_dir_all(parent).map_err(|e| GitError(e.to_string()))?;
         }
         let rev = self.rev(rev)?;
-        self.git(&["worktree", "add", "--detach", &path.display().to_string(), &rev])
-            .map(|_| ())
+        self.git(&[
+            "worktree",
+            "add",
+            "--detach",
+            &path.display().to_string(),
+            &rev,
+        ])
+        .map(|_| ())
     }
 
     pub fn remove_worktree(&self, path: &Path) -> Result<()> {

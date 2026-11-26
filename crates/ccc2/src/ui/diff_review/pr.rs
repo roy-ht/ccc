@@ -112,7 +112,9 @@ pub(super) fn p_label(m: &PrMeta, pr: Option<&PrState>) -> String {
         .unwrap_or_default();
     let rev = match (m.rev, pr) {
         (None, _) => "・この窓で足した・直した".to_string(),
-        (Some(r), Some(p)) if r > 1 && r == p.working_rev() => format!("・第 {r} 版で足した・直した"),
+        (Some(r), Some(p)) if r > 1 && r == p.working_rev() => {
+            format!("・第 {r} 版で足した・直した")
+        }
         _ => String::new(),
     };
     format!("（{who}{lines}{rev}）")
@@ -217,7 +219,12 @@ impl DiffReview {
     }
 
     /// 行のコメントを直す: その行の欄に本文を入れて開く（付け直すと人間が直したものになる）。
-    pub(super) fn pr_edit_comment(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pr_edit_comment(
+        &mut self,
+        i: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(c) = self.comments.get(i).cloned() else {
             return;
         };
@@ -236,7 +243,8 @@ impl DiffReview {
         };
         self.remove_comment(i, cx);
         self.start_edit(fi, li, window, cx);
-        self.line_input.update(cx, |inp, cx| inp.set_text(&c.text, cx));
+        self.line_input
+            .update(cx, |inp, cx| inp.set_text(&c.text, cx));
     }
 
     /// 見出しの下の PR の欄（作者・先頭・版・見直し待ちの知らせ）。
@@ -277,7 +285,9 @@ impl DiffReview {
                     short_rev(sha)
                 )
             }
-            _ => "下書き: Epic Agent がまだ全体の下書き（pr_review_summary）を置いていません".into(),
+            _ => {
+                "下書き: Epic Agent がまだ全体の下書き（pr_review_summary）を置いていません".into()
+            }
         };
         col = col.child(div().text_color(theme::dim()).child(ver));
         if m.stale() && d.reviewed_sha.is_some() {
@@ -301,20 +311,29 @@ impl DiffReview {
         let can_approve = !p.mode.stale() && p.event.is_some();
         let choice = |id: &'static str, e: ReviewEvent, color: gpui::Rgba| {
             let on = p.event == Some(e);
-            button(id, &format!("{} {}", if on { "●" } else { "○" }, e.label()), if on { color } else { theme::dim() })
-                .text_xs()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(p) = &mut this.pr {
-                        p.event = Some(e);
-                    }
-                    cx.notify();
-                }))
+            button(
+                id,
+                &format!("{} {}", if on { "●" } else { "○" }, e.label()),
+                if on { color } else { theme::dim() },
+            )
+            .text_xs()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(p) = &mut this.pr {
+                    p.event = Some(e);
+                }
+                cx.notify();
+            }))
         };
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().text_color(theme::dim()).child("全体のコメント（送る本文。直せます）"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("全体のコメント（送る本文。直せます）"),
+            )
             .child(div().flex().child(self.overall.clone()))
             .child(
                 div()
@@ -323,7 +342,11 @@ impl DiffReview {
                     .gap_2()
                     .child(div().text_xs().text_color(theme::dim()).child("判定:"))
                     .child(choice("ev-approve", ReviewEvent::Approve, theme::ok()))
-                    .child(choice("ev-changes", ReviewEvent::RequestChanges, theme::danger()))
+                    .child(choice(
+                        "ev-changes",
+                        ReviewEvent::RequestChanges,
+                        theme::danger(),
+                    ))
                     .child(choice("ev-comment", ReviewEvent::Comment, theme::accent()))
                     .child(
                         button(
@@ -350,28 +373,29 @@ impl DiffReview {
                             .text_color(theme::dim())
                             .child(format!("行ごとのコメント {} 件", self.comments.len())),
                     )
-                    .child(button("pr-save", "下書きを保存", theme::dim()).on_click(
-                        cx.listener(|this, _, _, cx| this.pr_submit(Action::Save, cx)),
-                    ))
-                    .child(button("pr-drop", "送らない", theme::dim()).on_click(cx.listener(
-                        |this, _, _, cx| this.pr_submit(Action::Drop, cx),
-                    )))
+                    .child(
+                        button("pr-save", "下書きを保存", theme::dim()).on_click(
+                            cx.listener(|this, _, _, cx| this.pr_submit(Action::Save, cx)),
+                        ),
+                    )
+                    .child(
+                        button("pr-drop", "送らない", theme::dim()).on_click(
+                            cx.listener(|this, _, _, cx| this.pr_submit(Action::Drop, cx)),
+                        ),
+                    )
                     .map(|d| {
                         if can_approve {
                             d.child(button("pr-approve", "承認して送る", theme::ok()).on_click(
                                 cx.listener(|this, _, _, cx| this.pr_submit(Action::Approve, cx)),
                             ))
                         } else {
-                            d.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::warn())
-                                    .child(if p.mode.stale() {
-                                        "見直し待ちのため承認できません"
-                                    } else {
-                                        "判定を選ぶと承認できます"
-                                    }),
-                            )
+                            d.child(div().text_xs().text_color(theme::warn()).child(
+                                if p.mode.stale() {
+                                    "見直し待ちのため承認できません"
+                                } else {
+                                    "判定を選ぶと承認できます"
+                                },
+                            ))
                         }
                     }),
             )

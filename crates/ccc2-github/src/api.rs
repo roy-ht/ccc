@@ -594,7 +594,12 @@ impl<'a> Api<'a> {
     }
 
     /// レビューを 1 つ送る（`POST /pulls/{n}/reviews`。行ごとのコメントも同時に）。
-    pub fn submit_review(&self, repo: &Repo, number: i64, r: &ReviewOut) -> Result<Created, ApiError> {
+    pub fn submit_review(
+        &self,
+        repo: &Repo,
+        number: i64,
+        r: &ReviewOut,
+    ) -> Result<Created, ApiError> {
         let comments: Vec<Value> = r
             .comments
             .iter()

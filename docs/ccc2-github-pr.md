@@ -1,7 +1,8 @@
 # GitHub の PR 連携（使い方と実装）
 
 ccc2 が GitHub の PR のレビューを読み、Epic Agent が直して返信の下書きを作り、人間が承認したら ccc2 が返信・解決・push を送る仕組みと、
-フィーチャーブランチから PR を作る仕組み。何をするか（仕様）は `specs/ccc2/github-pr-review.md`、調べた結果は `docs/ccc2-github-pr-review-research.md`。
+フィーチャーブランチから PR を作る仕組み、他の人の PR の動作確認とレビュー（8 章）。
+何をするか（仕様）は `specs/ccc2/github-pr-review.md`・`specs/ccc2/github-pr-review-others.md`、調べた結果は `docs/ccc2-github-pr-review-research.md`。
 
 - GitHub と話すのは **ccc2 の GUI のプロセスだけ**。エージェントにトークンは渡さず、MCP の道具は Task Board を読み書きするだけ
 - **外に出る操作（返信・解決・push・PR の作成）は、人間が画面で承認したときだけ** ccc2 が送る
@@ -20,6 +21,7 @@ ccc2 が GitHub の PR のレビューを読み、Epic Agent が直して返信�
 | 返信の下書きと送信 | 4 | Epic Agent の `pr_reply_draft`・`pr_comment_draft`・`pr_drafts` と承認の窓 |
 | push も ccc2 が | 5 | 承認の窓に push を含める（PR の先頭が変わっていなければ上書き） |
 | PR の作成 | — | 「PR にする」と Main session の `pr_create` |
+| 他の人の PR のレビュー | — | Main session の `epic_create(review_pr=…)`・レビュー用の Epic の道具・Diff の窓での承認とレビューの送信（8 章） |
 
 - **トークンの取り方**: アカウントの設定に書いた名前から選ぶ（2 章）
 - **リポジトリ**: `owner/name`。空なら Project のディレクトリの remote の `origin` の URL から読む。取り方の host と合わなければ断る
@@ -127,3 +129,65 @@ Slack・macOS の通知には中身（ブランチ・PR・取り方の名前）�
   どれかが変わった・頼まれた・5 分たったときだけ GraphQL の `reviewThreads` を読む
 - スレッドの「新しい」は、未解決で、Main session に知らせた時点（`notified`）よりコメントが増えたもの。自分の返信を送ったら `notified` を 1 足す
 - 試験: `cargo test -p ccc2-github -p ccc2-mcp -p ccc2`（録画した応答・偽の gh・偽の push。実際の GitHub・ghtkn の agent には触らない）
+
+## 8. 他の人の PR の動作確認とレビュー
+
+他の人からレビューを頼まれた PR を、ccc2 の Epic で動作確認してレビューする。Project の GitHub 連携の「他の人の PR のレビュー」を入れたときだけ使える。
+
+```
+ 人間「demo の PR #12 をレビューして」
+   ├ 作る      Main: epic_create(project, title, goal, criteria, review_pr=12)  → 取り込み待ち（起動しない）
+   ├ 取り込む  ccc2: GET /pulls/12 → git fetch で refs/ccc/pr/12/head・/base → merge-base を記録
+   │           → 先頭のコミットで worktree（detached HEAD。ブランチは作らない）→ Epic Agent を起動
+   ├ 確かめる  Epic Agent: 差分を読む・テストやアプリを動かす
+   ├ 下書き    pr_review_comment（行ごと）・pr_review_summary（全体・判定の案・動作確認の結果）→ report_done
+   ├ 承認      人間: Epic の詳細の「PR のレビュー」→「Diff の窓で開く」で直して「承認して送る」
+   ├ 送る      ccc2: 先頭が変わっていなければ POST /pulls/12/reviews（1 つのレビュー）→ 結果を Main と Epic に
+   └ 閉じる    Change を作らない・マージしない。worktree（取り残しがあっても）と refs/ccc/pr/12/* を消す
+```
+
+- 同じ Project・同じ PR の閉じていないレビュー用の Epic は 1 つだけ。fork からの PR も `refs/pull/<n>/head` で取り込める
+- 取り込みの fetch も、push と同じくトークンを pipe で渡す（`ccc2 github-credential`。引数・環境変数・ファイルに載せない）
+- PR はフィーチャーブランチの木に入らない（`refs/ccc/` はブランチではないので、ブランチの一覧・見回り・自動の片付けの対象外）
+- 動作確認で PR のコードを手元で動かしてよい（人間が頼んだ時点で人間の責任）。生成物は worktree の中に出してよく、閉じると消える
+
+### 8.1 Epic Agent の道具（レビュー用の Epic だけに出す）
+
+| 道具 | 中身 |
+|---|---|
+| `pr_review_info` | PR の説明・作者・base・先頭・差分の起点・変更のファイル・ほかの人のレビューと会話欄のコメント |
+| `pr_review_comment(path, line, body, side?, start_line?, id?, delete?)` | 行ごとのコメントの下書き。差分（起点..先頭）の外の行は断る（差分の範囲を返す）。直しの提案は ```` ```suggestion ```` |
+| `pr_review_summary(body?, event?, verification?, changes?)` | 全体のコメント・判定の案・動作確認の結果。呼ぶと下書きが今の先頭に対する版になる。先頭が進んだ後は `changes`（前の版からの変化）が要る |
+| `pr_review_draft` | 下書きの全体（状態・版の記録・行ごとのコメントの版） |
+
+### 8.2 下書きの後に PR の先頭が進んだとき
+
+- ccc2 は、閉じていない・送っていないレビュー用の Epic の PR を polling の間隔（既定 60 秒・下限 30 秒。ETag 付きの `GET /pulls/{n}`）で読む。送る直前にも読む
+- 進んでいたら: 取り込み直す → worktree を新しい先頭に進める（`git checkout --detach`。手元の変更で進められなければ、Agent に進め方を知らせる）→
+  下書きを見直し待ちに戻す（承認済みでも送らない）→ Epic Agent に `[ccc]` で前に見た sha・新しい sha・`git diff <前>..<新>` を知らせる（確認待ちの Epic は作業中に戻す）
+- Epic Agent が見直して `pr_review_summary(changes=…)` を呼ぶと、下書きが新しい先頭に対する版になる。それまで窓は承認できない
+- 窓には、下書きの版・どの先頭に対するものか・前の版からの変化を出し、「前の版からの差分を見る」で作者が足した変更だけを見られる。この版で足した・直したコメントには印を付ける
+- 送った後の再レビューはまだ無い（次の段階）
+
+### 8.3 Diff の窓（PR のレビューの形）
+
+- 行の番号を押してコメントを足す・カードの「直す」「消す」で直す・消す（GitHub の差分の行だけ。前の版からの差分では変更前の行に付けない）
+- 全体のコメント（送る本文）・判定（Approve / Request changes / Comment）・「動作確認の結果を本文の最後に付ける」を選ぶ
+- 「下書きを保存」「送らない」「承認して送る」（判定を選んでいて、見直し待ちでないときだけ）・「直しを求める」（Epic Agent に `[ccc]` で渡す。終わった Epic なら Main session に）
+- Request changes には本文か行のコメントが要る。自分の PR への Approve・Request changes は GitHub が断る（422）ので、Comment にして承認し直す
+- Epic Agent が完了を報告し、下書きが今の先頭に対するものなら、通知「PR の送信の承認待ち」（`github_approval`）を出す
+
+### 8.4 実装
+
+| 場所 | 中身 |
+|---|---|
+| `crates/ccc2-board/src/pr_review.rs` | 移行の手順 24 の表: `pr_review_targets`（Epic と PR・取り込んだ中身）・`pr_review_drafts`（全体・判定・動作確認・`reviewed_sha`・版の記録）・`pr_review_comments`（行ごと・`rev`）。送る頼み `github.review_send:<epic>` は `approve_review_draft`（画面）だけが置く。取り込み待ちの Epic は `ready_epics` に出さない |
+| `crates/ccc2-github/src/push.rs`・`api.rs` | `fetch`（その場限りの資格情報）・`submit_review` |
+| `crates/ccc2/src/github/review.rs` | Hub の取り込み・polling と取り込み直し・送信（送る直前の先頭の確かめ） |
+| `crates/ccc2/src/stack.rs` | `assign_review_worktree`（detached HEAD）・`finish_review_epic`（worktree と ref の片付け） |
+| `crates/ccc2-mcp/src/pr_review.rs` | Epic Agent の道具（差分の中の行の確かめ） |
+| `crates/ccc2/src/ui/diff_review/pr.rs`・`ui/app/pr_review.rs` | Diff の窓の PR のレビューの形・Epic の詳細の欄 |
+
+- 試験: `crates/ccc2/src/github/review_tests.rs`（偽物の GitHub: 録画した応答と、手元のリポジトリの `refs/pull/12/head` を元にした偽の fetch。取り込み・下書き・先頭が進んだときの取り込み直し・送る直前の取り込み直し・承認したときだけの送信・片付け）
+- 画面の確かめ: `.shared/epic-112/setup.sh`（架空の PR と下書きを入れた CCC2_HOME を作る。`stale` で見直し待ち）→ `shots.sh`。GUI が GitHub に問い合わせないよう、作った後に Project の連携を切っている
+

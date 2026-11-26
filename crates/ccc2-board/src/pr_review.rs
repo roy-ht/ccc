@@ -277,12 +277,7 @@ impl ReviewDraft {
     pub fn previous_sha(&self, head_sha: &str) -> Option<&str> {
         match self.reviewed_sha.as_deref() {
             Some(s) if s != head_sha => Some(s),
-            _ => self
-                .revisions
-                .iter()
-                .rev()
-                .nth(1)
-                .map(|r| r.sha.as_str()),
+            _ => self.revisions.iter().rev().nth(1).map(|r| r.sha.as_str()),
         }
     }
 
@@ -754,7 +749,7 @@ impl Board {
         d.result = None;
         self.save_review_draft(&d)?;
         let req = ReviewSendRequest {
-            sha: t.data.head_sha.clone(),
+            sha: t.data.head_sha,
             at: now,
         };
         self.set_meta(
@@ -901,15 +896,24 @@ mod tests {
         assert!(b.put_review_comment(plain, None, &comment(3, "x")).is_err());
         let e = review_epic(&b, p, 7).unwrap();
         // 取り込む前は全体の下書きを置けない
-        assert!(b.set_review_summary(e, Some("x"), None, None, None).is_err());
+        assert!(
+            b.set_review_summary(e, Some("x"), None, None, None)
+                .is_err()
+        );
         ready(&b, e, "aaa");
         let id = b.put_review_comment(e, None, &comment(3, "x")).unwrap();
         b.put_review_comment(e, Some(id), &comment(4, "y")).unwrap();
         assert_eq!(b.review_comments(e).unwrap()[0].line, 4);
         // pr_review_summary を呼ぶまでは承認できない（どの先頭に対するものか決まっていない）
         assert!(b.approve_review_draft(e).is_err());
-        b.set_review_summary(e, Some("全体"), Some(ReviewEvent::Comment), Some("- テスト通過"), None)
-            .unwrap();
+        b.set_review_summary(
+            e,
+            Some("全体"),
+            Some(ReviewEvent::Comment),
+            Some("- テスト通過"),
+            None,
+        )
+        .unwrap();
         assert!(b.take_review_send_requests().unwrap().is_empty());
         b.approve_review_draft(e).unwrap();
         // 承認の後は書き直せない
@@ -922,8 +926,14 @@ mod tests {
         assert_eq!(d.send_body(), "全体\n\n## 動作確認\n\n- テスト通過");
         b.finish_review_send(e, false, "422").unwrap();
         // 送れなかったら直して承認し直せる
-        b.replace_review_draft(e, "直した", Some(ReviewEvent::Comment), false, &[comment(9, "w")])
-            .unwrap();
+        b.replace_review_draft(
+            e,
+            "直した",
+            Some(ReviewEvent::Comment),
+            false,
+            &[comment(9, "w")],
+        )
+        .unwrap();
         let d = b.review_draft(e).unwrap();
         assert_eq!(d.send_body(), "直した");
         assert_eq!(b.review_comments(e).unwrap().len(), 1);
@@ -949,7 +959,9 @@ mod tests {
         // 古い先頭のままでは承認できない
         assert!(b.approve_review_draft(e).is_err());
         // 見直し: 新しいコメントはこの版の印が付く。変化を書かないと版を進められない
-        let added = b.put_review_comment(e, None, &comment(8, "新しい指摘")).unwrap();
+        let added = b
+            .put_review_comment(e, None, &comment(8, "新しい指摘"))
+            .unwrap();
         assert!(b.set_review_summary(e, None, None, None, None).is_err());
         let d = b
             .set_review_summary(e, None, None, None, Some("8 行目の指摘を足した"))

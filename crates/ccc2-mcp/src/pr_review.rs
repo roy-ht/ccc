@@ -52,11 +52,18 @@ pub fn list() -> Vec<Value> {
     ]
 }
 
-pub fn call(board: &Board, epic_id: i64, name: &str, args: &Value) -> Option<Result<String, String>> {
+pub fn call(
+    board: &Board,
+    epic_id: i64,
+    name: &str,
+    args: &Value,
+) -> Option<Result<String, String>> {
     let author = format!("epic-{epic_id}");
     Some(match name {
         "pr_review_info" => target(board, epic_id).and_then(|t| info_text(board, &t)),
-        "pr_review_comment" => target(board, epic_id).and_then(|t| comment(board, &t, args, &author)),
+        "pr_review_comment" => {
+            target(board, epic_id).and_then(|t| comment(board, &t, args, &author))
+        }
         "pr_review_summary" => target(board, epic_id).and_then(|t| summary(board, &t, args)),
         "pr_review_draft" => target(board, epic_id).and_then(|t| draft_text(board, &t)),
         _ => return None,
@@ -73,7 +80,10 @@ fn target(board: &Board, epic_id: i64) -> Result<PrReviewTarget, String> {
             "PR #{} は{}です{}",
             t.number,
             t.state.label(),
-            t.error.as_deref().map(|e| format!("（{e}）")).unwrap_or_default()
+            t.error
+                .as_deref()
+                .map(|e| format!("（{e}）"))
+                .unwrap_or_default()
         ));
     }
     Ok(t)
@@ -109,7 +119,13 @@ fn info_text(board: &Board, t: &PrReviewTarget) -> Result<String, String> {
     let dir = git_dir(board, t)?;
     let stat = git(
         &dir,
-        &["diff", "--numstat", "--no-renames", &d.merge_base, &d.head_sha],
+        &[
+            "diff",
+            "--numstat",
+            "--no-renames",
+            &d.merge_base,
+            &d.head_sha,
+        ],
     )?;
     let files: Vec<String> = stat
         .lines()
@@ -135,7 +151,11 @@ fn info_text(board: &Board, t: &PrReviewTarget) -> Result<String, String> {
                 format!(
                     "- {}{st}: {}",
                     x["author"].as_str().unwrap_or("?"),
-                    if body.is_empty() { "（本文なし）" } else { body }
+                    if body.is_empty() {
+                        "（本文なし）"
+                    } else {
+                        body
+                    }
                 )
             })
             .collect::<Vec<_>>()
@@ -239,14 +259,22 @@ pub fn diff_lines(out: &str) -> DiffLines {
     d
 }
 
-fn comment(board: &Board, t: &PrReviewTarget, args: &Value, author: &str) -> Result<String, String> {
+fn comment(
+    board: &Board,
+    t: &PrReviewTarget,
+    args: &Value,
+    author: &str,
+) -> Result<String, String> {
     let id = args["id"].as_i64();
     if args["delete"].as_bool().unwrap_or(false) {
         let id = id.ok_or("消すコメントの id を指定してください")?;
         board.delete_review_comment(t.epic_id, id).map_err(e)?;
         return Ok(format!("行のコメント #{id} を消しました。"));
     }
-    let path = arg_str(args, "path")?.trim().trim_start_matches("./").to_string();
+    let path = arg_str(args, "path")?
+        .trim()
+        .trim_start_matches("./")
+        .to_string();
     let line = arg_i64(args, "line")?;
     let body = arg_str(args, "body")?;
     let side = Side::parse(opt_str(args, "side").unwrap_or("RIGHT"))
@@ -317,15 +345,19 @@ fn comment(board: &Board, t: &PrReviewTarget, args: &Value, author: &str) -> Res
             rev: 0,
         }
         .place(),
-        if id.is_some() { "書き直しました" } else { "足しました" }
+        if id.is_some() {
+            "書き直しました"
+        } else {
+            "足しました"
+        }
     ))
 }
 
 fn summary(board: &Board, t: &PrReviewTarget, args: &Value) -> Result<String, String> {
     let event = match opt_str(args, "event") {
-        Some(s) => Some(
-            ReviewEvent::parse(s).ok_or("event は approve / request_changes / comment です")?,
-        ),
+        Some(s) => {
+            Some(ReviewEvent::parse(s).ok_or("event は approve / request_changes / comment です")?)
+        }
         None => None,
     };
     let d = board
@@ -355,7 +387,10 @@ fn draft_text(board: &Board, t: &PrReviewTarget) -> Result<String, String> {
         t.number,
         d.state.label(),
         short_rev(head),
-        d.reviewed_sha.as_deref().map(short_rev).unwrap_or("（まだ pr_review_summary を呼んでいません）".into()),
+        d.reviewed_sha
+            .as_deref()
+            .map(short_rev)
+            .unwrap_or("（まだ pr_review_summary を呼んでいません）".into()),
         if d.reviewed_sha.is_some() && d.is_stale(head) {
             "（先頭が進んだので見直し待ち）"
         } else {
@@ -394,7 +429,11 @@ fn draft_text(board: &Board, t: &PrReviewTarget) -> Result<String, String> {
     }
     out.push_str(&format!(
         "\n## 全体のコメント\n{}\n\n## 動作確認の結果\n{}",
-        if d.body.is_empty() { "（なし）" } else { &d.body },
+        if d.body.is_empty() {
+            "（なし）"
+        } else {
+            &d.body
+        },
         if d.verification.is_empty() {
             "（なし）"
         } else {
@@ -410,7 +449,8 @@ mod tests {
 
     #[test]
     fn lines_inside_the_diff() {
-        let out = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -2,3 +2,4 @@ fn x\n a\n-b\n+B\n+C\n c\n";
+        let out =
+            "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -2,3 +2,4 @@ fn x\n a\n-b\n+B\n+C\n c\n";
         let d = diff_lines(out);
         assert_eq!(d.left, vec![2, 3, 4]);
         assert_eq!(d.right, vec![2, 3, 4, 5]);

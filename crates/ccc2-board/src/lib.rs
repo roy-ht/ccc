@@ -23,8 +23,8 @@ mod migrate;
 #[macro_use]
 mod model;
 mod notification;
-mod project;
 pub mod pr_review;
+mod project;
 mod review;
 mod schema;
 mod stack;
@@ -46,13 +46,13 @@ pub use github::{
     ThreadIn,
 };
 pub use level::Level;
+pub use memory::{CommonRules, MemoryItem, RuleScope, RuleTarget};
+pub use model::*;
+pub use notification::{DISMISSED, Dest, NewNotification, Notification, NotifyEvent, SKIPPED};
 pub use pr_review::{
     FetchState, NewReviewComment, PrInfoData, PrReviewTarget, ReviewComment, ReviewDraft,
     ReviewDraftState, ReviewEvent, ReviewSendRequest, Side,
 };
-pub use memory::{CommonRules, MemoryItem, RuleScope, RuleTarget};
-pub use model::*;
-pub use notification::{DISMISSED, Dest, NewNotification, Notification, NotifyEvent, SKIPPED};
 pub use project::{INSTRUCTIONS_MAX_CHARS, check_local_dir, check_local_dir_place};
 pub use review::{line_comments_text, valid_review_url};
 pub use stack::branch_label;
