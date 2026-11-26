@@ -787,6 +787,7 @@ const CCC_KINDS: &[(&str, &str)] = &[
     ("人間の判断", "人間の判断"),
     ("要判断", "要判断"),
     ("レビュー依頼", "レビュー依頼"),
+    ("成果のマージ", "マージ"),
     ("相談", "相談"),
     ("失敗", "失敗"),
     ("Change", "Change"),
@@ -1468,6 +1469,11 @@ mod tests {
         assert_eq!(
             ccc_fold_title(text),
             "Task Board からの知らせ（2 件）: 要判断 #5・人間の判断 #6"
+        );
+        let text = "[ccc] Task Board からの知らせ（1 件）\n- ccc の Epic #8「z」の成果のマージ: Change #3「z」を main にマージしました（0123456789）";
+        assert_eq!(
+            ccc_fold_title(text),
+            "Task Board からの知らせ（1 件）: マージ #8"
         );
         // 一覧の行が無くても件数だけは出す
         assert_eq!(

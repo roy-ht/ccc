@@ -408,6 +408,47 @@ fn notification_lists_each_message() {
     assert!(text.contains(&format!("answer({}", q.id)));
 }
 
+/// ccc2 が書いたマージの結果（種類は report・対象は change:N）は、完了の報告ではなく本文を入れて知らせる。
+/// Epic Agent の完了の報告は今までどおり本文を入れない
+#[test]
+fn merge_results_are_not_mistaken_for_completion_reports() {
+    let b = Board::open_in_memory().unwrap();
+    let t = b
+        .create_epic(&NewEpic {
+            cwd: "/tmp".into(),
+            ..NewEpic::new("調査", "g")
+        })
+        .unwrap();
+    let mk = |author: &str, body: &str, r: Option<&str>| {
+        b.add_message(&NewMessage {
+            epic_id: Some(t.id),
+            kind: MessageKind::Report,
+            author: author.into(),
+            body: body.into(),
+            reference: r.map(str::to_string),
+            notify_main: true,
+        })
+        .unwrap()
+    };
+    let merged = mk(
+        "ccc",
+        "Change #7「調査」を feat/x にマージしました（0123456789）。マージの前のテストは通りました",
+        Some("change:7"),
+    );
+    let report = mk("epic-1", "できた", None);
+    let text = compose_notification(&b, &[merged, report]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[1],
+        format!(
+            "- Epic #{}「調査」の成果のマージ: Change #7「調査」を feat/x にマージしました（0123456789）。マージの前のテストは通りました",
+            t.id
+        )
+    );
+    assert!(lines[2].contains("の完了の報告"), "{text}");
+    assert!(!lines[2].contains("できた"), "{text}");
+}
+
 /// 完了の報告: 本文は入れず、Epic の番号・次の操作・完了条件と Task の済んだ数（overview と同じ数え方）だけ
 #[test]
 fn report_notification_counts_criteria_and_tasks() {

@@ -2624,6 +2624,58 @@ mod tests {
         );
     }
 
+    /// まだ Main session に送っていない知らせを、送るときの形（compose_notification）にして既読にする。
+    fn take_main_notification(board: &Board) -> String {
+        let pending = board.pending_main_notifications().unwrap();
+        let text = crate::orchestrator::compose_notification(board, &pending);
+        let ids: Vec<i64> = pending.iter().map(|m| m.id).collect();
+        board.mark_main_notified(&ids).unwrap();
+        text
+    }
+
+    /// 自動のマージが済んだら、Main session に Epic・Change・当て先・先頭のコミット（とテストの結果）が届く。
+    /// 完了の報告（epic_close を促すもの）と取り違えない（#106 の後に、本文が落ちて届かなくなっていた）
+    #[test]
+    fn automatic_merge_notifies_main_with_epic_change_branch_and_head() {
+        let (_t, repo, board, paths) = setup();
+        let p = project_in(&board, &repo, true);
+        board
+            .set_project_branching(p.id, Some("main"), true, PrMergeMethod::Squash, "true")
+            .unwrap();
+        let p = board.get_project(p.id).unwrap();
+        let (f, _) = ccc2_mcp::features::create_feature(&board, &p, "feat/notice", None).unwrap();
+        let e = run_epic(
+            &board,
+            &paths,
+            NewEpic {
+                cwd: repo.display().to_string(),
+                project_id: Some(p.id),
+                base_branch: Some(f.name),
+                ..NewEpic::new("知らせの確認", "g")
+            },
+            Some(&p),
+            |wd| std::fs::write(wd.join("a.txt"), "1\n2\n").unwrap(),
+        );
+        // 記録しただけでは知らせない
+        let _ = take_main_notification(&board);
+        merge_now(&board, &paths);
+        let c = board.list_changes().unwrap()[0].clone();
+        assert_eq!(c.state, ChangeState::Merged);
+        let head = git(&repo, &["rev-parse", "feat/notice"]);
+        let text = take_main_notification(&board);
+        let line = text.lines().nth(1).unwrap_or_default();
+        assert!(line.contains(&format!("Epic #{}", e.id)), "{text}");
+        assert!(line.contains(&format!("Change #{}", c.id)), "{text}");
+        assert!(line.contains("feat/notice にマージしました"), "{text}");
+        assert!(line.contains(&head[..10]), "{text}");
+        assert!(line.contains("マージの前のテストは通りました"), "{text}");
+        assert!(
+            !text.contains("完了の報告") && !text.contains("epic_close"),
+            "完了の報告と取り違えない: {text}"
+        );
+        assert_eq!(text.lines().count(), 2, "知らせは 1 件: {text}");
+    }
+
     /// 当て先を開いている作業ディレクトリに未コミットの変更があると、何も変えずに待つ（1 度だけ知らせる）。
     /// 片付けば自動でマージする
     #[test]

@@ -107,6 +107,10 @@ pub fn compose_notification(board: &Board, msgs: &[Message]) -> String {
         // 相談・質問・レビュー依頼は答えるのに本文が要るので、長すぎるときだけ切る
         let full = full_body(m);
         let line = match (m.kind, epic.as_ref()) {
+            // ccc2 が書いたマージの結果（Change をマージした・すでに入っていた）。完了の報告ではないので本文を入れる
+            (MessageKind::Report, Some(_)) if is_merge_result(m) => {
+                format!("- {tl}の成果のマージ: {full}")
+            }
             (MessageKind::Report, Some(t)) => {
                 // 本文は入れない（Main は確かめるときに epic_get で読む）。数だけ添える
                 let (met, all_c) = board
@@ -128,6 +132,14 @@ pub fn compose_notification(board: &Board, msgs: &[Message]) -> String {
         out.push_str(&line);
     }
     out
+}
+
+/// ccc2 が書いた、Change のマージの結果か（Epic Agent の完了の報告と同じ種類 report で残る）。
+fn is_merge_result(m: &Message) -> bool {
+    m.author == "ccc"
+        && m.reference
+            .as_deref()
+            .is_some_and(|r| r.starts_with("change:"))
 }
 
 /// 相談・質問・レビュー依頼に入れる本文の上限（文字数）。超えたら切って epic_get を案内する

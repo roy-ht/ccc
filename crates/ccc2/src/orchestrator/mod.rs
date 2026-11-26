@@ -26,6 +26,8 @@ mod epics;
 mod login;
 mod merges;
 mod notify;
+#[cfg(test)]
+pub(crate) use notify::compose_notification;
 mod runtime;
 pub mod stop;
 #[cfg(test)]
