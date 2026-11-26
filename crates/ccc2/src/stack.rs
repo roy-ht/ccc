@@ -1400,6 +1400,9 @@ pub fn adopt_features(board: &Board) -> Vec<String> {
         == Some("0")
     {
         let _ = board.set_meta("features.migrated_notice", "1");
+        if epics.is_empty() {
+            return out; // 使い始めた Board（移るものが無い）
+        }
         let held: Vec<String> = board
             .list_changes()
             .unwrap_or_default()
@@ -1408,16 +1411,19 @@ pub fn adopt_features(board: &Board) -> Vec<String> {
             .map(|c| format!("#{}", c.id))
             .collect();
         let t = format!(
-            "フィーチャーブランチの管理に移りました（Bundle は外し、閉じた Epic は当て先へ自動でマージします）。{}。前の仕組みで積んでいて、まだ取り込んでいなかった Change {} は、勝手にマージせずマージの確認待ちにしました（人間に確かめて merge_approve か change_drop）。Bundle の提案などは却下にしました。手元に残った PR 用ブランチ（ccc/<board-id>/pr-*）と統合ツリーの参照は消していません。幹への直接のマージは、どの Project も「許す」にしてあります。PR を通してだけ入れる Project（例: main へ squash マージするもの）は、人間に画面の Project の編集で「許さない」にしてもらってください",
+            "フィーチャーブランチの管理に移りました（Bundle は外し、閉じた Epic は当て先へ自動でマージします）。{}。{}Bundle の提案などは却下にしました。手元に残った PR 用ブランチ（ccc/<board-id>/pr-*）と統合ツリーの参照は消していません。幹への直接のマージは、どの Project も「許す」にしてあります。PR を通してだけ入れる Project（例: main へ squash マージするもの）は、人間に画面の Project の編集で「許さない」にしてもらってください",
             if summary.is_empty() {
                 "Project はありません".to_string()
             } else {
                 summary.join("。")
             },
             if held.is_empty() {
-                "はありません".to_string()
+                String::new()
             } else {
-                held.join("・")
+                format!(
+                    "前の仕組みで積んでいて、まだ取り込んでいなかった Change {} は、勝手にマージせずマージの確認待ちにしました（人間に確かめて merge_approve か change_drop）。",
+                    held.join("・")
+                )
             }
         );
         let _ = board.add_message(&ccc_msg(None, MessageKind::Decision, t.clone()).notify(true));
