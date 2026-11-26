@@ -157,6 +157,8 @@ pub struct BoardApp {
     /// Main session が今どの Project について動いているか（と、その時刻）
     focus: Option<(Project, i64)>,
     scope: Scope,
+    /// Project のページ（ボード）で開いているページ（0 から。範囲を変えると 0 に戻す）
+    board_page: usize,
     project_form: Option<ProjectForm>,
     pf_name: Entity<TextInput>,
     pf_host: Entity<TextInput>,
@@ -498,6 +500,7 @@ impl BoardApp {
             projects: vec![],
             focus: None,
             scope: Scope::Summary,
+            board_page: 0,
             project_form: None,
             pf_name,
             pf_host,
@@ -820,6 +823,7 @@ impl BoardApp {
 
     fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.scope = scope;
+        self.board_page = 0;
         self.project_form = None;
         self.menu = None;
         cx.notify();

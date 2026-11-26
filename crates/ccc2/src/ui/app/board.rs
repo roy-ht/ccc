@@ -1,97 +1,89 @@
 //! Task Board のボード（Project ごとに、状態の見出しで分けた 1 行 1 Epic のリスト）・
-//! サマリー（Project ごとの動いている Epic）・履歴。
+//! サマリー（Project ごとの Epic を最大 5 件）・履歴。
 
 use super::*;
 
 impl BoardApp {
     pub(super) fn board_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let day = 24 * 3600 * 1000;
-        let now = now_ms();
-        // 状態のまとまり 1 つ: 見出し（色の印・名前・件数）と、その下に 1 行 1 Epic の行
-        let section =
-            |title: &str, color: Rgba, mut epics: Vec<&Epic>, id: &str, cx: &mut Context<Self>| {
-                epics.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
-                let count = epics.len();
-                let rows: Vec<AnyElement> = epics
-                    .into_iter()
-                    .map(|t| self.epic_row(t, cx).into_any_element())
-                    .collect();
-                div()
-                    .id(SharedString::from(format!("section-{id}")))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .pb_1()
-                            .mb_1()
-                            .border_b_1()
-                            .border_color(theme::border())
-                            .whitespace_nowrap()
-                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(color))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(color)
-                                    .child(title.to_string()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::dim())
-                                    .child(count.to_string()),
-                            ),
-                    )
-                    .children(rows)
-            };
+        // 状態のまとまり 1 つ: 見出し（色の印・名前・まとまり全体の件数）と、その下に 1 行 1 Epic の行
+        let section = |title: &str,
+                       color: Rgba,
+                       epics: Vec<&Epic>,
+                       count: usize,
+                       id: &str,
+                       cx: &mut Context<Self>| {
+            let rows: Vec<AnyElement> = epics
+                .into_iter()
+                .map(|t| self.epic_row(t, cx).into_any_element())
+                .collect();
+            div()
+                .id(SharedString::from(format!("section-{id}")))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .pb_1()
+                        .mb_1()
+                        .border_b_1()
+                        .border_color(theme::border())
+                        .whitespace_nowrap()
+                        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(color))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color)
+                                .child(title.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child(count.to_string()),
+                        ),
+                )
+                .children(rows)
+        };
         // 誰かの判断を待っているもの（要判断・完了を報告して閉じられるのを待つ確認待ち・人間へのレビュー依頼）
         let needs_someone = |t: &Epic| {
             matches!(t.state, EpicState::NeedsDecision | EpicState::Reported)
                 || (!t.state.is_finished() && self.open_review_count(t.id) > 0)
         };
-        let by = |s: EpicState| {
-            self.epics
-                .iter()
-                .filter(move |t| t.state == s && self.in_scope(t) && !needs_someone(t))
-                .collect::<Vec<_>>()
-        };
-        let waiting: Vec<&Epic> = self
-            .epics
-            .iter()
-            .filter(|t| needs_someone(t) && self.in_scope(t))
-            .collect();
-        let finished: Vec<&Epic> = self
-            .epics
-            .iter()
-            .filter(|t| {
-                self.in_scope(t)
-                    && t.state.is_finished()
-                    && t.finished_at.unwrap_or(t.updated_at) > now - day
-            })
-            .collect();
-        let empty = !self.epics.iter().any(|t| self.in_scope(t));
-        // 人の手が要るものを上に置く。空のまとまりは見出しごと出さない（表示領域を使わないため）
-        let groups = [
-            ("要判断・確認・レビュー", theme::warn(), waiting, "decide"),
-            ("実行中", theme::accent(), by(EpicState::Running), "running"),
-            ("待機", theme::dim(), by(EpicState::Pending), "pending"),
-            ("終わったもの（24 時間）", theme::ok(), finished, "finished"),
+        let scoped: Vec<&Epic> = self.epics.iter().filter(|t| self.in_scope(t)).collect();
+        let empty = scoped.is_empty();
+        // 人の手が要るものを上に置く。どのまとまりの中も新しい順。終わったものも全部出し、20 件ずつページに分ける
+        let groups = board_groups(&scoped, needs_someone);
+        let total: usize = groups.iter().map(Vec::len).sum();
+        let (page, pages) = page_range(total, self.board_page, BOARD_PAGE_SIZE);
+        let (from, to) = (
+            page * BOARD_PAGE_SIZE,
+            ((page + 1) * BOARD_PAGE_SIZE).min(total),
+        );
+        let meta = [
+            ("要判断・確認・レビュー", theme::warn(), "decide"),
+            ("実行中", theme::accent(), "running"),
+            ("待機", theme::dim(), "pending"),
+            ("終わったもの", theme::ok(), "finished"),
         ];
-        let shown = groups.iter().any(|g| !g.2.is_empty());
-        let sections: Vec<AnyElement> = groups
-            .into_iter()
-            .filter(|g| !g.2.is_empty())
-            .map(|(title, color, epics, id)| {
-                section(title, color, epics, id, cx).into_any_element()
-            })
-            .collect();
+        let mut sections: Vec<AnyElement> = vec![];
+        let mut at = 0;
+        for (epics, (title, color, id)) in groups.into_iter().zip(meta) {
+            let count = epics.len();
+            let start = from.clamp(at, at + count) - at;
+            let end = to.clamp(at, at + count) - at;
+            at += count;
+            if start < end {
+                let shown = epics[start..end].to_vec();
+                sections.push(section(title, color, shown, count, id, cx).into_any_element());
+            }
+        }
         div()
             .flex()
             .flex_col()
@@ -112,14 +104,6 @@ impl BoardApp {
                         }),
                 )
             })
-            .when(!empty && !shown, |d| {
-                d.child(
-                    div()
-                        .m_4()
-                        .text_color(theme::dim())
-                        .child("動いている Epic はありません。24 時間より前に終わったものは「履歴」にあります。"),
-                )
-            })
             .child(
                 div()
                     .id("board-list")
@@ -132,6 +116,63 @@ impl BoardApp {
                     .overflow_y_scroll()
                     .children(sections),
             )
+            .when(pages > 1, |d| {
+                d.child(self.board_pager(page, pages, (from, to, total), cx))
+            })
+    }
+
+    /// Project のページのページ送り（前へ・何件目か・次へ）。`range` は（最初の位置, 終わりの位置, 全体の件数）。
+    fn board_pager(
+        &self,
+        page: usize,
+        pages: usize,
+        (from, to, total): (usize, usize, usize),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let step = |id: &str, label: &str, to_page: Option<usize>, cx: &mut Context<Self>| {
+            match to_page {
+                Some(n) => button(
+                    id,
+                    label,
+                    theme::accent(),
+                    cx.listener(move |this, _, _, cx| {
+                        this.board_page = n;
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+                // 端のページでは押せない（薄く出すだけ）
+                None => div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py(px(3.))
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(label.to_string())
+                    .into_any_element(),
+            }
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .px_2()
+            .py_2()
+            .border_t_1()
+            .border_color(theme::border())
+            .child(step("board-page-prev", "‹ 前へ", page.checked_sub(1), cx))
+            .child(div().text_xs().text_color(theme::dim()).child(format!(
+                "{}–{to} 件目 / 全 {total} 件（{} / {pages} ページ）",
+                from + 1,
+                page + 1
+            )))
+            .child(step(
+                "board-page-next",
+                "次へ ›",
+                (page + 1 < pages).then_some(page + 1),
+                cx,
+            ))
     }
 
     /// Epic 1 つを 1 行で表す（ボードとサマリーで使う）。
@@ -471,7 +512,7 @@ impl BoardApp {
         Some(qs.into_iter().filter(|q| !answered(q)).count())
     }
 
-    /// サマリー: Project ごとに、終わっていない Epic を並べる。
+    /// サマリー: Project ごとに、Epic を最大 5 件（人の手が要るもの・実行中・待機・終わったものの順）並べる。
     pub(super) fn summary_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = div()
             .id("summary")
@@ -512,7 +553,7 @@ impl BoardApp {
                     Some(p),
                     self.epics
                         .iter()
-                        .filter(|t| t.project_id == Some(p.id) && !t.state.is_finished())
+                        .filter(|t| t.project_id == Some(p.id))
                         .collect(),
                 )
             })
@@ -520,23 +561,14 @@ impl BoardApp {
         let loose: Vec<&Epic> = self
             .epics
             .iter()
-            .filter(|t| t.project_id.is_none() && !t.state.is_finished())
+            .filter(|t| t.project_id.is_none())
             .collect();
         if !loose.is_empty() {
             groups.push((None, loose));
         }
-        for (p, mut epics) in groups {
-            epics.sort_by_key(|t| {
-                (
-                    match t.state {
-                        _ if self.open_review_count(t.id) > 0 => 0,
-                        EpicState::NeedsDecision | EpicState::Reported => 0,
-                        EpicState::Running => 1,
-                        _ => 2,
-                    },
-                    std::cmp::Reverse(t.updated_at),
-                )
-            });
+        for (p, epics) in groups {
+            let total = epics.len();
+            let epics = summary_epics(epics, |t| self.open_review_count(t.id) > 0);
             let scope = p.map_or(Scope::Unassigned, |p| Scope::Project(p.id));
             let gid = p.map_or(0, |p| p.id);
             // 名前とパスの部分を押すと Board を開く。Explorer は右端のボタンを押したときだけ開く
@@ -597,9 +629,22 @@ impl BoardApp {
                 div()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("動いている Epic はありません")
+                    .child("Epic はまだありません")
                     .into_any_element()
             } else {
+                // 出しきれないときは、Project のページ（全部をページに分けて出す）へ移れるようにする
+                let more = (total > epics.len()).then(|| {
+                    div()
+                        .id(("summary-more", gid as u64))
+                        .px_2()
+                        .py(px(2.))
+                        .text_xs()
+                        .text_color(theme::accent())
+                        .cursor_pointer()
+                        .hover(|d| d.underline())
+                        .child(format!("もっと見る（全 {total} 件）→"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope, cx)))
+                });
                 div()
                     .flex()
                     .flex_col()
@@ -609,6 +654,7 @@ impl BoardApp {
                             .into_iter()
                             .map(|t| self.epic_row(t, cx).into_any_element()),
                     )
+                    .children(more)
                     .into_any_element()
             };
             root = root.child(div().flex().flex_col().gap_2().child(head).child(body));
@@ -632,8 +678,7 @@ impl BoardApp {
                 let selected = self.sel == Sel::Epic(id);
                 let pname = self
                     .epic_project(t)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
+                    .map_or_else(|| "Project なし".to_string(), |p| p.name.clone());
                 div()
                     .id(("hist", id as u64))
                     .flex()
@@ -658,20 +703,22 @@ impl BoardApp {
                             .text_color(theme::dim())
                             .child(format!("#{id}")),
                     )
-                    .child(
-                        div()
-                            .w(px(64.))
-                            .child(chip(t.state.label(), state_color(t.state))),
-                    )
+                    // 全 Project の横断のときは、Epic の番号の隣にどの Project のものかを出す
                     .when(self.scope == Scope::Summary, |d| {
                         d.child(
                             div()
-                                .w(px(90.))
+                                .w(px(110.))
+                                .flex_shrink_0()
                                 .truncate()
                                 .text_color(theme::dim())
                                 .child(pname),
                         )
                     })
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .child(chip(t.state.label(), state_color(t.state))),
+                    )
                     .child(div().w(px(260.)).truncate().child(if t.manual {
                         format!("［手動］{}", t.display_title())
                     } else {
@@ -720,5 +767,126 @@ impl BoardApp {
                 )
             })
             .children(rows)
+    }
+}
+
+/// サマリーに Project ごとに出す Epic の数（それより多いときは Project のページへ移れる）。
+pub(super) const SUMMARY_LIMIT: usize = 5;
+/// Project のページ（ボード）の 1 ページの Epic の数。
+pub(super) const BOARD_PAGE_SIZE: usize = 20;
+
+/// サマリーに出す Epic: 人の手が要るもの（要判断・確認待ち・レビュー依頼）・実行中・待機・終わったものの順、
+/// 同じ順位の中は新しい順にし、先頭の [`SUMMARY_LIMIT`] 件。`in_review` はレビュー依頼が開いているか。
+pub(super) fn summary_epics(
+    mut epics: Vec<&Epic>,
+    in_review: impl Fn(&Epic) -> bool,
+) -> Vec<&Epic> {
+    epics.sort_by_key(|t| {
+        (
+            match t.state {
+                s if s.is_finished() => 3,
+                _ if in_review(t) => 0,
+                EpicState::NeedsDecision | EpicState::Reported => 0,
+                EpicState::Running => 1,
+                _ => 2,
+            },
+            std::cmp::Reverse(t.updated_at),
+        )
+    });
+    epics.truncate(SUMMARY_LIMIT);
+    epics
+}
+
+/// Project のページのまとまり（人の手が要るもの・実行中・待機・終わったもの）。どのまとまりの中も新しい順。
+/// 終わったものは期間で切らず全部入れる。`needs_someone` は人の手が要るか。
+pub(super) fn board_groups<'a>(
+    epics: &[&'a Epic],
+    needs_someone: impl Fn(&Epic) -> bool,
+) -> [Vec<&'a Epic>; 4] {
+    let mut g: [Vec<&'a Epic>; 4] = Default::default();
+    for &t in epics {
+        let i = if t.state.is_finished() {
+            3
+        } else if needs_someone(t) {
+            0
+        } else if t.state == EpicState::Running {
+            1
+        } else if t.state == EpicState::Pending {
+            2
+        } else {
+            continue; // ほかの状態（あれば）は今までどおり出さない
+        };
+        g[i].push(t);
+    }
+    for v in &mut g {
+        v.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+    }
+    g
+}
+
+/// `total` 件を `size` 件ずつに分けたときの、範囲に収めたページ番号とページの数（0 件でも 1 ページ）。
+pub(super) fn page_range(total: usize, page: usize, size: usize) -> (usize, usize) {
+    let pages = total.div_ceil(size).max(1);
+    (page.min(pages - 1), pages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn epic(id: i64, state: EpicState, updated_at: i64) -> Epic {
+        let b = Board::open_in_memory().unwrap();
+        let mut e = b.create_epic(&NewEpic::new("e", "g")).unwrap();
+        e.id = id;
+        e.state = state;
+        e.updated_at = updated_at;
+        e
+    }
+
+    /// サマリーは終わったものも入れて最大 5 件。人の手が要るもの・実行中・待機・終わったものの順で、同じ順位は新しい順
+    #[test]
+    fn summary_shows_up_to_five_including_finished() {
+        let v = [
+            epic(1, EpicState::Done, 100),
+            epic(2, EpicState::Running, 10),
+            epic(3, EpicState::Done, 300),
+            epic(4, EpicState::Pending, 50),
+            epic(5, EpicState::Reported, 1),
+            epic(6, EpicState::Failed, 200),
+            epic(7, EpicState::Cancelled, 50),
+        ];
+        let got: Vec<i64> = summary_epics(v.iter().collect(), |_| false)
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(got, vec![5, 2, 4, 3, 6]);
+        // 5 件以下なら全部
+        let got = summary_epics(v[..2].iter().collect(), |_| false);
+        assert_eq!(got.len(), 2);
+    }
+
+    /// Project のページは終わったものを期間で切らずに全部入れ、20 件ずつのページに分ける
+    #[test]
+    fn board_lists_all_finished_and_pages_by_twenty() {
+        let v: Vec<Epic> = (1..=45)
+            .map(|i| {
+                let s = match i % 3 {
+                    0 => EpicState::Done,
+                    1 => EpicState::Running,
+                    _ => EpicState::Pending,
+                };
+                epic(i, s, i)
+            })
+            .collect();
+        let refs: Vec<&Epic> = v.iter().collect();
+        let g = board_groups(&refs, |t| t.id == 44);
+        assert_eq!(g[0].iter().map(|e| e.id).collect::<Vec<_>>(), vec![44]);
+        assert_eq!(g.iter().map(Vec::len).sum::<usize>(), 45);
+        assert_eq!(g[3].len(), 15, "終わったものは全部");
+        assert_eq!(g[3][0].id, 45, "新しい順");
+        assert_eq!(page_range(45, 0, BOARD_PAGE_SIZE), (0, 3));
+        assert_eq!(page_range(45, 9, BOARD_PAGE_SIZE), (2, 3), "範囲に収める");
+        assert_eq!(page_range(0, 0, BOARD_PAGE_SIZE), (0, 1));
+        assert_eq!(page_range(20, 1, BOARD_PAGE_SIZE), (0, 1));
     }
 }
