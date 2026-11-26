@@ -83,15 +83,21 @@ fn state_str(s: FeatureState) -> &'static str {
     s.as_str()
 }
 
+fn other_fix_text(board_id: &str) -> String {
+    format!("{OTHER_FIX}{board_id}）が載せ替えの衝突を直しています")
+}
+
 /// 自分の記録から作った印（作った Board・時刻は除く）。
+/// 分岐元は、印に書ける名前（`known_parent`: git にある・すでに印にある）だけ。書けなければ default の下とみなす（None）
 fn entry_of(
     board: &Board,
     f: &Feature,
     old: Option<&SharedBranch>,
     my: &str,
+    known_parent: &dyn Fn(&str) -> bool,
 ) -> Result<SharedBranch, String> {
     let parent = match f.parent_id {
-        Some(id) => Some(board.get_feature(id).map_err(e)?.name),
+        Some(id) => Some(board.get_feature(id).map_err(e)?.name).filter(|n| known_parent(n)),
         None => None,
     };
     let restack_by = match &f.conflict {
@@ -243,6 +249,11 @@ fn sync_in(
                         .rename_feature(f.id, name, sb.canceled_from.as_deref())
                         .map_err(e)?;
                 }
+                if let Some(b) = sb.restack_by.as_deref().filter(|b| *b != my) {
+                    board
+                        .set_feature_conflict(f.id, Some(&other_fix_text(b)))
+                        .map_err(e)?;
+                }
                 notes.push(format!(
                     "{name}（{}・分岐元 {}）を足しました",
                     state.label(),
@@ -317,12 +328,7 @@ fn sync_in(
             match (other, &f.conflict) {
                 (Some(b), None) => {
                     board
-                        .set_feature_conflict(
-                            f.id,
-                            Some(&format!(
-                                "{OTHER_FIX}{b}）が載せ替えの衝突を直しています"
-                            )),
-                        )
+                        .set_feature_conflict(f.id, Some(&other_fix_text(b)))
                         .map_err(e)?;
                 }
                 (None, Some(c)) if c.starts_with(OTHER_FIX) => {
@@ -453,9 +459,14 @@ fn sync_out(
         .collect();
     let now = ccc2_board::now_ms();
     let names: HashSet<&str> = rows.iter().map(|f| f.name.as_str()).collect();
+    let listed: HashSet<String> = file.branches.items.keys().cloned().collect();
+    let default = file.branches.default.clone();
+    let known_parent = |n: &str| {
+        listed.contains(n) || default.as_deref() == Some(n) || branch_exists(repo, n)
+    };
     for f in &rows {
         let old = file.branches.items.get(&f.name);
-        let entry = entry_of(board, f, old, &my)?;
+        let entry = entry_of(board, f, old, &my, &known_parent)?;
         match old {
             Some(o) if same(o, &entry) => {}
             Some(_) => {

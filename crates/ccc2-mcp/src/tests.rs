@@ -2,6 +2,11 @@ use super::*;
 use crate::Peers;
 use ccc2_board::{Board, EpicState, MessageKind, NewEpic, NewProject, TaskState};
 
+/// 連携の無いサーバー（ほかのテストのファイルからも使う）。
+pub(crate) fn server_for(board: Board, role: Role) -> Server {
+    server(board, role)
+}
+
 /// 連携の無いサーバー。
 fn server(board: Board, role: Role) -> Server {
     Server {
@@ -2160,7 +2165,7 @@ fn project_create_makes_a_local_project_and_refuses_with_reasons() {
 }
 
 /// 道具を呼ぶ（golden に記録しない。コミットの値が実行のたびに変わるもの）。
-fn call_raw(s: &Server, name: &str, args: Value) -> (bool, String) {
+pub(crate) fn call_raw(s: &Server, name: &str, args: Value) -> (bool, String) {
     let r = s
         .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))
         .unwrap();

@@ -139,4 +139,6 @@ mod github_tests;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]
+mod shared_tests;
+#[cfg(test)]
 mod tests;

@@ -232,3 +232,72 @@ impl Drop for RepoLock {
 
 /// ロックを待つ長さの既定。
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo() -> (tempfile::TempDir, Repo) {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap().join("r");
+        std::fs::create_dir_all(&root).unwrap();
+        let st = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["init", "-q", "-b", "main"])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        (t, Repo { root })
+    }
+
+    /// ロックは同じスレッドでは重ねて取れ、ほかのスレッド（ほかのアカウントの ccc2 と同じ扱い）は待たされる。
+    /// 印は .git/.ccc2/ の下に置き、知らないキーは書き戻しで残す
+    #[test]
+    fn lock_and_shared_file() {
+        let (_t, r) = repo();
+        let outer = r.lock(LOCK_WAIT).unwrap();
+        let inner = r.lock(LOCK_WAIT).unwrap();
+        let r2 = r.clone();
+        let other = std::thread::spawn(move || r2.lock(Duration::from_millis(200)).is_err())
+            .join()
+            .unwrap();
+        assert!(other, "ほかのスレッドは取れない");
+        drop(inner);
+        let r2 = r.clone();
+        assert!(
+            std::thread::spawn(move || r2.lock(Duration::from_millis(200)).is_err())
+                .join()
+                .unwrap(),
+            "外側を持っている間は取れない"
+        );
+        drop(outer);
+        let r2 = r.clone();
+        assert!(
+            std::thread::spawn(move || r2.lock(Duration::from_millis(200)).is_ok())
+                .join()
+                .unwrap()
+        );
+        assert!(r.root.join(".git/.ccc2/lock").is_file());
+
+        assert_eq!(r.read_shared().unwrap(), SharedFile::default());
+        std::fs::write(
+            r.root.join(".git/.ccc2/shared.json"),
+            r#"{"version":1,"future":{"x":1},"branches":{"default":"main","items":{}}}"#,
+        )
+        .unwrap();
+        let mut f = r.read_shared().unwrap();
+        assert_eq!(f.branches.default.as_deref(), Some("main"));
+        f.branches.items.insert(
+            "feat/x".into(),
+            SharedBranch {
+                state: "open".into(),
+                by: "aaaaaa".into(),
+                ..Default::default()
+            },
+        );
+        r.write_shared(&f).unwrap();
+        let text = std::fs::read_to_string(r.root.join(".git/.ccc2/shared.json")).unwrap();
+        assert!(text.contains("\"future\""), "{text}");
+        assert_eq!(r.read_shared().unwrap(), f);
+    }
+}

@@ -2690,6 +2690,109 @@ mod tests {
         assert_eq!(merge_change_of(&board, &paths, &c).unwrap(), "feat/c");
     }
 
+    /// 完了条件 2（Epic #118）: 2 つのアカウント（別々の board.db・別々の保存場所）が、同じ手元の clone の同じフィーチャーブランチへ
+    /// 続けてマージしても、片方の成果が消えたり二重に入ったりしない。片方のテストの間にもう片方が当て先を進めたら、今の先頭の上に積み直す。
+    /// マージの確定と載せ替えは、片方が行えばもう片方は印を読んで追う（二重に行わない）
+    #[test]
+    fn two_accounts_merge_into_the_same_feature_branch() {
+        let (t, repo, a, paths_a) = setup();
+        a.set_meta("board_id", "aaaaaa").unwrap();
+        let b = Board::open_in_memory().unwrap();
+        b.set_meta("board_id", "bbbbbb").unwrap();
+        let paths_b = Paths {
+            dir: canonical(t.path()).join("acct-b"),
+        };
+        let pa = project_in(&a, &repo, false);
+        let pb = project_in(&b, &repo, false);
+        // B はマージの前のテストを流す（その間に A が当て先を進める）
+        b.set_project_branching(pb.id, Some("main"), false, PrMergeMethod::Squash, "true")
+            .unwrap();
+        let pb = b.get_project(pb.id).unwrap();
+        ccc2_mcp::features::create_feature(&a, &pa, "feat/chat", None).unwrap();
+        // B は起動の処理（見回り）で印を読んで、同じブランチを知る
+        adopt_features(&b);
+        let fb = b.project_feature(pb.id, "feat/chat").unwrap().unwrap();
+        assert_eq!(fb.state, FeatureState::Open);
+        let mk = |p: &Project, title: &str| NewEpic {
+            cwd: repo.display().to_string(),
+            project_id: Some(p.id),
+            base_branch: Some("feat/chat".into()),
+            ..NewEpic::new(title, "g")
+        };
+        let ea = run_epic(&a, &paths_a, mk(&pa, "A の作業"), Some(&pa), |wd| {
+            std::fs::write(wd.join("a.txt"), "1\nfrom-a\n").unwrap()
+        });
+        let eb = run_epic(&b, &paths_b, mk(&pb, "B の作業"), Some(&pb), |wd| {
+            std::fs::write(wd.join("sub/x.txt"), "x\nfrom-b\n").unwrap()
+        });
+        let fork = git(&repo, &["rev-parse", "feat/chat"]).trim().to_string();
+        // B: 積み直してテストを流し始める（まだ進めない）
+        let mut qb = MergeQueue::default();
+        assert!(process_merge_queue(&b, &paths_b, &mut qb).is_empty());
+        assert_eq!(qb.running.len(), 1);
+        // A: その間に同じ当て先へマージする
+        let ca = a.list_changes().unwrap()[0].clone();
+        assert_eq!(merge_change_of(&a, &paths_a, &ca).unwrap(), "feat/chat");
+        // B: テストが終わって進めようとすると、当て先が動いているので、今の先頭の上に積み直してやり直す
+        let t0 = std::time::Instant::now();
+        let cb = b.list_changes().unwrap()[0].clone();
+        while b.get_change(cb.id).unwrap().state != ChangeState::Merged
+            && t0.elapsed() < std::time::Duration::from_secs(60)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            process_merge_queue(&b, &paths_b, &mut qb);
+        }
+        assert_eq!(b.get_change(cb.id).unwrap().state, ChangeState::Merged);
+        // 両方の成果が入っていて、二重には入っていない
+        assert_eq!(git(&repo, &["show", "feat/chat:a.txt"]), "1\nfrom-a\n");
+        assert_eq!(git(&repo, &["show", "feat/chat:sub/x.txt"]), "x\nfrom-b\n");
+        let log = git(&repo, &["log", "--format=%B", &format!("{fork}..feat/chat")]);
+        let trailers: Vec<&str> = log.lines().filter(|l| l.starts_with("Ccc-Change: ")).collect();
+        assert_eq!(trailers.len(), 2, "{log}");
+        assert_ne!(trailers[0], trailers[1]);
+        assert_eq!(
+            git(&repo, &["rev-list", "--count", &format!("{fork}..feat/chat")]).trim(),
+            "2"
+        );
+        // もう一度回しても何も起きない
+        assert!(merge_now(&a, &paths_a).is_empty());
+        assert!(merge_now(&b, &paths_b).is_empty());
+        let _ = (ea, eb);
+
+        // 子を作って、feat/chat が main に squash でマージされる
+        ccc2_mcp::features::create_feature(&b, &pb, "feat/next", Some("feat/chat")).unwrap();
+        git(&repo, &["checkout", "-q", "feat/next"]);
+        std::fs::write(repo.join("n.txt"), "n\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "next"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["merge", "-q", "--squash", "feat/chat"]);
+        git(&repo, &["commit", "-q", "-m", "chat (#7)"]);
+        // A が気づいて確定し、子を載せ替える
+        let got = ccc2_mcp::features::detect_merged(&a).unwrap();
+        assert!(got.iter().any(|t| t.contains("自動で確定")), "{got:?}");
+        let na = a.project_feature(pa.id, "feat/next").unwrap().unwrap();
+        let r = ccc2_mcp::features::restack(&a, &na).unwrap();
+        assert!(r.texts.iter().any(|t| t.contains("載せ替えました")), "{r:?}");
+        let head_after_a = git(&repo, &["rev-parse", "feat/next"]);
+        // B は確定し直さず、載せ替えも二重に行わない（印の分岐の時点を読んで、もう最新だと分かる）
+        let got = ccc2_mcp::features::detect_merged(&b).unwrap();
+        assert!(!got.iter().any(|t| t.contains("自動で確定")), "{got:?}");
+        let nb = b.project_feature(pb.id, "feat/next").unwrap().unwrap();
+        assert_eq!(b.get_feature(nb.parent_id.unwrap()).unwrap().name, "main");
+        let r = ccc2_mcp::features::restack(&b, &nb).unwrap();
+        assert!(r.texts.is_empty(), "{r:?}");
+        assert_eq!(git(&repo, &["rev-parse", "feat/next"]), head_after_a);
+        assert_eq!(
+            git(&repo, &["log", "--format=%s", "main..feat/next"]).trim(),
+            "next",
+            "子のコミットは 1 回だけ載る"
+        );
+        let fa = a.project_feature(pa.id, "feat/chat").unwrap().unwrap();
+        let fb = b.project_feature(pb.id, "feat/chat").unwrap().unwrap();
+        assert_eq!((fa.state, fb.state), (FeatureState::Merged, FeatureState::Merged));
+    }
+
     /// 載せ替えで衝突したら、何も変えずに印を付け、直しの Epic を自動で起こす。直しの Epic を閉じると、
     /// フィーチャーブランチをその結果に動かして印を消す
     #[test]
