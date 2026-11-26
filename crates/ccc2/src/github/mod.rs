@@ -10,6 +10,8 @@
 pub mod ghtkn;
 mod review;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod tests;
 pub mod transport;
 
