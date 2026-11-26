@@ -229,7 +229,7 @@ impl BoardApp {
                     frame(
                         theme::accent(),
                         "サマリー".into(),
-                        "Project ごとの、終わっていない Epic".into(),
+                        "Project ごとの Epic（最大 5 件。終わったものも含む）".into(),
                         false,
                     )
                     .into_any_element(),

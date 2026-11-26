@@ -41,6 +41,8 @@ impl BoardApp {
                     self.set_scope(Scope::Project(id), cx)
                 }
             }
+            // Project のページ（ボード）のページを開く（0 から。ページ送りのボタンと同じ）
+            ("board-page", n) => self.board_page = n.parse().unwrap_or(0),
             ("project-form", _) => {
                 let id = self.projects.iter().find(|p| p.name == b).map(|p| p.id);
                 self.open_project_form(id, cx)
