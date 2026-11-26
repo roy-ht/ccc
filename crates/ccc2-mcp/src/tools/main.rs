@@ -61,6 +61,10 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
             p.name
         ));
     }
+    let threads = arg_i64_list(args, "pr_threads");
+    if !threads.is_empty() && !args["review_fix"].as_bool().unwrap_or(false) {
+        return Err("pr_threads は review_fix=true の Epic にだけ付けられます".into());
+    }
     let new = NewEpic {
         base: args["base"]
             .as_str()
@@ -89,6 +93,9 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
         args["cwd"].as_str().unwrap_or(""),
         new,
     )?;
+    if !threads.is_empty() {
+        board.set_epic_pr_threads(epic.id, &threads).map_err(e)?;
+    }
     let extra = if p.instructions.trim().is_empty() {
         ""
     } else {

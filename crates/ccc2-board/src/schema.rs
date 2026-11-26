@@ -126,6 +126,52 @@ pub(crate) const LAYOUT: Layout = Layout {
              ON CONFLICT(key) DO NOTHING;",
         // 22: 削除したフィーチャーブランチの元の名前（削除で手元のブランチを canceled/… に付け替えたとき。戻すときに使う）
         "ALTER TABLE features ADD COLUMN canceled_from TEXT;",
+        // 23: GitHub の PR 連携（specs/ccc2/github-pr-review.md。github.rs）。トークンは置かない
+        //     projects.github: Project の連携の設定（JSON。既定はすべて切る）
+        //     pr_reads: ccc2 本体が読んだ PR（フィーチャーブランチごと。data は JSON）
+        //     pr_threads: レビューのスレッド（id が ccc2 の中の番号。notified は Main に知らせた時点のコメントの数）
+        //     pr_drafts: 返信・コメント・PR の作成の下書き（state: draft / approved / sent / failed / dropped。
+        //       approved にするのは画面の人間の承認だけ）
+        "ALTER TABLE projects ADD COLUMN github TEXT NOT NULL DEFAULT '{}';
+         CREATE TABLE pr_reads (
+             feature_id  INTEGER PRIMARY KEY REFERENCES features(id),
+             data        TEXT NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );
+         CREATE TABLE pr_threads (
+             id          INTEGER PRIMARY KEY,
+             feature_id  INTEGER NOT NULL REFERENCES features(id),
+             node_id     TEXT NOT NULL,
+             path        TEXT NOT NULL,
+             line        INTEGER,
+             resolved    INTEGER NOT NULL,
+             outdated    INTEGER NOT NULL,
+             can_reply   INTEGER NOT NULL,
+             can_resolve INTEGER NOT NULL,
+             diff_hunk   TEXT NOT NULL,
+             comments    TEXT NOT NULL,
+             notified    INTEGER NOT NULL DEFAULT 0,
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL,
+             UNIQUE(feature_id, node_id)
+         );
+         CREATE TABLE pr_drafts (
+             id          INTEGER PRIMARY KEY,
+             feature_id  INTEGER NOT NULL REFERENCES features(id),
+             epic_id     INTEGER,
+             kind        TEXT NOT NULL,
+             thread_id   INTEGER,
+             title       TEXT NOT NULL DEFAULT '',
+             body        TEXT NOT NULL,
+             resolve     INTEGER NOT NULL DEFAULT 0,
+             base        TEXT,
+             draft_pr    INTEGER NOT NULL DEFAULT 0,
+             state       TEXT NOT NULL,
+             result      TEXT,
+             author      TEXT NOT NULL,
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );",
     ],
 };
 

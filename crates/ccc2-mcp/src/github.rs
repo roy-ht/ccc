@@ -1,0 +1,514 @@
+//! GitHub の PR 連携の道具（specs/ccc2/github-pr-review.md 5.1・5.2 章）。
+//!
+//! 道具は GitHub と話さない。ccc2 本体が読んで Task Board に置いた中身を返し、下書きを Task Board に置き、
+//! 読み直しを頼む（meta の `github.refresh:`）だけ。送る操作（返信・解決・push・PR の作成）は道具に無く、
+//! 画面で人間が承認したときに ccc2 本体が送る。トークン・API の URL は答えに入れない。
+
+use crate::tools::{Role, arg_i64, arg_str, e, opt_str, tool};
+use ccc2_board::github::{GH_REFRESH, GH_SOURCE};
+use ccc2_board::*;
+use serde_json::{Value, json};
+
+/// 連携を入れた Project があるか（Main session の道具を出すか）。
+fn any_enabled(board: &Board) -> bool {
+    board
+        .list_projects()
+        .map(|ps| {
+            ps.iter()
+                .any(|p| board.project_github(p.id).is_ok_and(|g| g.enabled))
+        })
+        .unwrap_or(false)
+}
+
+/// Epic Agent の道具を出すときの、当て先のフィーチャーブランチと設定。
+fn worker_target(board: &Board, epic_id: i64) -> Option<(Feature, GithubSettings)> {
+    let f = board.review_fix_feature(epic_id).ok().flatten()?;
+    let g = board.project_github(f.project_id?).ok()?;
+    g.enabled.then_some((f, g))
+}
+
+pub fn list(board: &Board, role: &Role) -> Vec<Value> {
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let int = |d: &str| json!({"type": "integer", "description": d});
+    match role {
+        Role::Main => {
+            if !any_enabled(board) {
+                return vec![];
+            }
+            vec![
+                tool(
+                    "pr_status",
+                    "フィーチャーブランチの PR の状態（開いている・マージ済み）、未解決のスレッドの数と前に知らせてから増えたもの、最後に読んだ時刻、トークンの取り方の状態、下書きの数を読む。ccc2 が最後に読んだ結果で、GitHub には問い合わせない（すぐ読み直すなら pr_refresh）。feature を省くと、その Project の PR のあるブランチをすべて。",
+                    json!({"project": s("Project の名前"), "feature": s("フィーチャーブランチの名前（省略可）")}),
+                    &["project"],
+                ),
+                tool(
+                    "pr_refresh",
+                    "フィーチャーブランチの PR を ccc2 にすぐ読み直してもらう（人間が「レビューが来た」と言ったとき）。読み終わると結果を [ccc] で知らせる。",
+                    json!({"project": s("Project の名前"), "feature": s("フィーチャーブランチの名前")}),
+                    &["project", "feature"],
+                ),
+                tool(
+                    "pr_create",
+                    "フィーチャーブランチから PR を作る下書き（タイトル・説明）を置く。人間が画面の承認の窓で承認すると、ccc2 がブランチを push して PR を作り、ブランチをレビュー待ち（凍結）にして PR の番号を記録する。人間が PR を作るよう頼んだときだけ使う。PR の base は分岐元のブランチ（子のフィーチャーブランチなら親のブランチ。親の PR を先に作る）。同じブランチの下書きがあれば書き直す。",
+                    json!({
+                        "project": s("Project の名前"),
+                        "feature": s("フィーチャーブランチの名前（作業中のもの）"),
+                        "title": s("PR のタイトル"),
+                        "body": s("PR の説明（Markdown）"),
+                        "draft": {"type": "boolean", "description": "draft の PR として作る（既定 false）"},
+                    }),
+                    &["project", "feature", "title", "body"],
+                ),
+            ]
+        }
+        Role::Worker { epic_id } => {
+            let Some((_, g)) = worker_target(board, *epic_id) else {
+                return vec![];
+            };
+            let mut v = vec![
+                tool(
+                    "pr_threads",
+                    "当て先のフィーチャーブランチの PR の、レビューのスレッドの一覧（既定は未解決だけ。state=all ですべて）。スレッドの番号（ccc2 の中の番号）・ファイル・行・古くなったか・コメント（作者・本文・時刻）・差分の断片。この Epic の対象のスレッドには印が付く。ccc2 が最後に読んだ結果。",
+                    json!({"state": {"type": "string", "enum": ["unresolved", "all"], "description": "unresolved（既定）/ all"}}),
+                    &[],
+                ),
+                tool(
+                    "pr_reviews",
+                    "当て先の PR のレビュー本体（状態・本文）と、会話欄のコメント。",
+                    json!({}),
+                    &[],
+                ),
+            ];
+            if g.replies {
+                v.push(tool(
+                    "pr_reply_draft",
+                    "スレッドへの返信の下書きを作る・書き直す（同じスレッドの下書きは 1 つ）。送るのは、人間が画面で承認した後の ccc2。直したコミットを本文に書く（例: 「直しました（a1b2c3d）。…」）。",
+                    json!({
+                        "thread": int("スレッドの番号（pr_threads の #）"),
+                        "body": s("返信の本文（Markdown）"),
+                        "resolve": {"type": "boolean", "description": "送った後にスレッドを解決済みにする（既定 false）"},
+                    }),
+                    &["thread", "body"],
+                ));
+                v.push(tool(
+                    "pr_comment_draft",
+                    "PR の会話欄へのコメント（レビュー本体への返事・まとめ）の下書きを作る。送るのは、人間が画面で承認した後の ccc2。",
+                    json!({"body": s("本文（Markdown）")}),
+                    &["body"],
+                ));
+                v.push(tool(
+                    "pr_drafts",
+                    "この PR の下書きの一覧（状態・送った結果・人間の直しの求め）。",
+                    json!({}),
+                    &[],
+                ));
+            }
+            v
+        }
+    }
+}
+
+/// 道具を呼ぶ（GitHub の道具でなければ None）。
+pub fn call(board: &Board, role: &Role, name: &str, args: &Value) -> Option<Result<String, String>> {
+    let author = role.author();
+    Some(match (role, name) {
+        (Role::Main, "pr_status") => pr_status(board, args),
+        (Role::Main, "pr_refresh") => pr_refresh(board, args),
+        (Role::Main, "pr_create") => pr_create(board, args, &author),
+        (Role::Worker { epic_id }, "pr_threads") => worker(board, *epic_id).and_then(|(f, _)| {
+            threads_text(board, &f, *epic_id, args["state"].as_str() == Some("all"))
+        }),
+        (Role::Worker { epic_id }, "pr_reviews") => {
+            worker(board, *epic_id).and_then(|(f, _)| reviews_text(board, &f))
+        }
+        (Role::Worker { epic_id }, "pr_reply_draft") => reply_draft(board, *epic_id, args, &author),
+        (Role::Worker { epic_id }, "pr_comment_draft") => {
+            comment_draft(board, *epic_id, args, &author)
+        }
+        (Role::Worker { epic_id }, "pr_drafts") => {
+            worker(board, *epic_id).and_then(|(f, _)| drafts_text(board, &f))
+        }
+        _ => return None,
+    })
+}
+
+fn worker(board: &Board, epic_id: i64) -> Result<(Feature, GithubSettings), String> {
+    worker_target(board, epic_id).ok_or_else(|| {
+        "この Epic はレビュー対応（review_fix）で、GitHub 連携を入れた Project のものではないので使えません".into()
+    })
+}
+
+fn project_feature(board: &Board, args: &Value) -> Result<(Project, Feature, GithubSettings), String> {
+    let p = crate::tools::find_project_pub(board, arg_str(args, "project")?)?;
+    let g = board.project_github(p.id).map_err(e)?;
+    if !g.enabled {
+        return Err(format!(
+            "Project {} は GitHub 連携を入れていません（人間が画面の Project の編集で入れます）",
+            p.name
+        ));
+    }
+    let f = crate::features::find(board, &p, arg_str(args, "feature")?)?;
+    Ok((p, f, g))
+}
+
+/// 何分前か（画面と同じ粗さ）。
+pub fn ago(ms: Option<i64>) -> String {
+    let Some(t) = ms else {
+        return "まだ読んでいません".into();
+    };
+    let d = (now_ms() - t).max(0) / 1000;
+    if d < 60 {
+        format!("{d} 秒前")
+    } else if d < 3600 {
+        format!("{} 分前", d / 60)
+    } else if d < 86400 {
+        format!("{} 時間前", d / 3600)
+    } else {
+        format!("{} 日前", d / 86400)
+    }
+}
+
+/// 取り方の状態の文（ccc2 本体が meta に置いたもの。トークンは含まない）。
+pub fn source_label(board: &Board, name: &str) -> String {
+    let st = board
+        .get_meta(&format!("{GH_SOURCE}{name}"))
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let label = st
+        .as_ref()
+        .and_then(|v| v["label"].as_str())
+        .unwrap_or("まだ使っていません");
+    format!("{name}（{label}）")
+}
+
+pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<String, String> {
+    let r = board.pr_read(f.id).map_err(e)?;
+    let threads = board.pr_threads(f.id).map_err(e)?;
+    let unresolved = threads.iter().filter(|t| !t.resolved).count();
+    let new = threads.iter().filter(|t| t.is_new()).count();
+    let drafts = board.list_pr_drafts(f.id).map_err(e)?;
+    let open_drafts = drafts.iter().filter(|d| d.state.is_open()).count();
+    let mut s = format!("- {} [{}]", f.name, f.state_label());
+    match (&r, f.pr_number) {
+        (Some(r), _) if r.number > 0 => {
+            let st = if r.merged {
+                "マージ済み"
+            } else if r.state == "closed" {
+                "閉じた"
+            } else {
+                "開いている"
+            };
+            s.push_str(&format!(" PR #{}（{st}）{}", r.number, r.url));
+        }
+        (_, Some(n)) => s.push_str(&format!(" PR #{n}")),
+        _ => s.push_str(" PR なし"),
+    }
+    s.push_str(&format!(
+        "・未解決 {unresolved} 件（新しい {new} 件）・最後に読んだ {}・取り方 {}",
+        ago(r.as_ref().and_then(|r| r.read_at)),
+        source_label(board, g.source())
+    ));
+    if open_drafts > 0 {
+        s.push_str(&format!("・承認待ちの下書き {open_drafts} 件"));
+    }
+    if let Some(err) = r.as_ref().and_then(|r| r.error.as_deref()) {
+        s.push_str(&format!("・⚠ {err}"));
+    }
+    if board
+        .get_meta(&format!("{GH_REFRESH}{}", f.id))
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        s.push_str("・読み直しを待っています");
+    }
+    Ok(s)
+}
+
+fn pr_status(board: &Board, args: &Value) -> Result<String, String> {
+    let p = crate::tools::find_project_pub(board, arg_str(args, "project")?)?;
+    let g = board.project_github(p.id).map_err(e)?;
+    if !g.enabled {
+        return Err(format!("Project {} は GitHub 連携を入れていません", p.name));
+    }
+    let list: Vec<Feature> = match opt_str(args, "feature") {
+        Some(n) => vec![crate::features::find(board, &p, n)?],
+        None => board
+            .project_features(p.id)
+            .map_err(e)?
+            .into_iter()
+            .filter(|f| f.pr_number.is_some() || f.pr_url.is_some())
+            .collect(),
+    };
+    if list.is_empty() {
+        return Ok(format!("Project {} に PR のあるフィーチャーブランチはありません", p.name));
+    }
+    let mut out = vec![];
+    for f in &list {
+        out.push(status_line(board, f, &g)?);
+    }
+    Ok(out.join("\n"))
+}
+
+fn pr_refresh(board: &Board, args: &Value) -> Result<String, String> {
+    let (_, f, _) = project_feature(board, args)?;
+    if f.pr_number.is_none() && f.pr_url.is_none() {
+        return Err(format!("{} には PR を記録していません", f.name));
+    }
+    board
+        .set_meta(&format!("{GH_REFRESH}{}", f.id), &now_ms().to_string())
+        .map_err(e)?;
+    Ok(format!(
+        "{} の PR の読み直しを ccc2 に頼みました。読み終わると [ccc] で知らせます",
+        f.name
+    ))
+}
+
+fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String> {
+    let (p, f, g) = project_feature(board, args)?;
+    if !g.create_on() {
+        return Err(format!(
+            "Project {} は PR の作成を入れていません（人間が画面の Project の編集で入れます）",
+            p.name
+        ));
+    }
+    if f.is_trunk() {
+        return Err(format!("{} は default ブランチなので PR に出せません", f.name));
+    }
+    if f.state != FeatureState::Open {
+        return Err(format!(
+            "{} は{}です（PR に出せるのは作業中のブランチだけ）",
+            f.name,
+            f.state.label()
+        ));
+    }
+    if f.pr_number.is_some() {
+        return Err(format!("{} にはもう PR #{} があります", f.name, f.pr_number.unwrap_or(0)));
+    }
+    let base = pr_base(board, &f)?;
+    let d = board
+        .add_pr_draft(&NewPrDraft {
+            feature_id: f.id,
+            kind: Some(DraftKind::Create),
+            title: arg_str(args, "title")?.to_string(),
+            body: args["body"].as_str().unwrap_or("").to_string(),
+            base: Some(base.clone()),
+            draft_pr: args["draft"].as_bool().unwrap_or(false),
+            author: author.into(),
+            ..Default::default()
+        })
+        .map_err(e)?;
+    let _ = board.add_message(&NewMessage {
+        epic_id: None,
+        kind: MessageKind::System,
+        author: author.into(),
+        body: format!("{} の PR の下書き（#{}）を置きました: {}", f.name, d.id, d.title),
+        reference: Some(format!("feature:{}", f.id)),
+        notify_main: false,
+    });
+    Ok(format!(
+        "{} → {base} の PR の下書き（#{}）を置きました。人間が画面の承認の窓で承認すると、ccc2 が push して PR を作り、{} をレビュー待ち（凍結）にします。人間に承認を頼んでください",
+        f.name, d.id, f.name
+    ))
+}
+
+/// PR の base（分岐元のブランチ。親がフィーチャーブランチなら、親の PR が先に要る）。
+pub fn pr_base(board: &Board, f: &Feature) -> Result<String, String> {
+    let parent = f
+        .parent_id
+        .map(|id| board.get_feature(id))
+        .transpose()
+        .map_err(e)?
+        .ok_or_else(|| format!("{} の分岐元が分かりません", f.name))?;
+    if !parent.is_trunk() {
+        if parent.state.is_finished() {
+            return Err(format!(
+                "分岐元の {} は{}です。先に載せ替えてください",
+                parent.name,
+                parent.state.label()
+            ));
+        }
+        if parent.pr_number.is_none() {
+            return Err(format!(
+                "分岐元の {} の PR がまだありません。子のブランチの PR の base は親のブランチなので、先に {} の PR を作ってください",
+                parent.name, parent.name
+            ));
+        }
+    }
+    Ok(parent.name)
+}
+
+fn threads_text(board: &Board, f: &Feature, epic_id: i64, all: bool) -> Result<String, String> {
+    let r = board.pr_read(f.id).map_err(e)?;
+    let targets = board.epic_pr_threads(epic_id).map_err(e)?;
+    let threads: Vec<PrThread> = board
+        .pr_threads(f.id)
+        .map_err(e)?
+        .into_iter()
+        .filter(|t| all || !t.resolved)
+        .collect();
+    let mut out = format!(
+        "{} の PR #{}（最後に読んだ {}）: {} {} 件{}\n",
+        f.name,
+        r.as_ref().map(|r| r.number).or(f.pr_number).unwrap_or(0),
+        ago(r.as_ref().and_then(|r| r.read_at)),
+        if all { "スレッド" } else { "未解決のスレッド" },
+        threads.len(),
+        if targets.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "（この Epic の対象: {}）",
+                targets.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join("・")
+            )
+        }
+    );
+    for t in &threads {
+        out.push_str(&format!(
+            "\n### #{} {}:{}{}{}{}{}\n",
+            t.id,
+            t.path,
+            t.line.map(|l| l.to_string()).unwrap_or("-".into()),
+            if t.outdated { "（古くなった）" } else { "" },
+            if t.resolved { "（解決済み）" } else { "" },
+            if t.is_new() { " [新しい]" } else { "" },
+            if targets.contains(&t.id) { " [対象]" } else { "" },
+        ));
+        for c in t.comments.as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "- {}（{}）: {}\n",
+                c["author"].as_str().unwrap_or(""),
+                c["created_at"].as_str().unwrap_or(""),
+                c["body"].as_str().unwrap_or("").replace('\n', "\n  ")
+            ));
+        }
+        if !t.diff_hunk.is_empty() {
+            out.push_str(&format!("```diff\n{}\n```\n", t.diff_hunk));
+        }
+        if !t.can_reply {
+            out.push_str("（このトークンでは返信できません）\n");
+        }
+    }
+    Ok(out)
+}
+
+fn reviews_text(board: &Board, f: &Feature) -> Result<String, String> {
+    let Some(r) = board.pr_read(f.id).map_err(e)? else {
+        return Ok(format!("{} の PR はまだ読んでいません", f.name));
+    };
+    let mut out = format!("PR #{} {}（最後に読んだ {}）\n\n## レビュー\n", r.number, r.title, ago(r.read_at));
+    for v in r.reviews.as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "- {} [{}]（{}）{}\n",
+            v["author"].as_str().unwrap_or(""),
+            v["state"].as_str().unwrap_or(""),
+            v["submitted_at"].as_str().unwrap_or(""),
+            match v["body"].as_str().unwrap_or("").trim() {
+                "" => String::new(),
+                b => format!(": {}", b.replace('\n', "\n  ")),
+            }
+        ));
+    }
+    out.push_str("\n## 会話欄のコメント\n");
+    for c in r.comments.as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "- {}（{}）: {}\n",
+            c["author"].as_str().unwrap_or(""),
+            c["created_at"].as_str().unwrap_or(""),
+            c["body"].as_str().unwrap_or("").replace('\n', "\n  ")
+        ));
+    }
+    Ok(out)
+}
+
+fn drafts_text(board: &Board, f: &Feature) -> Result<String, String> {
+    let drafts = board.list_pr_drafts(f.id).map_err(e)?;
+    if drafts.is_empty() {
+        return Ok("下書きはありません".into());
+    }
+    let mut out = vec![];
+    for d in drafts.iter().filter(|d| d.kind != DraftKind::Create) {
+        let what = match d.kind {
+            DraftKind::Reply => format!(
+                "スレッド #{} への返信{}",
+                d.thread_id.unwrap_or(0),
+                if d.resolve { "（送った後に解決）" } else { "" }
+            ),
+            _ => "会話欄へのコメント".into(),
+        };
+        out.push(format!(
+            "- 下書き #{} {what} [{}]{}\n  {}",
+            d.id,
+            d.state.label(),
+            d.result
+                .as_deref()
+                .map(|r| format!(" {r}"))
+                .unwrap_or_default(),
+            d.body.replace('\n', "\n  ")
+        ));
+    }
+    Ok(out.join("\n"))
+}
+
+fn writable(board: &Board, epic_id: i64) -> Result<Feature, String> {
+    let (f, g) = worker(board, epic_id)?;
+    if !g.replies {
+        return Err("この Project は返信の下書きを入れていません".into());
+    }
+    Ok(f)
+}
+
+fn reply_draft(board: &Board, epic_id: i64, args: &Value, author: &str) -> Result<String, String> {
+    let f = writable(board, epic_id)?;
+    let tid = arg_i64(args, "thread")?;
+    let t = board
+        .get_pr_thread(tid)
+        .ok()
+        .filter(|t| t.feature_id == f.id)
+        .ok_or_else(|| format!("スレッド #{tid} はこの PR にありません（pr_threads で番号を確かめてください）"))?;
+    if !t.can_reply {
+        return Err(format!("スレッド #{tid} には、このトークンでは返信できません"));
+    }
+    let resolve = args["resolve"].as_bool().unwrap_or(false);
+    let d = board
+        .add_pr_draft(&NewPrDraft {
+            feature_id: f.id,
+            epic_id: Some(epic_id),
+            kind: Some(DraftKind::Reply),
+            thread_id: Some(tid),
+            body: arg_str(args, "body")?.to_string(),
+            resolve,
+            author: author.into(),
+            ..Default::default()
+        })
+        .map_err(e)?;
+    let warn = if resolve && !t.can_resolve {
+        "。ただし、このトークンではスレッドを解決できないので、解決は送りません"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "スレッド #{tid} への返信の下書き #{} を置きました（人間が承認すると ccc2 が送ります）{warn}",
+        d.id
+    ))
+}
+
+fn comment_draft(board: &Board, epic_id: i64, args: &Value, author: &str) -> Result<String, String> {
+    let f = writable(board, epic_id)?;
+    let d = board
+        .add_pr_draft(&NewPrDraft {
+            feature_id: f.id,
+            epic_id: Some(epic_id),
+            kind: Some(DraftKind::Comment),
+            body: arg_str(args, "body")?.to_string(),
+            author: author.into(),
+            ..Default::default()
+        })
+        .map_err(e)?;
+    Ok(format!(
+        "会話欄へのコメントの下書き #{} を置きました（人間が承認すると ccc2 が送ります）",
+        d.id
+    ))
+}

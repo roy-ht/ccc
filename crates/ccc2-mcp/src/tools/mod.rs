@@ -9,6 +9,7 @@ mod worker;
 
 pub(crate) use args::{arg_criteria, arg_i64, arg_str, opt_str};
 pub(crate) use format::{View, epic_detail, overview};
+pub(crate) use main::find_project as find_project_pub;
 pub(crate) use main::{create_in_project, project_create};
 pub use schema::list;
 pub(crate) use schema::{criteria_schema, tool};

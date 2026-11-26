@@ -5,6 +5,7 @@
 //! Main session への知らせやエージェントへの指示の配送を行う。
 
 pub mod features;
+pub mod github;
 mod memory;
 mod peers;
 mod tools;
@@ -58,6 +59,7 @@ impl Server {
                 if self.role == Role::Main {
                     t.extend(memory::list());
                 }
+                t.extend(github::list(&self.board, &self.role));
                 if self.peers().is_some() {
                     t.extend(peers::list());
                 }
@@ -81,6 +83,7 @@ impl Server {
                         main.then(|| memory::call(&self.board, self.root.as_deref(), name, &args))
                             .flatten()
                     })
+                    .or_else(|| github::call(&self.board, &self.role, name, &args))
                     .or_else(|| {
                         self.peers()
                             .and_then(|p| peers::call(&self.board, p, name, &args))
@@ -121,6 +124,8 @@ impl Server {
     }
 }
 
+#[cfg(test)]
+mod github_tests;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]

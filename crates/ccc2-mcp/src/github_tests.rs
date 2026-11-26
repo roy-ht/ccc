@@ -1,0 +1,259 @@
+//! GitHub の PR 連携の道具の試験（道具は GitHub と話さない。Task Board の記録だけを読み書きする）。
+
+use crate::{Role, Server};
+use ccc2_board::github::{GH_CREATE, GH_REFRESH, GH_SEND};
+use ccc2_board::*;
+use serde_json::{Value, json};
+
+fn server(board: Board, role: Role) -> Server {
+    Server {
+        board,
+        role,
+        peers: None,
+        root: None,
+        seen: Default::default(),
+    }
+}
+
+fn call(s: &Server, name: &str, args: Value) -> (bool, String) {
+    let r = s
+        .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))
+        .unwrap();
+    let res = &r["result"];
+    (
+        res["isError"].as_bool().unwrap_or(false),
+        res["content"][0]["text"].as_str().unwrap_or("").to_string(),
+    )
+}
+
+fn names(s: &Server) -> Vec<String> {
+    let r = s
+        .handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .unwrap();
+    r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+struct Setup {
+    path: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+    pid: i64,
+    trunk: i64,
+    feat: i64,
+}
+
+fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let b = Board::open(&path).unwrap();
+    let p = b
+        .create_project(&NewProject {
+            name: "p".into(),
+            dir: "/src/p".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let trunk = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: "/src/p".into(),
+            name: "main".into(),
+            kind: Some(FeatureKind::Trunk),
+            ..Default::default()
+        })
+        .unwrap();
+    let feat = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: "/src/p".into(),
+            name: "feat/a".into(),
+            parent_id: Some(trunk.id),
+            ..Default::default()
+        })
+        .unwrap();
+    Setup {
+        path,
+        _dir: dir,
+        pid: p.id,
+        trunk: trunk.id,
+        feat: feat.id,
+    }
+}
+
+fn enable(b: &Board, pid: i64, f: impl FnOnce(&mut GithubSettings)) {
+    let mut g = GithubSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    f(&mut g);
+    b.set_project_github(pid, &g).unwrap();
+}
+
+#[test]
+fn main_tools_appear_only_when_enabled() {
+    let s = setup();
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    assert!(!names(&main).contains(&"pr_status".to_string()));
+    let (err, t) = call(&main, "pr_status", json!({"project": "p"}));
+    assert!(err && t.contains("入れていません"), "{t}");
+    enable(&main.board, s.pid, |_| {});
+    let n = names(&main);
+    assert!(n.contains(&"pr_status".into()) && n.contains(&"pr_refresh".into()) && n.contains(&"pr_create".into()));
+}
+
+#[test]
+fn pr_create_places_a_draft_and_stacked_base_is_the_parent() {
+    let s = setup();
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    enable(&main.board, s.pid, |_| {});
+    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "feat/a", "title": "A", "body": "説明"}));
+    assert!(err && t.contains("PR の作成を入れていません"), "{t}");
+    enable(&main.board, s.pid, |g| g.create_pr = true);
+    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "main", "title": "A", "body": ""}));
+    assert!(err, "{t}");
+    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "feat/a", "title": "A", "body": "説明"}));
+    assert!(!err, "{t}");
+    assert!(t.contains("feat/a → main"), "{t}");
+    let d = &main.board.list_pr_drafts(s.feat).unwrap()[0];
+    assert_eq!((d.kind, d.state, d.base.as_deref()), (DraftKind::Create, DraftState::Draft, Some("main")));
+    // 承認していないので、作る頼みは無い
+    assert!(main.board.list_meta(GH_CREATE).unwrap().is_empty());
+    // 子のブランチ: 親の PR が無ければ断り、あれば base は親
+    let child = main
+        .board
+        .add_feature(&NewFeature {
+            project_id: Some(s.pid),
+            repo: "/src/p".into(),
+            name: "feat/b".into(),
+            parent_id: Some(s.feat),
+            ..Default::default()
+        })
+        .unwrap();
+    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "feat/b", "title": "B", "body": ""}));
+    assert!(err && t.contains("先に feat/a の PR"), "{t}");
+    main.board.set_feature_pr(s.feat, None, Some(19)).unwrap();
+    let (err, t) = call(&main, "pr_create", json!({"project": "p", "feature": "feat/b", "title": "B", "body": ""}));
+    assert!(!err && t.contains("feat/b → feat/a"), "{t}");
+    assert_eq!(main.board.list_pr_drafts(child.id).unwrap()[0].base.as_deref(), Some("feat/a"));
+    let _ = s.trunk;
+}
+
+#[test]
+fn pr_refresh_and_status() {
+    let s = setup();
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    enable(&main.board, s.pid, |_| {});
+    let (err, _) = call(&main, "pr_refresh", json!({"project": "p", "feature": "feat/a"}));
+    assert!(err);
+    main.board
+        .set_feature_pr(s.feat, Some("https://github.com/example-org/example-repo/pull/19"), Some(19))
+        .unwrap();
+    let (err, t) = call(&main, "pr_refresh", json!({"project": "p", "feature": "feat/a"}));
+    assert!(!err, "{t}");
+    assert!(main.board.get_meta(&format!("{GH_REFRESH}{}", s.feat)).unwrap().is_some());
+    main.board
+        .set_meta("github.source:default", r#"{"label":"使えます（OAuth app のトークン（gho_））"}"#)
+        .unwrap();
+    main.board
+        .sync_pr_threads(
+            s.feat,
+            &[ThreadIn {
+                node_id: "T1".into(),
+                path: "src/a.rs".into(),
+                line: Some(1),
+                resolved: false,
+                outdated: false,
+                can_reply: true,
+                can_resolve: true,
+                diff_hunk: String::new(),
+                comments: json!([{"id": 1, "author": "r", "body": "x", "created_at": ""}]),
+            }],
+        )
+        .unwrap();
+    let (err, t) = call(&main, "pr_status", json!({"project": "p"}));
+    assert!(!err, "{t}");
+    assert!(t.contains("PR #19") && t.contains("未解決 1 件（新しい 1 件）") && t.contains("読み直しを待っています"), "{t}");
+    assert!(t.contains("default（使えます"), "{t}");
+}
+
+#[test]
+fn worker_reads_threads_and_drafts_without_sending() {
+    let s = setup();
+    let b = Board::open(&s.path).unwrap();
+    enable(&b, s.pid, |g| g.replies = true);
+    b.set_feature_pr(s.feat, None, Some(19)).unwrap();
+    b.set_feature_state(s.feat, FeatureState::InReview, Some("abc")).unwrap();
+    let new = b
+        .sync_pr_threads(
+            s.feat,
+            &[ThreadIn {
+                node_id: "T1".into(),
+                path: "src/chat.rs".into(),
+                line: Some(120),
+                resolved: false,
+                outdated: true,
+                can_reply: true,
+                can_resolve: false,
+                diff_hunk: "@@ -1 +1 @@\n-a\n+b".into(),
+                comments: json!([{"id": 1001, "author": "reviewer", "body": "unwrap しないで", "created_at": "2026-11-26T00:00:00Z"}]),
+            }],
+        )
+        .unwrap();
+    let epic = b
+        .create_epic(&NewEpic {
+            project_id: Some(s.pid),
+            base_branch: Some("feat/a".into()),
+            review_fix: true,
+            ..NewEpic::new("直す", "PR の指摘を直す")
+        })
+        .unwrap();
+    b.set_epic_pr_threads(epic.id, &new).unwrap();
+    let w = server(Board::open(&s.path).unwrap(), Role::Worker { epic_id: epic.id });
+    let n = names(&w);
+    for t in ["pr_threads", "pr_reviews", "pr_reply_draft", "pr_comment_draft", "pr_drafts"] {
+        assert!(n.contains(&t.to_string()), "{t}");
+    }
+    let (err, t) = call(&w, "pr_threads", json!({}));
+    assert!(!err, "{t}");
+    assert!(t.contains("src/chat.rs:120（古くなった）") && t.contains("[対象]") && t.contains("unwrap しないで"), "{t}");
+    let tid = new[0];
+    let (err, t) = call(&w, "pr_reply_draft", json!({"thread": tid, "body": "直しました（abc）", "resolve": true}));
+    assert!(!err, "{t}");
+    assert!(t.contains("解決は送りません"), "{t}");
+    let (err, _) = call(&w, "pr_reply_draft", json!({"thread": 999, "body": "x"}));
+    assert!(err);
+    let (err, _) = call(&w, "pr_comment_draft", json!({"body": "まとめ"}));
+    assert!(!err);
+    let drafts = w.board.list_pr_drafts(s.feat).unwrap();
+    assert_eq!(drafts.len(), 2);
+    assert!(drafts.iter().all(|d| d.state == DraftState::Draft));
+    // 送る頼みは画面の承認だけが置く
+    assert!(w.board.list_meta(GH_SEND).unwrap().is_empty());
+    // 承認・送信の道具は無い
+    assert!(!n.iter().any(|x| x.contains("approve") || x.contains("send")));
+    let (err, t) = call(&w, "pr_drafts", json!({}));
+    assert!(!err && t.contains("下書き"), "{t}");
+
+    // review_fix でない Epic には出さない
+    let other = b.create_epic(&NewEpic::new("x", "y")).unwrap();
+    let w2 = server(Board::open(&s.path).unwrap(), Role::Worker { epic_id: other.id });
+    assert!(!names(&w2).contains(&"pr_threads".to_string()));
+    let (err, _) = call(&w2, "pr_threads", json!({}));
+    assert!(err);
+}
+
+#[test]
+fn epic_create_pr_threads_needs_review_fix() {
+    let s = setup();
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    let (err, t) = call(
+        &main,
+        "epic_create",
+        json!({"project": "p", "title": "t", "goal": "g", "criteria": ["c"], "pr_threads": [1]}),
+    );
+    assert!(err && t.contains("review_fix"), "{t}");
+}

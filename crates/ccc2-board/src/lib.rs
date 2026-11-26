@@ -14,6 +14,7 @@ mod epic;
 pub mod exchange;
 mod feature;
 pub mod files;
+pub mod github;
 mod level;
 pub mod memory;
 mod message;
@@ -39,6 +40,10 @@ pub use chat::{
 pub use cleanup::{bad_cleanup_pattern, cleanup_matches, cleanup_matches_any};
 pub use epic::bad_branch_name;
 pub use exchange::{Exchange, Link, LinkOrigin};
+pub use github::{
+    DraftKind, DraftState, GithubSettings, NewPrDraft, PrDraft, PrRead, PrThread, SendRequest,
+    ThreadIn,
+};
 pub use level::Level;
 pub use memory::{CommonRules, MemoryItem, RuleScope, RuleTarget};
 pub use model::*;
