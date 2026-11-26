@@ -92,6 +92,8 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         // ccc2 の終了（メニュー・⌘Q・Dock の「終了」・メニューバーのアイコン）では、エージェントもすべて止める
         cx.on_app_quit(|cx| {
+            // ccc2 が起動した ghtkn の agent は既定で止めない（設定で止めるとしたときだけ止める）
+            github::ghtkn::on_quit();
             workspace::stop_all(cx);
             async {}
         })

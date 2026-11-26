@@ -362,6 +362,9 @@ impl Hub {
         v["label"] = serde_json::Value::String(st.label());
         v["type"] = serde_json::Value::String(def.type_name().into());
         let _ = self.board.set_meta(&format!("{GH_SOURCE}{name}"), &v.to_string());
+        if matches!(st, SourceState::Ghtkn { .. }) && !cfg!(test) {
+            ghtkn::check_now();
+        }
         let class = st.class();
         let prev = self.told.insert(name.to_string(), class.clone());
         if prev.as_deref() != Some(class.as_str()) && !matches!(st, SourceState::Ok { .. } | SourceState::Unknown) {
@@ -420,6 +423,16 @@ impl Hub {
         let Ok(projects) = self.board.list_projects() else {
             return;
         };
+        // ghtkn の取り方を使う Project があれば、agent の見張りを起こす
+        let ghtkn_defs: Vec<SourceDef> = projects
+            .iter()
+            .filter_map(|p| self.board.project_github(p.id).ok().filter(|g| g.enabled))
+            .filter_map(|g| self.sources.source(g.source()))
+            .filter(|d| matches!(d, SourceDef::Ghtkn { .. }))
+            .collect();
+        if !ghtkn_defs.is_empty() && !cfg!(test) {
+            ghtkn::register(&ghtkn_defs);
+        }
         for p in projects {
             let Ok(g) = self.board.project_github(p.id) else {
                 continue;
