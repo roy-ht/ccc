@@ -79,6 +79,51 @@ pub(crate) const LAYOUT: Layout = Layout {
          ALTER TABLE reviews ADD COLUMN fork_base TEXT;",
         // 20: Project を作ったもの（human: 人間が画面で / main: Main session が人間の依頼で project_create で）
         "ALTER TABLE projects ADD COLUMN created_by TEXT NOT NULL DEFAULT 'human';",
+        // 21: フィーチャーブランチ（specs/ccc2/feature-branches.md）。Bundle を外し、閉じた Epic は自動で当て先へマージする。
+        //     features: Project の幹とフィーチャーブランチ（repo + name で 1 つ。Epic の当て先は epics.base_branch の名前）
+        //       kind: trunk / feature、state: open / in_review / merged / abandoned
+        //       parent_id: 分岐元（幹は NULL）、fork_rev: 分岐の時点、pr_rev: PR の時点、merged_rev: マージの時点
+        //       conflict: 載せ替えの衝突の印、merged_hint: 「マージされたようです」と知らせた先頭のコミット
+        //     projects: 幹の名前・幹への直接のマージ（1 = 許す）・PR のマージの方式・マージの前のテスト・既定の当て先
+        //     epics.hold: 閉じても自動でマージしない（マージの確認待ちにする）/ epics.review_fix: 凍結中のブランチへのレビュー対応
+        //     changes.blocked: マージを待っている理由（未コミットの変更・テストの失敗など）/ changes.attempts: 解消の失敗の回数
+        //     終わっていない Bundle は却下にし、終わっていない Change は勝手にマージせずマージの確認待ち（held）にする
+        "CREATE TABLE features (
+             id          INTEGER PRIMARY KEY,
+             project_id  INTEGER REFERENCES projects(id),
+             repo        TEXT NOT NULL,
+             name        TEXT NOT NULL,
+             kind        TEXT NOT NULL,
+             parent_id   INTEGER REFERENCES features(id),
+             fork_rev    TEXT,
+             state       TEXT NOT NULL,
+             pr_rev      TEXT,
+             merged_rev  TEXT,
+             pr_url      TEXT,
+             pr_number   INTEGER,
+             conflict    TEXT,
+             merged_hint TEXT,
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL,
+             UNIQUE(repo, name)
+         );
+         ALTER TABLE projects ADD COLUMN trunk TEXT;
+         ALTER TABLE projects ADD COLUMN trunk_merge INTEGER NOT NULL DEFAULT 1;
+         ALTER TABLE projects ADD COLUMN pr_merge_method TEXT NOT NULL DEFAULT 'squash';
+         ALTER TABLE projects ADD COLUMN merge_test TEXT NOT NULL DEFAULT '';
+         ALTER TABLE projects ADD COLUMN default_feature TEXT;
+         ALTER TABLE epics ADD COLUMN hold INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE epics ADD COLUMN review_fix INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE changes ADD COLUMN blocked TEXT;
+         ALTER TABLE changes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+         UPDATE bundles SET state = 'rejected',
+             result = COALESCE(result || '。', '') || 'Bundle を外したため却下にしました（フィーチャーブランチへの自動のマージに替わりました）',
+             updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000
+             WHERE state IN ('proposed', 'approved', 'created', 'failed');
+         UPDATE changes SET state = 'held', updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000
+             WHERE state IN ('stacked', 'bundled');
+         INSERT INTO meta (key, value) VALUES ('features.migrated_notice', '0')
+             ON CONFLICT(key) DO NOTHING;",
     ],
 };
 

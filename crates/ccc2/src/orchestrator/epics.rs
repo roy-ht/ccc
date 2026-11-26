@@ -22,11 +22,11 @@ impl Orchestrator {
             let Some(title) = self.board.take_checkpoint_request(t.id).ok().flatten() else {
                 continue;
             };
-            // 積めたら Main session にも知らせる（区切りは先に PR にするためのもの）。積めなかったら Epic の記録だけ
+            // 記録だけ（マージした・止まったときに、マージの順番待ちが知らせる）
             let (body, notify) = match stack::checkpoint_change(&self.board, t, &title) {
                 Ok(m) => {
                     self.shared().stack_rev += 1;
-                    (m, true)
+                    (m, false)
                 }
                 Err(e) => (format!("区切りの Change を積めませんでした: {e}"), false),
             };
@@ -470,7 +470,7 @@ impl Orchestrator {
         match stack::register_change(&self.board, t) {
             Ok(Some(msg)) => {
                 self.log(msg);
-                self.rebuild_integration_for(t);
+                self.shared().stack_rev += 1;
             }
             Ok(None) => {}
             Err(e) => {
@@ -478,19 +478,12 @@ impl Orchestrator {
                     ccc_msg(
                         Some(t.id),
                         MessageKind::Decision,
-                        format!("成果を変更スタックに積めませんでした: {e}"),
+                        format!("成果を記録できませんでした（マージしていません）: {e}"),
                     )
                     .notify(true),
                 );
             }
         }
-    }
-
-    pub(super) fn rebuild_integration_for(&mut self, t: &Epic) {
-        if let Err(e) = stack::rebuild_for_epic(&self.board, t) {
-            self.log(format!("統合ツリーを作れませんでした: {e}"));
-        }
-        self.shared().stack_rev += 1;
     }
 }
 

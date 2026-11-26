@@ -29,11 +29,6 @@ impl BoardApp {
                 .get_change(id)
                 .ok()
                 .map(|c| self.change_detail(&c, cx)),
-            Sel::Bundle(id) => self
-                .board
-                .get_bundle(id)
-                .ok()
-                .map(|b| self.bundle_detail(&b, cx)),
         }
     }
 
@@ -150,6 +145,9 @@ impl BoardApp {
                     .child(self.sel_text(format!("Epic #{id}"))),
             )
             .child(chip(t.state.label(), state_color(t.state)))
+            .when(t.hold, |d| {
+                d.child(chip("確かめてからマージ", theme::warn()))
+            })
             .child(div().flex_1())
             .child(button(
                 "explorer",
@@ -257,8 +255,40 @@ impl BoardApp {
             )
         })
         .when_some(t.known_base_branch().map(str::to_string), |d, b| {
-            d.child(self.meta_row("基準のブランチ", format!("{b}（分岐元・マージ先）")))
+            d.child(self.meta_row(
+                "当て先",
+                format!(
+                    "{b}（worktree の分岐元。閉じたらここへ自動でマージ）{}",
+                    if t.review_fix { "・レビュー対応" } else { "" }
+                ),
+            ))
         })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(self.meta_row(
+                    "マージ",
+                    if t.hold {
+                        "閉じても自動でマージせず、マージの確認待ちにする（ブランチの画面の「マージする」で決める）".to_string()
+                    } else {
+                        "閉じたら当て先へ自動でマージする".to_string()
+                    },
+                )))
+                .when(!t.state.is_finished(), |d| {
+                    d.child(button(
+                        "epic-hold",
+                        if t.hold {
+                            "自動でマージする"
+                        } else {
+                            "確かめてからマージする"
+                        },
+                        if t.hold { theme::dim() } else { theme::warn() },
+                        cx.listener(move |this, _, _, cx| this.toggle_epic_hold(id, cx)),
+                    ))
+                }),
+        )
         .when_some(t.branch_removed.clone(), |d, h| {
             d.child(self.meta_row(
                 "片付け",

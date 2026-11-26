@@ -324,7 +324,7 @@ pub fn deliver_mac_alerts(cx: &mut App) {
     }
 }
 
-/// 通知を押したとき: そのアカウントのウィンドウを開き、対象（Epic・Bundle）を選ぶ。
+/// 通知を押したとき: そのアカウントのウィンドウを開き、対象（Epic・Change）を選ぶ。
 pub fn open_from_notification(tag: &str, cx: &mut App) {
     let Some((account, kind, n)) = crate::alerts::parse_tag(tag) else {
         return;
@@ -344,7 +344,9 @@ pub fn open_from_notification(tag: &str, cx: &mut App) {
     // 画面の選択は、画面確認の命令と同じ操作で行う（ui/app/dev.rs）
     let cmds: Vec<String> = match kind.as_str() {
         "epic" => vec!["view board".into(), format!("select epic {n}")],
-        "bundle" => vec!["view stack".into(), format!("select bundle {n}")],
+        "change" => vec!["view stack".into(), format!("select change {n}")],
+        // Bundle は外した（前に出した通知はブランチの画面を開くだけ）
+        "bundle" => vec!["view stack".into()],
         "main" => vec!["side main".into()],
         _ => vec![],
     };

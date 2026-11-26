@@ -1,165 +1,113 @@
-//! 変更スタック（Change と Bundle）の一覧と、それぞれの詳細。
+//! ブランチの画面（Project ごとの幹とフィーチャーブランチの木と、それぞれを当て先とする Change）と、
+//! Change の詳細（specs/ccc2/feature-branches.md 8 章）。
 
 use super::*;
+use ccc2_mcp::features;
+
+/// 「フィーチャーブランチを作る…」の欄。
+pub(super) struct FeatureForm {
+    pub project_id: i64,
+    /// 分岐元（None は幹）
+    pub parent: Option<i64>,
+    /// 既定の当て先にするか
+    pub default: bool,
+    pub error: Option<String>,
+}
+
+/// 確かめてから行う、フィーチャーブランチへの操作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FeatureAsk {
+    /// 取り下げ
+    Abandon(i64),
+    /// PR がマージされた（後継のブランチの名前〔None は子が 1 つならその子〕と、手元の分岐元に
+    /// まだ入っていなくてもマージ済みにするか）
+    Merged {
+        id: i64,
+        successor: Option<String>,
+        force: bool,
+    },
+}
+
+impl FeatureAsk {
+    pub(super) fn id(&self) -> i64 {
+        match self {
+            FeatureAsk::Abandon(id) | FeatureAsk::Merged { id, .. } => *id,
+        }
+    }
+}
+
+/// 確かめの欄（と、行ってみて断られたときの文）。
+#[derive(Debug, Clone)]
+pub(super) struct FeatureConfirm {
+    pub ask: FeatureAsk,
+    pub error: Option<String>,
+}
+
+/// すぐに行う、フィーチャーブランチへの操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FeatureOp {
+    /// PR に出した（レビュー待ち）
+    InReview,
+    /// 作業に戻す
+    Open,
+    /// 既定の当て先にする
+    Default,
+    /// 分岐元の今の先頭へ載せ替える
+    Restack,
+}
+
+impl FeatureOp {
+    /// 開発用の命令（`feature <操作> <名前>`）で使う名前。
+    pub(super) fn parse(s: &str) -> Option<FeatureOp> {
+        match s {
+            "review" => Some(FeatureOp::InReview),
+            "open" => Some(FeatureOp::Open),
+            "default" => Some(FeatureOp::Default),
+            "restack" => Some(FeatureOp::Restack),
+            _ => None,
+        }
+    }
+}
 
 impl BoardApp {
     pub(super) fn stack_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div()
-            .id("stack")
-            .flex()
-            .flex_col()
-            .size_full()
-            .p_3()
-            .gap_4()
-            .overflow_y_scroll()
-            .when(!self.stacks.is_empty(), |d| {
-                d.child(self.stack_filter_bar(cx))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child("取り込み済みの判定は 1 分ごとに行います"),
-                    )
-                    .child(div().flex_1())
-                    .child(button(
-                        "stack-refresh",
-                        "今すぐ確かめる",
-                        theme::dim(),
-                        cx.listener(|this, _, _, _| {
-                            let _ = this.tx.send(Cmd::RefreshStack);
-                        }),
-                    )),
-            );
-        if self.stacks.is_empty() {
-            root = root.child(
-                div()
-                    .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme::border())
-                    .text_color(theme::dim())
-                    .child("変更スタックは空です。worktree を使った Epic が完了すると、その成果が Change としてここに積まれます。Main session が PR・マージの単位（Bundle）を提案したら、ここで承認します（PR 用ブランチを作るか、分岐元のブランチへマージするかを選べます）。Change をチェックボックスで選んで、自分で Bundle を作ることもできます。"),
-            );
-        }
-        // Project 名でまとめる（stack_groups。Bundle はリポジトリごとなので、まとまりの中はリポジトリの枠のまま）
-        // 絞り込みで何も見えなくなったリポジトリ・まとまりは出さない（隠れた件数は一番上の欄に出る）
-        let filter = self.stack_filter;
-        let mut shown_any = false;
-        for (pids, idx) in stack_groups(&self.stacks, &self.epics, &self.projects) {
-            // ボードの未取り込みのマークから開いたときは、その Project のまとまりだけを出す
-            if !self.stack_project.is_none_or(|pid| pids.contains(&pid)) {
-                continue;
-            }
-            let repos: Vec<(&RepoStack, stack_filter::Visible)> = idx
-                .into_iter()
-                .map(|i| &self.stacks[i])
-                .map(|rs| (rs, filter.visible(rs)))
-                .filter(|(_, v)| !v.bundles.is_empty() || !v.changes.is_empty())
-                .collect();
-            if repos.is_empty() {
-                continue;
-            }
-            shown_any = true;
-            root = root.child(self.stack_group_head(&pids));
-            for (rs, v) in repos {
-                // Bundle を先に、含まれる Change をその下に入れ子にして並べる
-                // （入れ子の Change は Bundle に付いていく。Change 自身の状態では絞らない）
-                let mut bundles = div().flex().flex_col().gap_2();
-                for b in &v.bundles {
-                    bundles = bundles.child(self.bundle_card(b, &rs.changes, cx));
-                }
-                let mut changes = div().flex().flex_col().gap_1();
-                for c in &v.changes {
-                    // Change 側には、所属する Bundle を出す
-                    let owners: Vec<&Bundle> = rs
-                        .bundles
-                        .iter()
-                        .filter(|b| b.change_ids.contains(&c.id))
-                        .collect();
-                    changes = changes.child(self.change_row(c, &owners, false, cx));
-                }
-                root = root.child(
+        let groups = stack_groups(&self.stacks, &self.epics, &self.projects);
+        let mut root =
+            div()
+                .id("stack")
+                .flex()
+                .flex_col()
+                .size_full()
+                .p_3()
+                .gap_4()
+                .overflow_y_scroll()
+                .child(self.stack_filter_bar(cx))
+                .child(
                     div()
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .gap_2()
-                        .p_3()
-                        .rounded_lg()
-                        .bg(theme::panel())
-                        .border_1()
-                        .border_color(theme::border())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(theme::dim())
-                                        .child(format!("リポジトリ {}", short_path(&rs.repo))),
-                                )
-                                .child(chip(
-                                    &format!(
-                                        "基準 {}",
-                                        if rs.bases.is_empty() {
-                                            "?".to_string()
-                                        } else {
-                                            rs.bases.join("・")
-                                        }
-                                    ),
-                                    theme::dim(),
-                                ))
-                                .child(div().text_xs().text_color(theme::muted()).child(format!(
-                                    "統合ツリー {}",
-                                    stack::integration_ref(&self.board, "<基準のブランチ>")
-                                ))),
-                        )
-                        .child(section_title(
-                            "Bundle（PR・マージの単位）と、含まれる Change",
+                        .child(div().text_xs().text_color(theme::dim()).child(
+                            "マージの状況と「マージされたようです」の判定は 1 分ごとに行います",
                         ))
-                        .child(if v.bundles.is_empty() {
-                            div()
-                                .text_xs()
-                                .text_color(theme::dim())
-                                .child(if rs.bundles.is_empty() {
-                                    "まだ提案はありません".to_string()
-                                } else {
-                                    format!(
-                                        "絞り込みで見せる状態の Bundle はありません（{} 件が隠れています）",
-                                        v.hidden.bundles
-                                    )
-                                })
-                                .into_any_element()
-                        } else {
-                            bundles.into_any_element()
-                        })
-                        .child(section_title("Change（Epic の成果）"))
-                        .child(self.pick_bar(&rs.repo, cx))
-                        .child(if v.changes.is_empty() {
-                            div()
-                                .text_xs()
-                                .text_color(theme::dim())
-                                .child(format!(
-                                    "絞り込みで見せる状態の Change はありません（{} 件が隠れています）",
-                                    v.hidden.changes
-                                ))
-                                .into_any_element()
-                        } else {
-                            changes.into_any_element()
-                        }),
+                        .child(div().flex_1())
+                        .child(button(
+                            "stack-refresh",
+                            "今すぐ確かめる",
+                            theme::dim(),
+                            cx.listener(|this, _, _, _| {
+                                let _ = this.tx.send(Cmd::RefreshStack);
+                            }),
+                        )),
                 );
-            }
-        }
-        if !self.stacks.is_empty() && !shown_any {
+        let mut ps: Vec<&Project> = self
+            .projects
+            .iter()
+            .filter(|p| !p.is_remote())
+            .filter(|p| self.stack_project.is_none_or(|id| id == p.id))
+            .collect();
+        ps.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        if ps.is_empty() && self.stacks.is_empty() {
             root = root.child(
                 div()
                     .p_4()
@@ -167,23 +115,81 @@ impl BoardApp {
                     .border_1()
                     .border_color(theme::border())
                     .text_color(theme::dim())
-                    .child(if self.stack_project.is_some() {
-                        "この Project には、絞り込みで見せる状態のものはありません。一番上の欄で、見せる状態にチェックを入れるか、Project の絞り込みを解除してください。"
-                    } else {
-                        "絞り込みで見せる状態のものはありません。一番上の欄で、見せる状態にチェックを入れてください。"
-                    }),
+                    .child("ブランチはまだありません。Project を作ると、その幹とフィーチャーブランチをここで管理できます。Epic を閉じると、その成果が Change として当て先のブランチへ自動でマージされます。"),
             );
+        }
+        for p in ps {
+            let changes: Vec<&Change> = groups
+                .iter()
+                .filter(|(pids, _)| pids.contains(&p.id))
+                .flat_map(|(_, idx)| idx.iter().flat_map(|i| self.stacks[*i].changes.iter()))
+                .collect();
+            root = root.child(self.project_branches(p, &changes, cx));
+        }
+        // どの Project にも当たらないリポジトリの Change（リポジトリごと）
+        if self.stack_project.is_none() {
+            let repos: Vec<(&RepoStack, Vec<&Change>)> = groups
+                .iter()
+                .filter(|(pids, _)| pids.is_empty())
+                .flat_map(|(_, idx)| idx.iter().map(|i| &self.stacks[*i]))
+                .map(|rs| {
+                    let shown = rs
+                        .changes
+                        .iter()
+                        .filter(|c| self.stack_filter.shows_change(c))
+                        .collect::<Vec<_>>();
+                    (rs, shown)
+                })
+                .filter(|(_, v)| !v.is_empty())
+                .collect();
+            if !repos.is_empty() {
+                let mut list = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(theme::panel())
+                    .border_1()
+                    .border_color(theme::border())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(15.))
+                            .child("Project なし"),
+                    );
+                for (rs, shown) in repos {
+                    list = list.child(div().mt_1().text_xs().text_color(theme::dim()).child(
+                        format!(
+                            "リポジトリ {}（当て先 {}）",
+                            short_path(&rs.repo),
+                            if rs.bases.is_empty() {
+                                "?".to_string()
+                            } else {
+                                rs.bases.join("・")
+                            }
+                        ),
+                    ));
+                    for c in shown {
+                        list = list.child(self.change_row(c, "orphan", true, cx));
+                    }
+                }
+                root = root.child(list);
+            }
         }
         root
     }
 
-    /// 変更スタックの一番上の、状態による絞り込みの欄。
-    /// 項目ごとにチェックボックスと件数（Bundle・Change）を出し、隠れている件数を右に出す。
-    /// Change を選ぶチェックボックス（行の左）と取り違えないよう、「表示する状態」の見出しを付けた枠にまとめ、
-    /// 丸みのある札の形にする。
+    /// 一番上の、状態による絞り込みの欄。
+    /// 項目ごとにチェックボックスと件数（フィーチャーブランチ・Change）を出し、隠れている件数を右に出す。
     fn stack_filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let f = self.stack_filter;
-        let counts = stack_filter::counts(self.stacks_in_view());
+        let counts = stack_filter::counts(
+            self.stacks_in_view()
+                .into_iter()
+                .flat_map(|rs| rs.changes.iter()),
+            self.features_in_view(),
+        );
         let hidden: usize = stack_filter::Kind::ALL
             .iter()
             .zip(counts.iter())
@@ -211,13 +217,7 @@ impl BoardApp {
             );
         for (k, n) in stack_filter::Kind::ALL.into_iter().zip(counts) {
             let on = f.shows(k);
-            let detail = if n.bundles > 0 && n.changes > 0 {
-                format!("Bundle {}・Change {}", n.bundles, n.changes)
-            } else if n.bundles > 0 {
-                format!("Bundle {}", n.bundles)
-            } else {
-                format!("Change {}", n.changes)
-            };
+            let detail = format!("ブランチ {}・Change {}", n.features, n.changes);
             bar = bar.child(
                 div()
                     .id(("stack-filter", k as u64))
@@ -300,7 +300,7 @@ impl BoardApp {
         bar.into_any_element()
     }
 
-    /// 変更スタックの画面に出すリポジトリ（Project で絞り込んでいればその Project のものだけ）。
+    /// 画面に出すリポジトリ（Project で絞り込んでいればその Project のものだけ）。
     fn stacks_in_view(&self) -> Vec<&RepoStack> {
         let Some(pid) = self.stack_project else {
             return self.stacks.iter().collect();
@@ -313,128 +313,701 @@ impl BoardApp {
             .collect()
     }
 
-    /// 変更スタックの、Project のまとまりの見出し（ボードの Project の見出しと同じ色の印と表題）。
-    fn stack_group_head(&self, pids: &[i64]) -> AnyElement {
-        let ps: Vec<&Project> = pids.iter().filter_map(|id| self.project(*id)).collect();
-        let color = ps.first().map_or(theme::dim(), |p| rgb(p.color));
-        let title = if ps.is_empty() {
-            "Project なし".to_string()
-        } else {
-            ps.iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" ・ ")
+    /// 画面に出すブランチ（Project で絞り込んでいればその Project のものだけ）。
+    fn features_in_view(&self) -> Vec<&Feature> {
+        self.features
+            .iter()
+            .filter(|f| {
+                f.project_id.is_some_and(|id| {
+                    self.stack_project.is_none_or(|p| p == id)
+                        && self.project(id).is_some_and(|p| !p.is_remote())
+                })
+            })
+            .collect()
+    }
+
+    /// 1 つの Project の枠: 見出し（幹・直接のマージ・作る欄）と、ブランチの木と、木に当たらない Change。
+    fn project_branches(
+        &self,
+        p: &Project,
+        changes: &[&Change],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pid = p.id;
+        let feats: Vec<&Feature> = self
+            .features
+            .iter()
+            .filter(|f| f.project_id == Some(pid))
+            .collect();
+        let mut roots: Vec<&Feature> = feats
+            .iter()
+            .copied()
+            .filter(|f| {
+                f.parent_id
+                    .is_none_or(|parent| !feats.iter().any(|x| x.id == parent))
+            })
+            .collect();
+        roots.sort_by_key(|f| (!f.is_trunk(), f.id));
+        let mut rows: Vec<AnyElement> = vec![];
+        for r in roots {
+            self.feature_tree(p, &feats, changes, r, 0, &mut rows, cx);
+        }
+        // 管理しているブランチに当たらない Change（当て先ごと）
+        let claimed = |c: &Change| {
+            feats
+                .iter()
+                .any(|f| f.repo == c.repo && f.name == c.base_branch)
         };
+        let mut others: Vec<&Change> = changes
+            .iter()
+            .copied()
+            .filter(|c| !claimed(c) && self.stack_filter.shows_change(c))
+            .collect();
+        others.sort_by(|a, b| a.base_branch.cmp(&b.base_branch).then(a.id.cmp(&b.id)));
+        let mut last: Option<&str> = None;
+        for c in others {
+            if last != Some(c.base_branch.as_str()) {
+                last = Some(c.base_branch.as_str());
+                let name = if c.base_branch.is_empty() {
+                    "（分からない）".to_string()
+                } else {
+                    c.base_branch.clone()
+                };
+                let what = if p.trunk.as_deref() == Some(c.base_branch.as_str()) {
+                    "幹"
+                } else {
+                    "管理していないブランチ"
+                };
+                rows.push(
+                    div()
+                        .mt_1()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(format!("当て先 {name}（{what}）"))
+                        .into_any_element(),
+                );
+            }
+            rows.push(self.change_row(c, &format!("p{pid}"), true, cx));
+        }
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child(if feats.is_empty() {
+                        "ブランチの記録はまだありません（フィーチャーブランチを作るか、Epic を当てると幹を記録します）"
+                    } else {
+                        "絞り込みで見せる状態のものはありません"
+                    })
+                    .into_any_element(),
+            );
+        }
+        let form = self
+            .feature_form
+            .as_ref()
+            .filter(|f| f.project_id == pid)
+            .map(|f| self.feature_form_view(p, &feats, f, cx));
         div()
             .flex()
-            .flex_shrink_0()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .bg(theme::panel())
+            .border_1()
+            .border_color(theme::border())
+            .child(self.project_branch_head(p, form.is_some(), cx))
+            .children(form)
+            .child(div().flex().flex_col().gap_1().children(rows))
+            .into_any_element()
+    }
+
+    /// Project の見出し（ボードの Project の見出しと同じ色の印と名前・幹と直接のマージ・ボタン）。
+    fn project_branch_head(
+        &self,
+        p: &Project,
+        form_open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pid = p.id;
+        div()
+            .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
-            .mt_1()
-            .child(div().w(px(4.)).h(px(18.)).rounded_sm().bg(color))
+            .child(div().w(px(4.)).h(px(18.)).rounded_sm().bg(rgb(p.color)))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(15.))
-                    .child(title),
+                    .child(p.name.clone()),
             )
-            .when(ps.len() > 1, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::dim())
-                        .child("（1 つのリポジトリを複数の Project が使っています）"),
-                )
-            })
+            .child(chip(
+                &format!(
+                    "幹 {}",
+                    p.trunk.as_deref().unwrap_or("（まだ決めていません）")
+                ),
+                theme::dim(),
+            ))
+            .child(chip(
+                if p.trunk_merge {
+                    "幹への直接のマージ: 許す"
+                } else {
+                    "幹への直接のマージ: 許さない"
+                },
+                if p.trunk_merge {
+                    theme::dim()
+                } else {
+                    theme::warn()
+                },
+            ))
+            .child(chip(
+                &format!("PR のマージの方式 {}", p.pr_merge_method.label()),
+                theme::dim(),
+            ))
+            .child(div().flex_1())
+            .child(button(
+                &format!("feature-form-{pid}"),
+                if form_open {
+                    "作るのをやめる"
+                } else {
+                    "フィーチャーブランチを作る…"
+                },
+                theme::accent(),
+                cx.listener(move |this, _, _, cx| {
+                    let open = this
+                        .feature_form
+                        .as_ref()
+                        .is_some_and(|f| f.project_id == pid);
+                    this.open_feature_form((!open).then_some(pid), cx)
+                }),
+            ))
+            .child(button(
+                &format!("feature-project-{pid}"),
+                "Project の設定…",
+                theme::dim(),
+                cx.listener(move |this, _, _, cx| this.open_project_form(Some(pid), cx)),
+            ))
             .into_any_element()
     }
 
-    /// Change の一覧の上の、選択の欄（選んでいる件数・選択の解除・選んだ Change への操作）。
-    fn pick_bar(&self, repo: &str, cx: &mut Context<Self>) -> AnyElement {
-        let here = self.picked_repo() == Some(repo);
-        let n = self.picked.len();
-        let bar = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(if here && n > 0 {
-                theme::accent()
-            } else {
-                theme::border()
-            });
-        if n == 0 {
-            return bar
-                .child(div().flex_1().min_w_0().text_xs().text_color(theme::dim()).child(
-                    "チェックボックスで Change を選ぶと、まとめて Bundle にできます（積み上げ中・PR 準備済みの Change だけ。取り込み済み・取り下げた Change は選べません）",
-                ))
-                .into_any_element();
+    /// ブランチの木を、`node` から下へ行にして `out` に足す。
+    /// 絞り込みで隠れたブランチの子は、隠れたブランチの深さのまま出す。
+    #[allow(clippy::too_many_arguments)]
+    fn feature_tree(
+        &self,
+        p: &Project,
+        feats: &[&Feature],
+        changes: &[&Change],
+        node: &Feature,
+        depth: usize,
+        out: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        let mine: Vec<&Change> = changes
+            .iter()
+            .copied()
+            .filter(|c| c.repo == node.repo && c.base_branch == node.name)
+            .collect();
+        let shown: Vec<&Change> = mine
+            .iter()
+            .copied()
+            .filter(|c| self.stack_filter.shows_change(c))
+            .collect();
+        let visible = self.stack_filter.shows_feature(node) || !shown.is_empty();
+        if visible {
+            out.push(self.feature_block(p, feats, node, &mine, &shown, depth, cx));
         }
-        if !here {
-            return bar
-                .child(div().flex_1().min_w_0().text_xs().text_color(theme::dim()).child(format!(
-                    "別のリポジトリで {n} 件選んでいます（Bundle はリポジトリごとなので、ここの Change は一緒に選べません）"
-                )))
-                .child(button(
-                    "pick-clear-other",
-                    "選択を解除",
-                    theme::dim(),
-                    cx.listener(|this, _, _, cx| this.clear_picked(cx)),
-                ))
-                .into_any_element();
+        // 分岐元が輪になった記録でも止まるように、深さに上限を置く
+        if depth > 16 {
+            return;
         }
-        let ids: Vec<String> = self.picked.iter().map(|i| format!("#{i}")).collect();
-        let mut col = div().flex().flex_col().gap_2().child(
-            bar.child(chip(&format!("{n} 件選択中"), theme::accent()))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme::dim())
-                        .child(format!("Change {}", ids.join("・"))),
-                )
-                .child(button(
-                    "pick-clear",
-                    "選択を解除",
-                    theme::dim(),
-                    cx.listener(|this, _, _, cx| this.clear_picked(cx)),
-                ))
-                .child(button(
-                    "pick-bundle",
-                    if self.bundle_form.is_some() {
-                        "Bundle にするのをやめる"
-                    } else {
-                        "Bundle にする…"
-                    },
-                    theme::ok(),
-                    cx.listener(|this, _, _, cx| this.toggle_bundle_form(cx)),
-                )),
-        );
-        if let Some(mode) = self.bundle_form {
-            col = col.child(self.bundle_form_view(n, mode, cx));
+        let next = if visible { depth + 1 } else { depth };
+        for k in feats.iter().filter(|x| x.parent_id == Some(node.id)) {
+            self.feature_tree(p, feats, changes, k, next, out, cx);
         }
-        col.into_any_element()
     }
 
-    /// 選んだ Change から Bundle を作る欄（タイトルと、行うこと = mode）。
-    fn bundle_form_view(&self, n: usize, mode: BundleMode, cx: &mut Context<Self>) -> AnyElement {
-        let pick = |key: &'static str, label: &'static str, m: BundleMode| {
+    /// ブランチの行と、その下の確かめの欄と、それを当て先とする Change。
+    #[allow(clippy::too_many_arguments)]
+    fn feature_block(
+        &self,
+        p: &Project,
+        feats: &[&Feature],
+        f: &Feature,
+        mine: &[&Change],
+        shown: &[&Change],
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = f.id;
+        let trunk = f.is_trunk();
+        let is_default = p.default_feature.as_deref() == Some(f.name.as_str());
+        let open_changes = mine.iter().filter(|c| c.state.is_open()).count();
+        let epics: Vec<i64> = self
+            .epics
+            .iter()
+            .filter(|e| {
+                e.project_id == f.project_id
+                    && e.base_branch.as_deref() == Some(f.name.as_str())
+                    && !e.state.is_finished()
+            })
+            .map(|e| e.id)
+            .collect();
+        let hint = f.state == FeatureState::InReview && f.merged_hint.is_some();
+        let state_chip = if trunk {
+            chip("幹", feature_color(f))
+        } else {
+            chip(f.state.label(), feature_color(f))
+        };
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py(px(6.))
+            .rounded_md()
+            .border_1()
+            .border_color(if f.conflict.is_some() {
+                theme::danger()
+            } else if hint {
+                theme::warn()
+            } else {
+                theme::border()
+            })
+            .bg(theme::card())
+            .when(depth > 0, |d| {
+                d.child(div().text_color(theme::muted()).child("└"))
+            })
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(f.state.is_finished(), |d| d.text_color(theme::dim()))
+                    .child(f.name.clone()),
+            )
+            .child(state_chip)
+            .when(is_default, |d| {
+                d.child(chip("★ 既定の当て先", theme::accent()))
+            })
+            .when_some(f.pr_number, |d, n| {
+                d.child(chip(&format!("PR #{n}"), theme::dim()))
+            })
+            .when(f.pr_number.is_none() && f.pr_url.is_some(), |d| {
+                d.child(chip("PR", theme::dim()))
+            })
+            .when(hint, |d| {
+                d.child(chip("マージされたようです", theme::warn()))
+            })
+            .when(f.conflict.is_some(), |d| {
+                d.child(chip("載せ替えの衝突", theme::danger()))
+            });
+        for e in epics.iter().take(5).copied() {
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("feature-{id}-epic-{e}")))
+                    .cursor_pointer()
+                    .hover(|d| d.opacity(0.75))
+                    .child(chip(&format!("Epic #{e}"), theme::accent()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Epic(e), cx))),
+            );
+        }
+        if epics.len() > 5 {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child(format!("ほか Epic {} 件", epics.len() - 5)),
+            );
+        }
+        if open_changes > 0 {
+            row = row.child(chip(
+                &format!("片付いていない成果 {open_changes}"),
+                theme::accent(),
+            ));
+        }
+        row = row.child(div().flex_1());
+        let key = |s: &str| format!("feature-{s}-{id}");
+        let op = |s: &str, label: &str, color: Rgba, op: FeatureOp| {
             button(
-                key,
-                &format!("{}{label}", if mode == m { "● " } else { "○ " }),
-                if mode == m { theme::ok() } else { theme::dim() },
-                cx.listener(move |this, _, _, cx| {
-                    this.bundle_form = Some(m);
-                    cx.notify();
-                }),
+                &key(s),
+                label,
+                color,
+                cx.listener(move |this, _, _, cx| this.feature_op(id, op, cx)),
             )
             .into_any_element()
         };
+        let mut buttons: Vec<AnyElement> = vec![];
+        if trunk {
+            if p.trunk_merge && !is_default {
+                buttons.push(op(
+                    "default",
+                    "既定にする",
+                    theme::dim(),
+                    FeatureOp::Default,
+                ));
+            }
+        } else {
+            match f.state {
+                FeatureState::Open => {
+                    buttons.push(op(
+                        "review",
+                        "PR に出した",
+                        theme::warn(),
+                        FeatureOp::InReview,
+                    ));
+                    if !is_default {
+                        buttons.push(op(
+                            "default",
+                            "既定にする",
+                            theme::dim(),
+                            FeatureOp::Default,
+                        ));
+                    }
+                }
+                FeatureState::InReview => {
+                    buttons.push(op("open", "作業に戻す", theme::dim(), FeatureOp::Open));
+                    buttons.push(
+                        button(
+                            &key("merged"),
+                            "マージされた…",
+                            if hint { theme::warn() } else { theme::ok() },
+                            cx.listener(move |this, _, _, cx| {
+                                this.ask_feature(
+                                    Some(FeatureAsk::Merged {
+                                        id,
+                                        successor: None,
+                                        force: false,
+                                    }),
+                                    cx,
+                                )
+                            }),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                _ => {}
+            }
+            if !f.state.is_finished() {
+                buttons.push(op(
+                    "restack",
+                    "載せ替える",
+                    theme::dim(),
+                    FeatureOp::Restack,
+                ));
+            }
+            if f.state == FeatureState::Open {
+                buttons.push(
+                    button(
+                        &key("abandon"),
+                        "取り下げ…",
+                        theme::danger(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.ask_feature(Some(FeatureAsk::Abandon(id)), cx)
+                        }),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        row = row.children(buttons);
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pl(px(depth as f32 * 24.))
+            .child(row);
+        if let Some(c) = &f.conflict {
+            block = block.child(div().pl_3().text_xs().text_color(theme::danger()).child(
+                self.notice(
+                    &format!("feature-conflict-{id}"),
+                    &format!("載せ替えで衝突しました: {c}（ccc2 が解消の Epic を起こします）"),
+                    cx,
+                ),
+            ));
+        }
+        if let Some(confirm) = self.feature_confirm.as_ref().filter(|c| c.ask.id() == id) {
+            block = block.child(self.feature_confirm_view(p, feats, f, confirm, cx));
+        }
+        if !shown.is_empty() {
+            let mut list = div().flex().flex_col().gap_1().pl_4();
+            for c in shown {
+                list = list.child(self.change_row(c, &format!("f{id}"), false, cx));
+            }
+            block = block.child(list);
+        }
+        block.into_any_element()
+    }
+
+    /// 「取り下げ…」「マージされた…」の確かめの欄。
+    fn feature_confirm_view(
+        &self,
+        p: &Project,
+        feats: &[&Feature],
+        f: &Feature,
+        confirm: &FeatureConfirm,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = f.id;
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .ml_4()
+            .p_3()
+            .rounded_lg()
+            .border_1();
+        let error = confirm.error.clone();
+        match &confirm.ask {
+            FeatureAsk::Abandon(_) => {
+                panel = panel
+                    .border_color(theme::danger())
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                        "{} を取り下げます。よろしいですか？",
+                        f.name
+                    )))
+                    .child(div().text_xs().text_color(theme::dim()).child(
+                        "ブランチは消しません。当たっている終わっていない Epic か、片付いていない Change があると取り下げられません（先に付け替えるか、中止・取り下げしてください）。",
+                    ));
+            }
+            FeatureAsk::Merged {
+                successor, force, ..
+            } => {
+                let parent = f
+                    .parent_id
+                    .and_then(|pid| feats.iter().find(|x| x.id == pid))
+                    .map_or("（分からない）".to_string(), |x| x.name.clone());
+                let kids: Vec<&Feature> = feats
+                    .iter()
+                    .copied()
+                    .filter(|x| x.parent_id == Some(id) && !x.state.is_finished())
+                    .collect();
+                let epics: Vec<String> = self
+                    .epics
+                    .iter()
+                    .filter(|e| {
+                        e.project_id == f.project_id
+                            && e.base_branch.as_deref() == Some(f.name.as_str())
+                            && !e.state.is_finished()
+                    })
+                    .map(|e| format!("Epic #{}", e.id))
+                    .collect();
+                let changes: Vec<String> = self
+                    .stacks
+                    .iter()
+                    .flat_map(|rs| rs.changes.iter())
+                    .filter(|c| c.base_branch == f.name && c.state.is_open())
+                    .map(|c| format!("Change #{}", c.id))
+                    .collect();
+                let leftovers: Vec<String> = epics.into_iter().chain(changes).collect();
+                let auto = (kids.len() == 1).then(|| kids[0].name.clone());
+                let chosen = successor.clone().or(auto.clone());
+                // 後継に選べるもの: 子を先に、ほかの終わっていないブランチ（幹は直接のマージを許すときだけ）
+                let mut cands: Vec<&Feature> = kids.clone();
+                cands.extend(feats.iter().copied().filter(|x| {
+                    x.id != id
+                        && !x.state.is_finished()
+                        && !kids.iter().any(|k| k.id == x.id)
+                        && (!x.is_trunk() || p.trunk_merge)
+                }));
+                let force = *force;
+                let mut pick = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child("後継のブランチ"),
+                    )
+                    .child(button(
+                        &format!("merged-succ-auto-{id}"),
+                        &format!(
+                            "{}自動（子が 1 つならその子{}）",
+                            if successor.is_none() { "● " } else { "○ " },
+                            auto.as_ref().map_or(String::new(), |a| format!(": {a}"))
+                        ),
+                        if successor.is_none() {
+                            theme::ok()
+                        } else {
+                            theme::dim()
+                        },
+                        cx.listener(move |this, _, _, cx| this.set_merge_successor(None, cx)),
+                    ));
+                for (i, c) in cands.iter().enumerate() {
+                    let on = successor.as_deref() == Some(c.name.as_str());
+                    let name = c.name.clone();
+                    pick = pick.child(button(
+                        &format!("merged-succ-{id}-{i}"),
+                        &format!("{}{}", if on { "● " } else { "○ " }, c.name),
+                        if on { theme::ok() } else { theme::dim() },
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_merge_successor(Some(name.clone()), cx)
+                        }),
+                    ));
+                }
+                panel = panel
+                    .border_color(theme::warn())
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                        "{} の PR がマージされたことを確かめます",
+                        f.name
+                    )))
+                    .child(div().text_xs().text_color(theme::dim()).child(format!(
+                        "分岐元 {parent}。手元の {parent} にマージの内容が入っているかを見てからマージ済みにします（ccc2 は fetch しません。古ければ先に git pull してください）。ブランチは消しません。"
+                    )))
+                    .child(self.plain_row(
+                        "載せ替える子",
+                        if kids.is_empty() {
+                            "無し".to_string()
+                        } else {
+                            kids.iter().map(|k| k.name.clone()).collect::<Vec<_>>().join("・")
+                        },
+                    ))
+                    .child(self.plain_row(
+                        "付け替えるもの",
+                        if leftovers.is_empty() {
+                            "無し".to_string()
+                        } else {
+                            leftovers.join("・")
+                        },
+                    ))
+                    .child(self.plain_row(
+                        "付け替え先",
+                        match (&chosen, leftovers.is_empty()) {
+                            (Some(s), _) => s.clone(),
+                            (None, true) => "（付け替えるものが無いので要りません）".into(),
+                            (None, false) => "決まっていません。後継のブランチを選んでください".into(),
+                        },
+                    ))
+                    .child(pick)
+                    .child(div().flex().child(button(
+                        &format!("merged-force-{id}"),
+                        &format!(
+                            "{} 手元の {parent} にまだ入っていなくてもマージ済みにする（子は載せ替えない）",
+                            if force { "☑" } else { "☐" }
+                        ),
+                        if force { theme::warn() } else { theme::dim() },
+                        cx.listener(|this, _, _, cx| this.toggle_merge_force(cx)),
+                    )));
+            }
+        }
+        if let Some(e) = error {
+            panel = panel.child(
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::danger())
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child(self.notice(&format!("feature-confirm-error-{id}"), &e, cx)),
+            );
+        }
+        let (label, color) = match confirm.ask {
+            FeatureAsk::Abandon(_) => ("取り下げる", theme::danger()),
+            FeatureAsk::Merged { .. } => ("マージ済みにする", theme::ok()),
+        };
+        panel
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button(
+                        &format!("feature-confirm-{id}"),
+                        label,
+                        color,
+                        cx.listener(|this, _, _, cx| this.confirm_feature(cx)),
+                    ))
+                    .child(button(
+                        &format!("feature-confirm-cancel-{id}"),
+                        "やめる",
+                        theme::dim(),
+                        cx.listener(|this, _, _, cx| this.ask_feature(None, cx)),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// 確かめの欄の 1 行（左に項目名、右に値）。
+    fn plain_row(&self, label: &str, value: String) -> AnyElement {
+        div()
+            .flex()
+            .gap_2()
+            .text_xs()
+            .child(
+                div()
+                    .w(px(90.))
+                    .flex_shrink_0()
+                    .text_color(theme::dim())
+                    .child(label.to_string()),
+            )
+            .child(div().flex_1().min_w_0().child(value))
+            .into_any_element()
+    }
+
+    /// 「フィーチャーブランチを作る…」の欄（名前・分岐元・既定の当て先にするか）。保存・やめるは下に置く。
+    fn feature_form_view(
+        &self,
+        p: &Project,
+        feats: &[&Feature],
+        form: &FeatureForm,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let trunk_name = feats
+            .iter()
+            .find(|f| f.is_trunk())
+            .map(|f| f.name.clone())
+            .or_else(|| p.trunk.clone())
+            .unwrap_or_else(|| "（ccc2 が決めます）".into());
+        let mut parents = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(90.))
+                    .flex_shrink_0()
+                    .text_color(theme::dim())
+                    .child("分岐元"),
+            )
+            .child(button(
+                "feature-parent-trunk",
+                &format!(
+                    "{}幹 {trunk_name}",
+                    if form.parent.is_none() {
+                        "● "
+                    } else {
+                        "○ "
+                    }
+                ),
+                if form.parent.is_none() {
+                    theme::ok()
+                } else {
+                    theme::dim()
+                },
+                cx.listener(|this, _, _, cx| this.set_feature_parent(None, cx)),
+            ));
+        for f in feats
+            .iter()
+            .filter(|f| !f.is_trunk() && !f.state.is_finished())
+        {
+            let fid = f.id;
+            let on = form.parent == Some(fid);
+            parents = parents.child(button(
+                &format!("feature-parent-{fid}"),
+                &format!(
+                    "{}{}（{}）",
+                    if on { "● " } else { "○ " },
+                    f.name,
+                    f.state.label()
+                ),
+                if on { theme::ok() } else { theme::dim() },
+                cx.listener(move |this, _, _, cx| this.set_feature_parent(Some(fid), cx)),
+            ));
+        }
         div()
             .flex()
             .flex_col()
@@ -442,164 +1015,93 @@ impl BoardApp {
             .p_3()
             .rounded_lg()
             .border_1()
-            .border_color(theme::ok())
-            .child(section_title(&format!("選んだ {n} 件の Change を Bundle にする")))
-            .child(div().flex().child(self.bundle_title.clone()))
+            .border_color(theme::accent())
+            .child(section_title(&format!(
+                "Project {} にフィーチャーブランチを作る",
+                p.name
+            )))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_xs().text_color(theme::dim()).child("行うこと"))
-                    .child(pick("bundle-mode-pr", "PR 用ブランチを作る", BundleMode::Pr))
-                    .child(pick(
-                        "bundle-mode-merge",
-                        "分岐元のブランチへマージする",
-                        BundleMode::Merge,
-                    )),
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .flex_shrink_0()
+                            .text_color(theme::dim())
+                            .child("名前"),
+                    )
+                    .child(div().flex_1().flex().child(self.feature_name.clone())),
             )
-            .child(div().text_xs().text_color(theme::dim()).child(
-                "画面で作った Bundle は、人間の判断として承認済みで作ります。作るとすぐに、選んだことを行います（マージは衝突したら何も変えずに失敗になり、同じ Bundle のまま再挑戦できます）。",
+            .child(parents)
+            .child(div().text_xs().text_color(theme::muted()).child(
+                "手元のリポジトリに、分岐元の今の先頭からブランチを作ります（push はしません）。同じ名前のブランチがすでにあれば、それを管理に入れます。レビュー待ちのブランチから分けると、その PR の中身の上に積めます（マージされた後に載せ替えます）。",
             ))
             .child(
-                div().flex().gap_2().child(button(
-                    "bundle-create",
-                    match mode {
-                        BundleMode::Pr => "作って承認する（PR 用ブランチ）",
-                        BundleMode::Merge => "作って承認する（分岐元へマージ）",
-                    },
-                    theme::ok(),
-                    cx.listener(|this, _, _, cx| this.create_bundle_from_picked(cx)),
+                div().flex().child(button(
+                    "feature-form-default",
+                    &format!(
+                        "{} 既定の当て先にする（当て先を決めずに作る Epic がここに当たる）",
+                        if form.default { "☑" } else { "☐" }
+                    ),
+                    theme::dim(),
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(f) = this.feature_form.as_mut() {
+                            f.default = !f.default;
+                        }
+                        cx.notify();
+                    }),
                 )),
             )
-            .into_any_element()
-    }
-
-    /// Change のチェックボックス。選べないものは薄く出し、押すと理由を出す。
-    fn pick_box(&self, c: &Change, cx: &mut Context<Self>) -> AnyElement {
-        let id = c.id;
-        let on = self.picked.contains(&id);
-        let blocked = !on && pick_block_reason(c, self.picked_repo()).is_some();
-        let color = if blocked {
-            theme::border()
-        } else {
-            theme::accent()
-        };
-        div()
-            .id(("pick", id as u64))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(16.))
-            .rounded_sm()
-            .border_1()
-            .border_color(color)
-            .when(on, |d| d.bg(theme::accent()).text_color(theme::card()))
-            .text_xs()
-            .when(!blocked, |d| d.cursor_pointer())
-            .child(if on {
-                "✓"
-            } else if blocked {
-                "–"
-            } else {
-                ""
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_pick(id, cx)))
-            .into_any_element()
-    }
-
-    /// Bundle の行と、その下に入れ子にした Change の行。
-    fn bundle_card(&self, b: &Bundle, changes: &[Change], cx: &mut Context<Self>) -> AnyElement {
-        let id = b.id;
-        let selected = self.sel == Sel::Bundle(id);
-        let mut nested = div().flex().flex_col().gap_1().pl_4();
-        for cid in &b.change_ids {
-            nested = match changes.iter().find(|c| c.id == *cid) {
-                Some(c) => nested.child(self.change_row(c, &[], true, cx)),
-                None => nested.child(
+            .when_some(form.error.clone(), |d, e| {
+                d.child(
                     div()
                         .text_xs()
-                        .text_color(theme::dim())
-                        .child(format!("Change #{cid}（見つかりません）")),
-                ),
-            };
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
+                        .text_color(theme::danger())
+                        .child(self.notice("feature-form-error", &e, cx)),
+                )
+            })
             .child(
                 div()
-                    .id(("bundle", id as u64))
                     .flex()
-                    .items_center()
                     .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if selected {
-                        theme::accent()
-                    } else {
-                        theme::border()
-                    })
-                    .bg(theme::card())
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme::card_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Bundle(id), cx)))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                            this.open_menu(Sel::Bundle(id), e.position, cx)
-                        }),
-                    )
-                    .child(
-                        div()
-                            .text_color(theme::dim())
-                            .child(format!("Bundle #{id}")),
-                    )
-                    .child(chip(b.state.label(), bundle_color(b.state)))
-                    .when(b.mode == BundleMode::Merge, |d| {
-                        d.child(chip("マージ", theme::violet()))
-                    })
-                    .when_some(
-                        b.failure.filter(|_| b.state == BundleState::Failed),
-                        |d, f| d.child(chip(f.label(), failure_color(f))),
-                    )
-                    .child(div().flex_1().truncate().child(b.title.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child(format!("Change {} 件", b.change_ids.len())),
-                    ),
+                    .child(button(
+                        "feature-create",
+                        "作る",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.create_feature_from_form(cx)),
+                    ))
+                    .child(button(
+                        "feature-form-cancel",
+                        "やめる",
+                        theme::dim(),
+                        cx.listener(|this, _, _, cx| this.open_feature_form(None, cx)),
+                    )),
             )
-            .child(nested)
             .into_any_element()
     }
 
-    /// Change の行。`nested` は Bundle の下に入れ子にした行（小さく出す）。
-    /// `owners` は所属する Bundle（Change の一覧で出す）。
+    /// Change の行。`key` は要素の id を分けるための頭（同じ Change が 2 つの Project の枠に出ることがある）。
+    /// `with_base` なら当て先の名前も出す（ブランチの木の下でない一覧）。
     fn change_row(
         &self,
         c: &Change,
-        owners: &[&Bundle],
-        nested: bool,
+        key: &str,
+        with_base: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = c.id;
         let selected = self.sel == Sel::Change(id);
-        // 同じ Change が Bundle の下と Change の一覧の両方に出るので、要素の id を分ける
-        let key = if nested { "bundle-change" } else { "change" };
-        let mut row = div()
-            .id((key, id as u64))
+        let held = c.state == ChangeState::Held;
+        let row = div()
+            .id(SharedString::from(format!("change-{key}-{id}")))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .px_3()
-            .py(if nested { px(4.) } else { px(8.) })
+            .py(px(4.))
             .rounded_md()
             .border_1()
             .border_color(if selected {
@@ -607,15 +1109,10 @@ impl BoardApp {
             } else {
                 theme::border()
             })
-            .bg(if !nested && self.picked.contains(&id) {
-                theme::card_selected()
-            } else {
-                theme::card()
-            })
+            .bg(theme::card())
+            .text_sm()
             .cursor_pointer()
             .hover(|d| d.bg(theme::card_hover()))
-            .when(nested, |d| d.text_sm())
-            .when(!nested, |d| d.child(self.pick_box(c, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Change(id), cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -629,7 +1126,21 @@ impl BoardApp {
                     .child(format!("Change #{id}")),
             )
             .child(chip(c.state.label(), change_color(c.state)))
-            .child(div().flex_1().truncate().child(c.title.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(80.))
+                    .truncate()
+                    .child(c.title.clone()),
+            )
+            .when(with_base && !c.base_branch.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(format!("→ {}", c.base_branch)),
+                )
+            })
             .when_some(c.epic_id, |d, t| {
                 d.child(
                     div()
@@ -640,20 +1151,283 @@ impl BoardApp {
             })
             .when(c.conflict.is_some(), |d| {
                 d.child(chip("衝突", theme::danger()))
+            })
+            .when(c.blocked.is_some(), |d| {
+                d.child(chip("待っています", theme::warn()))
+            })
+            .when(held, |d| {
+                d.child(button(
+                    &format!("change-approve-{key}-{id}"),
+                    "マージする",
+                    theme::ok(),
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.approve_held_change(id, cx)
+                    }),
+                ))
+                .child(button(
+                    &format!("change-drop-{key}-{id}"),
+                    "取り下げる…",
+                    theme::danger(),
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_drop(id, cx)
+                    }),
+                ))
             });
-        if !nested {
-            row = if owners.is_empty() {
-                row.child(chip("Bundle なし", theme::dim()))
-            } else {
-                owners.iter().fold(row, |r, b| {
-                    r.child(chip(
-                        &format!("Bundle #{} {}", b.id, b.state.label()),
-                        bundle_color(b.state),
-                    ))
-                })
-            };
+        let mut col = div().flex().flex_col().gap_1().child(row);
+        if let Some(why) = &c.blocked {
+            col = col.child(
+                div()
+                    .pl_3()
+                    .text_xs()
+                    .text_color(theme::warn())
+                    .child(self.notice(
+                        &format!("change-blocked-{key}-{id}"),
+                        &format!("マージを待っている理由: {why}"),
+                        cx,
+                    )),
+            );
         }
-        row.into_any_element()
+        col.into_any_element()
+    }
+
+    // ---- 操作 ------------------------------------------------------------
+
+    /// 「フィーチャーブランチを作る…」の欄を開く（None で閉じる）。
+    pub(super) fn open_feature_form(&mut self, pid: Option<i64>, cx: &mut Context<Self>) {
+        self.feature_form = pid.map(|project_id| FeatureForm {
+            project_id,
+            parent: None,
+            default: false,
+            error: None,
+        });
+        if pid.is_none() {
+            self.feature_name.update(cx, |i, cx| i.clear(cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_feature_parent(&mut self, parent: Option<i64>, cx: &mut Context<Self>) {
+        if let Some(f) = self.feature_form.as_mut() {
+            f.parent = parent;
+        }
+        cx.notify();
+    }
+
+    /// 欄に書いた名前・分岐元でフィーチャーブランチを作る（`features::create_feature`）。
+    pub(super) fn create_feature_from_form(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.feature_form.as_ref() else {
+            return;
+        };
+        let Some(p) = self.project(form.project_id).cloned() else {
+            self.feature_form = None;
+            cx.notify();
+            return;
+        };
+        let parent = form
+            .parent
+            .and_then(|id| self.features.iter().find(|f| f.id == id))
+            .map(|f| f.name.clone());
+        let default = form.default;
+        let name = self.feature_name.read(cx).text();
+        if name.trim().is_empty() {
+            if let Some(f) = self.feature_form.as_mut() {
+                f.error = Some("ブランチの名前を書いてください（例: feat/chat-ui）".into());
+            }
+            cx.notify();
+            return;
+        }
+        match features::create_feature(&self.board, &p, &name, parent.as_deref(), default) {
+            Ok((f, text)) => {
+                self.tell_main(None, format!("feature:{}", f.id), &text);
+                self.flash(text);
+                self.feature_form = None;
+                self.feature_name.update(cx, |i, cx| i.clear(cx));
+            }
+            Err(e) => {
+                if let Some(f) = self.feature_form.as_mut() {
+                    f.error = Some(e);
+                }
+            }
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// フィーチャーブランチへの、確かめずに行う操作（PR に出した・作業に戻す・既定にする・載せ替える）。
+    pub(super) fn feature_op(&mut self, id: i64, op: FeatureOp, cx: &mut Context<Self>) {
+        let Ok(f) = self.board.get_feature(id) else {
+            self.flash(format!("ブランチ #{id} が見つかりません"));
+            return;
+        };
+        let Some(p) = f.project_id.and_then(|pid| self.project(pid)).cloned() else {
+            self.flash(format!("{} の Project が分かりません", f.name));
+            return;
+        };
+        let res = match op {
+            FeatureOp::InReview => features::mark_in_review(&self.board, &p, &f),
+            FeatureOp::Open => features::mark_open(&self.board, &f),
+            FeatureOp::Restack => features::request_restack(&self.board, &f, "human"),
+            FeatureOp::Default => self
+                .board
+                .set_default_feature(p.id, Some(&f.name))
+                .map(|_| {
+                    format!(
+                        "{} を Project {} の既定の当て先にしました（当て先を決めずに作る Epic はここに当たります）",
+                        f.name, p.name
+                    )
+                })
+                .map_err(|e| e.to_string()),
+        };
+        match res {
+            Ok(text) => {
+                self.tell_main(None, format!("feature:{id}"), &text);
+                self.flash(text);
+                if op == FeatureOp::Restack {
+                    let _ = self.tx.send(Cmd::RefreshStack);
+                }
+            }
+            Err(e) => self.flash(e),
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// 確かめの欄を開く（None で閉じる）。
+    pub(super) fn ask_feature(&mut self, ask: Option<FeatureAsk>, cx: &mut Context<Self>) {
+        self.feature_confirm = ask.map(|ask| FeatureConfirm { ask, error: None });
+        cx.notify();
+    }
+
+    pub(super) fn set_merge_successor(&mut self, s: Option<String>, cx: &mut Context<Self>) {
+        if let Some(FeatureConfirm {
+            ask: FeatureAsk::Merged { successor, .. },
+            error,
+        }) = self.feature_confirm.as_mut()
+        {
+            *successor = s;
+            *error = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_merge_force(&mut self, cx: &mut Context<Self>) {
+        if let Some(FeatureConfirm {
+            ask: FeatureAsk::Merged { force, .. },
+            error,
+        }) = self.feature_confirm.as_mut()
+        {
+            *force = !*force;
+            *error = None;
+        }
+        cx.notify();
+    }
+
+    /// 確かめた操作を行う。断られたら、その文を確かめの欄に出す。
+    pub(super) fn confirm_feature(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.feature_confirm.clone() else {
+            return;
+        };
+        let id = confirm.ask.id();
+        let found = self.board.get_feature(id).ok().and_then(|f| {
+            let p = f.project_id.and_then(|pid| self.project(pid)).cloned()?;
+            Some((f, p))
+        });
+        let Some((f, p)) = found else {
+            self.feature_confirm = None;
+            self.flash(format!("ブランチ #{id} が見つかりません"));
+            cx.notify();
+            return;
+        };
+        let res = match &confirm.ask {
+            FeatureAsk::Abandon(_) => features::abandon(&self.board, &f).inspect(|text| {
+                self.tell_main(None, format!("feature:{id}"), text);
+            }),
+            // confirm_merged は中でやり取りに記録して Main session に知らせる（重ねて書かない）
+            FeatureAsk::Merged {
+                successor, force, ..
+            } => {
+                features::confirm_merged(&self.board, &p, &f, successor.as_deref(), *force, "human")
+                    .inspect(|_| {
+                        let _ = self.tx.send(Cmd::RefreshStack);
+                    })
+            }
+        };
+        match res {
+            Ok(text) => {
+                self.flash(text);
+                self.feature_confirm = None;
+            }
+            Err(e) => {
+                if let Some(c) = self.feature_confirm.as_mut() {
+                    c.error = Some(e);
+                }
+            }
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// マージの確認待ちの Change を「マージする」（人間の判断。`approve_change` が Main session に知らせる）。
+    pub(super) fn approve_held_change(&mut self, id: i64, cx: &mut Context<Self>) {
+        match self.board.approve_change(id, "human") {
+            Ok(c) => self.flash(format!(
+                "Change #{id} をマージ待ちにしました（ccc2 が {} へ自動でマージします）",
+                c.base_branch
+            )),
+            Err(e) => self.flash(format!("マージできません: {e}")),
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Change を選び、詳細の取り下げの欄を開く。
+    pub(super) fn open_drop(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.select(Sel::Change(id), cx);
+        self.drop_form = Some((id, None));
+        cx.notify();
+    }
+
+    /// 名前からブランチを探す（同じ名前があれば終わっていないものを先に）。
+    pub(super) fn feature_named(&self, name: &str) -> Option<&Feature> {
+        let name = name.trim();
+        self.features
+            .iter()
+            .filter(|f| f.name == name)
+            .min_by_key(|f| f.state.is_finished())
+    }
+
+    /// Epic の「閉じたら確かめてからマージする」（hold）を切り替える（人間が決めるもの）。
+    pub(super) fn toggle_epic_hold(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(hold) = self.epic(id).map(|e| !e.hold) else {
+            return;
+        };
+        match self.board.set_epic_hold(id, hold) {
+            Ok(()) => {
+                let text = if hold {
+                    format!("Epic #{id} は、閉じても自動でマージせず、マージの確認待ちにします")
+                } else {
+                    format!(
+                        "Epic #{id} は、閉じたら自動でマージします（確かめてからマージする印を外しました）"
+                    )
+                };
+                self.tell_main(Some(id), format!("epic:{id}"), &text);
+                self.flash(text);
+            }
+            Err(e) => self.flash(format!("Epic #{id} の印を変えられません: {e}")),
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// 人間の操作を、Main session に知らせる記録として残す。
+    pub(super) fn tell_main(&self, epic: Option<i64>, reference: String, text: &str) {
+        let _ = self.board.add_message(
+            &human_msg(epic, MessageKind::Judgment, format!("（画面で）{text}"))
+                .reference(reference)
+                .notify(true),
+        );
     }
 
     // ---- 右側 ------------------------------------------------------------
@@ -663,8 +1437,9 @@ impl BoardApp {
         let repo = c.repo.clone();
         let epic = c.epic_id;
         let id = c.id;
-        // 取り下げられるのは積み上げ中の Change だけ（Bundle などの条件は取り下げるときに確かめる）
-        let droppable = c.state == ChangeState::Stacked;
+        // 取り下げられるのは片付いていない（マージ待ち・マージの確認待ちの）Change だけ
+        let droppable = c.state.is_open();
+        let held = c.state == ChangeState::Held;
         let form = self
             .drop_form
             .as_ref()
@@ -685,22 +1460,23 @@ impl BoardApp {
                             .text_color(theme::dim())
                             .child(self.sel_text(format!("Change #{}", c.id))),
                     )
-                    .child(chip(
-                        c.state.label(),
-                        if c.state == ChangeState::Dropped {
-                            theme::dim()
-                        } else {
-                            theme::accent()
-                        },
-                    ))
+                    .child(chip(c.state.label(), change_color(c.state)))
                     .child(div().flex_1())
+                    .when(held, |d| {
+                        d.child(button(
+                            "approve-change",
+                            "マージする",
+                            theme::ok(),
+                            cx.listener(move |this, _, _, cx| this.approve_held_change(id, cx)),
+                        ))
+                    })
                     .when(droppable, |d| {
                         d.child(button(
                             "drop-change",
                             if form.is_some() {
                                 "取り下げをやめる"
                             } else {
-                                "取り下げ…"
+                                "取り下げる…"
                             },
                             theme::danger(),
                             cx.listener(move |this, _, _, cx| this.toggle_drop_form(id, cx)),
@@ -730,6 +1506,14 @@ impl BoardApp {
             .child(self.meta_row("リポジトリ", short_path(&c.repo)))
             .child(self.meta_row("ブランチ", c.branch.clone()))
             .child(self.meta_row(
+                "当て先",
+                if c.base_branch.is_empty() {
+                    "（分からない）".to_string()
+                } else {
+                    format!("{}（マージする先）", c.base_branch)
+                },
+            ))
+            .child(self.meta_row(
                 "範囲",
                 format!(
                     "{}..{}",
@@ -737,20 +1521,27 @@ impl BoardApp {
                     &c.head_rev[..c.head_rev.len().min(8)]
                 ),
             ))
-            .child(self.meta_row("Bundle", {
-                let owners: Vec<String> = self
-                    .stacks
-                    .iter()
-                    .flat_map(|rs| rs.bundles.iter())
-                    .filter(|b| b.change_ids.contains(&id))
-                    .map(|b| format!("#{}（{}）{}", b.id, b.state.label(), b.title))
-                    .collect();
-                if owners.is_empty() {
-                    "どの Bundle にも入っていません".to_string()
-                } else {
-                    owners.join(" / ")
-                }
-            }))
+            .when(c.attempts > 0, |d| {
+                d.child(self.meta_row("解消の失敗", format!("{} 回", c.attempts)))
+            })
+            .when(held, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(self.sel_text("閉じても自動でマージしない印（hold）のある Epic の成果です。「マージする」で当て先へ自動でマージし、「取り下げる…」でマージせずに片付けます。")),
+                )
+            })
+            .when_some(c.blocked.clone(), |d, why| {
+                d.child(
+                    div()
+                        .p_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme::warn())
+                        .child(self.sel_text(format!("マージを待っています: {why}"))),
+                )
+            })
             .when_some(c.conflict.clone(), |d, f| {
                 d.child(
                     div()
@@ -758,7 +1549,7 @@ impl BoardApp {
                         .rounded_lg()
                         .border_1()
                         .border_color(theme::danger())
-                        .child(self.sel_text(format!("基準のブランチ・先に積まれた変更と衝突しています: {f}（Main session の change_resolve で解消の Epic を作れます）"))),
+                        .child(self.sel_text(format!("当て先のブランチと衝突しています: {f}（ccc2 が解消の Epic を自動で起こします。自動で起こさなかったときは Main session の change_resolve でやり直せます）"))),
                 )
             })
             .when(c.state == ChangeState::Dropped, |d| {
@@ -766,7 +1557,7 @@ impl BoardApp {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(self.sel_text("取り下げた Change です。統合ツリーには入りません。ブランチは残してあります（理由はやり取りの記録にあります）")),
+                        .child(self.sel_text("取り下げた Change です。当て先にはマージしません。ブランチは残してあります（理由はやり取りの記録にあります）")),
                 )
             })
             .when_some(form, |d, reason| {
@@ -794,7 +1585,9 @@ impl BoardApp {
                 div()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child(self.sel_text("取り下げた Change は統合ツリーから外れ、後ろの Change の衝突がこれによるものなら解けます。ブランチは消しません。提案中の Bundle からは外します。")),
+                    .child(self.sel_text(
+                    "取り下げた Change は当て先のブランチにマージしません。ブランチは消しません。",
+                )),
             );
         match reason {
             None => {
@@ -840,217 +1633,30 @@ impl BoardApp {
         }
         d.into_any_element()
     }
-
-    pub(super) fn bundle_detail(&self, b: &Bundle, cx: &mut Context<Self>) -> AnyElement {
-        let id = b.id;
-        let proposed = b.state == BundleState::Proposed;
-        // 失敗したもの（衝突・未コミットの変更で中止したなど）は、直してから同じ Bundle のまま再挑戦できる
-        let failed = b.state == BundleState::Failed;
-        let approve = |key: &'static str, label: &'static str, mode: BundleMode| {
-            button(
-                key,
-                label,
-                if b.mode == mode {
-                    theme::ok()
-                } else {
-                    theme::dim()
-                },
-                cx.listener(move |this, _, _, cx| {
-                    if failed {
-                        this.retry_bundle(id, mode, cx)
-                    } else {
-                        this.approve_bundle(id, mode, cx)
-                    }
-                }),
-            )
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_color(theme::dim())
-                            .child(self.sel_text(format!("Bundle #{id}"))),
-                    )
-                    .child(chip(b.state.label(), bundle_color(b.state)))
-                    .when_some(b.failure, |d, f| {
-                        d.child(chip(
-                            &format!(
-                                "{}{}",
-                                if failed { "失敗の理由: " } else { "前回の失敗: " },
-                                f.label()
-                            ),
-                            failure_color(f),
-                        ))
-                    })
-                    .child(div().flex_1())
-                    .when(proposed, |d| {
-                        d.child(approve(
-                            "approve-pr",
-                            "承認して PR 用ブランチを作る",
-                            BundleMode::Pr,
-                        ))
-                        .child(approve(
-                            "approve-merge",
-                            "承認して分岐元へマージ",
-                            BundleMode::Merge,
-                        ))
-                    })
-                    .when(failed, |d| {
-                        d.child(approve(
-                            "retry-pr",
-                            "再挑戦: PR 用ブランチを作る",
-                            BundleMode::Pr,
-                        ))
-                        .child(approve(
-                            "retry-merge",
-                            "再挑戦: 分岐元へマージ",
-                            BundleMode::Merge,
-                        ))
-                    })
-                    .when(proposed || failed, |d| {
-                        d.child(button(
-                            "reject",
-                            "却下",
-                            theme::danger(),
-                            cx.listener(move |this, _, _, cx| this.decide_bundle(id, false, cx)),
-                        ))
-                    }),
-            )
-            .when(failed, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::dim())
-                        .child(self.sel_text(match b.failure {
-                            Some(BundleFailure::Conflict) => "衝突した Change を解消してから（Main session の change_resolve）、同じ Bundle のまま再挑戦できます。衝突したままの Change があると再挑戦できません。",
-                            Some(BundleFailure::Dirty) => "分岐元のブランチを開いている作業ディレクトリの未コミットの変更をコミットするか片付けてから、同じ Bundle のまま再挑戦できます。",
-                            _ => "原因を取り除いてから、同じ Bundle のまま再挑戦できます（新しい Bundle は作りません）。",
-                        })),
-                )
-            })
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.sel_text(&b.title)),
-            )
-            .child(self.meta_row("リポジトリ", short_path(&b.repo)))
-            .child(self.sel_title("含まれる Change"))
-            .child({
-                let all: Vec<&Change> = self.stacks.iter().flat_map(|rs| rs.changes.iter()).collect();
-                let mut list = div().flex().flex_col().gap_1();
-                for cid in &b.change_ids {
-                    list = match all.iter().find(|c| c.id == *cid) {
-                        Some(c) => list.child(self.change_row(c, &[], true, cx)),
-                        None => list.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::dim())
-                                .child(self.sel_text(format!("Change #{cid}（見つかりません）"))),
-                        ),
-                    };
-                }
-                list
-            })
-            .child(self.meta_row(
-                "提案",
-                format!(
-                    "{}（{}）{}",
-                    ago(b.created_at),
-                    b.created_by,
-                    if b.auto { "・自動" } else { "" }
-                ),
-            ))
-            .child(self.meta_row(
-                "承認したら",
-                match b.mode {
-                    BundleMode::Pr => "PR 用ブランチを作る（push と PR の作成は人間の許可を得て Main session が行う）".to_string(),
-                    BundleMode::Merge => format!(
-                        "分岐元のブランチ（{}）へ直接マージする。衝突したら何も変えずに中止する",
-                        stack::bundle_base_name(&self.board, b)
-                    ),
-                },
-            ))
-            .when_some(b.branch.clone(), |d, br| {
-                d.child(self.meta_row(
-                    if b.mode == BundleMode::Merge {
-                        "マージ先"
-                    } else {
-                        "ブランチ"
-                    },
-                    br,
-                ))
-            })
-            .when(!b.note.is_empty(), |d| {
-                d.child(self.sel_title("説明"))
-                    .child(self.sel_text(&b.note))
-            })
-            .when_some(b.result.clone(), |d, r| {
-                d.child(self.sel_title(
-                    if b.failure.is_some() && !failed {
-                        "前回の結果"
-                    } else {
-                        "結果"
-                    },
-                ))
-                    .child(div().text_color(theme::dim()).child(self.sel_text(&r)))
-            })
-            .child(self.sel_title("質問と回答"))
-            .child(self.timeline())
-            .into_any_element()
-    }
-}
-
-/// Change をチェックボックスで選べない理由（選べるなら `None`）。
-/// `picked_repo` は、すでに選んでいる Change のリポジトリ（Bundle はリポジトリごとなので、別のリポジトリは選べない）。
-pub(super) fn pick_block_reason(c: &Change, picked_repo: Option<&str>) -> Option<String> {
-    if let Some(why) = c.state.unbundlable_reason() {
-        return Some(why.to_string());
-    }
-    match picked_repo {
-        Some(r) if r != c.repo => Some(format!(
-            "別のリポジトリ（{}）の Change を選んでいます。Bundle はリポジトリごとに作ります",
-            short_path(r)
-        )),
-        _ => None,
-    }
 }
 
 fn change_color(s: ChangeState) -> Rgba {
     match s {
         ChangeState::Stacked => theme::accent(),
-        ChangeState::Bundled => theme::violet(),
+        ChangeState::Held => theme::warn(),
         ChangeState::Merged => theme::ok(),
         ChangeState::Dropped => theme::dim(),
     }
 }
 
-fn bundle_color(s: BundleState) -> Rgba {
-    match s {
-        BundleState::Proposed => theme::warn(),
-        BundleState::Approved => theme::accent(),
-        BundleState::Created | BundleState::Merged => theme::ok(),
-        BundleState::Rejected | BundleState::Failed => theme::danger(),
+/// ブランチの状態の色（作業中は青・レビュー待ちは黄・マージ済みと取り下げは灰・載せ替えの衝突は赤）。
+pub(super) fn feature_color(f: &Feature) -> Rgba {
+    if f.conflict.is_some() {
+        return theme::danger();
+    }
+    match f.state {
+        FeatureState::Open => theme::accent(),
+        FeatureState::InReview => theme::warn(),
+        FeatureState::Merged | FeatureState::Abandoned => theme::dim(),
     }
 }
 
-fn failure_color(f: BundleFailure) -> Rgba {
-    match f {
-        BundleFailure::Conflict => theme::danger(),
-        BundleFailure::Dirty => theme::warn(),
-        BundleFailure::Other => theme::dim(),
-    }
-}
-
-/// 変更スタックのリポジトリを Project でまとめる。返すのは（Project の id の並び, そのまとまりに入る stacks の添字）。
+/// Change のリポジトリを Project でまとめる。返すのは（Project の id の並び, そのまとまりに入る stacks の添字）。
 ///
 /// - リポジトリの Project は、その Change を作った Epic の Project で決める（複数あればすべて。名前の順）
 /// - Change から Project が分からないときは、Project のディレクトリがリポジトリと同じものを使う
@@ -1103,30 +1709,11 @@ pub(super) fn stack_groups(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn change(id: i64, repo: &str, state: ChangeState) -> Change {
-        Change {
-            id,
-            epic_id: None,
-            repo: repo.into(),
-            branch: format!("b{id}"),
-            base_rev: "a".into(),
-            head_rev: "b".into(),
-            change_id: format!("c{id}"),
-            title: format!("t{id}"),
-            state,
-            conflict: None,
-            created_at: 0,
-            updated_at: 0,
-            base_branch: "main".into(),
-        }
-    }
-
-    #[test]
-    fn stacks_are_grouped_by_project_name() {
-        let project = |id: i64, name: &str, dir: &str| Project {
+    pub(in super::super) fn project(id: i64, name: &str, dir: &str) -> Project {
+        Project {
             id,
             name: name.into(),
             host: None,
@@ -1140,7 +1727,23 @@ mod tests {
             instructions: String::new(),
             auto_cleanup_off: false,
             created_by: "human".into(),
-        };
+            trunk: Some("main".into()),
+            trunk_merge: true,
+            pr_merge_method: PrMergeMethod::Squash,
+            merge_test: String::new(),
+            default_feature: None,
+        }
+    }
+
+    fn change(id: i64, repo: &str, state: ChangeState) -> Change {
+        Change {
+            repo: repo.into(),
+            ..stack_filter::tests::change(id, state)
+        }
+    }
+
+    #[test]
+    fn stacks_are_grouped_by_project_name() {
         let projects = vec![
             project(1, "zeta", "/z"),
             project(2, "alpha", "/a"),
@@ -1164,7 +1767,6 @@ mod tests {
                     ..change(*e, repo, ChangeState::Stacked)
                 })
                 .collect(),
-            bundles: vec![],
         };
         let stacks = vec![
             with("/z", &[10]),          // zeta
@@ -1186,28 +1788,43 @@ mod tests {
     }
 
     #[test]
-    fn only_open_changes_of_the_same_repo_can_be_picked() {
-        let stacked = change(1, "/r1", ChangeState::Stacked);
-        let pr_ready = change(2, "/r1", ChangeState::Bundled);
-        assert_eq!(pick_block_reason(&stacked, None), None);
-        assert_eq!(pick_block_reason(&pr_ready, Some("/r1")), None);
-        let merged = change(3, "/r1", ChangeState::Merged);
-        assert!(
-            pick_block_reason(&merged, None)
-                .unwrap()
-                .contains("取り込み済み")
+    fn feature_colors_follow_the_state() {
+        use stack_filter::tests::feature;
+        assert_eq!(
+            feature_color(&feature(1, "a", FeatureState::Open)),
+            theme::accent()
         );
-        let dropped = change(4, "/r1", ChangeState::Dropped);
-        assert!(
-            pick_block_reason(&dropped, None)
-                .unwrap()
-                .contains("取り下げ")
+        assert_eq!(
+            feature_color(&feature(2, "b", FeatureState::InReview)),
+            theme::warn()
         );
-        // 別のリポジトリの Change を選んでいるときは選べない
-        assert!(
-            pick_block_reason(&stacked, Some("/r2"))
-                .unwrap()
-                .contains("別のリポジトリ")
+        assert_eq!(
+            feature_color(&feature(3, "c", FeatureState::Merged)),
+            theme::dim()
+        );
+        assert_eq!(
+            feature_color(&feature(4, "d", FeatureState::Abandoned)),
+            theme::dim()
+        );
+        // 載せ替えの衝突は状態より先に赤
+        let mut x = feature(5, "e", FeatureState::InReview);
+        x.conflict = Some("a.rs".into());
+        assert_eq!(feature_color(&x), theme::danger());
+    }
+
+    #[test]
+    fn feature_ops_parse() {
+        assert_eq!(FeatureOp::parse("review"), Some(FeatureOp::InReview));
+        assert_eq!(FeatureOp::parse("restack"), Some(FeatureOp::Restack));
+        assert_eq!(FeatureOp::parse("x"), None);
+        assert_eq!(
+            FeatureAsk::Merged {
+                id: 3,
+                successor: None,
+                force: false
+            }
+            .id(),
+            3
         );
     }
 }

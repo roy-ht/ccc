@@ -22,9 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod alerts;
-mod bundles;
 mod epics;
 mod login;
+mod merges;
 mod notify;
 mod runtime;
 pub mod stop;
@@ -186,6 +186,10 @@ pub struct Orchestrator {
     last_alerts: Option<Instant>,
     last_alert_prune: Option<Instant>,
     last_merge_check: Option<Instant>,
+    /// 今あるデータからフィーチャーブランチへ移る処理を最後に行った時刻
+    last_adopt: Option<Instant>,
+    /// マージの順番待ち（動いているマージの前のテストなど）
+    merges: stack::MergeQueue,
     last_link_sync: Option<Instant>,
     last_tidy: Option<Instant>,
     /// ccc2 の外の worktree を最後に見回った時刻（None なら起動してまだ）
@@ -460,6 +464,8 @@ impl Orchestrator {
             last_alerts: None,
             last_alert_prune: None,
             last_merge_check: None,
+            last_adopt: None,
+            merges: Default::default(),
             last_link_sync: None,
             last_tidy: None,
             // 起動して 1 分ほど経ってから最初に見回る（動いているエージェントを読み終えてから）
@@ -620,8 +626,8 @@ impl Orchestrator {
         self.watch_rules();
         // 作られた Epic の基準のブランチを決める（作ったときの本体のブランチを覚えるため、すぐに行う）
         self.settle_base_branches();
-        // 統合ツリーの作り直しは実行基盤を使わないので、つながっていなくても行う
-        self.rebuild_requested();
+        // マージの順番待ち・載せ替えは実行基盤を使わないので、つながっていなくても行う
+        self.process_merges();
         // 人間への通知は Task Board だけを使うので、実行基盤につながっていなくても行う
         self.alerts();
         let Some(c) = self.connect() else { return };
@@ -642,7 +648,6 @@ impl Orchestrator {
             self.deliver_outbox(&c);
             self.notify_main(&c);
         }
-        self.process_bundles();
         self.check_merged(false);
         self.sync_links();
         self.tidy_worktrees();

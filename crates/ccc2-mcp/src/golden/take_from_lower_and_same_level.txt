@@ -1,6 +1,6 @@
 [main] epic_create {"criteria":["c"],"goal":"B の本文","project":"p","title":"B の仕事"}
 --> ok
-p の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+p の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Epic を作成しました: B の仕事
 =====
@@ -49,7 +49,7 @@ B の本文
 
 ## 終わった Epic （新しい順に 0 件）
 
-## 変更スタック: 片付いていない Change 0 件（積み上げ中・PR 準備済み。詳細は stack_status）
+## マージ: 片付いていない成果 0 件（マージ待ち・マージの確認待ち。詳細は stack_status、ブランチは feature_list）
 
 =====
 [main] link_take {"account":"b1","criteria":["c"],"epic_id":1,"goal":"g","project":"p","title":"b2 側"}

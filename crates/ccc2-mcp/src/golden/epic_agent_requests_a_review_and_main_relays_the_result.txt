@@ -1,6 +1,6 @@
 [main] epic_create {"criteria":["画面ができている"],"goal":"g","priority":"high","project":"web","title":"目標"}
 --> ok
-web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Epic を作成しました: 目標
 =====
@@ -76,7 +76,7 @@ g
 - msg #2 [レビュー依頼] epic #1: レビュー #1（Task #1.1「一覧の画面」）: 一覧の並びを見てほしい
 - msg #3 [レビュー依頼] epic #1: レビュー #2（Task #1.1「一覧の画面」）: 方針を読んで
 
-## 変更スタック: 片付いていない Change 0 件（積み上げ中・PR 準備済み。詳細は stack_status）
+## マージ: 片付いていない成果 0 件（マージ待ち・マージの確認待ち。詳細は stack_status、ブランチは feature_list）
 
 =====
 [main] review_resolve {"review_id":2,"verdict":"changes_requested"}

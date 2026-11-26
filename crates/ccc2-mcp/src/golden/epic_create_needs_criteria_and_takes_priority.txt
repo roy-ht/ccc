@@ -8,7 +8,7 @@ priority は high / normal / low のどれかです: urgent
 =====
 [main] epic_create {"criteria":["a","b"],"goal":"g","priority":"high","project":"web","title":"目標"}
 --> ok
-web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
 --- message epic=Some(1) kind=System author=main ref=None notify=0
 Epic を作成しました: 目標
 =====
@@ -20,4 +20,4 @@ Epic #1 のタイトルを「新しい」に、優先度を低にしました。
 =====
 [main] epic_update {"epic_id":1}
 --> error
-変える項目（title / priority）がありません
+変える項目（title / priority / feature / hold）がありません

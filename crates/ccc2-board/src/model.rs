@@ -363,62 +363,49 @@ pub fn valid_rev(r: &str) -> bool {
 }
 
 text_enum!(ChangeState {
-    Stacked => "stacked", "積み上げ中";
-    Bundled => "bundled", "PR 準備済み";
-    Merged => "merged", "取り込み済み";
+    Stacked => "stacked", "マージ待ち";
+    Held => "held", "マージの確認待ち";
+    Merged => "merged", "マージ済み";
     Dropped => "dropped", "取り下げ";
 });
 
 impl ChangeState {
-    /// まだ片付いていない（積み上げ中か PR 準備済みの）Change か。
-    /// 取り込み済みと取り下げは片付いたものとして扱う。
+    /// まだ片付いていない（マージ待ちかマージの確認待ちの）Change か。
+    /// マージ済みと取り下げは片付いたものとして扱う。
     pub fn is_open(self) -> bool {
-        matches!(self, ChangeState::Stacked | ChangeState::Bundled)
-    }
-
-    /// Bundle に入れられない理由（入れられるなら `None`）。
-    /// 積み上げ中と PR 準備済み（片付いていない Change）だけを Bundle に入れられる。
-    pub fn unbundlable_reason(self) -> Option<&'static str> {
-        match self {
-            ChangeState::Stacked | ChangeState::Bundled => None,
-            ChangeState::Merged => Some("取り込み済みなので Bundle にできません"),
-            ChangeState::Dropped => Some("取り下げたので Bundle にできません"),
-        }
+        matches!(self, ChangeState::Stacked | ChangeState::Held)
     }
 }
 
-/// まだ片付いていない Change の数（ヘッダーの「変更スタック N」・board_overview で使う）。
+/// まだ片付いていない Change の数（ヘッダーの「マージ待ち N」・board_overview で使う）。
 pub fn count_open_changes<'a>(changes: impl IntoIterator<Item = &'a Change>) -> usize {
     changes.into_iter().filter(|c| c.state.is_open()).count()
 }
 
-text_enum!(BundleState {
-    Proposed => "proposed", "提案中";
-    Approved => "approved", "承認済み";
-    Created => "created", "ブランチ作成済み";
+text_enum!(FeatureKind {
+    Trunk => "trunk", "幹";
+    Feature => "feature", "フィーチャーブランチ";
+});
+
+text_enum!(FeatureState {
+    Open => "open", "作業中";
+    InReview => "in_review", "レビュー待ち";
     Merged => "merged", "マージ済み";
-    Rejected => "rejected", "却下";
-    Failed => "failed", "失敗";
+    Abandoned => "abandoned", "取り下げ";
 });
 
-text_enum!(BundleFailure {
-    Conflict => "conflict", "衝突";
-    Dirty => "dirty", "未コミットの変更";
-    Other => "other", "その他";
-});
-
-text_enum!(BundleMode {
-    Pr => "pr", "PR 用ブランチを作る";
-    Merge => "merge", "分岐元のブランチへマージする";
-});
-
-// text_enum! の derive には #[default] を付けられないため、手で書く
-#[allow(clippy::derivable_impls)]
-impl Default for BundleMode {
-    fn default() -> Self {
-        BundleMode::Pr
+impl FeatureState {
+    /// 終わった（マージ済みか取り下げ）ブランチか。
+    pub fn is_finished(self) -> bool {
+        matches!(self, FeatureState::Merged | FeatureState::Abandoned)
     }
 }
+
+text_enum!(PrMergeMethod {
+    Squash => "squash", "squash";
+    Merge => "merge", "merge";
+    Rebase => "rebase", "rebase";
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewEpic {
@@ -456,6 +443,12 @@ pub struct NewEpic {
     /// （`epic:<id>` ならその Epic の基準のブランチ）を ccc2 が決める
     #[serde(default)]
     pub base_branch: Option<String>,
+    /// 閉じても自動でマージしない（マージの確認待ちにする）
+    #[serde(default)]
+    pub hold: bool,
+    /// 凍結中のブランチへのレビュー対応（凍結中のブランチに当てるときだけ）
+    #[serde(default)]
+    pub review_fix: bool,
 }
 
 fn default_creator() -> String {
@@ -484,6 +477,8 @@ impl NewEpic {
             origin: None,
             manual: false,
             base_branch: None,
+            hold: false,
+            review_fix: false,
         }
     }
 
@@ -559,6 +554,12 @@ pub struct Epic {
     pub base_branch: Option<String>,
     /// 自動の片付けで消したブランチの先頭のコミット（消していなければ `None`）
     pub branch_removed: Option<String>,
+    /// 閉じても自動でマージしない（マージの確認待ちにする。人間が頼んだときだけ）
+    #[serde(default)]
+    pub hold: bool,
+    /// 凍結中（レビュー待ち）のブランチへのレビュー対応
+    #[serde(default)]
+    pub review_fix: bool,
 }
 
 impl Epic {
@@ -567,7 +568,7 @@ impl Epic {
         handoff, origin_account, origin_epic_id, origin_link_id, worktree_extras, worktree_done,
         cleanup_requested, change_registered, checkpoint_request, checkpoint_count, change_round,
         remote_notified, created_by, created_at, updated_at, finished_at, retry_brief, manual,
-        base_branch, branch_removed";
+        base_branch, branch_removed, hold, review_fix";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(3)?;
@@ -621,6 +622,8 @@ impl Epic {
             manual: r.get::<_, i64>(35)? != 0,
             base_branch: r.get(36)?,
             branch_removed: r.get(37)?,
+            hold: r.get::<_, i64>(38)? != 0,
+            review_fix: r.get::<_, i64>(39)? != 0,
         })
     }
 
@@ -886,8 +889,10 @@ pub struct NewChange {
     pub head_rev: String,
     pub change_id: String,
     pub title: String,
-    /// 基準のブランチ（Epic のもの。積み直しても変えない）
+    /// 基準のブランチ（当て先。Epic のもの）
     pub base_branch: String,
+    /// 自動でマージせず、マージの確認待ちにする（Epic の hold）
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -904,12 +909,16 @@ pub struct Change {
     pub conflict: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
-    /// 基準のブランチ（取り込む先。'' は分からないもの）
+    /// 基準のブランチ（当て先。マージする先。'' は分からないもの）
     pub base_branch: String,
+    /// マージを待っている理由（未コミットの変更・テストの失敗など。無ければ None）
+    pub blocked: Option<String>,
+    /// 衝突・テストの失敗の解消が続けて失敗した回数（2 回で自動の解消をやめる）
+    pub attempts: i64,
 }
 
 impl Change {
-    pub(crate) const COLUMNS: &'static str = "id, epic_id, repo, branch, base_rev, head_rev, change_id, title, state, conflict, created_at, updated_at, base_branch";
+    pub(crate) const COLUMNS: &'static str = "id, epic_id, repo, branch, base_rev, head_rev, change_id, title, state, conflict, created_at, updated_at, base_branch, blocked, attempts";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(8)?;
@@ -927,72 +936,89 @@ impl Change {
             created_at: r.get(10)?,
             updated_at: r.get(11)?,
             base_branch: r.get(12)?,
+            blocked: r.get(13)?,
+            attempts: r.get(14)?,
         })
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewBundle {
-    pub repo: String,
-    pub title: String,
-    #[serde(default)]
-    pub note: String,
-    pub change_ids: Vec<i64>,
-    /// 承認されたときに行うこと（PR 用ブランチを作るか、分岐元のブランチへマージするか）
-    #[serde(default)]
-    pub mode: BundleMode,
-    /// 人間の事前の指示により、承認を待たずに進めてよいもの。
-    #[serde(default)]
-    pub auto: bool,
-    #[serde(default = "default_creator")]
-    pub created_by: String,
-}
-
+/// Project の幹かフィーチャーブランチ（specs/ccc2/feature-branches.md）。
+/// リポジトリ（`repo`。本体のリポジトリの根）と名前（手元のブランチの名前）で 1 つに決まる。
+/// Epic の当て先は `epics.base_branch` の名前で、この `name` と同じ。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Bundle {
+pub struct Feature {
     pub id: i64,
+    pub project_id: Option<i64>,
     pub repo: String,
-    pub title: String,
-    pub note: String,
-    pub change_ids: Vec<i64>,
-    pub state: BundleState,
-    pub mode: BundleMode,
-    pub auto: bool,
-    /// PR 用ブランチ（mode = pr）か、マージした先のブランチ（mode = merge）
-    pub branch: Option<String>,
-    pub result: Option<String>,
-    /// 失敗した理由の種類。失敗した Bundle と、失敗から再挑戦している Bundle（前回の理由）にある
-    pub failure: Option<BundleFailure>,
-    pub created_by: String,
+    pub name: String,
+    pub kind: FeatureKind,
+    /// 分岐元（幹は None）
+    pub parent_id: Option<i64>,
+    /// 分岐の時点（分岐元のどのコミットから分かれたか。載せ替えの起点）
+    pub fork_rev: Option<String>,
+    pub state: FeatureState,
+    /// PR の時点（レビュー待ちにしたときの先頭）
+    pub pr_rev: Option<String>,
+    /// マージの時点（マージされたと確定したときの先頭）
+    pub merged_rev: Option<String>,
+    pub pr_url: Option<String>,
+    pub pr_number: Option<i64>,
+    /// 載せ替えの衝突の印（どのコミット・どのファイルか）
+    pub conflict: Option<String>,
+    /// 「マージされたようです」と知らせたときの先頭（同じ先頭で 2 度知らせない）
+    pub merged_hint: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
-impl Bundle {
-    pub(crate) const COLUMNS: &'static str = "id, repo, title, note, change_ids, state, auto, branch, result, created_by, created_at, updated_at, mode, failure";
+impl Feature {
+    pub(crate) const COLUMNS: &'static str = "id, project_id, repo, name, kind, parent_id, fork_rev, state, pr_rev, merged_rev, pr_url, pr_number, conflict, merged_hint, created_at, updated_at";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
-        let ids: String = r.get(4)?;
-        let state: String = r.get(5)?;
-        Ok(Bundle {
+        Ok(Feature {
             id: r.get(0)?,
-            repo: r.get(1)?,
-            title: r.get(2)?,
-            note: r.get(3)?,
-            change_ids: serde_json::from_str(&ids).unwrap_or_default(),
-            state: BundleState::parse(&state).unwrap_or(BundleState::Proposed),
-            auto: r.get::<_, i64>(6)? != 0,
-            branch: r.get(7)?,
-            result: r.get(8)?,
-            created_by: r.get(9)?,
-            created_at: r.get(10)?,
-            updated_at: r.get(11)?,
-            mode: BundleMode::parse(&r.get::<_, String>(12)?).unwrap_or_default(),
-            failure: r
-                .get::<_, Option<String>>(13)?
-                .and_then(|f| BundleFailure::parse(&f)),
+            project_id: r.get(1)?,
+            repo: r.get(2)?,
+            name: r.get(3)?,
+            kind: FeatureKind::parse(&r.get::<_, String>(4)?).unwrap_or(FeatureKind::Feature),
+            parent_id: r.get(5)?,
+            fork_rev: r.get(6)?,
+            state: FeatureState::parse(&r.get::<_, String>(7)?).unwrap_or(FeatureState::Open),
+            pr_rev: r.get(8)?,
+            merged_rev: r.get(9)?,
+            pr_url: r.get(10)?,
+            pr_number: r.get(11)?,
+            conflict: r.get(12)?,
+            merged_hint: r.get(13)?,
+            created_at: r.get(14)?,
+            updated_at: r.get(15)?,
         })
     }
+
+    pub fn is_trunk(&self) -> bool {
+        self.kind == FeatureKind::Trunk
+    }
+
+    /// 画面・報告に出す状態（幹は「幹」）。
+    pub fn state_label(&self) -> &'static str {
+        if self.is_trunk() {
+            "幹"
+        } else {
+            self.state.label()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewFeature {
+    pub project_id: Option<i64>,
+    pub repo: String,
+    pub name: String,
+    pub kind: Option<FeatureKind>,
+    pub parent_id: Option<i64>,
+    pub fork_rev: Option<String>,
+    /// 作るときの状態（既定は作業中。手元に無いブランチを移行で登録するときは取り下げ）
+    pub state: Option<FeatureState>,
 }
 
 /// Project の色（作った順に割り当てる）。
@@ -1046,6 +1072,29 @@ pub struct Project {
     /// 作ったもの（`human`: 人間が画面で / `main`: Main session が人間の依頼で）
     #[serde(default = "default_project_creator")]
     pub created_by: String,
+    /// 幹（PR のマージ先になる基準のブランチ）の名前。None はまだ決めていない
+    #[serde(default)]
+    pub trunk: Option<String>,
+    /// 幹への直接のマージを許す（許さない Project では、Epic は必ずフィーチャーブランチに当てる）
+    #[serde(default = "default_true")]
+    pub trunk_merge: bool,
+    /// PR のマージの方式（マージされたかを気づく判定の順に使う）
+    #[serde(default = "default_pr_merge_method")]
+    pub pr_merge_method: PrMergeMethod,
+    /// マージの前のテスト（空なら流さない。空白で区切って、シェルを介さずに動かす）
+    #[serde(default)]
+    pub merge_test: String,
+    /// 既定の当て先（幹かフィーチャーブランチの名前）
+    #[serde(default)]
+    pub default_feature: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_pr_merge_method() -> PrMergeMethod {
+    PrMergeMethod::Squash
 }
 
 fn default_project_creator() -> String {
@@ -1058,7 +1107,7 @@ pub const PROJECT_BY_HUMAN: &str = "human";
 pub const PROJECT_BY_MAIN: &str = "main";
 
 impl Project {
-    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off, created_by";
+    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off, created_by, trunk, trunk_merge, pr_merge_method, merge_test, default_feature";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Project {
@@ -1075,6 +1124,12 @@ impl Project {
             instructions: r.get(10)?,
             auto_cleanup_off: r.get::<_, i64>(11)? != 0,
             created_by: r.get(12)?,
+            trunk: r.get(13)?,
+            trunk_merge: r.get::<_, i64>(14)? != 0,
+            pr_merge_method: PrMergeMethod::parse(&r.get::<_, String>(15)?)
+                .unwrap_or(PrMergeMethod::Squash),
+            merge_test: r.get(16)?,
+            default_feature: r.get(17)?,
         })
     }
 

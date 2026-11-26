@@ -20,10 +20,10 @@ pub enum Subject {
         project: Option<String>,
         id: i64,
     },
-    Bundle {
+    /// Epic の成果（Change）のマージ
+    Change {
         project: Option<String>,
         id: i64,
-        merge: bool,
     },
     /// Main session
     Main,
@@ -47,10 +47,10 @@ fn epic_label(project: &Option<String>, id: i64) -> String {
     }
 }
 
-fn bundle_label(project: &Option<String>, id: i64) -> String {
+fn change_label(project: &Option<String>, id: i64) -> String {
     match project.as_deref().map(clean).filter(|p| !p.is_empty()) {
-        Some(p) => format!("{p} の Bundle #{id}"),
-        None => format!("Bundle #{id}"),
+        Some(p) => format!("{p} の Change #{id}"),
+        None => format!("Change #{id}"),
     }
 }
 
@@ -74,15 +74,13 @@ pub fn sentence(account: &str, ev: NotifyEvent, s: &Subject) -> String {
                 _ => format!("{e} が{}", ev.label()),
             }
         }
-        Subject::Bundle { project, id, merge } => {
-            let b = bundle_label(project, *id);
-            match (ev, merge) {
-                (E::BundleProposed, _) => format!("{b} が承認待ち"),
-                (E::BundleDone, true) => format!("{b} のマージが完了"),
-                (E::BundleDone, false) => format!("{b} の PR 用ブランチを作成"),
-                (E::BundleFailed, true) => format!("{b} のマージに失敗"),
-                (E::BundleFailed, false) => format!("{b} の PR 用ブランチの作成に失敗"),
-                (E::Conflict, _) => format!("{b} が衝突で失敗"),
+        Subject::Change { project, id } => {
+            let b = change_label(project, *id);
+            match ev {
+                E::BundleProposed => format!("{b} がマージの確認待ち"),
+                E::BundleDone => format!("{b} のマージが完了"),
+                E::BundleFailed => format!("{b} のマージが止まっている"),
+                E::Conflict => format!("{b} が衝突"),
                 _ => format!("{b} が{}", ev.label()),
             }
         }
@@ -96,18 +94,18 @@ pub fn sentence(account: &str, ev: NotifyEvent, s: &Subject) -> String {
 }
 
 /// macOS の通知の tag（押したときに開く画面を決める。同じ tag の通知は置き換わる）。
-/// 形: `ccc2/<アカウントの ID>/<epic|bundle|main|account>/<番号>/<台帳の番号>`
+/// 形: `ccc2/<アカウントの ID>/<epic|change|main|account>/<番号>/<台帳の番号>`
 pub fn tag(account_id: &str, s: &Subject, ledger_id: i64) -> String {
     let (kind, n) = match s {
         Subject::Epic { id, .. } => ("epic", *id),
-        Subject::Bundle { id, .. } => ("bundle", *id),
+        Subject::Change { id, .. } => ("change", *id),
         Subject::Main => ("main", 0),
         Subject::Account => ("account", 0),
     };
     format!("ccc2/{account_id}/{kind}/{n}/{ledger_id}")
 }
 
-/// tag から、開くアカウントと画面（`epic` / `bundle` / `main` / `account` と番号）を読む。
+/// tag から、開くアカウントと画面（`epic` / `change` / `main` / `account` と番号）を読む。
 pub fn parse_tag(tag: &str) -> Option<(String, String, i64)> {
     let mut it = tag.split('/');
     if it.next()? != "ccc2" {
@@ -248,22 +246,21 @@ mod tests {
             sentence("Claude Max", E::EpicFailed, &ep("ccc", 29)),
             "[Claude Max] ccc の #29 が失敗"
         );
-        let b = |merge| Subject::Bundle {
+        let b = Subject::Change {
             project: Some("xxx".into()),
             id: 3,
-            merge,
         };
         assert_eq!(
-            sentence("LLM 基盤", E::BundleProposed, &b(true)),
-            "[LLM 基盤] xxx の Bundle #3 が承認待ち"
+            sentence("LLM 基盤", E::BundleProposed, &b),
+            "[LLM 基盤] xxx の Change #3 がマージの確認待ち"
         );
         assert_eq!(
-            sentence("LLM 基盤", E::BundleFailed, &b(true)),
-            "[LLM 基盤] xxx の Bundle #3 のマージに失敗"
+            sentence("LLM 基盤", E::BundleFailed, &b),
+            "[LLM 基盤] xxx の Change #3 のマージが止まっている"
         );
         assert_eq!(
-            sentence("LLM 基盤", E::BundleDone, &b(false)),
-            "[LLM 基盤] xxx の Bundle #3 の PR 用ブランチを作成"
+            sentence("LLM 基盤", E::BundleDone, &b),
+            "[LLM 基盤] xxx の Change #3 のマージが完了"
         );
         assert_eq!(
             sentence("max_plan", E::MainBlocked, &Subject::Main),
@@ -282,7 +279,7 @@ mod tests {
         );
         // どの出来事・対象でも、文はアカウントの表示名で始まる
         for e in NotifyEvent::ALL {
-            for s in [ep("p", 1), b(true), Subject::Main, Subject::Account] {
+            for s in [ep("p", 1), b.clone(), Subject::Main, Subject::Account] {
                 assert!(sentence("Claude Max", *e, &s).starts_with("[Claude Max] "));
             }
         }

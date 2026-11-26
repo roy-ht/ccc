@@ -1,6 +1,6 @@
 [main] epic_create {"criteria":["a","b"],"goal":"g","priority":"high","project":"web","title":"急ぎ"}
 --> ok
-web の Epic #2 を作成しました。ccc2 が Epic Agent を起動します。基準のブランチ（分岐元・マージ先）は本体の今のブランチになります。
+web の Epic #2 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
 --- message epic=Some(1) kind=System author=human ref=None notify=0
 手動の Epic を作成しました（Epic Agent が人間と対話して、目的・完了条件を決めます）
 --- message epic=Some(2) kind=System author=main ref=None notify=0
@@ -118,7 +118,7 @@ epic_define は手動の Epic だけで使えます。完了条件を変えた�
 
 ## 終わった Epic （新しい順に 0 件）
 
-## 変更スタック: 片付いていない Change 0 件（積み上げ中・PR 準備済み。詳細は stack_status）
+## マージ: 片付いていない成果 0 件（マージ待ち・マージの確認待ち。詳細は stack_status、ブランチは feature_list）
 
 =====
 [main] epic_get {"epic_id":1}
@@ -184,12 +184,7 @@ g
 =====
 [main] stack_status {}
 --> ok
-## Bundle（PR・マージの単位。含まれる Change を下に並べる）
-- （まだありません）
-
-## 上の Bundle に入っていない Change（bundles= は入っている Bundle）
+## Epic の成果（Change。閉じた Epic は当て先のブランチへ自動でマージする）
 - （ありません）
-
-## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）
-基準のブランチが違う Change は、同じ Bundle に入れられません。
+マージの確認待ちのものは、人間が決めたとおりに merge_approve か change_drop で片付けます。
 

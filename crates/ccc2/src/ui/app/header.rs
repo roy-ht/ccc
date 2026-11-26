@@ -29,7 +29,7 @@ impl BoardApp {
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.view = v;
-                    // ヘッダーから開く変更スタックは、Project で絞り込まない
+                    // ヘッダーから開くブランチの画面は、Project で絞り込まない
                     this.stack_project = None;
                     cx.notify();
                 }))
@@ -97,7 +97,7 @@ impl BoardApp {
             .child(tab(format!("履歴 {}", self.epics.len()), View::History, cx))
             .child(tab(
                 format!(
-                    "変更スタック {}",
+                    "ブランチ {}",
                     ccc2_board::count_open_changes(self.stacks.iter().flat_map(|s| &s.changes))
                 ),
                 View::Stack,

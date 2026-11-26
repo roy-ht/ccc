@@ -1,7 +1,7 @@
 //! 道具が返す読みもの（Epic の詳細・全体・変更スタック・Project の一覧）。
 
 use super::e;
-use ccc2_board::{Board, BundleState, Change, Epic, MessageKind, Priority};
+use ccc2_board::{Board, Change, Epic, Feature, FeatureState, MessageKind, Priority};
 
 /// レビュー依頼 1 件の行（Main session・Epic Agent 向け）。
 pub(super) fn review_line(r: &ccc2_board::Review) -> String {
@@ -239,7 +239,7 @@ fn overview_limited(
     }
     let changes = board.list_changes().map_err(e)?;
     out.push_str(&format!(
-        "\n## 変更スタック: 片付いていない Change {} 件（積み上げ中・PR 準備済み。詳細は stack_status）\n",
+        "\n## マージ: 片付いていない成果 {} 件（マージ待ち・マージの確認待ち。詳細は stack_status、ブランチは feature_list）\n",
         ccc2_board::count_open_changes(&changes)
     ));
     Ok(out)
@@ -503,21 +503,8 @@ fn criterion_note(c: &ccc2_board::Criterion, tasks: &[ccc2_board::Task]) -> Stri
     c.note.replace('\n', " ")
 }
 
-/// stack_status の既定の形で並べる Bundle か（まだ人間・ccc2 の手が要るもの）。
-/// 提案中・承認済み・失敗と、ブランチ作成済みで片付いていない Change を含むもの。
-fn bundle_is_open(b: &ccc2_board::Bundle, changes: &[Change]) -> bool {
-    match b.state {
-        BundleState::Proposed | BundleState::Approved | BundleState::Failed => true,
-        BundleState::Created => b
-            .change_ids
-            .iter()
-            .any(|id| changes.iter().any(|c| c.id == *id && c.state.is_open())),
-        BundleState::Merged | BundleState::Rejected => false,
-    }
-}
-
-/// stack_status。既定（state=open）は片付いていないものだけ、state=all で全部、
-/// state=<状態の名前>（merged など）でその状態の Bundle・Change だけ。limit は Bundle・Change をそれぞれ新しい順に何件まで並べるか。
+/// stack_status（マージの状況）。既定（state=open）は片付いていない Change（マージ待ち・マージの確認待ち）だけ、
+/// state=all で全部、state=<状態の名前>（merged など）でその状態の Change だけ。limit は新しい順に何件まで並べるか。
 pub(super) fn stack(board: &Board, args: &serde_json::Value) -> Result<String, String> {
     let filter = args["state"].as_str().unwrap_or("open");
     let limit = match &args["limit"] {
@@ -525,213 +512,234 @@ pub(super) fn stack(board: &Board, args: &serde_json::Value) -> Result<String, S
         v => v.as_u64().ok_or("limit は 0 以上の整数です")? as usize,
     };
     let changes = board.list_changes().map_err(e)?;
-    let mut bundles = board.list_bundles().map_err(e)?;
-    bundles.sort_by_key(|b| b.id);
-    type Pick<'a, T> = Box<dyn Fn(&T) -> bool + 'a>;
-    let (show_bundle, show_change): (Pick<ccc2_board::Bundle>, Pick<Change>) = match filter {
-        "open" => (
-            Box::new(|b| bundle_is_open(b, &changes)),
-            Box::new(|c| c.state.is_open() || c.conflict.is_some()),
-        ),
-        "all" => (Box::new(|_| true), Box::new(|_| true)),
+    let show: Box<dyn Fn(&Change) -> bool> = match filter {
+        "open" => Box::new(|c: &Change| c.state.is_open()),
+        "all" => Box::new(|_: &Change| true),
         other => {
-            let bs = BundleState::parse(other);
-            let cs = ccc2_board::ChangeState::parse(other);
-            if bs.is_none() && cs.is_none() {
-                return Err(format!(
-                    "state は open / all か、Bundle（{}）・Change（{}）の状態の名前です（{other}）",
-                    BundleState::ALL
-                        .iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" / "),
+            let cs = ccc2_board::ChangeState::parse(other).ok_or_else(|| {
+                format!(
+                    "state は open / all か、Change の状態の名前（{}）です（{other}）",
                     ccc2_board::ChangeState::ALL
                         .iter()
                         .map(|s| s.as_str())
                         .collect::<Vec<_>>()
-                        .join(" / "),
-                ));
-            }
-            (
-                Box::new(move |b| Some(b.state) == bs),
-                Box::new(move |c| Some(c.state) == cs),
-            )
+                        .join(" / ")
+                )
+            })?;
+            Box::new(move |c: &Change| c.state == cs)
         }
     };
-    let change_line = |c: &Change| {
-        let conflict = c
-            .conflict
-            .as_deref()
-            .map(|x| format!(" ⚠ 衝突: {x}"))
-            .unwrap_or_default();
-        format!(
-            "change #{} [{}] {} ({}repo {}, branch {}, 基準 {}){}",
+    let epics = board.list_epics().map_err(e)?;
+    let fixing = |c: &Change| {
+        let base = format!("resolve:{}", c.id);
+        epics
+            .iter()
+            .find(|x| x.base.as_deref() == Some(base.as_str()) && !x.state.is_finished())
+            .map(|x| x.id)
+    };
+    let mut out = String::new();
+    if filter != "all" {
+        let hidden: Vec<String> = ccc2_board::ChangeState::ALL
+            .iter()
+            .filter_map(|s| {
+                let n = changes.iter().filter(|c| c.state == *s && !show(c)).count();
+                (n > 0).then(|| format!("{} {n} 件", s.label()))
+            })
+            .collect();
+        if !hidden.is_empty() {
+            out.push_str(&format!(
+                "省略したもの: {}。全部は stack_status(state=all) で、状態ごとは state=<状態の名前> で見られます。\n\n",
+                hidden.join("・")
+            ));
+        }
+    }
+    out.push_str("## Epic の成果（Change。閉じた Epic は当て先のブランチへ自動でマージする）\n");
+    let mut shown: Vec<&Change> = changes
+        .iter()
+        .rev()
+        .filter(|c| show(c))
+        .take(limit)
+        .collect();
+    shown.reverse();
+    if shown.is_empty() {
+        out.push_str("- （ありません）\n");
+    }
+    for c in shown {
+        let mut marks = vec![];
+        if let Some(x) = &c.conflict {
+            marks.push(format!("⚠ 衝突: {x}"));
+        }
+        if let Some(b) = &c.blocked {
+            marks.push(format!(
+                "待っている理由: {}",
+                ccc2_board::text::first_line(b, 120)
+            ));
+        }
+        if let Some(id) = fixing(c) {
+            marks.push(format!("解消中: epic #{id}"));
+        }
+        out.push_str(&format!(
+            "- change #{} [{}] {} ({}当て先 {}, branch {}){}\n",
             c.id,
             c.state.label(),
             c.title,
             c.epic_id
                 .map(|t| format!("epic #{t}, "))
                 .unwrap_or_default(),
-            c.repo,
-            c.branch,
             ccc2_board::branch_label(&c.base_branch),
-            conflict
-        )
-    };
-    // 新しい順に limit 件まで選び、古い順に並べる
-    let mut shown_bundles: Vec<&ccc2_board::Bundle> = bundles
-        .iter()
-        .rev()
-        .filter(|b| show_bundle(b))
-        .take(limit)
-        .collect();
-    shown_bundles.reverse();
-    let mut out = String::new();
-    if filter != "all" {
-        out.push_str(&omitted_line(
-            &bundles,
-            &changes,
-            &show_bundle,
-            &show_change,
-        ));
-    }
-    // Bundle を先に、含まれる Change をその下に入れ子にして並べる（Change の行は 1 回だけ）
-    out.push_str("## Bundle（PR・マージの単位。含まれる Change を下に並べる）\n");
-    if shown_bundles.is_empty() {
-        out.push_str(if bundles.is_empty() {
-            "- （まだありません）\n"
-        } else {
-            "- （この条件に当たるものはありません）\n"
-        });
-    }
-    let mut nested = std::collections::HashSet::new();
-    for b in &shown_bundles {
-        let failure = match (b.state, b.failure) {
-            (BundleState::Failed, Some(f)) => format!(" 失敗の理由={}", f.label()),
-            (_, Some(f)) => format!(" 前回の失敗の理由={}", f.label()),
-            _ => String::new(),
-        };
-        out.push_str(&format!(
-            "- bundle #{} [{}] {} mode={} branch={}{failure}\n",
-            b.id,
-            b.state.label(),
-            b.title,
-            b.mode.as_str(),
-            b.branch.as_deref().unwrap_or("-"),
-        ));
-        for id in &b.change_ids {
-            nested.insert(*id);
-            match changes.iter().find(|c| c.id == *id) {
-                Some(c) => out.push_str(&format!("  - {}\n", change_line(c))),
-                None => out.push_str(&format!("  - change #{id}（見つかりません）\n")),
-            }
-        }
-        if let (BundleState::Failed, Some(r)) = (b.state, &b.result) {
-            out.push_str(&format!("  結果: {r}\n"));
-        }
-    }
-    // 上の Bundle に入っていない Change（どの Bundle にも入っていないか、並べていない Bundle にだけ入っているもの）
-    let mut rest: Vec<&Change> = changes
-        .iter()
-        .rev()
-        .filter(|c| show_change(c) && !nested.contains(&c.id))
-        .take(limit)
-        .collect();
-    rest.reverse();
-    out.push_str("\n## 上の Bundle に入っていない Change（bundles= は入っている Bundle）\n");
-    if rest.is_empty() {
-        out.push_str("- （ありません）\n");
-    }
-    for c in rest {
-        let in_bundles: Vec<String> = bundles
-            .iter()
-            .filter(|b| b.change_ids.contains(&c.id))
-            .map(|b| format!("#{}[{}]", b.id, b.state.label()))
-            .collect();
-        out.push_str(&format!(
-            "- {} bundles={}\n",
-            change_line(c),
-            if in_bundles.is_empty() {
-                "なし".to_string()
+            c.branch,
+            if marks.is_empty() {
+                String::new()
             } else {
-                in_bundles.join(",")
+                format!(" {}", marks.join(" / "))
             }
         ));
     }
-    let mut repos: Vec<String> = changes.iter().map(|c| c.repo.clone()).collect();
-    repos.sort();
-    repos.dedup();
-    out.push_str("\n## 基準のブランチ（Epic・Change ごと。分岐元であり、mode=merge のマージ先・PR 用ブランチの分岐元）\n");
-    for r in repos {
-        let mut bases: Vec<&str> = changes
-            .iter()
-            .filter(|c| c.repo == r && c.state.is_open())
-            .map(|c| ccc2_board::branch_label(&c.base_branch))
-            .collect();
-        bases.sort();
-        bases.dedup();
-        let list = if bases.is_empty() {
-            "（まだ片付いていない Change はありません）".to_string()
-        } else {
-            bases.join("・")
-        };
-        out.push_str(&format!("- {r}: {list}\n"));
-    }
-    out.push_str("基準のブランチが違う Change は、同じ Bundle に入れられません。\n");
+    out.push_str("マージの確認待ちのものは、人間が決めたとおりに merge_approve か change_drop で片付けます。\n");
     Ok(out)
 }
 
-/// 並べなかった Bundle・Change の件数を状態ごとに数えた行（無ければ空）。
-fn omitted_line(
-    bundles: &[ccc2_board::Bundle],
-    changes: &[Change],
-    show_bundle: &dyn Fn(&ccc2_board::Bundle) -> bool,
-    show_change: &dyn Fn(&Change) -> bool,
-) -> String {
-    fn counts<T, S: Copy + PartialEq>(
-        items: &[T],
-        all: &[S],
-        state: impl Fn(&T) -> S,
-        label: impl Fn(S) -> &'static str,
-    ) -> Vec<String> {
-        all.iter()
-            .filter_map(|s| {
-                let n = items.iter().filter(|x| state(x) == *s).count();
-                (n > 0).then(|| format!("{} {n} 件", label(*s)))
-            })
-            .collect()
-    }
-    let hidden_b: Vec<ccc2_board::Bundle> = bundles
-        .iter()
-        .filter(|b| !show_bundle(b))
-        .cloned()
+/// feature_list の 1 本の行（木の深さ `depth`）。
+fn feature_line(
+    board: &Board,
+    f: &Feature,
+    depth: usize,
+    default: Option<&str>,
+) -> Result<String, String> {
+    let epics: Vec<String> = board
+        .list_epics()
+        .map_err(e)?
+        .into_iter()
+        .filter(|x| x.base_branch.as_deref() == Some(f.name.as_str()) && !x.state.is_finished())
+        .map(|x| format!("#{}[{}]", x.id, x.state.label()))
         .collect();
-    let hidden_c: Vec<Change> = changes
-        .iter()
-        .filter(|c| !show_change(c))
-        .cloned()
+    let open: Vec<String> = board
+        .list_changes()
+        .map_err(e)?
+        .into_iter()
+        .filter(|c| c.base_branch == f.name && c.state.is_open())
+        .map(|c| {
+            format!(
+                "#{}[{}{}]",
+                c.id,
+                c.state.label(),
+                if c.conflict.is_some() {
+                    "・衝突"
+                } else {
+                    ""
+                }
+            )
+        })
         .collect();
-    let b = counts(&hidden_b, BundleState::ALL, |b| b.state, BundleState::label);
-    let c = counts(
-        &hidden_c,
-        ccc2_board::ChangeState::ALL,
-        |c| c.state,
-        ccc2_board::ChangeState::label,
-    );
-    if b.is_empty() && c.is_empty() {
-        return String::new();
+    let mut s = format!("{}- {} [{}]", "  ".repeat(depth), f.name, f.state_label());
+    if default == Some(f.name.as_str()) {
+        s.push_str(" ★既定の当て先");
     }
-    let mut parts = vec![];
-    if !b.is_empty() {
-        parts.push(format!("Bundle（{}）", b.join("・")));
+    if let Some(n) = f.pr_number {
+        s.push_str(&format!(" PR #{n}"));
     }
-    if !c.is_empty() {
-        parts.push(format!("Change（{}）", c.join("・")));
+    if let Some(u) = &f.pr_url {
+        s.push_str(&format!(" {u}"));
     }
-    format!(
-        "省略したもの: {}。全部は stack_status(state=all) で、状態ごとは state=<状態の名前> で見られます。\n\n",
-        parts.join("、")
-    )
+    if let Some(r) = &f.fork_rev {
+        s.push_str(&format!(" 分岐の時点 {}", &r[..r.len().min(10)]));
+    }
+    if let Some(r) = &f.pr_rev {
+        s.push_str(&format!(" PR の時点 {}", &r[..r.len().min(10)]));
+    }
+    if let Some(c) = &f.conflict {
+        s.push_str(&format!(" ⚠ 載せ替えの衝突: {c}"));
+    }
+    if f.merged_hint.is_some() && f.state == FeatureState::InReview {
+        s.push_str(" ⚑ マージされたようです");
+    }
+    if !epics.is_empty() {
+        s.push_str(&format!(" Epic {}", epics.join(",")));
+    }
+    if !open.is_empty() {
+        s.push_str(&format!(" 成果 {}", open.join(",")));
+    }
+    s.push('\n');
+    Ok(s)
+}
+
+/// feature_list。Project ごとに、幹から分岐元をたどった木で並べる（既定では終わったブランチは件数だけ）。
+pub(super) fn features(board: &Board, project: Option<i64>, all: bool) -> Result<String, String> {
+    let mut out = String::new();
+    let all_f = board.list_features().map_err(e)?;
+    for p in board.list_projects().map_err(e)? {
+        if project.is_some_and(|id| id != p.id) {
+            continue;
+        }
+        let mine: Vec<&Feature> = all_f
+            .iter()
+            .filter(|f| f.project_id == Some(p.id))
+            .collect();
+        if mine.is_empty() && project.is_none() {
+            continue;
+        }
+        out.push_str(&format!(
+            "## {}（幹 {}・幹への直接のマージ: {}・PR のマージの方式: {}{}）\n",
+            p.name,
+            p.trunk.as_deref().unwrap_or("未決定"),
+            if p.trunk_merge {
+                "許す"
+            } else {
+                "許さない"
+            },
+            p.pr_merge_method.as_str(),
+            if p.merge_test.is_empty() {
+                String::new()
+            } else {
+                format!("・マージの前のテスト: {}", p.merge_test)
+            }
+        ));
+        if mine.is_empty() {
+            out.push_str("- （まだありません）\n");
+            continue;
+        }
+        let hidden = mine
+            .iter()
+            .filter(|f| f.state.is_finished() && !all)
+            .count();
+        fn walk(
+            board: &Board,
+            mine: &[&Feature],
+            parent: Option<i64>,
+            depth: usize,
+            all: bool,
+            default: Option<&str>,
+            out: &mut String,
+        ) -> Result<(), String> {
+            for f in mine.iter().filter(|f| f.parent_id == parent) {
+                if !all && f.state.is_finished() {
+                    continue;
+                }
+                out.push_str(&feature_line(board, f, depth, default)?);
+                walk(board, mine, Some(f.id), depth + 1, all, default, out)?;
+            }
+            Ok(())
+        }
+        walk(
+            board,
+            &mine,
+            None,
+            0,
+            all,
+            p.default_feature.as_deref(),
+            &mut out,
+        )?;
+        // 分岐元が終わって並ばなかったもの（念のため）
+        if hidden > 0 {
+            out.push_str(&format!(
+                "（マージ済み・取り下げ {hidden} 本は省略。all=true で見られます）\n"
+            ));
+        }
+    }
+    if out.is_empty() {
+        out.push_str("（フィーチャーブランチはまだありません）\n");
+    }
+    Ok(out)
 }
 
 /// 人間が画面でそのエージェントを止めているか（ccc2 の orchestrator/stop.rs）。

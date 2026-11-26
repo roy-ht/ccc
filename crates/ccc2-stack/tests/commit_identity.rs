@@ -12,7 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use ccc2_stack::{FALLBACK_EMAIL, FALLBACK_NAME, Repo, StackItem, integration_ref};
+use ccc2_stack::{FALLBACK_EMAIL, FALLBACK_NAME, Repo, StackItem};
 
 /// 作者の名前・メール、コミッターの名前・メール。
 #[derive(Debug, PartialEq)]
@@ -72,14 +72,11 @@ fn set_global(path: &Path, content: &str) {
     std::fs::write(path, content).unwrap();
 }
 
-/// commit_all（commit）・build_integration（commit-tree、作者も決める）・
-/// build_bundle_branch（commit-tree、作者は元のコミットから引き継ぐ）の結果。
+/// commit_all（commit）・prepare_merge（commit-tree、作者は元のコミットから引き継ぐ）の結果。
 struct Made {
     dir: tempfile::TempDir,
     /// commit_all でできたコミット
     task: String,
-    /// 統合ツリーのコミット
-    integration: String,
     /// 人間（original）が作ったコミットを積み直したコミット
     bundle: String,
 }
@@ -139,18 +136,13 @@ fn make(local: &[(&str, &str)]) -> Made {
         base_rev: w.base_rev.clone(),
         head_rev: head.to_string(),
     };
-    let integ = repo
-        .build_integration("main", &[item(1, "ccc/task-1")], &integration_ref("t"))
-        .unwrap();
+    let _ = item(1, "ccc/task-1");
     let bundle = repo
-        .build_bundle_branch("main", "pr-1", &[item(2, "human")])
-        .unwrap();
-    Made {
-        dir,
-        task,
-        integration: integ.head,
-        bundle,
-    }
+        .prepare_merge("main", &[item(2, "human")])
+        .unwrap()
+        .unwrap()
+        .head;
+    Made { dir, task, bundle }
 }
 
 #[test]
@@ -191,7 +183,6 @@ fn ccc2_commits_use_the_git_config_identity() {
     };
     let p = &m.dir.path().join("repo");
     assert_eq!(ident(p, &m.task), all_human, "commit");
-    assert_eq!(ident(p, &m.integration), all_human, "commit-tree");
     assert_eq!(
         ident(p, &m.bundle),
         Ident {
@@ -211,7 +202,6 @@ fn ccc2_commits_use_the_git_config_identity() {
     };
     let p = &m.dir.path().join("repo");
     assert_eq!(ident(p, &m.task), all_fb, "commit");
-    assert_eq!(ident(p, &m.integration), all_fb, "commit-tree");
     assert_eq!(
         ident(p, &m.bundle),
         Ident {
@@ -231,7 +221,6 @@ fn ccc2_commits_use_the_git_config_identity() {
     };
     let p = &m.dir.path().join("repo");
     assert_eq!(ident(p, &m.task), all_mixed, "commit");
-    assert_eq!(ident(p, &m.integration), all_mixed, "commit-tree");
     assert_eq!(ident(p, &m.bundle).committer, mixed);
 
     // 4. メールだけある → 名前は ccc2、メールは設定
@@ -244,7 +233,6 @@ fn ccc2_commits_use_the_git_config_identity() {
     };
     let p = &m.dir.path().join("repo");
     assert_eq!(ident(p, &m.task), all_mixed, "commit");
-    assert_eq!(ident(p, &m.integration), all_mixed, "commit-tree");
     assert_eq!(ident(p, &m.bundle).committer, mixed);
 
     // 5. リポジトリの設定（worktree から見える）にある → その名前とメール
@@ -260,7 +248,6 @@ fn ccc2_commits_use_the_git_config_identity() {
     };
     let p = &m.dir.path().join("repo");
     assert_eq!(ident(p, &m.task), all_repo, "commit");
-    assert_eq!(ident(p, &m.integration), all_repo, "commit-tree");
 
     // 6. 署名の設定（commit.gpgsign）は外さない: 偽の gpg で署名させ、署名が付くことを確かめる
     let gpg = home.path().join("fake-gpg");
@@ -291,7 +278,6 @@ fn ccc2_commits_use_the_git_config_identity() {
         raw_commit(p, &m.bundle).contains("gpgsig"),
         "PR 用ブランチのコミットに署名が無い"
     );
-    assert!(!raw_commit(p, &m.integration).contains("gpgsig"));
     assert_eq!(
         ident(p, &m.task).author,
         pair("Signer", "signer@example.invalid")

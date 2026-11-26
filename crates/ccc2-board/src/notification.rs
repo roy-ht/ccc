@@ -19,9 +19,10 @@ text_enum!(NotifyEvent {
     Question => "question", "人間への質問";
     Review => "review", "レビューの依頼";
     MainBlocked => "main_blocked", "Main session の確認・質問";
-    BundleProposed => "bundle_proposed", "Bundle の承認待ち";
-    BundleDone => "bundle_done", "Bundle のマージ・ブランチ作成の成功";
-    BundleFailed => "bundle_failed", "Bundle のマージ・ブランチ作成の失敗";
+    // 名前（保存する値）は前の Bundle のもののまま（通知の設定を引き継ぐため）
+    BundleProposed => "bundle_proposed", "マージの確認待ち";
+    BundleDone => "bundle_done", "マージの完了";
+    BundleFailed => "bundle_failed", "マージの失敗";
     Conflict => "conflict", "衝突";
     WorktreeKept => "worktree_kept", "worktree の片付けの判断待ち";
     AuthExpired => "auth_expired", "認証切れ";
