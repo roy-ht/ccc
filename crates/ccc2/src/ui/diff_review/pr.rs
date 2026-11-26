@@ -263,6 +263,7 @@ impl DiffReview {
             (Some(r), Some(sha)) => {
                 let prev = d
                     .previous_sha(&m.head_sha)
+                    .filter(|_| !m.stale())
                     .map(|s| format!("・前の版 {}", short_rev(s)))
                     .unwrap_or_default();
                 let changes = if r.changes.is_empty() {

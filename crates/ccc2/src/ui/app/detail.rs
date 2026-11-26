@@ -191,6 +191,7 @@ impl BoardApp {
     ) -> Div {
         let id = t.id;
         let agent_name = t.agent_name();
+        let review_pr = self.board.pr_review_target(id).ok().flatten().is_some();
         d.child(
             div()
                 .text_size(px(16.))
@@ -269,7 +270,11 @@ impl BoardApp {
                 ),
             ))
         })
-        .child(
+        // 他の人の PR のレビュー用の Epic はどこにもマージしないので、自動マージの行を出さない
+        .when(review_pr, |d| {
+            d.child(self.meta_row("マージ", "しない（他の人の PR のレビュー用の Epic）".to_string()))
+        })
+        .when(!review_pr, |d| d.child(
             div()
                 .flex()
                 .items_center()
@@ -295,7 +300,7 @@ impl BoardApp {
                         cx.listener(move |this, _, _, cx| this.toggle_epic_hold(id, cx)),
                     ))
                 }),
-        )
+        ))
         .when_some(t.branch_removed.clone(), |d, h| {
             d.child(self.meta_row(
                 "片付け",
