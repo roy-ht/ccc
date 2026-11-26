@@ -392,9 +392,7 @@ impl BoardApp {
                     .when_some(t.known_base_branch(), |d, b| {
                         d.child(chip(&format!("→ {b}"), theme::dim()))
                     })
-                    .when(t.hold, |d| {
-                        d.child(chip("確かめてからマージ", theme::warn()))
-                    })
+                    .when(t.hold, |d| d.child(chip("自動マージ OFF", theme::warn())))
                     .when(t.priority != Priority::Normal, |d| {
                         d.child(chip(
                             &format!("優先 {}", t.priority.label()),

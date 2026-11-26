@@ -145,9 +145,7 @@ impl BoardApp {
                     .child(self.sel_text(format!("Epic #{id}"))),
             )
             .child(chip(t.state.label(), state_color(t.state)))
-            .when(t.hold, |d| {
-                d.child(chip("確かめてからマージ", theme::warn()))
-            })
+            .when(t.hold, |d| d.child(chip("自動マージ OFF", theme::warn())))
             .child(div().flex_1())
             .child(button(
                 "explorer",

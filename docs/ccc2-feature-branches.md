@@ -5,23 +5,24 @@ PR がマージされた後の載せ替えの作りをまとめる。何をす�
 
 ## 1. 表
 
-DB の移行の手順 21（`crates/ccc2-board/src/schema.rs`）で足した。
+DB の移行の手順 21・22（`crates/ccc2-board/src/schema.rs`）で足した。画面と人間への説明では、幹を「default ブランチ」、当て先を「対象ブランチ」、`hold` を「自動マージ OFF」、取り下げ（`abandoned`）を「削除」と呼ぶ。
 
 | 表・列 | 中身 |
 |---|---|
 | `features` | 幹とフィーチャーブランチ。`repo` と `name` の組で 1 つ |
 | `features.kind` | `trunk`（幹。Project に 1 つ）/ `feature` |
-| `features.state` | `open`（作業中）/ `in_review`（レビュー待ち・凍結）/ `merged`（マージ済み）/ `abandoned`（取り下げ）。幹はいつも `open` |
+| `features.state` | `open`（作業中）/ `in_review`（レビュー待ち・凍結）/ `merged`（マージ済み）/ `abandoned`（削除）。幹はいつも `open` |
 | `features.parent_id`・`fork_rev` | 分岐元（幹は NULL）と分岐の時点のコミット。載せ替えの起点 |
 | `features.pr_rev`・`merged_rev` | PR の時点（レビュー待ちにしたときの先頭）・マージの時点（マージ済みと確定したときの先頭） |
 | `features.pr_url`・`pr_number` | 人間か Main session が記録した PR（ccc2 は PR を見に行かない） |
 | `features.conflict` | 載せ替えの衝突の印（どのコミット・どのファイルか） |
-| `features.merged_hint` | 「マージされたようです」と知らせたときの先頭（同じ先頭では 2 度知らせない） |
+| `features.merged_hint` | マージされたと気づいたときの先頭（同じ先頭では 2 度確かめない） |
+| `features.canceled_from` | 削除したときの元の名前（手順 22。削除で手元のブランチを `canceled/<元の名前>` に付け替える。戻すと消す） |
 | `projects.trunk` | 幹の名前 |
 | `projects.trunk_merge` | 幹への直接のマージ（1 = 許す。既定 1） |
 | `projects.pr_merge_method` | PR のマージの方式（`squash` / `merge` / `rebase`。既定 `squash`） |
 | `projects.merge_test` | マージの前のテストのコマンド（空なら流さない） |
-| `projects.default_feature` | 既定の当て先の名前 |
+| `projects.default_feature` | 使わない（既定の当て先は、レビュー #21 でやめた。列だけ残る） |
 | `epics.hold` | 閉じても自動でマージせず、マージの確認待ちにする |
 | `epics.review_fix` | レビュー待ちのブランチへのレビュー対応として当てた |
 | `changes.blocked` | マージを待っている理由。頭が `未コミットの変更:`・`テストの失敗:`・`その他:` |
@@ -45,8 +46,7 @@ git を読む部分は、ccc2 の起動の処理の `stack::adopt_features`（�
    それも無ければ `features::trunk_name`（`main`・`master`・本体の今のブランチの順）を幹にする
 2. 幹でない当て先の名前を、作業中のフィーチャーブランチとして登録する（分岐元は幹、分岐の時点は幹との merge-base）。
    手元に無いブランチは取り下げとして登録する
-3. 既定の当て先が無ければ、最も新しい Epic の当て先にする（使えなければ、直接のマージを許す Project では幹）
-4. `features.migrated_notice` が `0` なら、結果（Project ごとの幹・登録したブランチ・確認待ちにした Change）を Main session に 1 度知らせて `1` にする。
+3. `features.migrated_notice` が `0` なら、結果（Project ごとの幹・登録したブランチ・確認待ちにした Change）を Main session に 1 度知らせて `1` にする。
    手元に残った PR 用ブランチ（`ccc/<board-id>/pr-*`）と統合ツリーの参照は消さない
 
 1 分ごとにも行うのは、Epic が知らない当て先の名前を持ったとき（`epic_create` の `feature` に、まだ管理していないブランチの名前を渡したなど）に拾うため。
@@ -111,7 +111,7 @@ ccc2 の外で当て先に入った Change（人間が手でマージしたな�
 `features::restack`（`crates/ccc2-mcp/src/features.rs`）が、フィーチャーブランチを分岐元の今の先頭の上に載せ替え、うまくいけば子（孫）もたどって載せ替える。
 
 - 頼みは meta の `features.restack:<番号>` に置き、オーケストレーターが `process_merges` で行う。
-  頼むのは `feature_restack`・画面の「載せ替える」と、マージ済みと確定したとき（`confirm_merged`。手元の分岐元にマージの内容が入っているときだけ）
+  頼むのは `feature_restack`・画面の「<分岐元> の最新を取り込む」と、マージ済みと確定したとき（`confirm_merged`。手元の分岐元にマージの内容が入っているときだけ）
 - git の操作は `Repo::restack_branch(branch, fork, onto, backup)`（`crates/ccc2-stack/src/lib.rs`）。
   `git rebase --onto <onto> <fork> <branch>` と同じ結果を、作業ディレクトリを使わずに `merge-tree` と `commit-tree` で作る（積み方はマージと同じ `replay`）
   - 分岐の時点と分岐元の先頭が同じなら何もしない
@@ -128,12 +128,14 @@ ccc2 の外で当て先に入った Change（人間が手でマージしたな�
 
 `features::detect_merged` を 1 分ごとに呼ぶ（`orchestrator/merges.rs` の `check_merged`）。
 
-- レビュー待ちのブランチごとに `Repo::branch_merged_into(<分岐元>, <名前>)` を見る。次の順に、どれかに当たれば入ったとみなす
+- 作業中・レビュー待ちのフィーチャーブランチ（分岐してから中身を積んだもの。先頭が分岐の時点と同じものは見ない）ごとに `Repo::branch_merged_into(<分岐元>, <名前>)` を見る。次の順に、どれかに当たれば入ったとみなす
   1. 先頭が分岐元の祖先
   2. ブランチだけにあるコミットすべてと同じ内容のコミットが分岐元にある（`git cherry`）
   3. ブランチを分岐元に合わせても分岐元が変わらない（squash）
   4. ブランチだけにあるコミットすべてに `Ccc-Change` trailer があり、その ID が分岐元のコミットの説明にある
-- 当たれば `merged_hint` に今の先頭を入れ、「マージされたようです」と Main session と画面に知らせる。状態は変えない（確定は人間か Main session）
+- 当たれば `merged_hint` に今の先頭を入れ、`confirm_merged`（by=`ccc`）で**自動で確定**する（子の載せ替えの頼み・後継への付け替え。Main session と画面に知らせる）
+- 後継が決まらない（残っている Epic・Change があって子が 1 つでない）と `confirm_merged` が断るので、確定せずに理由を付けて 1 度だけ知らせる。
+  画面の「マージを確定…」か `feature_update(state=merged, successor=…)` で確定する
 - 手元のブランチだけを見る（fetch しない）
 
 ## 6. 通知
@@ -160,3 +162,12 @@ ccc2 の外で当て先に入った Change（人間が手でマージしたな�
 | `crates/ccc2/src/orchestrator/merges.rs` | 順番待ち・載せ替えの頼み・検知を呼ぶ間隔 |
 | `crates/ccc2-stack/src/lib.rs` | `prepare_merge`・`advance_branch`・`restack_branch`・`run_check`・`branch_merged_into` |
 | `crates/ccc2/src/launch.rs` | Main session の指示の文（MAIN_PROMPT の「Task Board」「フィーチャーブランチ」の節） |
+
+## 付記: 削除と戻す
+
+- `features::abandon`: 当たっている終わっていない Epic・片付いていない Change があれば断る。手元のブランチを `git branch -m` で
+  `canceled/<元の名前>`（重なれば `-2`・`-3`…）に付け替え、記録の名前も変えて `canceled_from` に元の名前を残し、状態を `abandoned` にする
+- `features::restore`（Main の `feature_update(state=open)`。削除したブランチだけ）: 元の名前がほかの記録・手元のブランチで使われていれば断る。
+  名前を戻し、`canceled_from` を消して作業中にする
+- 凍結（`in_review`）への切り替え（`features::mark_in_review`）は、画面と道具からは呼べない。GitHub 連携で、ccc2 が PR を作ったときに呼ぶ。
+  画面の「PR にする」（`ui/app/changes.rs` の `request_pr`）は、今は「まだ使えません」と出すだけで、そこへつなぐ

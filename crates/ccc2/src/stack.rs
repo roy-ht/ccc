@@ -2281,7 +2281,7 @@ mod tests {
     fn project_in(board: &Board, repo: &Path, trunk_merge: bool) -> Project {
         let p = board
             .create_project(&NewProject {
-                name: "oute".into(),
+                name: "demo-web".into(),
                 dir: repo.display().to_string(),
                 ..Default::default()
             })

@@ -80,7 +80,7 @@ impl BoardApp {
                         .items_center()
                         .gap_2()
                         .child(div().flex_1().min_w_0().text_xs().text_color(theme::dim()).child(
-                            "流れ: フィーチャーブランチを作る → Epic を当てる（閉じると自動でマージ）→ GitHub で PR を作ったら「PR を作った（凍結する）」→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上に載せ替えます（すぐ確かめるなら「今すぐ確かめる」）",
+                            "流れ: フィーチャーブランチを作る → Epic の対象ブランチにする（閉じると自動でマージ）→ PR を出す（「PR にする」は GitHub 連携で使えるようになる予定）→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上に載せ替えます（すぐ確かめるなら「今すぐ確かめる」）",
                         ))
                         .child(button(
                             "stack-refresh",

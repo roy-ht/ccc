@@ -2196,7 +2196,7 @@ fn feature_tools_manage_branches_and_targets() {
     let board = Board::open_in_memory().unwrap();
     let p = board
         .create_project(&NewProject {
-            name: "oute".into(),
+            name: "demo-web".into(),
             dir: repo.display().to_string(),
             ..Default::default()
         })
@@ -2215,7 +2215,7 @@ fn feature_tools_manage_branches_and_targets() {
     let (err, text) = call_raw(
         &s,
         "epic_create",
-        json!({"project":"oute","title":"x","goal":"g","criteria":["c"]}),
+        json!({"project":"demo-web","title":"x","goal":"g","criteria":["c"]}),
     );
     assert!(
         err && text.contains("直接のマージを許していない") && text.contains("人間に聞き"),
@@ -2224,7 +2224,7 @@ fn feature_tools_manage_branches_and_targets() {
     let (err, text) = call_raw(
         &s,
         "feature_create",
-        json!({"project":"oute","name":"feat/chat"}),
+        json!({"project":"demo-web","name":"feat/chat"}),
     );
     assert!(
         !err && text.contains("手元にブランチを作りました"),
@@ -2235,7 +2235,7 @@ fn feature_tools_manage_branches_and_targets() {
     std::fs::write(repo.join("a.txt"), "1\nchat\n").unwrap();
     git(&["commit", "-q", "-am", "chat"]);
     git(&["checkout", "-q", "main"]);
-    let (err, text) = call_raw(&s, "feature_list", json!({"project":"oute"}));
+    let (err, text) = call_raw(&s, "feature_list", json!({"project":"demo-web"}));
     assert!(!err, "{text}");
     assert!(
         text.contains("default ブランチへの直接のマージ: 許さない")
@@ -2246,7 +2246,7 @@ fn feature_tools_manage_branches_and_targets() {
     let (err, text) = call_raw(
         &s,
         "epic_create",
-        json!({"project":"oute","title":"x","goal":"g","criteria":["c"],"feature":"feat/chat"}),
+        json!({"project":"demo-web","title":"x","goal":"g","criteria":["c"],"feature":"feat/chat"}),
     );
     assert!(
         !err && text.contains("当て先（分岐元・マージ先）は feat/chat"),
@@ -2257,39 +2257,39 @@ fn feature_tools_manage_branches_and_targets() {
     let (err, text) = call_raw(
         &s,
         "feature_update",
-        json!({"project":"oute","feature":"feat/chat","state":"in_review"}),
+        json!({"project":"demo-web","feature":"feat/chat","state":"in_review"}),
     );
     assert!(err && text.contains("自動で行います"), "{text}");
     let (err, text) = call_raw(
         &s,
         "feature_update",
-        json!({"project":"oute","feature":"feat/chat","pr_number":19}),
+        json!({"project":"demo-web","feature":"feat/chat","pr_number":19}),
     );
     assert!(!err, "{text}");
-    let p = s.board.find_project("oute").unwrap();
+    let p = s.board.find_project("demo-web").unwrap();
     let f = s.board.project_feature(p.id, "feat/chat").unwrap().unwrap();
     let text = crate::features::mark_in_review(&s.board, &p, &f).unwrap();
     assert!(text.contains("レビュー待ち（凍結）"), "{text}");
     let (err, text) = call_raw(
         &s,
         "epic_create",
-        json!({"project":"oute","title":"y","goal":"g","criteria":["c"],"feature":"feat/chat"}),
+        json!({"project":"demo-web","title":"y","goal":"g","criteria":["c"],"feature":"feat/chat"}),
     );
     assert!(err && text.contains("子のフィーチャーブランチ"), "{text}");
     let (err, text) = call_raw(
         &s,
         "epic_create",
-        json!({"project":"oute","title":"直し","goal":"g","criteria":["c"],"feature":"feat/chat","review_fix":true}),
+        json!({"project":"demo-web","title":"直し","goal":"g","criteria":["c"],"feature":"feat/chat","review_fix":true}),
     );
     assert!(!err, "{text}");
     // 子を作って次の作業を積む
     let (err, text) = call_raw(
         &s,
         "feature_create",
-        json!({"project":"oute","name":"feat/next","parent":"feat/chat"}),
+        json!({"project":"demo-web","name":"feat/next","parent":"feat/chat"}),
     );
     assert!(!err && text.contains("分岐元 feat/chat"), "{text}");
-    let (_, text) = call_raw(&s, "feature_list", json!({"project":"oute"}));
+    let (_, text) = call_raw(&s, "feature_list", json!({"project":"demo-web"}));
     assert!(
         text.contains("    - feat/next [作業中]") && text.contains("PR #19"),
         "{text}"
@@ -2298,7 +2298,7 @@ fn feature_tools_manage_branches_and_targets() {
     let (err, text) = call_raw(
         &s,
         "feature_update",
-        json!({"project":"oute","feature":"feat/chat","state":"merged"}),
+        json!({"project":"demo-web","feature":"feat/chat","state":"merged"}),
     );
     assert!(err && text.contains("git pull"), "{text}");
     // squash でマージされた
@@ -2307,7 +2307,7 @@ fn feature_tools_manage_branches_and_targets() {
     let (err, text) = call_raw(
         &s,
         "feature_update",
-        json!({"project":"oute","feature":"feat/chat","state":"merged"}),
+        json!({"project":"demo-web","feature":"feat/chat","state":"merged"}),
     );
     assert!(!err, "{text}");
     assert!(
@@ -2322,12 +2322,12 @@ fn feature_tools_manage_branches_and_targets() {
         1,
         "子の載せ替えを頼む"
     );
-    let (_, text) = call_raw(&s, "feature_list", json!({"project":"oute"}));
+    let (_, text) = call_raw(&s, "feature_list", json!({"project":"demo-web"}));
     assert!(text.contains("マージ済み・削除 1 本は省略"), "{text}");
     let (_, text) = call_raw(
         &s,
         "feature_restack",
-        json!({"project":"oute","feature":"feat/next"}),
+        json!({"project":"demo-web","feature":"feat/next"}),
     );
     assert!(text.contains("載せ替えるよう頼みました"), "{text}");
     // 削除: ブランチは消さずに canceled/<名前> へ付け替える（同じ名前があれば番号を付ける）
@@ -2335,13 +2335,13 @@ fn feature_tools_manage_branches_and_targets() {
         let (err, text) = call_raw(
             &s,
             "feature_create",
-            json!({"project":"oute","name":"feat/old"}),
+            json!({"project":"demo-web","name":"feat/old"}),
         );
         assert!(!err, "{text}");
         let (err, text) = call_raw(
             &s,
             "feature_update",
-            json!({"project":"oute","feature":"feat/old","state":"abandoned"}),
+            json!({"project":"demo-web","feature":"feat/old","state":"abandoned"}),
         );
         assert!(!err && text.contains(want), "{text}");
         let st = std::process::Command::new("git")
@@ -2356,16 +2356,16 @@ fn feature_tools_manage_branches_and_targets() {
     let (err, text) = call_raw(
         &s,
         "feature_update",
-        json!({"project":"oute","feature":"canceled/feat/old-2","state":"open"}),
+        json!({"project":"demo-web","feature":"canceled/feat/old-2","state":"open"}),
     );
     assert!(!err && text.contains("feat/old に戻し"), "{text}");
     let (err, text) = call_raw(
         &s,
         "feature_update",
-        json!({"project":"oute","feature":"canceled/feat/old","state":"open"}),
+        json!({"project":"demo-web","feature":"canceled/feat/old","state":"open"}),
     );
     assert!(err && text.contains("戻せません"), "{text}");
-    let (_, text) = call_raw(&s, "feature_list", json!({"project":"oute"}));
+    let (_, text) = call_raw(&s, "feature_list", json!({"project":"demo-web"}));
     assert!(text.contains("- feat/old [作業中]"), "{text}");
 }
 
