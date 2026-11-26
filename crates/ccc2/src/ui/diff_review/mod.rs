@@ -8,6 +8,7 @@
 //! Diff は git で作る（`git diff <base> [<head>] -- <file>`）。基準・先の名前は Task Board で確かめてある。
 
 mod model;
+mod pr;
 
 use super::components::{Flash, toast};
 use super::markdown::Rich;
@@ -25,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use model::*;
+pub use pr::{Action as PrAction, PrMode, PrState};
 
 /// Diff の窓を開くのに要るもの。
 pub struct Target {
@@ -35,11 +37,16 @@ pub struct Target {
     pub workdir: String,
     /// 見出しに出す Task の説明
     pub task: String,
+    /// 他の人の PR のレビューの下書き（Diff の窓を PR のレビューの形で開く）
+    pub pr: Option<PrMode>,
 }
 
 pub fn open(t: Target, color: u32, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1240.), px(860.)), cx);
-    let title = format!("Diff のレビュー #{} — {}", t.review.id, t.task);
+    let title = match &t.pr {
+        Some(p) => format!("PR #{} のレビュー — {}", p.number, p.title),
+        None => format!("Diff のレビュー #{} — {}", t.review.id, t.task),
+    };
     let _ = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -76,6 +83,8 @@ pub struct DiffReview {
     /// 返した結果（返した後はボタンを出さない）
     done: Option<String>,
     flash: Flash,
+    /// PR のレビューの形のときの状態
+    pr: Option<PrState>,
     _subs: Vec<Subscription>,
 }
 
@@ -89,7 +98,7 @@ impl DiffReview {
             cx,
             "全体のコメント（任意。修正を求めるときは、これか行のコメントが要ります）",
         );
-        let subs = vec![
+        let mut subs = vec![
             cx.subscribe(&line_input, |this, _, ev: &Submitted, cx| {
                 this.add_comment(ev.0.clone(), cx)
             }),
@@ -99,10 +108,23 @@ impl DiffReview {
                 this.overall.update(cx, |i, cx| i.set_text(&t, cx));
             }),
         ];
+        let pr = target.pr.clone().map(|m| PrState::new(m, cx));
+        if let Some(p) = &pr {
+            subs.push(cx.subscribe(&p.ask, |this, _, ev: &Submitted, cx| {
+                this.pr_ask(ev.0.clone(), cx)
+            }));
+            let body = p.mode.draft.body.clone();
+            overall.update(cx, |i, cx| i.set_text(&body, cx));
+        }
+        let comments = match &pr {
+            Some(p) => p.line_comments(),
+            None => target.review.line_comments.clone(),
+        };
         let mut v = DiffReview {
             files: vec![],
             color,
-            comments: target.review.line_comments.clone(),
+            pr,
+            comments,
             editing: None,
             line_input,
             overall,
@@ -119,7 +141,20 @@ impl DiffReview {
             _subs: subs,
         };
         v.reload();
-        if v.target.review.state != ReviewState::Requested {
+        if let Some(p) = &v.pr {
+            if !p.mode.draft.state.editable() {
+                v.done = Some(format!(
+                    "このレビューは「{}」です{}",
+                    p.mode.draft.state.label(),
+                    p.mode
+                        .draft
+                        .result
+                        .as_deref()
+                        .map(|r| format!("（{r}）"))
+                        .unwrap_or_default()
+                ));
+            }
+        } else if v.target.review.state != ReviewState::Requested {
             v.done = Some(format!(
                 "このレビューは既に「{}」です",
                 v.target.review.state.label()
@@ -173,6 +208,20 @@ impl DiffReview {
         if self.done.is_some() {
             return;
         }
+        // PR のレビューで前の版からの差分を見ているときは、変更前の行に付けない（GitHub の差分の行ではないため）
+        if self.pr.is_some()
+            && self.full
+            && self
+                .files
+                .get(fi)
+                .and_then(|f| f.lines.get(li))
+                .and_then(|l| l.anchor())
+                .is_some_and(|(_, old)| old)
+        {
+            self.flash("変更前の行へのコメントは、PR の全体の差分に戻して付けてください");
+            cx.notify();
+            return;
+        }
         self.editing = Some((fi, li));
         self.line_input.update(cx, |i, cx| i.clear(cx));
         let fh = self.line_input.read(cx).focus_handle(cx);
@@ -203,6 +252,9 @@ impl DiffReview {
             text,
             full: self.full,
         });
+        if let Some(p) = &mut self.pr {
+            p.meta.push(p.new_meta());
+        }
         self.editing = None;
         self.line_input.update(cx, |i, cx| i.clear(cx));
         cx.notify();
@@ -211,6 +263,11 @@ impl DiffReview {
     fn remove_comment(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.done.is_none() && i < self.comments.len() {
             self.comments.remove(i);
+            if let Some(p) = &mut self.pr
+                && i < p.meta.len()
+            {
+                p.meta.remove(i);
+            }
         }
         cx.notify();
     }
@@ -219,6 +276,16 @@ impl DiffReview {
     fn submit(&mut self, approve: bool, cx: &mut Context<Self>) {
         if self.done.is_some() {
             return;
+        }
+        if self.pr.is_some() {
+            return self.pr_submit(
+                if approve {
+                    pr::Action::Approve
+                } else {
+                    pr::Action::Save
+                },
+                cx,
+            );
         }
         // 書きかけの行のコメントも入れる
         let pending = self.line_input.read(cx).text();
@@ -287,6 +354,8 @@ impl DiffReview {
                 let t = rest.to_string();
                 self.overall.update(cx, |i, cx| i.set_text(&t, cx));
             }
+            // pr <event|append|save|approve|drop|ask> …: PR のレビューの形の操作
+            "pr" => self.pr_dev_command(rest, cx),
             "approve" => self.submit(true, cx),
             "changes" => self.submit(false, cx),
             "file" => self.scroll.scroll_to_top_of_item(b.parse().unwrap_or(0)),
@@ -361,7 +430,11 @@ impl DiffReview {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::dim())
-                            .child("依頼の説明"),
+                            .child(if self.pr.is_some() {
+                                "動作確認の結果（Epic Agent）"
+                            } else {
+                                "依頼の説明"
+                            }),
                     )
                     .child(
                         div()
@@ -429,10 +502,28 @@ impl DiffReview {
                         div()
                             .text_xs()
                             .text_color(theme::dim())
-                            .child(format!("💬 {}", c.place())),
+                            .child(match self.pr.as_ref().and_then(|p| p.meta.get(i)) {
+                                Some(m) => format!("💬 {}{}", c.place(), pr::p_label(m, self.pr.as_ref())),
+                                None => format!("💬 {}", c.place()),
+                            }),
                     )
                     .child(div().text_sm().child(c.text.clone())),
             )
+            .when(self.done.is_none() && self.pr.is_some(), |d| {
+                d.child(
+                    div()
+                        .id(("edit-comment", i))
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(theme::accent()))
+                        .child("直す")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pr_edit_comment(i, window, cx)
+                        })),
+                )
+            })
             .when(self.done.is_none(), |d| {
                 d.child(
                     div()
@@ -659,7 +750,11 @@ impl Render for DiffReview {
         let from = if self.full {
             end(
                 r.fork_base.as_deref(),
-                Some("Epic のブランチの分岐元からの全体"),
+                Some(if self.pr.is_some() {
+                    "前の版が見た先頭"
+                } else {
+                    "Epic のブランチの分岐元からの全体"
+                }),
             )
         } else {
             end(r.base.as_deref(), r.base_note.as_deref())
@@ -751,7 +846,10 @@ impl Render for DiffReview {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("Diff のレビュー #{}", r.id)),
+                                    .child(match &self.pr {
+                                        Some(p) => format!("PR #{} のレビュー", p.mode.number),
+                                        None => format!("Diff のレビュー #{}", r.id),
+                                    }),
                             )
                             .child(div().text_color(theme::dim()).child(self.target.task.clone()))
                             .child(div().flex_1())
@@ -778,6 +876,7 @@ impl Render for DiffReview {
                                 })),
                             ),
                     )
+                    .when_some(self.pr_header(cx), |d, h| d.child(h))
                     .child(self.note_section(&note_first, cx))
                     .child(
                         div()
@@ -798,10 +897,11 @@ impl Render for DiffReview {
                                 d.child(
                                     button(
                                         "full",
-                                        if self.full {
-                                            "依頼の範囲に戻す"
-                                        } else {
-                                            "分岐元からの全体を見る"
+                                        match (self.pr.is_some(), self.full) {
+                                            (true, true) => "PR の全体の差分に戻す",
+                                            (true, false) => "前の版からの差分を見る",
+                                            (false, true) => "依頼の範囲に戻す",
+                                            (false, false) => "分岐元からの全体を見る",
                                         },
                                         theme::accent(),
                                     )
@@ -816,7 +916,11 @@ impl Render for DiffReview {
                             div()
                                 .text_xs()
                                 .text_color(theme::warn())
-                                .child("分岐元からの全体の差分を見ています（依頼の範囲より広い）。ここで変更前の行に付けたコメントは、この差分の行として返します"),
+                                .child(if self.pr.is_some() {
+                                    "前の版が見た先頭からの差分を見ています（作者が足した変更）。変更前の行へのコメントは、PR の全体の差分に戻して付けてください"
+                                } else {
+                                    "分岐元からの全体の差分を見ています（依頼の範囲より広い）。ここで変更前の行に付けたコメントは、この差分の行として返します"
+                                }),
                         )
                     }),
             )
@@ -906,9 +1010,10 @@ impl Render for DiffReview {
                     .border_t_1()
                     .border_color(theme::border())
                     .bg(theme::panel())
-                    .map(|d| match &done {
-                        Some(msg) => d.child(div().text_color(theme::ok()).child(msg.clone())),
-                        None => d
+                    .map(|d| match (&done, self.pr.is_some()) {
+                        (Some(msg), _) => d.child(div().text_color(theme::ok()).child(msg.clone())),
+                        (None, true) => d.child(self.pr_footer(cx)),
+                        (None, false) => d
                             .child(div().flex().child(self.overall.clone()))
                             .child(
                                 div()

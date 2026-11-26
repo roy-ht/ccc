@@ -25,6 +25,7 @@ mod layout;
 mod links;
 mod pending;
 mod project_explorer;
+mod pr_review;
 mod projects;
 mod quote;
 mod ref_links;

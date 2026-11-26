@@ -69,6 +69,10 @@ impl BoardApp {
         if let Some(r) = self.reviews_section(t, cx) {
             d = d.child(r);
         }
+        // 他の人の PR のレビュー用の Epic なら、PR とレビューの下書きの欄
+        if let Some(r) = self.pr_review_section(t, cx) {
+            d = d.child(r);
+        }
         d = d
             .child(self.sel_title("目的"))
             .child(

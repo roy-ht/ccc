@@ -332,6 +332,7 @@ impl BoardApp {
                 account: self.account.id.clone(),
                 workdir: e.effective_dir().to_string(),
                 task,
+                pr: None,
             },
             self.account.color,
             cx,

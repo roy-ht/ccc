@@ -312,8 +312,25 @@ impl Alerter<'_> {
                 gh_open.push(format!("github-approve:{f}"));
             }
         }
+        // 他の人の PR のレビューの下書き: Epic Agent が完了を報告し、PR の今の先頭に対するものなら承認待ち
+        if let Ok(targets) = self.board.pr_review_targets() {
+            for t in targets {
+                let reported = self
+                    .board
+                    .get_epic(t.epic_id)
+                    .is_ok_and(|e| matches!(e.state, EpicState::Reported | EpicState::Done));
+                let waiting = self.board.review_draft(t.epic_id).is_ok_and(|d| {
+                    d.state == ccc2_board::ReviewDraftState::Draft
+                        && !d.revisions.is_empty()
+                        && !d.is_stale(&t.data.head_sha)
+                });
+                if reported && waiting {
+                    gh_open.push(format!("github-review:{}", t.epic_id));
+                }
+            }
+        }
         for key in &gh_open {
-            let ev = if key.starts_with("github-approve:") {
+            let ev = if key.starts_with("github-approve:") || key.starts_with("github-review:") {
                 NotifyEvent::GithubApproval
             } else {
                 NotifyEvent::GithubAuth
