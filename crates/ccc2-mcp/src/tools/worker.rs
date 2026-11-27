@@ -93,6 +93,9 @@ pub(super) fn task_update(board: &Board, epic_id: i64, args: &Value) -> Result<S
                     )
                 }
             ));
+            out.push_str(
+                "人間が決めることが残っていれば先に ask で聞き、コミットした後に試し直していない直しがあれば試し直します。それでも残ったものは open_decisions に書きます。",
+            );
         }
     }
     Ok(out)

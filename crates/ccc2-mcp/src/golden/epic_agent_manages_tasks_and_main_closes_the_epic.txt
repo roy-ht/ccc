@@ -30,7 +30,7 @@ Task #1.1 を更新しました（完了）。
 =====
 [worker#1] task_update {"state":"dropped","task":"1.2"}
 --> ok
-Task #1.2 を更新しました（取りやめ）。すべての Task が終わりました。仕上げの確認をしたら report_done で報告してください。
+Task #1.2 を更新しました（取りやめ）。すべての Task が終わりました。仕上げの確認をしたら report_done で報告してください。人間が決めることが残っていれば先に ask で聞き、コミットした後に試し直していない直しがあれば試し直します。それでも残ったものは open_decisions に書きます。
 =====
 [worker#1] task_update {"state":"done","task":"9.9"}
 --> error

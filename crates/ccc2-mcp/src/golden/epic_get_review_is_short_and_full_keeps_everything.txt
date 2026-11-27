@@ -26,7 +26,7 @@ Task #1.2 を更新しました（取りやめ）。
 =====
 [worker#1] task_update {"result":"2 倍速くなった","state":"done","task":"3"}
 --> ok
-Task #1.3 を更新しました（完了）。すべての Task が終わりました。仕上げの確認をしたら report_done で報告してください（完了条件 1, 3 は Task の結果から埋まるので、criteria に書かなくてよい）。
+Task #1.3 を更新しました（完了）。すべての Task が終わりました。仕上げの確認をしたら report_done で報告してください（完了条件 1, 3 は Task の結果から埋まるので、criteria に書かなくてよい）。人間が決めることが残っていれば先に ask で聞き、コミットした後に試し直していない直しがあれば試し直します。それでも残ったものは open_decisions に書きます。
 =====
 [worker#1] epic_handoff {"done":"全部済んだ","next":"なし"}
 --> ok
