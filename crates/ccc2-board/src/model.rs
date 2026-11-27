@@ -68,6 +68,19 @@ text_enum!(CriterionState {
     Waived => "waived", "見送り";
 });
 
+// 完了の報告で残した「人間が決めること」の種類。
+text_enum!(DecisionKind {
+    Choice => "choice", "決めること";
+    Unverified => "unverified", "試し直していない直し";
+});
+
+// 人間が決めることの状態。Main session が閉じるときに、人間の答えか見送る理由を付ける。
+text_enum!(DecisionState {
+    Open => "open", "未決";
+    Answered => "answered", "人間が答えた";
+    Waived => "waived", "見送り";
+});
+
 // 成果物の種類。
 text_enum!(ArtifactKind {
     File => "file", "ファイル";
@@ -698,6 +711,102 @@ pub struct CriterionResult {
     pub seq: i64,
     pub met: bool,
     pub note: String,
+}
+
+/// 完了の報告で Epic Agent が残した「人間が決めること」。番号は Epic ごとの連番。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Decision {
+    pub epic_id: i64,
+    pub seq: i64,
+    pub kind: DecisionKind,
+    /// 何を決めるか（試し直していない直しなら、どの直しを何で確かめていないか）
+    pub text: String,
+    /// 選択肢
+    pub options: String,
+    /// Epic Agent の推し
+    pub recommend: String,
+    /// 関わる Task・成果物・コミット
+    pub refs: String,
+    pub state: DecisionState,
+    /// 人間の答え、または見送る理由
+    pub resolution: String,
+    pub created_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl Decision {
+    pub(crate) const COLUMNS: &'static str = "epic_id, seq, kind, text, options, recommend, refs, state, resolution, created_by, created_at, updated_at";
+
+    pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
+        let kind: String = r.get(2)?;
+        let state: String = r.get(7)?;
+        Ok(Decision {
+            epic_id: r.get(0)?,
+            seq: r.get(1)?,
+            kind: DecisionKind::parse(&kind).unwrap_or(DecisionKind::Choice),
+            text: r.get(3)?,
+            options: r.get(4)?,
+            recommend: r.get(5)?,
+            refs: r.get(6)?,
+            state: DecisionState::parse(&state).unwrap_or(DecisionState::Open),
+            resolution: r.get(8)?,
+            created_by: r.get(9)?,
+            created_at: r.get(10)?,
+            updated_at: r.get(11)?,
+        })
+    }
+
+    /// まだ人間の答えも見送る理由も付いていないか。
+    pub fn is_open(&self) -> bool {
+        self.state == DecisionState::Open
+    }
+
+    /// 1 行の説明（知らせ・確認用の形に使う）。
+    pub fn line(&self) -> String {
+        let mut s = format!(
+            "D{}. [{}] {}",
+            self.seq,
+            self.kind.label(),
+            self.text.trim()
+        );
+        if !self.options.trim().is_empty() {
+            s.push_str(&format!(" / 選択肢: {}", self.options.trim()));
+        }
+        if !self.recommend.trim().is_empty() {
+            s.push_str(&format!(" / 推し: {}", self.recommend.trim()));
+        }
+        if !self.refs.trim().is_empty() {
+            s.push_str(&format!(" / 関わるもの: {}", self.refs.trim()));
+        }
+        if !self.is_open() {
+            s.push_str(&format!(
+                " — {}: {}",
+                self.state.label(),
+                self.resolution.trim()
+            ));
+        }
+        s.replace('\n', " ")
+    }
+}
+
+/// 完了の報告で書く、人間が決めること 1 件。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NewDecision {
+    pub kind: Option<DecisionKind>,
+    pub text: String,
+    pub options: String,
+    pub recommend: String,
+    pub refs: String,
+}
+
+/// 閉じるときに、人間が決めること 1 件へ付けるもの。
+#[derive(Debug, Clone, PartialEq)]
+pub enum DecisionSettle {
+    /// 人間の答え（フォームの答え・answer への言及など）
+    Answer(String),
+    /// 範囲の外として見送る理由
+    Waive(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

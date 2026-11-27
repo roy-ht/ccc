@@ -933,6 +933,144 @@ fn closing_checks_criteria_and_waives_with_reason() {
     assert!(err, "完了していない Epic は開き直せない");
 }
 
+/// 完了の報告に残った「人間が決めること」は、1 件ごとに人間の答えか見送る理由を付けないと閉じられない。
+#[test]
+fn open_decisions_block_closing_until_answered_or_waived() {
+    let (w, id) = epic_with(json!(["テストが通る"]));
+    // 書き方の誤りは断る（何を決めるかが無い・種類が違う）
+    let (err, text) = call(
+        &w,
+        "report_done",
+        json!({"summary":"できた","criteria":[{"criterion":1,"met":true,"note":"通った"}],
+               "open_decisions":[{"text":" "}]}),
+    );
+    assert!(err && text.contains("text"), "{text}");
+    let (err, text) = call(
+        &w,
+        "report_done",
+        json!({"summary":"できた","criteria":[{"criterion":1,"met":true,"note":"通った"}],
+               "open_decisions":[{"kind":"maybe","text":"x"}]}),
+    );
+    assert!(err && text.contains("kind"), "{text}");
+    assert!(w.board.list_decisions(id).unwrap().is_empty());
+    let (err, text) = call(
+        &w,
+        "report_done",
+        json!({"summary":"できた","criteria":[{"criterion":1,"met":true,"note":"通った"}],
+               "open_decisions":[
+                   {"text":"次に試す設定","options":"A / B","recommend":"A（速い）","refs":"Task #1.1"},
+                   {"kind":"unverified","text":"直し abc1234 を流し直していない","refs":"abc1234"}]}),
+    );
+    assert!(!err && text.contains("人間が決めること 2 件"), "{text}");
+    let ds = w.board.list_decisions(id).unwrap();
+    assert_eq!(ds.len(), 2);
+    assert_eq!(ds[1].kind, ccc2_board::DecisionKind::Unverified);
+    let m = as_main(w);
+    // 完了の知らせに件数と中身が出る
+    let report = m.board.pending_main_notifications().unwrap();
+    let body = &report[0].body;
+    assert!(
+        body.contains("人間が決めること 2 件")
+            && body.contains("D1. [決めること] 次に試す設定 / 選択肢: A / B / 推し: A（速い）")
+            && body.contains("D2. [試し直していない直し]"),
+        "{body}"
+    );
+    // 確認用の形にも出る
+    let (_, text) = call(&m, "epic_get", json!({"epic_id": id, "view":"review"}));
+    assert!(
+        text.contains("## 人間が決めること（2 件・残り 2 件）") && text.contains("D2."),
+        "{text}"
+    );
+    // 残っていれば断り、form で人間に確かめるよう案内する
+    let (err, text) = call(&m, "epic_close", json!({"epic_id": id}));
+    assert!(
+        err && text.contains("2 件残っています") && text.contains("form"),
+        "{text}"
+    );
+    // 1 件だけでは閉じられない・中身が無い・両方・無い番号は断る
+    let (err, text) = call(
+        &m,
+        "epic_close",
+        json!({"epic_id": id, "decisions":[{"decision":1,"answer":"A にする（F3）"}]}),
+    );
+    assert!(
+        err && text.contains("D2") && !text.contains("D1."),
+        "{text}"
+    );
+    for bad in [
+        json!([{"decision":1}]),
+        json!([{"decision":1,"answer":"A","waive":"x"}]),
+        json!([{"decision":1,"answer":" "}]),
+        json!([{"decision":9,"answer":"A"}]),
+    ] {
+        let (err, text) = call(&m, "epic_close", json!({"epic_id": id, "decisions": bad}));
+        assert!(err, "{text}");
+    }
+    assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Reported);
+    // 1 件ごとに答えか見送る理由を付ければ閉じられる（"D2" の形の番号も読む）
+    let (err, text) = call(
+        &m,
+        "epic_close",
+        json!({"epic_id": id, "decisions":[
+            {"decision":1,"answer":"A にする（F3）"},
+            {"decision":"D2","waive":"次の Epic で流し直す"}]}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Done);
+    let ds = m.board.list_decisions(id).unwrap();
+    assert_eq!(
+        ds.iter()
+            .map(|d| (d.state, d.resolution.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (ccc2_board::DecisionState::Answered, "A にする（F3）"),
+            (ccc2_board::DecisionState::Waived, "次の Epic で流し直す"),
+        ]
+    );
+    let closed = m.board.messages_for_epic(id).unwrap();
+    assert!(
+        closed
+            .last()
+            .unwrap()
+            .body
+            .contains("人間が決めること D1 の答え: A にする（F3）"),
+        "{:?}",
+        closed.last()
+    );
+}
+
+/// 報告し直すと、前の報告の未決のものは今回の分で置き換わる。欄の無い報告の Epic は今までどおり閉じられる。
+#[test]
+fn re_reporting_replaces_open_decisions_and_reports_without_them_close_as_before() {
+    let (w, id) = epic_with(json!(["テストが通る"]));
+    let done = |decisions: Value| {
+        json!({"summary":"できた","criteria":[{"criterion":1,"met":true,"note":"通った"}],
+               "open_decisions": decisions})
+    };
+    let (err, text) = call(&w, "report_done", done(json!([{"text":"どちらにするか"}])));
+    assert!(!err, "{text}");
+    let m = as_main(w);
+    let (err, text) = call(
+        &m,
+        "epic_instruct",
+        json!({"epic_id": id, "text":"人間は B と答えた。B で進めて"}),
+    );
+    assert!(!err, "{text}");
+    let w = as_worker(m, id);
+    // B で進めて決めることが無くなった報告（欄を書かない）
+    let (err, text) = call(
+        &w,
+        "report_done",
+        json!({"summary":"B でやった","criteria":[{"criterion":1,"met":true,"note":"通った"}]}),
+    );
+    assert!(!err && !text.contains("人間が決めること"), "{text}");
+    assert!(w.board.list_decisions(id).unwrap().is_empty());
+    let m = as_main(w);
+    let (err, text) = call(&m, "epic_close", json!({"epic_id": id}));
+    assert!(!err, "{text}");
+    assert_eq!(m.board.get_epic(id).unwrap().state, EpicState::Done);
+}
+
 #[test]
 fn main_retries_a_failed_or_cancelled_epic_in_the_same_worktree() {
     let (w, id) = epic_with(json!(["c"]));

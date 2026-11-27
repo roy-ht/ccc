@@ -348,6 +348,20 @@ pub(crate) fn epic_detail(
             out.push('\n');
         }
     }
+    let decisions = board.list_decisions(id).map_err(e)?;
+    if !decisions.is_empty() {
+        let open = decisions.iter().filter(|d| d.is_open()).count();
+        out.push_str(&format!(
+            "\n## 人間が決めること（{} 件・残り {open} 件）\n",
+            decisions.len()
+        ));
+        if open > 0 {
+            out.push_str("（残っているものは、form で人間に確かめ、epic_close の decisions に答えか見送る理由を付けないと閉じられません）\n");
+        }
+        for d in &decisions {
+            out.push_str(&format!("- {}\n", d.line()));
+        }
+    }
     if let Some(s) = &t.summary {
         out.push_str(&format!("\n## 結果\n{s}\n"));
     }

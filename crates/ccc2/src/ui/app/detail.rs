@@ -81,6 +81,9 @@ impl BoardApp {
                     .child(self.sel_text(&t.goal)),
             )
             .child(self.criteria_section(t));
+        if let Some(x) = self.decisions_section(t) {
+            d = d.child(x);
+        }
         if let Some(s) = &t.summary {
             d = d.child(self.sel_title("結果")).child(self.sel_ref(s, LINE));
             if let Some(p) = &t.result_path {
@@ -835,6 +838,76 @@ impl BoardApp {
             );
         }
         d.into_any_element()
+    }
+
+    /// 完了の報告で Epic Agent が残した「人間が決めること」。無ければ None。
+    fn decisions_section(&self, t: &Epic) -> Option<AnyElement> {
+        let list = self.decisions.get(&t.id).filter(|v| !v.is_empty())?;
+        let open = list.iter().filter(|x| x.is_open()).count();
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.sel_title(&format!("人間が決めること（残り {open}/{}）", list.len())));
+        if open > 0 && !t.state.is_finished() {
+            d = d.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::warn())
+                    .child(self.sel_text(
+                        "残っている間は閉じられません。Main session が form で確かめます（答えは Main session に話しても届きます）",
+                    )),
+            );
+        }
+        for x in list {
+            let (mark, color) = match x.state {
+                DecisionState::Open => ("?", theme::warn()),
+                DecisionState::Answered => ("✓", theme::ok()),
+                DecisionState::Waived => ("−", theme::dim()),
+            };
+            let mut sub = vec![];
+            if !x.options.is_empty() {
+                sub.push(format!("選択肢: {}", x.options));
+            }
+            if !x.recommend.is_empty() {
+                sub.push(format!("推し: {}", x.recommend));
+            }
+            if !x.refs.is_empty() {
+                sub.push(format!("関わるもの: {}", x.refs));
+            }
+            if !x.is_open() {
+                sub.push(format!("{}: {}", x.state.label(), x.resolution));
+            }
+            d = d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(div().text_color(color).child(self.sel_text(mark)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(self.sel_ref(&format!("D{}. {}", x.seq, x.text), CELL)),
+                            )
+                            .when(x.kind == DecisionKind::Unverified, |d| {
+                                d.child(chip(x.kind.label(), theme::warn()))
+                            }),
+                    )
+                    .when(!sub.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .pl_5()
+                                .text_xs()
+                                .text_color(theme::dim())
+                                .child(self.sel_ref(&sub.join("\n"), LINE)),
+                        )
+                    }),
+            );
+        }
+        Some(d.into_any_element())
     }
 
     pub(super) fn timeline(&self) -> AnyElement {

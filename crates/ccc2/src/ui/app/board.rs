@@ -444,6 +444,16 @@ impl BoardApp {
                             },
                         ))
                     })
+                    // 報告に残った人間が決めること（残っている間は閉じられない）
+                    .when(
+                        !t.state.is_finished() && self.open_decision_count(id) > 0,
+                        |d| {
+                            d.child(chip(
+                                &format!("決めること {}", self.open_decision_count(id)),
+                                theme::warn(),
+                            ))
+                        },
+                    )
                     .children(self.criteria.get(&id).filter(|v| !v.is_empty()).map(|v| {
                         let met = v.iter().filter(|c| c.settled()).count();
                         chip(&format!("条件 {met}/{}", v.len()), theme::dim()).into_any_element()
@@ -491,6 +501,13 @@ impl BoardApp {
                     .text_xs()
                     .child(ago(t.updated_at)),
             )
+    }
+
+    /// 報告に残った人間が決めることのうち、答えも見送る理由も付いていないものの数。
+    pub(super) fn open_decision_count(&self, epic_id: i64) -> usize {
+        self.decisions
+            .get(&epic_id)
+            .map_or(0, |v| v.iter().filter(|x| x.is_open()).count())
     }
 
     pub(super) fn thread_counts(&self, epic_id: i64) -> Option<usize> {

@@ -225,6 +225,25 @@ pub(crate) const LAYOUT: Layout = Layout {
              closed_at   INTEGER
          );
          CREATE INDEX forms_state ON forms(state);",
+        // 26: 完了の報告で Epic Agent が残した「人間が決めること」（decision.rs）。
+        //     kind: choice（決めること）/ unverified（コミットした後に試し直していない直し）
+        //     state: open / answered（人間の答えを記録した）/ waived（範囲の外として見送った）
+        //     resolution: 人間の答え、または見送る理由（Main session が閉じるときに書く）
+        "CREATE TABLE decisions (
+             epic_id     INTEGER NOT NULL REFERENCES epics(id),
+             seq         INTEGER NOT NULL,
+             kind        TEXT NOT NULL,
+             text        TEXT NOT NULL,
+             options     TEXT NOT NULL DEFAULT '',
+             recommend   TEXT NOT NULL DEFAULT '',
+             refs        TEXT NOT NULL DEFAULT '',
+             state       TEXT NOT NULL DEFAULT 'open',
+             resolution  TEXT NOT NULL DEFAULT '',
+             created_by  TEXT NOT NULL,
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL,
+             PRIMARY KEY (epic_id, seq)
+         );",
     ],
 };
 

@@ -5,8 +5,8 @@ use super::format::*;
 use super::{Seen, atomic, e, record, record_ref};
 use crate::features;
 use ccc2_board::{
-    Board, Epic, EpicState, FeatureState, MessageKind, NewEpic, NewProject, NewTask, Priority,
-    Project, TaskState,
+    Board, DecisionSettle, Epic, EpicState, FeatureState, MessageKind, NewEpic, NewProject,
+    NewTask, Priority, Project, TaskState,
 };
 use serde_json::Value;
 
@@ -304,10 +304,38 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
             unsettled.join("、")
         ));
     }
-    // ここからの書き込み（見送り・Task の取り下げ・Epic の状態・記録）は、すべて残すか何も残さないか
+    // 報告に残った「人間が決めること」は、1 件ごとに人間の答えか見送る理由が要る
+    let settles = arg_settles(args)?;
+    let decisions = board.list_decisions(epic.id).map_err(e)?;
+    if let Some((n, _)) = settles
+        .iter()
+        .find(|(n, _)| !decisions.iter().any(|d| d.seq == *n))
+    {
+        return Err(format!("人間が決めること D{n} はありません"));
+    }
+    let pending: Vec<String> = decisions
+        .iter()
+        .filter(|d| d.is_open() && !settles.iter().any(|(n, _)| *n == d.seq))
+        .map(|d| format!("\n- {}", d.line()))
+        .collect();
+    if !pending.is_empty() {
+        return Err(format!(
+            "Epic Agent の報告に、人間が決めることが {} 件残っています:{}\n\
+             閉じる前に、form で人間に確かめてください（推しや選択肢をそのまま問いにできます）。\
+             答えが出たら decisions に 1 件ごとに answer（人間の答え。フォームの番号や answer への言及も可）を、\
+             この Epic の範囲の外として後に回すなら waive（見送る理由）を書いて閉じます。\
+             答えで続きの作業が要るなら、閉じずに epic_instruct で続けさせてください。",
+            pending.len(),
+            pending.concat()
+        ));
+    }
+    // ここからの書き込み（見送り・人間の答え・Task の取り下げ・Epic の状態・記録）は、すべて残すか何も残さないか
     atomic(board, || {
         for (n, reason) in &waive {
             board.waive_criterion(epic.id, *n, reason).map_err(e)?;
+        }
+        for (n, how) in &settles {
+            board.settle_decision(epic.id, *n, how).map_err(e)?;
         }
         if let Some(reason) = drop_reason {
             for x in &open {
@@ -328,6 +356,12 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
         let mut note = args["note"].as_str().unwrap_or("").trim().to_string();
         for (n, reason) in &waive {
             note.push_str(&format!("（完了条件 {n} を見送り: {reason}）"));
+        }
+        for (n, how) in &settles {
+            note.push_str(&match how {
+                DecisionSettle::Answer(t) => format!("（人間が決めること D{n} の答え: {t}）"),
+                DecisionSettle::Waive(t) => format!("（人間が決めること D{n} を見送り: {t}）"),
+            });
         }
         record(
             board,
@@ -354,6 +388,42 @@ pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<St
          （hold の Epic はマージの確認待ちにします。衝突やテストの失敗は、ccc2 が直しの Epic を自動で起こします）。",
         id = epic.id
     ))
+}
+
+/// epic_close の decisions（人間が決めることへの答えか見送る理由）を読む。
+fn arg_settles(args: &Value) -> Result<Vec<(i64, DecisionSettle)>, String> {
+    let Some(items) = args["decisions"].as_array() else {
+        return Ok(vec![]);
+    };
+    items
+        .iter()
+        .map(|v| {
+            let n = v["decision"]
+                .as_i64()
+                .or_else(|| {
+                    v["decision"]
+                        .as_str()
+                        .and_then(|s| s.trim().trim_start_matches(['D', 'd']).parse().ok())
+                })
+                .ok_or("decisions の各項目に decision（番号。例: 1 か \"D1\"）が要ります")?;
+            let text = |k: &str| {
+                v[k].as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            match (text("answer"), text("waive")) {
+                (Some(a), None) => Ok((n, DecisionSettle::Answer(a))),
+                (None, Some(w)) => Ok((n, DecisionSettle::Waive(w))),
+                (Some(_), Some(_)) => Err(format!(
+                    "人間が決めること D{n} には answer か waive のどちらか一方を書いてください"
+                )),
+                (None, None) => Err(format!(
+                    "人間が決めること D{n} に、answer（人間の答え）か waive（見送る理由）を書いてください"
+                )),
+            }
+        })
+        .collect()
 }
 
 pub(super) fn epic_reopen(board: &Board, args: &Value, author: &str) -> Result<String, String> {

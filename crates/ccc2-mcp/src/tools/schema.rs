@@ -99,7 +99,7 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "epic_close",
-                "Epic Agent が完了を報告した Epic を、成果を確認したうえで閉じる。閉じると成果が変更スタックに積まれ、Epic Agent は止まる。Epic は Task がすべて終わったら完了なので、終わっていない Task があれば drop_open_tasks に理由を書いて取り下げないと閉じられない。満たしていない完了条件は、waive に理由を書いて見送らないと閉じられない。",
+                "Epic Agent が完了を報告した Epic を、成果を確認したうえで閉じる。閉じると成果が変更スタックに積まれ、Epic Agent は止まる。Epic は Task がすべて終わったら完了なので、終わっていない Task があれば drop_open_tasks に理由を書いて取り下げないと閉じられない。満たしていない完了条件は、waive に理由を書いて見送らないと閉じられない。Epic Agent の報告に人間が決めること（D1・D2…）が残っていれば、form で人間に確かめ、decisions に 1 件ごとに answer（人間の答え）か waive（範囲の外として見送る理由）を書かないと閉じられない。",
                 json!({
                     "epic_id": int("Epic の番号"),
                     "note": s("閉じるときの記録（任意）"),
@@ -111,6 +111,19 @@ pub fn list(role: &Role) -> Vec<Value> {
                             "type": "object",
                             "properties": {"criterion": int("完了条件の番号"), "reason": s("見送る理由")},
                             "required": ["criterion", "reason"],
+                        },
+                    },
+                    "decisions": {
+                        "type": "array",
+                        "description": "報告に残った人間が決めることへの、人間の答えか見送る理由（1 件ごとにどちらか一方）",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "decision": int("人間が決めることの番号（D1 なら 1）"),
+                                "answer": s("人間の答え（フォームの番号や answer への言及も可）"),
+                                "waive": s("この Epic の範囲の外として見送る理由"),
+                            },
+                            "required": ["decision"],
                         },
                     },
                 }),
@@ -361,6 +374,21 @@ pub fn list(role: &Role) -> Vec<Value> {
                                 "note": s("根拠（どう確かめたか・満たせなかった理由）"),
                             },
                             "required": ["criterion", "met", "note"],
+                        },
+                    },
+                    "open_decisions": {
+                        "type": "array",
+                        "description": "人間が決めること（任意。残っていれば Main session が人間に確かめるまで閉じられない）。次の手の選択・確かめていない直し（コミットした後に試し直していないもの）など、本文や report の中に埋めずにここに 1 件ずつ書く",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string", "enum": ["choice", "unverified"], "description": "choice: 人間が決めること（既定）/ unverified: コミットした後に試し直していない直し"},
+                                "text": s("何を決めるか（unverified なら、どの直しを何で確かめていないか）"),
+                                "options": s("選択肢（任意）"),
+                                "recommend": s("推し（任意）"),
+                                "refs": s("関わる Task・成果物・コミット（任意）"),
+                            },
+                            "required": ["text"],
                         },
                     },
                     "artifacts": {"type": "array", "description": "成果物（任意）", "items": artifact_schema()},

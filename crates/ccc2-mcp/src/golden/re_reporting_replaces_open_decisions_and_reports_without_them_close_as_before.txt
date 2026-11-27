@@ -1,0 +1,35 @@
+[main] epic_create {"criteria":["テストが通る"],"goal":"g","priority":"high","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[worker#1] report_done {"criteria":[{"criterion":1,"met":true,"note":"通った"}],"open_decisions":[{"text":"どちらにするか"}],"summary":"できた"}
+--> ok
+完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。人間が決めること 1 件は、Main session が人間に確かめてから閉じます。
+--- message epic=Some(1) kind=Report author=epic-1 ref=None notify=1
+できた
+完了条件: 1/1 を満たした
+人間が決めること 1 件（人間に確かめ、epic_close の decisions に答えか見送る理由を付けないと閉じられません）:
+- D1. [決めること] どちらにするか
+=====
+[main] epic_instruct {"epic_id":1,"text":"人間は B と答えた。B で進めて"}
+--> ok
+指示を送りました。
+--- message epic=Some(1) kind=Instruction author=main ref=None notify=0
+人間は B と答えた。B で進めて
+--- outbox to=epic-1
+[ccc] Main session からの指示: 人間は B と答えた。B で進めて
+=====
+[worker#1] report_done {"criteria":[{"criterion":1,"met":true,"note":"通った"}],"summary":"B でやった"}
+--> ok
+完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。
+--- message epic=Some(1) kind=Report author=epic-1 ref=None notify=1
+B でやった
+完了条件: 1/1 を満たした
+=====
+[main] epic_close {"epic_id":1}
+--> ok
+Epic #1 を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を記録して当て先のブランチへ自動でマージし、結果を知らせます（hold の Epic はマージの確認待ちにします。衝突やテストの失敗は、ccc2 が直しの Epic を自動で起こします）。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Main session が Epic を閉じました。

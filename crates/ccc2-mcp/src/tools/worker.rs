@@ -5,8 +5,8 @@ use super::format::*;
 use super::main::check_not_finished;
 use super::{atomic, e, record, record_ref, report_to_main};
 use ccc2_board::{
-    Board, CriterionResult, CriterionState, EpicState, Handoff, MessageKind, NewArtifact,
-    NewReview, NewTask, ReviewKind, TaskState,
+    Board, CriterionResult, CriterionState, Decision, DecisionKind, EpicState, Handoff,
+    MessageKind, NewArtifact, NewDecision, NewReview, NewTask, ReviewKind, TaskState,
 };
 use serde_json::Value;
 
@@ -312,9 +312,13 @@ pub(super) fn report_done(
         })
         .transpose()?
         .unwrap_or_default();
-    // ここからの書き込み（完了条件の結果・成果・Epic の結果と状態・報告）は、すべて残すか何も残さないか
+    let decisions = arg_decisions(args)?;
+    // ここからの書き込み（完了条件の結果・人間が決めること・成果・Epic の結果と状態・報告）は、すべて残すか何も残さないか
     let warn = atomic(board, || {
         board.report_criteria(epic_id, &results).map_err(e)?;
+        board
+            .report_decisions(epic_id, &decisions, author)
+            .map_err(e)?;
         let mut warn = vec![];
         for a in &artifacts {
             board.add_artifact(a).map_err(e)?;
@@ -345,16 +349,77 @@ pub(super) fn report_done(
                 }
             ));
         }
+        let open: Vec<Decision> = board
+            .list_decisions(epic_id)
+            .map_err(e)?
+            .into_iter()
+            .filter(Decision::is_open)
+            .collect();
+        if !open.is_empty() {
+            body.push_str(&format!(
+                "\n人間が決めること {} 件（人間に確かめ、epic_close の decisions に答えか見送る理由を付けないと閉じられません）:",
+                open.len()
+            ));
+            for d in &open {
+                body.push_str(&format!("\n- {}", d.line()));
+            }
+        }
         report_to_main(board, epic_id, MessageKind::Report, author, &body)?;
         Ok(warn)
     })?;
     let mut out = String::from(
         "完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。",
     );
+    if !decisions.is_empty() {
+        out.push_str(&format!(
+            "人間が決めること {} 件は、Main session が人間に確かめてから閉じます。",
+            decisions.len()
+        ));
+    }
     for w in warn {
         out.push_str(&w);
     }
     Ok(out)
+}
+
+/// report_done の open_decisions（人間が決めること）を読む。
+fn arg_decisions(args: &Value) -> Result<Vec<NewDecision>, String> {
+    let Some(items) = args["open_decisions"].as_array() else {
+        return match &args["open_decisions"] {
+            Value::Null => Ok(vec![]),
+            _ => Err("open_decisions は配列で書いてください".into()),
+        };
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let kind = match v["kind"].as_str() {
+                None | Some("") => None,
+                Some(k) => Some(DecisionKind::parse(k).ok_or_else(|| {
+                    format!(
+                        "open_decisions の {} 件目の kind は choice / unverified のどちらかです（{k}）",
+                        i + 1
+                    )
+                })?),
+            };
+            let text = v["text"].as_str().unwrap_or("").trim();
+            if text.is_empty() {
+                return Err(format!(
+                    "open_decisions の {} 件目に、何を決めるか（text）を書いてください",
+                    i + 1
+                ));
+            }
+            let field = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            Ok(NewDecision {
+                kind,
+                text: text.to_string(),
+                options: field("options"),
+                recommend: field("recommend"),
+                refs: field("refs"),
+            })
+        })
+        .collect()
 }
 
 pub(super) fn report_failed(

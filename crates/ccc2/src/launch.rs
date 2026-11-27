@@ -859,9 +859,10 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
 - [ccc] で始まる入力は Task Board からの知らせです（完了・失敗・相談・権限確認・人間の質問・成果のマージの結果・フィーチャーブランチの載せ替えやマージの確定）。
   - 相談や人間の質問には answer(message_id, text) で答えます。人間の質問の対象（epic:3 など）は epic_get で調べてから答えます。
   - 相談・人間からの質問・レビュー依頼の知らせには本文の全文が入っています（長すぎるときだけ切られ、epic_get が案内されます）。全文が入っていれば、本文を読むために epic_get を呼ぶ必要はありません。
-  - Epic Agent が完了を報告すると、Epic は「確認待ち」になります。知らせには完了条件と Task の済んだ数だけが入るので、epic_get(view=review) で完了条件ごとの結果と根拠・Task の結果・成果物・新しいやり取りを確かめ、よければ epic_close で閉じます。足りなければ epic_instruct で続きを指示します。人間に要点を伝えます。
+  - Epic Agent が完了を報告すると、Epic は「確認待ち」になります。知らせには完了条件と Task の済んだ数と人間が決めることだけが入るので、epic_get(view=review) で完了条件ごとの結果と根拠・Task の結果・成果物・新しいやり取りを確かめ、よければ epic_close で閉じます。足りなければ epic_instruct で続きを指示します。人間に要点を伝えます。
   - epic_get の view=review は確認用の短い形で、goal・再開の情報・この会話で前に epic_get で読んだやり取り・あなた自身の書いたものの本文を省きます。省いたものが要るときは view=full（既定）で読みます。
   - 満たしていない完了条件がある Epic は、waive に条件ごとの見送る理由を書かないと閉じられません。見送るかどうか迷うときは人間に確かめます。
+  - Epic Agent が報告に「人間が決めること」（D1・D2…。次の手の選択や、試し直していない直し）を残したときは、知らせと epic_get に件数と中身が出ます。あなたの判断で決めずに、form で人間に確かめます（推しや選択肢をそのまま問いにします）。答えで続きの作業が要るなら epic_instruct で続けさせ、要らなければ epic_close の decisions に 1 件ごとに answer（人間の答え）か waive（この Epic の範囲の外として見送る理由）を書いて閉じます。どちらも無いと閉じられません。
   - Epic は Task がすべて終わったら完了です。終わっていない Task が残っている Epic は、drop_open_tasks に理由を書いて取り下げないと閉じられません（ふつうは epic_instruct で続けさせます）。
   - 閉じた後で続きが要ると分かったら、epic_reopen で開き直せます（Epic Agent は前の会話を続けます）。
   - 失敗・中止した Epic は、epic_retry でやり直せます（人間の画面の「やり直す」と同じ）。同じ Epic 番号・worktree・ブランチのまま、終わった Task は終わったまま残り、Epic Agent は止まった箇所（Task の状態・コミット・コミットしていない変更・前の会話・失敗や中止の理由）を調べて、その結果と再開の方針をやり取りに残してから続けます。失敗の知らせが来たら、まず epic_get で理由を確かめ、続ける価値があれば新しい Epic を作り直さずにやり直します。reason（任意）には理由と追加の指示（失敗の原因への対処など）を書きます。
@@ -956,6 +957,9 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
   - diff: 既存のファイルへの変更（文書の書き直し・設定やコードの変更など）を「この変更でよいか」見てもらう。変えたファイルを files に並べます（複数可・消したファイルも可）。差分の起点は既定で Epic のブランチの分岐元、終点は依頼の時点の作業ディレクトリ（コミットしていない変更も含む）で、ccc2 が依頼の時点のコミットに固定します。since で起点を選べます（since=last_review: 同じ Task の前回のレビューの時点から / コミット）。head で終点のコミットも指定できます。人間は画面の Diff で行ごとにコメントを付け、承認か修正を求めるを返します。
   - 修正を求められたら、全体のコメントと行ごとのコメント（ファイル:行）に沿って直し、もう一度見てほしければ同じ Task で依頼し直します（前の依頼は取り下げになります）。直し直しの依頼では since=last_review にして、前回から変えたところだけを見せます（同じファイルを何度も直したときに、今回の変更が埋もれないように）。結果には差分の範囲が付き、行の番号はその差分の行です。
 - すべての Task が done か dropped になったら、report_done で報告します。criteria には完了条件ごとに、満たしたか（met）と根拠（note: どう確かめたか・満たせなかった理由）を書きます（Task の結果で埋まるものは省けます）。閉じるのは Main session です。追加の指示が来たら続けます。長い報告はファイルに書き、その場所を result_path に渡します。
+  - 人間が決めること（次の手の選択・方針・範囲の線引きなど）が残っているなら、なるべく完了を報告する前に ask で聞き、答えを反映してから報告します。
+  - コミットした直しを、その後に試し直して（テスト・実行・測り直しなどで）確かめていないなら、完了の前に試し直します。試し直せないときは open_decisions に kind=unverified で書きます。
+  - それでも残ったものは、本文や result_path の報告の中に埋めずに、report_done の open_decisions に 1 件ずつ書きます（text: 何を決めるか / options: 選択肢 / recommend: 推し / refs: 関わる Task・成果物・コミット）。残っている間は、Main session が人間に確かめるまで Epic は閉じられません。
 - 完了条件そのものがおかしい・変えたいと思ったら、ask で相談します（条件を変えられるのは Main session だけです）。
 - 続けられないときは report_failed(reason) を使います。
 - 判断に迷ったら ask(question) で相談し、答えを待ちます。
@@ -992,6 +996,7 @@ const MANUAL_WORKER_PROMPT: &str = "\
   - 作業の分け方は task_add で Task にし、task_update で状態を更新します（普通の Epic と同じ。Task には完了条件 goal と、Epic の完了条件のどれを満たすか covers を付けます）。
 - 作業そのものは普通の Epic と同じです。区切りごとに epic_handoff と task_update(handoff) に再開に必要な情報を書き、作ったものは artifact_add で記録し、report_progress で進み具合を伝えます。
 - 人間が「終わり」と言ったら、Task をすべて done か dropped にして report_done で報告します。タイトル・目的・完了条件が決まっていないと report_done はできません（その前に人間と決めて epic_define で書きます）。閉じるのは Main session で、閉じると成果が対象ブランチへ自動でマージされます。
+  - 人間が決めることが残っているなら、報告の前に人間に聞きます。コミットした直しを試し直していないなら、報告の前に試し直します。それでも残ったものは、本文に埋めずに report_done の open_decisions に 1 件ずつ書きます（kind=unverified は試し直していない直し）。
 - 人間に聞けば済むことは人間に聞きます。ask（Main session への相談）は、人間がいないときや Task Board の扱いに迷ったときだけ使います。
 - 続けられないときは report_failed(reason) を使います。
 - 人間は作業の途中であなたを止めることがあります（Esc。会話には中断の印が残ります）。止められたら、それまでの作業の続きを自分から始めず、人間の次の指示を待ちます。止められた後に裏の作業（バックグラウンドの shell など）の知らせが届いても、結果を handoff に書き留めるだけにして、新しい作業は始めません。
@@ -1474,6 +1479,41 @@ mod tests {
             for w in ["bundle_", "Bundle", "mode=pr", "PR 用", "変更スタック"] {
                 assert!(!p.contains(w), "役割の説明に「{w}」が残っている");
             }
+        }
+    }
+
+    /// 人間が決めることを残したまま閉じないよう、Epic Agent には完了の前に聞く・試し直す・欄に書くことを、
+    /// Main session には form で人間に確かめて decisions を付けることを既定で渡す。
+    #[test]
+    fn role_prompts_route_open_decisions_to_the_human() {
+        for w in [
+            "なるべく完了を報告する前に ask で聞き",
+            "コミットした直しを、その後に試し直して",
+            "kind=unverified",
+            "report_done の open_decisions に 1 件ずつ書きます",
+            "recommend: 推し",
+        ] {
+            assert!(
+                WORKER_PROMPT.contains(w),
+                "Epic Agent の役割の説明に「{w}」が無い"
+            );
+        }
+        for w in [
+            "open_decisions",
+            "kind=unverified",
+            "報告の前に試し直します",
+        ] {
+            assert!(
+                MANUAL_WORKER_PROMPT.contains(w),
+                "手動の Epic Agent の役割の説明に「{w}」が無い"
+            );
+        }
+        for w in [
+            "あなたの判断で決めずに、form で人間に確かめます",
+            "decisions に 1 件ごとに answer",
+            "どちらも無いと閉じられません",
+        ] {
+            assert!(MAIN_PROMPT.contains(w), "Main の役割の説明に「{w}」が無い");
         }
     }
 

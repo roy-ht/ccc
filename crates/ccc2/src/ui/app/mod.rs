@@ -210,6 +210,8 @@ pub struct BoardApp {
     expanded: HashSet<i64>,
     /// Epic の完了条件（Epic の番号ごと）
     criteria: HashMap<i64, Vec<Criterion>>,
+    /// 完了の報告で Epic Agent が残した「人間が決めること」
+    decisions: HashMap<i64, Vec<Decision>>,
     /// Epic ごとの利用量の合計
     usage: HashMap<i64, UsageTotal>,
     /// 選んだ Epic の成果物と、起動ごとの利用量
@@ -545,6 +547,7 @@ impl BoardApp {
             subtasks: HashMap::new(),
             expanded: HashSet::new(),
             criteria: HashMap::new(),
+            decisions: HashMap::new(),
             usage: HashMap::new(),
             sel_artifacts: vec![],
             sel_runs: vec![],
@@ -635,6 +638,10 @@ impl BoardApp {
         self.criteria = HashMap::new();
         for c in self.board.all_criteria().unwrap_or_default() {
             self.criteria.entry(c.epic_id).or_default().push(c);
+        }
+        self.decisions = HashMap::new();
+        for x in self.board.all_decisions().unwrap_or_default() {
+            self.decisions.entry(x.epic_id).or_default().push(x);
         }
         self.usage = self.board.usage_by_epic().unwrap_or_default();
         self.open_reviews = HashMap::new();

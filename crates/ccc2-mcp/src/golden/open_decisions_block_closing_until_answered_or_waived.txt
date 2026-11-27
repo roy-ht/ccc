@@ -1,0 +1,93 @@
+[main] epic_create {"criteria":["テストが通る"],"goal":"g","priority":"high","project":"web","title":"目標"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 目標
+=====
+[worker#1] report_done {"criteria":[{"criterion":1,"met":true,"note":"通った"}],"open_decisions":[{"text":" "}],"summary":"できた"}
+--> error
+open_decisions の 1 件目に、何を決めるか（text）を書いてください
+=====
+[worker#1] report_done {"criteria":[{"criterion":1,"met":true,"note":"通った"}],"open_decisions":[{"kind":"maybe","text":"x"}],"summary":"できた"}
+--> error
+open_decisions の 1 件目の kind は choice / unverified のどちらかです（maybe）
+=====
+[worker#1] report_done {"criteria":[{"criterion":1,"met":true,"note":"通った"}],"open_decisions":[{"options":"A / B","recommend":"A（速い）","refs":"Task #1.1","text":"次に試す設定"},{"kind":"unverified","refs":"abc1234","text":"直し abc1234 を流し直していない"}],"summary":"できた"}
+--> ok
+完了を報告しました。Main session が確認して閉じます。追加の指示が来たら続けてください。人間が決めること 2 件は、Main session が人間に確かめてから閉じます。
+--- message epic=Some(1) kind=Report author=epic-1 ref=None notify=1
+できた
+完了条件: 1/1 を満たした
+人間が決めること 2 件（人間に確かめ、epic_close の decisions に答えか見送る理由を付けないと閉じられません）:
+- D1. [決めること] 次に試す設定 / 選択肢: A / B / 推し: A（速い） / 関わるもの: Task #1.1
+- D2. [試し直していない直し] 直し abc1234 を流し直していない / 関わるもの: abc1234
+=====
+[main] epic_get {"epic_id":1,"view":"review"}
+--> ok
+# Epic #1 目標
+- Project: web
+- 状態: 確認待ち
+- 優先度: 高
+- 作業ディレクトリ: /src/web
+- 担当: （未起動）
+- 基準のブランチ: まだ決めていません（ccc2 が本体の今のブランチに決めます）
+
+## 目的
+（確認用の形なので省略。1 文字。epic_get(view=full) で読めます）
+
+## 完了条件
+- 1. [満たした] テストが通る — 通った
+
+## 人間が決めること（2 件・残り 2 件）
+（残っているものは、form で人間に確かめ、epic_close の decisions に答えか見送る理由を付けないと閉じられません）
+- D1. [決めること] 次に試す設定 / 選択肢: A / B / 推し: A（速い） / 関わるもの: Task #1.1
+- D2. [試し直していない直し] 直し abc1234 を流し直していない / 関わるもの: abc1234
+
+## 結果
+できた
+
+## Task（0 件）
+
+## やり取り
+- msg #1 [記録] main: Epic を作成しました: 目標
+- msg #2 [報告] epic-1: （要約は「結果」の節と同じ）
+完了条件: 1/1 を満たした
+人間が決めること 2 件（人間に確かめ、epic_close の decisions に答えか見送る理由を付けないと閉じられません）:
+- D1. [決めること] 次に試す設定 / 選択肢: A / B / 推し: A（速い） / 関わるもの: Task #1.1
+- D2. [試し直していない直し] 直し abc1234 を流し直していない / 関わるもの: abc1234
+
+=====
+[main] epic_close {"epic_id":1}
+--> error
+Epic Agent の報告に、人間が決めることが 2 件残っています:
+- D1. [決めること] 次に試す設定 / 選択肢: A / B / 推し: A（速い） / 関わるもの: Task #1.1
+- D2. [試し直していない直し] 直し abc1234 を流し直していない / 関わるもの: abc1234
+閉じる前に、form で人間に確かめてください（推しや選択肢をそのまま問いにできます）。答えが出たら decisions に 1 件ごとに answer（人間の答え。フォームの番号や answer への言及も可）を、この Epic の範囲の外として後に回すなら waive（見送る理由）を書いて閉じます。答えで続きの作業が要るなら、閉じずに epic_instruct で続けさせてください。
+=====
+[main] epic_close {"decisions":[{"answer":"A にする（F3）","decision":1}],"epic_id":1}
+--> error
+Epic Agent の報告に、人間が決めることが 1 件残っています:
+- D2. [試し直していない直し] 直し abc1234 を流し直していない / 関わるもの: abc1234
+閉じる前に、form で人間に確かめてください（推しや選択肢をそのまま問いにできます）。答えが出たら decisions に 1 件ごとに answer（人間の答え。フォームの番号や answer への言及も可）を、この Epic の範囲の外として後に回すなら waive（見送る理由）を書いて閉じます。答えで続きの作業が要るなら、閉じずに epic_instruct で続けさせてください。
+=====
+[main] epic_close {"decisions":[{"decision":1}],"epic_id":1}
+--> error
+人間が決めること D1 に、answer（人間の答え）か waive（見送る理由）を書いてください
+=====
+[main] epic_close {"decisions":[{"answer":"A","decision":1,"waive":"x"}],"epic_id":1}
+--> error
+人間が決めること D1 には answer か waive のどちらか一方を書いてください
+=====
+[main] epic_close {"decisions":[{"answer":" ","decision":1}],"epic_id":1}
+--> error
+人間が決めること D1 に、answer（人間の答え）か waive（見送る理由）を書いてください
+=====
+[main] epic_close {"decisions":[{"answer":"A","decision":9}],"epic_id":1}
+--> error
+人間が決めること D9 はありません
+=====
+[main] epic_close {"decisions":[{"answer":"A にする（F3）","decision":1},{"decision":"D2","waive":"次の Epic で流し直す"}],"epic_id":1}
+--> ok
+Epic #1 を閉じました。Epic Agent は止まります。変更があれば、ccc2 が数秒のうちに成果を記録して当て先のブランチへ自動でマージし、結果を知らせます（hold の Epic はマージの確認待ちにします。衝突やテストの失敗は、ccc2 が直しの Epic を自動で起こします）。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Main session が Epic を閉じました。（人間が決めること D1 の答え: A にする（F3））（人間が決めること D2 を見送り: 次の Epic で流し直す）
