@@ -890,10 +890,15 @@ impl BoardApp {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .child(self.sel_ref(&format!("D{}. {}", x.seq, x.text), CELL)),
                             )
                             .when(x.kind == DecisionKind::Unverified, |d| {
-                                d.child(chip(x.kind.label(), theme::warn()))
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(chip("未確認の直し", theme::warn())),
+                                )
                             }),
                     )
                     .when(!sub.is_empty(), |d| {
