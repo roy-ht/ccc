@@ -108,8 +108,9 @@ fn dev_command(line: &str, cx: &mut App) {
             let focus = (!rest.trim().is_empty()).then(|| rest.trim().to_string());
             workspace::open_settings(focus, cx);
         }
-        // perf-type <回数> [mark]: Main session の入力欄に 1 文字ずつ入れ、そのたびに窓を描き直す時間を測って標準エラーに出す
-        // （打鍵の遅れの測り。mark なら日本語入力の変換中として入れる）
+        // perf-type <回数> [mark|newline|stream]: Main session の入力欄に 1 文字ずつ入れ、そのたびに窓を描き直す時間を測って標準エラーに出す
+        // （打鍵の遅れの測り。mark なら日本語入力の変換中として入れる。newline なら打鍵ごとに入力欄の行の数を 1 行・2 行と変える。
+        // stream なら打鍵ごとに、書いている途中の返答（架空）に文字を足す）
         "perf-type" => perf_type(rest, cx),
         "close" => {
             if let Some(w) = cx
@@ -145,7 +146,8 @@ fn dev_command(line: &str, cx: &mut App) {
 fn perf_type(arg: &str, cx: &mut App) {
     let mut it = arg.split_whitespace();
     let n: usize = it.next().and_then(|n| n.parse().ok()).unwrap_or(30);
-    let mark = it.next() == Some("mark");
+    let mode = it.next().unwrap_or("");
+    let mark = mode == "mark";
     let ws = cx.global::<Workspace>();
     let Some(w) = ws
         .last
@@ -168,7 +170,16 @@ fn perf_type(arg: &str, cx: &mut App) {
         } else {
             ["a", "b", "c", "\u{3042}"][k % 4].to_string()
         };
-        let _ = w.update(cx, |v, window, cx| v.dev_type_main(&ch, mark, window, cx));
+        let _ = w.update(cx, |v, window, cx| match mode {
+            // 行が増える・減る打鍵（入力欄の高さが変わり、会話の欄の高さも変わる）
+            "newline" => v.dev_set_main(if k % 2 == 0 { "a\nb" } else { "a" }, window, cx),
+            // 返答の差分が届いた直後の打鍵
+            "stream" => {
+                v.dev_stream_main(&format!("流れている返答の文字 {k}。"), cx);
+                v.dev_type_main(&ch, false, window, cx)
+            }
+            _ => v.dev_type_main(&ch, mark, window, cx),
+        });
         let t = std::time::Instant::now();
         let _ = cx.update_window(w.into(), |_, window, cx| window.draw(cx).clear(cx));
         times.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -183,7 +194,7 @@ fn perf_type(arg: &str, cx: &mut App) {
     };
     let text = w.read(cx).map(|v| v.dev_main_text(cx)).unwrap_or_default();
     eprintln!(
-        "ccc2: perf-type n={n} mark={mark} avg={avg:.2}ms p50={:.2}ms p90={:.2}ms max={:.2}ms text_chars={}",
+        "ccc2: perf-type n={n} mode={mode} avg={avg:.2}ms p50={:.2}ms p90={:.2}ms max={:.2}ms text_chars={}",
         at(0.5),
         at(0.9),
         at(1.0),

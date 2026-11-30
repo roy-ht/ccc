@@ -25,6 +25,26 @@ impl BoardApp {
         });
     }
 
+    /// 打鍵の速さの測り（`perf-type n newline`）: Main session の入力欄の文字を丸ごと入れ替える（行の数を変える）。
+    pub fn dev_set_main(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let fh = self.main_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        self.main_input.update(cx, |i, cx| i.set_text(text, cx));
+    }
+
+    /// 打鍵の速さの測り（`perf-type n stream`）: Main session の書いている途中の返答（架空）に文字を足し、
+    /// 中継から差分が届いたときと同じく会話の画面を読み直す。
+    pub fn dev_stream_main(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.streams.inject(
+            launch::MAIN,
+            ccc2_relay::Event::Text {
+                id: u64::MAX,
+                text: text.to_string(),
+            },
+        );
+        self.chat_tick(cx);
+    }
+
     /// 打鍵の速さの測り: 入力欄の今の文字（変換中の文字を含む）。
     pub fn dev_main_text(&self, cx: &gpui::App) -> String {
         self.main_input.read(cx).text()
