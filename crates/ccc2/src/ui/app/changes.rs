@@ -545,11 +545,7 @@ impl BoardApp {
         let epics: Vec<i64> = self
             .epics
             .iter()
-            .filter(|e| {
-                e.project_id == f.project_id
-                    && e.base_branch.as_deref() == Some(f.name.as_str())
-                    && !e.state.is_finished()
-            })
+            .filter(|e| f.targeted_by_epic(e))
             .map(|e| e.id)
             .collect();
         // マージされたと分かったのに、自動で確定できなかった（後継が決まらない）
@@ -873,18 +869,14 @@ impl BoardApp {
                 let epics: Vec<String> = self
                     .epics
                     .iter()
-                    .filter(|e| {
-                        e.project_id == f.project_id
-                            && e.base_branch.as_deref() == Some(f.name.as_str())
-                            && !e.state.is_finished()
-                    })
+                    .filter(|e| f.targeted_by_epic(e))
                     .map(|e| format!("Epic #{}", e.id))
                     .collect();
                 let changes: Vec<String> = self
                     .stacks
                     .iter()
                     .flat_map(|rs| rs.changes.iter())
-                    .filter(|c| c.base_branch == f.name && c.state.is_open())
+                    .filter(|c| f.targeted_by_change(c, &self.epics))
                     .map(|c| format!("Change #{}", c.id))
                     .collect();
                 let leftovers: Vec<String> = epics.into_iter().chain(changes).collect();

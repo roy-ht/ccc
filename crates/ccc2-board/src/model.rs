@@ -1115,6 +1115,26 @@ impl Feature {
         self.kind == FeatureKind::Trunk
     }
 
+    /// このブランチに当たっている、終わっていない Epic か。
+    /// 名前だけで結び付けない（ほかの Project にも同じ名前のブランチ、たとえば main がある）。
+    pub fn targeted_by_epic(&self, e: &Epic) -> bool {
+        e.project_id == self.project_id
+            && e.base_branch.as_deref() == Some(self.name.as_str())
+            && !e.state.is_finished()
+    }
+
+    /// このブランチを当て先とする、片付いていない Change か（同じリポジトリか、Epic が同じ Project のもの）。
+    /// `epics` は Change の Epic の Project を引くためのもの。
+    pub fn targeted_by_change(&self, c: &Change, epics: &[Epic]) -> bool {
+        c.base_branch == self.name
+            && c.state.is_open()
+            && (c.repo == self.repo
+                || (self.project_id.is_some()
+                    && c.epic_id
+                        .and_then(|id| epics.iter().find(|e| e.id == id))
+                        .is_some_and(|e| e.project_id == self.project_id)))
+    }
+
     /// 画面・報告に出す状態（幹は「幹」）。
     pub fn state_label(&self) -> &'static str {
         if self.is_trunk() {

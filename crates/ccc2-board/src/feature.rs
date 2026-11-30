@@ -315,21 +315,25 @@ impl Board {
         Ok(())
     }
 
-    /// 当て先が変わった（マージされたブランチの後継へ付け替えた）Epic と Change の基準のブランチを書き換える。
-    /// 終わっていない Epic と、片付いていない Change だけ。書き換えた Epic と Change の番号を返す。
-    pub fn retarget(&self, from: &str, to: &str) -> Result<(Vec<i64>, Vec<i64>)> {
-        let epics: Vec<i64> = self
-            .list_epics()?
-            .into_iter()
-            .filter(|e| e.base_branch.as_deref() == Some(from) && !e.state.is_finished())
-            .map(|e| e.id)
-            .collect();
-        let changes: Vec<i64> = self
+    /// そのブランチに当たっている、終わっていない Epic と片付いていない Change（同じ Project のものだけ）。
+    pub fn feature_targets(&self, f: &Feature) -> Result<(Vec<Epic>, Vec<Change>)> {
+        let all = self.list_epics()?;
+        let changes = self
             .list_changes()?
             .into_iter()
-            .filter(|c| c.base_branch == from && c.state.is_open())
-            .map(|c| c.id)
+            .filter(|c| f.targeted_by_change(c, &all))
             .collect();
+        let epics = all.into_iter().filter(|e| f.targeted_by_epic(e)).collect();
+        Ok((epics, changes))
+    }
+
+    /// 当て先が変わった（マージされたブランチ `from` の後継 `to` へ付け替えた）Epic と Change の基準のブランチを書き換える。
+    /// `from` に当たっている（同じ Project の）終わっていない Epic と、片付いていない Change だけ。
+    /// 書き換えた Epic と Change の番号を返す。
+    pub fn retarget(&self, from: &Feature, to: &str) -> Result<(Vec<i64>, Vec<i64>)> {
+        let (epics, changes) = self.feature_targets(from)?;
+        let epics: Vec<i64> = epics.into_iter().map(|e| e.id).collect();
+        let changes: Vec<i64> = changes.into_iter().map(|c| c.id).collect();
         let tx = self.tx()?;
         for id in &epics {
             tx.execute(

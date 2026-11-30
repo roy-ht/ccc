@@ -615,18 +615,13 @@ pub(super) fn stack(board: &Board, args: &serde_json::Value) -> Result<String, S
 
 /// feature_list の 1 本の行（木の深さ `depth`）。
 fn feature_line(board: &Board, f: &Feature, depth: usize) -> Result<String, String> {
-    let epics: Vec<String> = board
-        .list_epics()
-        .map_err(e)?
+    let (epics, changes) = board.feature_targets(f).map_err(e)?;
+    let epics: Vec<String> = epics
         .into_iter()
-        .filter(|x| x.base_branch.as_deref() == Some(f.name.as_str()) && !x.state.is_finished())
         .map(|x| format!("#{}[{}]", x.id, x.state.label()))
         .collect();
-    let open: Vec<String> = board
-        .list_changes()
-        .map_err(e)?
+    let open: Vec<String> = changes
         .into_iter()
-        .filter(|c| c.base_branch == f.name && c.state.is_open())
         .map(|c| {
             format!(
                 "#{}[{}{}]",

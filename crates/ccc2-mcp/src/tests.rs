@@ -2314,6 +2314,143 @@ pub(crate) fn call_raw(s: &Server, name: &str, args: Value) -> (bool, String) {
     )
 }
 
+/// 同じ名前のブランチ（main・feat/x）を持つ 2 つの Project で、ほかの Project の Epic・Change を結び付けない
+/// （feature_list の木・削除の断り・マージされた後の後継への付け替え）。
+#[test]
+fn same_branch_names_in_two_projects_are_not_mixed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = |repo: &std::path::Path, args: &[&str]| {
+        let st = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    };
+    let board = Board::open_in_memory().unwrap();
+    let mut ps = vec![];
+    for name in ["demo-a", "demo-b"] {
+        let repo = tmp.path().join(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        git(&repo, &["branch", "feat/x"]);
+        git(&repo, &["branch", "feat/y"]);
+        let p = board
+            .create_project(&NewProject {
+                name: name.into(),
+                dir: repo.display().to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        board
+            .set_project_branching(
+                p.id,
+                Some("main"),
+                true,
+                ccc2_board::PrMergeMethod::Squash,
+                "",
+            )
+            .unwrap();
+        ps.push((p, repo));
+    }
+    let s = server(board, Role::Main);
+    for (p, _) in &ps {
+        for name in ["feat/x", "feat/y"] {
+            let (err, text) = call_raw(
+                &s,
+                "feature_create",
+                json!({"project": p.name, "name": name}),
+            );
+            assert!(!err, "{text}");
+        }
+    }
+    // demo-a の Epic を main と feat/x に当て、feat/x には成果（Change）も積む
+    let (pa, repo_a) = &ps[0];
+    let on = |branch: &str| {
+        s.board
+            .create_epic(&NewEpic {
+                project_id: Some(pa.id),
+                cwd: pa.dir.clone(),
+                base_branch: Some(branch.into()),
+                ..NewEpic::new(format!("a on {branch}"), "g")
+            })
+            .unwrap()
+    };
+    let on_main = on("main");
+    let on_x = on("feat/x");
+    let ch = s
+        .board
+        .add_change(&ccc2_board::NewChange {
+            epic_id: Some(on_x.id),
+            repo: repo_a.canonicalize().unwrap().display().to_string(),
+            branch: "ccc/x".into(),
+            base_rev: "0".into(),
+            head_rev: "1".into(),
+            change_id: "c-a".into(),
+            title: "a".into(),
+            base_branch: "feat/x".into(),
+            held: false,
+        })
+        .unwrap();
+    // feature_list: demo-a には出て、demo-b には出ない
+    let (_, a) = call_raw(&s, "feature_list", json!({"project":"demo-a"}));
+    assert!(
+        a.contains(&format!("#{}[", on_main.id))
+            && a.contains(&format!("#{}[", on_x.id))
+            && a.contains(&format!("成果 #{}[", ch.id)),
+        "{a}"
+    );
+    let (_, b) = call_raw(&s, "feature_list", json!({"project":"demo-b"}));
+    assert!(!b.contains(" Epic ") && !b.contains(" 成果 "), "{b}");
+    let (_, all) = call_raw(&s, "feature_list", json!({}));
+    let b_part = &all[all.find("## demo-b").unwrap()..];
+    assert!(
+        !b_part.contains(" Epic ") && !b_part.contains(" 成果 "),
+        "{all}"
+    );
+    // 画面の木と同じ判定（Feature::targeted_by_*）
+    let (pb, _) = &ps[1];
+    let fb = s.board.project_feature(pb.id, "feat/x").unwrap().unwrap();
+    let fa = s.board.project_feature(pa.id, "feat/x").unwrap().unwrap();
+    let epics = s.board.list_epics().unwrap();
+    assert!(!fb.targeted_by_epic(&on_x) && fa.targeted_by_epic(&on_x));
+    assert!(!fb.targeted_by_change(&ch, &epics) && fa.targeted_by_change(&ch, &epics));
+    // demo-b の feat/x は、demo-a の Epic に邪魔されずに削除できる
+    let (err, text) = call_raw(
+        &s,
+        "feature_update",
+        json!({"project":"demo-b","feature":"feat/x","state":"abandoned"}),
+    );
+    assert!(!err, "{text}");
+    // 後継への付け替えは、その Project の Epic・Change だけを動かす
+    // （demo-b の feat/y を付け替えても、demo-a から feat/y へ移した Epic は動かない）
+    let fby = s.board.project_feature(pb.id, "feat/y").unwrap().unwrap();
+    let on_b = s
+        .board
+        .create_epic(&NewEpic {
+            project_id: Some(pb.id),
+            cwd: pb.dir.clone(),
+            base_branch: Some("feat/y".into()),
+            ..NewEpic::new("b on feat/y", "g")
+        })
+        .unwrap();
+    let (me, mc) = s.board.retarget(&fa, "feat/y").unwrap();
+    assert_eq!((me, mc), (vec![on_x.id], vec![ch.id]));
+    let (me, _) = s.board.retarget(&fby, "main").unwrap();
+    assert_eq!(me, vec![on_b.id]);
+    assert_eq!(
+        s.board.get_epic(on_x.id).unwrap().base_branch.as_deref(),
+        Some("feat/y"),
+        "demo-b の付け替えで demo-a の Epic が動いた"
+    );
+}
+
 /// Main session のフィーチャーブランチの道具: 作る・一覧・PR に出した（凍結）・Epic を当てる・マージされた・載せ替えの頼み。
 /// 幹への直接のマージを許さない Project では、幹に当てた Epic を断る
 #[test]

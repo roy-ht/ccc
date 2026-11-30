@@ -360,13 +360,13 @@ fn sync_in(
         } else {
             None
         };
-        let (es, cs) = crate::features::targeting_ids(board, &f.name)?;
+        let (es, cs) = crate::features::targeting_ids(board, &f)?;
         if es.is_empty() && cs.is_empty() {
             continue;
         }
         match succ {
             Some(s) => {
-                board.retarget(&f.name, &s.name).map_err(e)?;
+                board.retarget(&f, &s.name).map_err(e)?;
                 notes.push(format!(
                     "マージ済みの {} に当たっていた Epic・成果を {} に付け替えました",
                     f.name, s.name

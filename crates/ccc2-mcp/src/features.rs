@@ -211,7 +211,7 @@ fn retarget_after_merge(
     f: &Feature,
     successor: Option<&str>,
 ) -> Result<String, String> {
-    let (es, cs) = targeting_ids(board, &f.name)?;
+    let (es, cs) = targeting_ids(board, f)?;
     if es.is_empty() && cs.is_empty() {
         return Err(format!("{} はもうマージ済みです", f.name));
     }
@@ -227,7 +227,7 @@ fn retarget_after_merge(
     if s.id == f.id || s.state.is_finished() {
         return Err(format!("後継に {} は選べません", s.name));
     }
-    let (me, mc) = board.retarget(&f.name, &s.name).map_err(e)?;
+    let (me, mc) = board.retarget(f, &s.name).map_err(e)?;
     Ok(format!(
         "{} はもうマージ済みです。残っていた Epic {}・成果（Change）{} の当て先を {} に付け替えました",
         f.name,
@@ -238,8 +238,8 @@ fn retarget_after_merge(
 }
 
 /// そのブランチに当たっている終わっていない Epic と、片付いていない Change の番号。
-pub fn targeting_ids(board: &Board, name: &str) -> Result<(Vec<i64>, Vec<i64>), String> {
-    let (es, cs) = targeting(board, name)?;
+pub fn targeting_ids(board: &Board, f: &Feature) -> Result<(Vec<i64>, Vec<i64>), String> {
+    let (es, cs) = targeting(board, f)?;
     Ok((
         es.iter().map(|x| x.id).collect(),
         cs.iter().map(|c| c.id).collect(),
@@ -364,7 +364,7 @@ fn abandon_inner(board: &Board, f: &Feature) -> Result<String, String> {
             f.state_label()
         ));
     }
-    let (epics, changes) = targeting(board, &f.name)?;
+    let (epics, changes) = targeting(board, f)?;
     if !epics.is_empty() || !changes.is_empty() {
         return Err(format!(
             "{} には動いている Epic（{}）か片付いていない Change（{}）があります。先に付け替えるか、中止・取り下げしてください",
@@ -460,21 +460,9 @@ fn ids(v: &[i64]) -> String {
     }
 }
 
-/// そのブランチに当たっている終わっていない Epic と、片付いていない Change。
-fn targeting(board: &Board, name: &str) -> Result<(Vec<Epic>, Vec<Change>), String> {
-    let epics = board
-        .list_epics()
-        .map_err(e)?
-        .into_iter()
-        .filter(|x| x.base_branch.as_deref() == Some(name) && !x.state.is_finished())
-        .collect();
-    let changes = board
-        .list_changes()
-        .map_err(e)?
-        .into_iter()
-        .filter(|c| c.base_branch == name && c.state.is_open())
-        .collect();
-    Ok((epics, changes))
+/// そのブランチに当たっている終わっていない Epic と、片付いていない Change（同じ Project のものだけ）。
+fn targeting(board: &Board, f: &Feature) -> Result<(Vec<Epic>, Vec<Change>), String> {
+    board.feature_targets(f).map_err(e)
 }
 
 /// 子のフィーチャーブランチ（終わっていないもの）。
@@ -519,7 +507,7 @@ fn confirm_merged_inner(
         ));
     }
     let kids = children(board, f)?;
-    let (epics, changes) = targeting(board, &f.name)?;
+    let (epics, changes) = targeting(board, f)?;
     let succ: Option<Feature> = match successor.map(str::trim).filter(|s| !s.is_empty()) {
         Some(n) => {
             let s = find(board, p, n)?;
@@ -561,7 +549,7 @@ fn confirm_merged_inner(
     if let Some(s) = &succ
         && leftovers
     {
-        let (moved_e, moved_c) = board.retarget(&f.name, &s.name).map_err(e)?;
+        let (moved_e, moved_c) = board.retarget(f, &s.name).map_err(e)?;
         let mut what = vec![];
         if !moved_e.is_empty() {
             what.push(format!("Epic {}", ids(&moved_e)));
@@ -1215,7 +1203,7 @@ pub fn forget(board: &Board, p: &Project, f: &Feature) -> Result<String, String>
                 f.name
             ));
         }
-        let (es, cs) = targeting_ids(board, &f.name)?;
+        let (es, cs) = targeting_ids(board, &f)?;
         if !es.is_empty() || !cs.is_empty() {
             return Err(format!(
                 "{} には動いている Epic（{}）か片付いていない Change（{}）があります。先に付け替えるか、中止・取り下げしてください",
