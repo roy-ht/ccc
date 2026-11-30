@@ -394,6 +394,48 @@ fn unauthorized_twice_marks_login_needed() {
     assert_no_token(&t.hub);
 }
 
+#[test]
+fn changed_source_definitions_are_fetched_again() {
+    let mut t = setup(on(|_| {}), FeatureState::InReview, false);
+    t.hub
+        .tokens
+        .mark_needs_login("default", "テストの印", 1_000_000);
+    t.hub
+        .tokens
+        .mark_needs_login("other", "テストの印", 1_000_000);
+    // default を書いただけで中身が同じ（gh・github.com）なら印は残す
+    let mut same = GithubAccount::default();
+    same.token_sources.insert(
+        "default".into(),
+        ccc2_github::SourceDef::Gh {
+            host: "github.com".into(),
+        },
+    );
+    t.hub.set_sources(same.clone());
+    assert!(matches!(
+        t.hub.tokens.state("default"),
+        SourceState::NeedsLogin { .. }
+    ));
+    // 定義を変えると、その名前の印を捨てる（ほかの名前は触らない）
+    let mut changed = same;
+    changed.token_sources.insert(
+        "default".into(),
+        ccc2_github::SourceDef::Env {
+            var: None,
+            host: "github.com".into(),
+        },
+    );
+    t.hub.set_sources(changed);
+    assert!(!matches!(
+        t.hub.tokens.state("default"),
+        SourceState::NeedsLogin { .. }
+    ));
+    assert!(matches!(
+        t.hub.tokens.state("other"),
+        SourceState::NeedsLogin { .. }
+    ));
+}
+
 /// PR を 1 度読み、スレッドへの返信の下書きを置く。
 fn reply_draft(t: &mut T) -> i64 {
     full_read(&t.rec, PR);

@@ -10,6 +10,7 @@
 //! │   通知            │   短期の記憶・直近の会話の上限（タブで選んだアカウント。ui/memory.rs）    │
 //! │   PATH・証明書     │ secret: Keychain の名前の一覧・追加・削除 / エージェントへの割り当て       │
 //! │                   │ 通知: 通知の先・出来事ごとの on/off / Slack の Webhook（ui/notify_editor.rs）│
+//! │   GitHub 連携      │ GitHub 連携: トークンの取り方の一覧・足す・直す・消す・並べ替え（ui/token_sources_editor.rs）│
 //! │ [設定ファイルを開く]│ PATH・証明書: PATH に足すディレクトリ（ui/path_editor.rs）/ 中継の追加の CA │
 //! └───────────────────┴──────────────────────────────────────────────────────────────┘
 //! ```
@@ -45,15 +46,18 @@ pub enum Section {
     Notify,
     /// PATH に足すディレクトリと、API の中継が信頼する追加の CA
     Environment,
+    /// GitHub 連携のトークンの取り方（アカウントごと）
+    Github,
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 6] = [
         Section::Accounts,
         Section::Rules,
         Section::Secrets,
         Section::Notify,
         Section::Environment,
+        Section::Github,
     ];
 
     pub fn label(self) -> &'static str {
@@ -63,6 +67,7 @@ impl Section {
             Section::Secrets => "secret",
             Section::Notify => "通知",
             Section::Environment => "PATH・証明書",
+            Section::Github => "GitHub 連携",
         }
     }
 
@@ -74,6 +79,7 @@ impl Section {
             Section::Secrets => "Keychain・割り当て",
             Section::Notify => "macOS・Slack",
             Section::Environment => "PATH・追加の CA",
+            Section::Github => "トークンの取り方",
         }
     }
 
@@ -85,6 +91,7 @@ impl Section {
             Section::Secrets => "secrets",
             Section::Notify => "notify",
             Section::Environment => "environment",
+            Section::Github => "github",
         }
     }
 
@@ -128,6 +135,8 @@ pub struct Settings {
     path: Entity<super::path_editor::PathEditor>,
     /// 状態の通知（設定ファイルの `notify` と、Keychain の Slack の Webhook の URL）
     notify: Entity<super::notify_editor::NotifyEditor>,
+    /// GitHub 連携のトークンの取り方（設定ファイルの `accounts[].github.token_sources`）
+    tokens: Entity<super::token_sources_editor::TokenSourcesEditor>,
     scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
@@ -175,6 +184,7 @@ impl Settings {
         let memory = cx.new(super::memory::MemoryEditor::new);
         let path = cx.new(super::path_editor::PathEditor::new);
         let notify = cx.new(super::notify_editor::NotifyEditor::new);
+        let tokens = cx.new(super::token_sources_editor::TokenSourcesEditor::new);
         let mut s = Settings {
             section: Section::Accounts,
             txs: HashMap::new(),
@@ -199,6 +209,7 @@ impl Settings {
             memory,
             path,
             notify,
+            tokens,
             scroll: gpui::ScrollHandle::new(),
             _subs: subs,
         };
@@ -299,6 +310,8 @@ impl Settings {
         self.memory.update(cx, |m, cx| {
             m.set_account(&sel.id, &label, sel.main_recall_chars, cx)
         });
+        self.tokens
+            .update(cx, |t, cx| t.set_account(&sel.id, &label, cx));
     }
 
     fn reload_names(&mut self) {
@@ -573,7 +586,7 @@ impl Settings {
                 }
             }
             "bottom" => self.scroll.scroll_to_bottom(),
-            // セクションを選ぶ（accounts / rules / secrets / notify / environment）
+            // セクションを選ぶ（accounts / rules / secrets / notify / environment / github）
             "section" => match Section::from_key(arg.trim()) {
                 Some(sec) => self.show(sec, cx),
                 None => eprintln!("ccc2: unknown settings section: {arg}"),
@@ -586,6 +599,7 @@ impl Settings {
             "memory" => self.memory.update(cx, |m, cx| m.dev_command(arg, cx)),
             "path" => self.path.update(cx, |p, cx| p.dev_command(arg, cx)),
             "notify" => self.notify.update(cx, |p, cx| p.dev_command(arg, cx)),
+            "tokens" => self.tokens.update(cx, |p, cx| p.dev_command(arg, cx)),
             _ => eprintln!("ccc2: unknown settings command: {cmd}"),
         }
         self.reload_names();
@@ -692,6 +706,13 @@ impl Settings {
             Section::Environment => vec![
                 self.path.clone().into_any_element(),
                 self.ca_section(cx),
+            ],
+            Section::Github => vec![
+                self.account_picker(
+                    "トークンの取り方はアカウントごとです。ここで選んだアカウントのものを出します",
+                    cx,
+                ),
+                self.tokens.clone().into_any_element(),
             ],
         }
     }

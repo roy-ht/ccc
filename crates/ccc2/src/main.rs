@@ -27,6 +27,7 @@ mod search_path;
 mod stack;
 mod statusline;
 mod strays;
+mod token_sources;
 mod tray;
 mod typer;
 mod ui;

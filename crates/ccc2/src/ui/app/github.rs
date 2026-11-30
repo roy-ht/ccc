@@ -743,6 +743,13 @@ impl BoardApp {
         let g = pid
             .and_then(|p| self.board.project_github(p).ok())
             .unwrap_or_default();
+        // 取り方は設定の画面で変わるので、開くたびに設定ファイルから読み直す（再起動なしで選べる）
+        if let Some(a) = crate::config::Config::load()
+            .ok()
+            .and_then(|c| c.accounts.into_iter().find(|a| a.id == self.account.id))
+        {
+            self.account.github = a.github;
+        }
         self.gh_in.repo.update(cx, |i, cx| i.set_text(&g.repo, cx));
         self.gh_in
             .interval
@@ -832,7 +839,20 @@ impl BoardApp {
                 .child(set("PR の作成", g.create_pr, "create", |g| g.create_pr = !g.create_pr))
                 .child(set("他の人の PR のレビュー", g.review_prs, "review_prs", |g| g.review_prs = !g.review_prs)))
             .child(sources)
-            .child(note(&format!("取り方はアカウントの設定（~/.ccc2/config.json の accounts[].github.token_sources）に名前を付けて書きます。書いていなければ default = gh。今の状態: {state}")))
+            .child(row()
+                .child(note(&format!("取り方は設定の「GitHub 連携」で足す・直す・消すことができます（書いていなければ default = gh）。今の状態: {state}")))
+                .child(button(
+                    "pf-gh-sources",
+                    "取り方を設定で直す",
+                    theme::dim(),
+                    cx.listener(|this, _, _, cx| {
+                        crate::ui::workspace::open_settings_section(
+                            Some(this.account.id.clone()),
+                            crate::ui::settings::Section::Github,
+                            cx,
+                        );
+                    }),
+                )))
             .child(row()
                 .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("リポジトリ"))
                 .child(div().flex_1().flex().child(self.gh_in.repo.clone())))

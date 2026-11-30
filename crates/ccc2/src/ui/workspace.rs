@@ -284,6 +284,18 @@ pub fn open_settings(focus: Option<String>, cx: &mut App) {
     cx.activate(true);
 }
 
+/// 設定ウィンドウを開き、セクションを選ぶ（Project の編集の「取り方を設定で直す」など）。
+pub fn open_settings_section(
+    focus: Option<String>,
+    section: super::settings::Section,
+    cx: &mut App,
+) {
+    open_settings(focus, cx);
+    if let Some(h) = cx.global::<Workspace>().settings {
+        let _ = h.update(cx, |v, _, cx| v.show(section, cx));
+    }
+}
+
 /// オーケストレーターが積んだ macOS の通知を出す・消す（alerts.rs）。
 /// そのアカウントのウィンドウを見ている（前にある）ときは出さない（画面で見ればよいため）。
 pub fn deliver_mac_alerts(cx: &mut App) {

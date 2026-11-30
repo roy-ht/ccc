@@ -15,6 +15,7 @@ pub mod selectable;
 pub mod settings;
 pub mod stream;
 pub mod text_input;
+pub mod token_sources_editor;
 pub mod workspace;
 
 /// 配色。Light（白背景・既定）・Dark・Soft（白に近い暖色）と Catppuccin の 4 つ（Latte・Frappé・Macchiato・Mocha）を持ち、各部品はここの関数だけで色を決める

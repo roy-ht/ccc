@@ -88,9 +88,9 @@ pub struct Account {
 /// この設定ファイルに置く（画面の Project の編集で、Project ごとに名前を選ぶ）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct GithubAccount {
-    /// 取り方の名前 → 定義。`default` が無ければ `gh`（github.com）を `default` とみなす
+    /// 取り方の名前 → 定義（書いた順。設定の画面で並べ替える）。`default` が無ければ `gh`（github.com）を `default` とみなす
     #[serde(default)]
-    pub token_sources: BTreeMap<String, ccc2_github::SourceDef>,
+    pub token_sources: indexmap::IndexMap<String, ccc2_github::SourceDef>,
 }
 
 impl GithubAccount {

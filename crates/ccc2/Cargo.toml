@@ -32,6 +32,8 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.8", features = 
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 # プレビューの SVG から外を指す参照・動く仕組みを取り除く（usvg と同じもの。Cargo.lock に既にある）
 roxmltree = "0.21.1"
+# トークンの取り方（config.json の github.token_sources）を書いた順のまま持つ（画面で並べ替える。Cargo.lock に既にある）
+indexmap = { version = "2.14.1", features = ["serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.8", features = ["render-to-image"] }

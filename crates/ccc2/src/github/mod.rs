@@ -189,7 +189,7 @@ pub fn spawn(account_id: &str, board_path: std::path::PathBuf) {
                 let m = config_mtime();
                 if m != mtime {
                     mtime = m;
-                    hub.sources = load_sources(&id);
+                    hub.set_sources(load_sources(&id));
                 }
                 hub.tick(now_ms());
             }
@@ -289,6 +289,19 @@ impl Hub {
             told: HashMap::new(),
             shared,
         }
+    }
+
+    /// 取り方を読み直したものに替える（設定の画面で直したとき）。定義が変わった・消えた名前は、
+    /// 覚えたトークンと再ログインの印を捨てて、次に要るときに新しい取り方で取り直す。
+    pub fn set_sources(&mut self, next: GithubAccount) {
+        let mut names = self.sources.names();
+        names.extend(next.names());
+        for n in names {
+            if self.sources.source(&n) != next.source(&n) {
+                self.tokens.reset(&n);
+            }
+        }
+        self.sources = next;
     }
 
     fn post(&self, m: NewMessage) {

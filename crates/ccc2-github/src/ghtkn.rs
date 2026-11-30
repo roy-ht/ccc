@@ -30,6 +30,60 @@ pub fn socket_path(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf
     home.join(".cache/ghtkn/agent.sock")
 }
 
+/// ghtkn の設定ファイルの場所（`$GHTKN_CONFIG` → `$XDG_CONFIG_HOME/ghtkn/ghtkn.yaml` →
+/// `~/.config/ghtkn/ghtkn.yaml`）。画面で app を選ぶときに読むだけで、書かない。
+pub fn config_path(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
+    let some = |k: &str| env(k).filter(|v| !v.is_empty());
+    if let Some(p) = some("GHTKN_CONFIG") {
+        return PathBuf::from(p);
+    }
+    if let Some(d) = some("XDG_CONFIG_HOME") {
+        return Path::new(&d).join("ghtkn/ghtkn.yaml");
+    }
+    home.join(".config/ghtkn/ghtkn.yaml")
+}
+
+/// ghtkn の設定（YAML）から app の名前を並んだ順に取り出す（`apps:` の下の各項目の `name:`）。
+/// YAML の全部は読まない（ccc2 は YAML の部品を持たない）。名前のほか（client_id など）は返さない。
+pub fn config_apps(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_apps = false;
+    let mut item_indent: Option<usize> = None;
+    for line in text.lines() {
+        let body = line.split(" #").next().unwrap_or("").trim_end();
+        if body.trim().is_empty() || body.trim_start().starts_with('#') {
+            continue;
+        }
+        // 字下げの無い行は最上位の鍵。`apps:` の間だけ見る
+        if !body.starts_with(' ') && !body.starts_with('\t') && !body.starts_with('-') {
+            in_apps = body.trim() == "apps:";
+            item_indent = None;
+            continue;
+        }
+        if !in_apps {
+            continue;
+        }
+        // 項目の 1 段目の `name:` だけを見る（`- name:` か、`- ` の中身と同じ字下げの行）
+        let indent = body.len() - body.trim_start().len();
+        let t = body.trim_start();
+        let key = if let Some(rest) = t.strip_prefix("- ") {
+            item_indent = Some(indent + 2 + (rest.len() - rest.trim_start().len()));
+            rest.trim_start()
+        } else if item_indent == Some(indent) {
+            t
+        } else {
+            continue;
+        };
+        if let Some(v) = key.strip_prefix("name:") {
+            let v = v.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+            if !v.is_empty() && !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
 /// agent の状態（STATUS の答え）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AgentStatus {
@@ -515,4 +569,38 @@ pub(crate) fn unlock_with_args(exe: &Path, pass: &mut String, args: &[&str]) -> 
     let r = unlock_inner(exe, pass, None, args);
     wipe(pass);
     r
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn config_apps_reads_names_in_order() {
+        // 架空の設定
+        let y = "persist_access_token: true\napps:\n  - name: example-org/write # 書く\n    client_id: Iv1.0000\n    git_owner: example-org\n    sub:\n      name: not-an-app\n  - client_id: Iv1.1111\n    name: \"example-user/read\"\n  # - name: commented\nother:\n  - name: not-apps\n";
+        assert_eq!(
+            config_apps(y),
+            vec![
+                "example-org/write".to_string(),
+                "example-user/read".to_string()
+            ]
+        );
+        assert!(config_apps("").is_empty());
+        assert!(config_apps("apps: []\n").is_empty());
+    }
+
+    #[test]
+    fn config_path_follows_env() {
+        let home = Path::new("/home/u");
+        let none = |_: &str| None;
+        assert_eq!(
+            config_path(&none, home),
+            home.join(".config/ghtkn/ghtkn.yaml")
+        );
+        let xdg = |k: &str| (k == "XDG_CONFIG_HOME").then(|| "/x".to_string());
+        assert_eq!(config_path(&xdg, home), Path::new("/x/ghtkn/ghtkn.yaml"));
+        let own = |k: &str| (k == "GHTKN_CONFIG").then(|| "/c.yaml".to_string());
+        assert_eq!(config_path(&own, home), Path::new("/c.yaml"));
+    }
 }
