@@ -747,8 +747,8 @@ Project の編集の「GitHub 連携」で段階ごとに入れたときだけ�
 エージェントにはトークンを渡さず、外に出る操作（返信・解決・push・PR の作成）は画面で承認したときだけ ccc2 が送る。
 詳しくは [ccc2-github-pr.md](ccc2-github-pr.md)。
 
-- トークンの取り方は `~/.ccc2/config.json` の `accounts[].github.token_sources` に名前を付けて書く（書かなければ gh）。gh・ghtkn・git credential・
-  1Password などのコマンド・秘密の保管庫の PAT から選ぶ
+- トークンの取り方は設定の画面の「GitHub 連携」で名前を付けて足す・直す・消す（`~/.ccc2/config.json` の `accounts[].github.token_sources` に書かれる。
+  書かなければ gh）。gh・ghtkn・git credential・1Password などのコマンド・秘密の保管庫の PAT から選ぶ。保存するとすぐ効く
 - PR のあるブランチの行の下に **PR の欄**（PR の番号・状態・未解決のスレッドの数・新しい数・最後に読んだ時刻・取り方の状態・「読み直す」）が出る
 - review_fix の Epic Agent が返信の下書きを作ると「承認待ちの下書き N」が出る。「承認の窓を開く…」で下書きを確かめ、
   送るものを選んで「承認して送る」（push を含められる）・「直しを求める…」・「送らない」

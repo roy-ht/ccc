@@ -29,8 +29,14 @@ ccc2 が GitHub の PR のレビューを読み、Epic Agent が直して返信�
 
 ## 2. トークンの取り方
 
-アカウントの設定 `~/.ccc2/config.json` の `accounts[].github.token_sources` に、名前を付けて書く。値（トークン）は書かない。
-エージェントは書き換えられない（ccc2 が実行するコマンドを含むため）。`default` を書かなければ `gh`（github.com）になる。
+ccc2 の設定の画面の「GitHub 連携」（アカウントのタブで選ぶ）で、名前を付けて足す・直す・消す・並べ替える。
+中身はアカウントの設定 `~/.ccc2/config.json` の `accounts[].github.token_sources` に書かれる（手で書いてもよい）。値（トークン）は書かない。
+エージェントは書き換えられない（ccc2 が実行するコマンドを含むため。エージェントの道具に書く口は無い）。`default` を書かなければ `gh`（github.com）になる。
+
+- 画面で保存すると、設定ファイルのほかの項目（ccc2 が知らない項目も）を保ったまま書く。書き換えた結果が設定として読めることを確かめてから丸ごと置き換えるので、失敗しても元のまま
+- 保存するとすぐ効く（再起動は要らない）。定義を変えた名前は、覚えたトークンを捨てて新しい取り方で取り直す。Project の編集の選択肢は、編集を開き直すと新しくなる
+- 名前を変える・消すと、その名前を選んでいた Project は「取り方が無い」になる。Project の編集で選び直す
+- `ghtkn` は ghtkn の設定（`$GHTKN_CONFIG` → `$XDG_CONFIG_HOME/ghtkn/ghtkn.yaml` → `~/.config/ghtkn/ghtkn.yaml`）の `apps` の名前から選べる。読めないときは手で入れる
 
 ```jsonc
 "github": {
