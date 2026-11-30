@@ -232,11 +232,34 @@ pub fn open(path: PathBuf, cx: &mut App) {
             return;
         }
     };
-    // 窓は画像の大きさ（ただし画面に収まる大きさまで）。はみ出す分は窓の中でスクロールする
     let svg = is_svg(&path)
         .then(|| crate::ui::diagram::svg_file(&path).ok())
         .flatten();
     let dims = dims.or(svg.as_ref().map(|f| (f.w as u32, f.h as u32)));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    open_window(name, ImageWindow { path, dims, svg }, cx);
+}
+
+/// 描いた図（mermaid・文書に直接書いた SVG）を原寸で別の窓に開く。
+pub fn open_figure(name: String, fig: crate::ui::diagram::Figure, cx: &mut App) {
+    let dims = Some((fig.w.round() as u32, fig.h.round() as u32));
+    open_window(
+        name,
+        ImageWindow {
+            path: PathBuf::new(),
+            dims,
+            svg: Some(fig),
+        },
+        cx,
+    );
+}
+
+/// 窓は画像の大きさ（ただし画面に収まる大きさまで）。はみ出す分は窓の中でスクロールする
+fn open_window(name: String, view: ImageWindow, cx: &mut App) {
+    let dims = view.dims;
     let (w, h) = dims.map_or((800., 600.), |(w, h)| (w as f32, h as f32));
     let display = cx
         .primary_display()
@@ -247,10 +270,7 @@ pub fn open(path: PathBuf, cx: &mut App) {
         px((h + 2.).clamp(160., f32::from(display.height) * 0.85)),
     );
     let title = format!(
-        "{}{}",
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        "{name}{}",
         dims.map(|(w, h)| format!("（{w}×{h}）"))
             .unwrap_or_default()
     );
@@ -263,7 +283,7 @@ pub fn open(path: PathBuf, cx: &mut App) {
             }),
             ..Default::default()
         },
-        |_, cx| cx.new(|_| ImageWindow { path, dims, svg }),
+        |_, cx| cx.new(|_| view),
     );
 }
 

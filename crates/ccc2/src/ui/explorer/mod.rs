@@ -647,6 +647,40 @@ impl Explorer {
                 };
                 self.set_mode(m, cx);
             }
+            // figure 2: プレビューの 2 番目の図（mermaid・直接の SVG。1 始まり）を押したのと同じ
+            "figure" => {
+                let n: usize = rest.parse().unwrap_or(1);
+                let found = self
+                    .doc
+                    .iter()
+                    .filter_map(|(item, _)| match item {
+                        DocItem::Mermaid(Block::Code { text, .. }) => Some(
+                            crate::ui::diagram::mermaid(
+                                text,
+                                theme_is_dark(),
+                                &crate::ui::diagram::hex(theme::card()),
+                            )
+                            .map(|f| {
+                                (
+                                    format!(
+                                        "mermaid の図（{}）",
+                                        crate::ui::diagram::mermaid_kind(text)
+                                    ),
+                                    f,
+                                )
+                            }),
+                        ),
+                        DocItem::Svg(text) => {
+                            Some(crate::ui::diagram::svg(text).map(|f| ("SVG".to_string(), f)))
+                        }
+                        _ => None,
+                    })
+                    .nth(n.saturating_sub(1));
+                match found {
+                    Some(Ok((name, fig))) => crate::ui::image_view::open_figure(name, fig, cx),
+                    _ => eprintln!("ccc2: {n} 番目の図はありません・描けません"),
+                }
+            }
             // lines 3 5: 中身の 3〜5 番目のまとまり（元の文字なら行）を選ぶ
             "lines" => {
                 let v: Vec<i64> = rest
@@ -838,7 +872,12 @@ impl Explorer {
                         };
                         let bg = crate::ui::diagram::hex(theme::card());
                         match crate::ui::diagram::mermaid(text, theme_is_dark(), &bg) {
-                            Ok(fig) => figure_box(&fig, theme::card()),
+                            Ok(fig) => figure_box(
+                                ("xp-fig", bi),
+                                format!("mermaid の図（{}）", crate::ui::diagram::mermaid_kind(text)),
+                                &fig,
+                                theme::card(),
+                            ),
                             Err(why) => failed(
                                 &format!("mermaid の図（{}）", crate::ui::diagram::mermaid_kind(text)),
                                 &why,
@@ -848,7 +887,7 @@ impl Explorer {
                     }
                     DocItem::Svg(text) => match crate::ui::diagram::svg(text) {
                         // 色を決めていない SVG が多い（黒い線・文字）ので、テーマによらず白い地に置く
-                        Ok(fig) => figure_box(&fig, gpui::rgb(0xffffff)),
+                        Ok(fig) => figure_box(("xp-fig", bi), "SVG".into(), &fig, gpui::rgb(0xffffff)),
                         Err(why) => failed(
                             "SVG",
                             &why,
@@ -1034,9 +1073,20 @@ fn theme_is_dark() -> bool {
     0.299 * c.r + 0.587 * c.g + 0.114 * c.b < 0.5
 }
 
-/// 描いた図を、地の色の付いた枠に置く。
-fn figure_box(fig: &crate::ui::diagram::Figure, bg: gpui::Rgba) -> AnyElement {
+/// 描いた図を、地の色の付いた枠に置く（押すと原寸の窓で開く）。
+fn figure_box(
+    id: impl Into<gpui::ElementId>,
+    name: String,
+    fig: &crate::ui::diagram::Figure,
+    bg: gpui::Rgba,
+) -> AnyElement {
+    let f = fig.clone();
     div()
+        .id(id)
+        .cursor_pointer()
+        // 押しても文字の選択を始めない
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| crate::ui::image_view::open_figure(name.clone(), f.clone(), cx))
         .p_2()
         .rounded_md()
         .bg(bg)
@@ -1044,6 +1094,13 @@ fn figure_box(fig: &crate::ui::diagram::Figure, bg: gpui::Rgba) -> AnyElement {
         .border_color(theme::border())
         .max_w_full()
         .child(crate::ui::diagram::view(fig, PREVIEW_IMG_MAX_H))
+        .child(
+            div()
+                .pt_1()
+                .text_xs()
+                .text_color(theme::muted())
+                .child("押すと原寸で開きます"),
+        )
         .into_any_element()
 }
 
