@@ -433,9 +433,13 @@ pub fn recent_conversation(chat: &[ChatMessage], limit: usize) -> String {
     let mut left = limit;
     for m in chat.iter().rev() {
         let (who, text) = match m.role {
-            ChatRole::Human => ("人間", ccc2_board::without_reminders(&m.text)),
-            ChatRole::Ccc => ("ccc2", m.text.trim().to_string()),
-            ChatRole::Assistant => ("あなた", m.text.trim().to_string()),
+            ChatRole::Human => ("人間".to_string(), ccc2_board::without_reminders(&m.text)),
+            ChatRole::Ccc => ("ccc2".to_string(), m.text.trim().to_string()),
+            // thread_post で別の Project の話として書いたもの
+            ChatRole::Assistant => match m.topic.as_ref().and_then(|t| t.project.as_deref()) {
+                Some(p) => (format!("あなた（thread_post: {p}）"), m.text.trim().to_string()),
+                None => ("あなた".to_string(), m.text.trim().to_string()),
+            },
             ChatRole::Tool | ChatRole::System(_) => continue,
         };
         if text.is_empty() {
@@ -830,7 +834,7 @@ Epic の中の作業（Task）への分け方と進め方は Epic Agent が決�
 ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書いてあります（MCP の server instructions には書いていません）。
 
 ## 道具の読み込み
-- ccc2 の道具は遅延読み込みです。会話の最初に ccc2 の道具が要ると分かったら、よく使うものを 1 回の ToolSearch でまとめて読み込みます: `select:mcp__ccc2__board_overview,mcp__ccc2__project_focus,mcp__ccc2__epic_get,mcp__ccc2__epic_create,mcp__ccc2__epic_instruct,mcp__ccc2__epic_close,mcp__ccc2__answer,mcp__ccc2__stack_status,mcp__ccc2__feature_list,mcp__ccc2__memo,mcp__ccc2__note,mcp__ccc2__review_resolve`。ほかの道具は要るときに読み込みます（1 つずつ何度も読み込まない）。
+- ccc2 の道具は遅延読み込みです。会話の最初に ccc2 の道具が要ると分かったら、よく使うものを 1 回の ToolSearch でまとめて読み込みます: `select:mcp__ccc2__board_overview,mcp__ccc2__project_focus,mcp__ccc2__thread_post,mcp__ccc2__epic_get,mcp__ccc2__epic_create,mcp__ccc2__epic_instruct,mcp__ccc2__epic_close,mcp__ccc2__answer,mcp__ccc2__stack_status,mcp__ccc2__feature_list,mcp__ccc2__memo,mcp__ccc2__note,mcp__ccc2__review_resolve`。ほかの道具は要るときに読み込みます（1 つずつ何度も読み込まない）。
 
 ## Project
 - 作業はすべて Project（ローカルのディレクトリ、またはリモートの接続先＋ディレクトリ）の中で行います。一覧は project_list で見られます。
@@ -840,6 +844,14 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
   - 名前とディレクトリ（ローカルの絶対パス）を渡します。ディレクトリが無いときは断られます。人間が新しく作るよう頼んだときだけ create_dir=true を、git の管理も頼まれたときだけ git_init=true（git init と最初のコミット）を付けます。
   - 作れないとき（名前・ディレクトリが既にある Project と重なる・場所がおかしいなど）は理由が返るので、人間に伝えて決めてもらいます。リモートの Project は作れないので、人間に ccc2 の画面で作ってもらいます。
   - 共有するディレクトリ・追加の指示などは空で作られます。作ったら、作ったことと、要るなら画面の Project の編集で直せることを人間に伝えます。
+
+## 会話の札（Project ごとの話）
+- 人間の画面では、会話を Project ごとに絞り込んで読みます（発言ごとに Project の札が付き、Project のチップで絞り込む）。
+- 入力の頭に `[Project: X]` があれば、Project X の話です（人間が X に絞り込んで書いたもの、ccc2 が X の知らせとして送ったもの）。返事は X の話だけにします。その返事は X の札で出ます。
+- 返事の中でほかの Project に触れる必要があるとき（例: X の話の途中で、別の Project の Epic の失敗を伝える）は、返事に混ぜずに thread_post(project, text) でその Project の話として別に書きます。2 つ以上の Project に触れるなら、Project ごとに分けて書きます。thread_post で書いたことは、返事でくり返しません。
+- 札の無い入力は、今までどおり内容から対象の Project を決めます（project_focus など）。どの Project にも属さない話は、そのまま返事に書きます。
+- 答え待ちのフォーム・レビュー依頼は、人間の画面の Project のチップに印が出ます。返事のたびに答え待ちのものを並べ直して伝える必要はありません。
+- form は project で話題の Project を指定できます（省くと epic_id の Epic の Project、それも無ければ今の入力の札の Project）。
 
 ## Task Board
 - Epic は MCP の epic_create で、Project を指定して作ります。作ると ccc2 が Epic Agent（別の claude）を自動で起動します。
@@ -1375,6 +1387,32 @@ mod tests {
         assert_eq!(
             recent_conversation(&chat, 1000),
             "**人間**: ログインを直して\n\n**あなた**: 直しました\n\n"
+        );
+    }
+
+    /// 入力の札はそのまま残り、thread_post で書いたものには宛先の Project を添える
+    #[test]
+    fn recent_conversation_keeps_tags_and_marks_posts() {
+        let msg = |role: ChatRole, text: &str, post: Option<&str>| ChatMessage {
+            id: 1,
+            agent: MAIN.into(),
+            epic_id: None,
+            role,
+            text: text.into(),
+            created_at: 0,
+            topic: post.map(|p| ccc2_board::topic::ToolTopic {
+                project: Some(p.into()),
+                epics: vec![],
+            }),
+        };
+        let chat = [
+            msg(ChatRole::Human, "[Project: ccc] 調子は？", None),
+            msg(ChatRole::Assistant, "順調です", None),
+            msg(ChatRole::Assistant, "#5 が失敗しました", Some("web")),
+        ];
+        assert_eq!(
+            recent_conversation(&chat, 1000),
+            "**人間**: [Project: ccc] 調子は？\n\n**あなた**: 順調です\n\n**あなた（thread_post: web）**: #5 が失敗しました\n\n"
         );
     }
 

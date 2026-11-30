@@ -30,6 +30,9 @@ impl Orchestrator {
             match c.send_unless_typing(&item.target, &item.text) {
                 Ok(_) => {
                     self.check(self.board.outbox_sent(item.id));
+                    if item.target == launch::MAIN {
+                        self.main_input_sent(&item.text);
+                    }
                 }
                 Err(e) => {
                     busy.insert(item.target.clone());
@@ -70,13 +73,30 @@ impl Orchestrator {
         if pending.is_empty() {
             return;
         }
+        // 知らせは Project ごとに 1 通。今の入力と同じ Project の分はいつでも送り、ほかの Project の分は
+        // Main が答え終わってから送る（返事に別の Project の知らせが割り込まないように。specs/ccc2/threads.md 4 章）
+        let idle = main
+            .status
+            .as_ref()
+            .is_some_and(|s| s.state == "idle" || s.state == "done");
+        let groups = notification_groups(&self.board, &pending);
+        let turn = self.board.main_turn_project();
+        let free = self.main_turn.settled(idle);
+        let Some(group) = groups
+            .iter()
+            .find(|(p, _)| *p == turn)
+            .or_else(|| free.then(|| groups.first()).flatten())
+        else {
+            return;
+        };
         self.last_main_notify = Some(Instant::now());
-        let text = compose_notification(&self.board, &pending);
+        let text = compose_notification(&self.board, &group.1);
         // 人間が Main の TUI で打っている最中なら断られ、次の機会に送る（deliver_outbox と同じ）
         match c.send_unless_typing(launch::MAIN, &text) {
             Ok(_) => {
-                let ids: Vec<i64> = pending.iter().map(|m| m.id).collect();
+                let ids: Vec<i64> = group.1.iter().map(|m| m.id).collect();
                 self.check(self.board.mark_main_notified(&ids));
+                self.main_input_sent(&text);
             }
             Err(e) => {
                 if e.kind == "io" {
@@ -85,11 +105,71 @@ impl Orchestrator {
             }
         }
     }
+
+    /// Main session に入力を届けた: 札を覚え、答え終わるのを待ち始める。
+    pub(super) fn main_input_sent(&mut self, text: &str) {
+        self.check(self.board.note_main_input(text));
+        self.main_turn = MainTurn::started();
+    }
+}
+
+/// Main session が入力に答え終わったか（ほかの Project の知らせを送ってよいか）。
+#[derive(Debug, Default)]
+pub(super) struct MainTurn {
+    /// 最後に入力を届けた時刻（届けていなければ None）
+    sent: Option<Instant>,
+    /// 届けた後に、作業中（待機中でない）の状態を見たか
+    seen_busy: bool,
+}
+
+/// 入力を届けた後、作業中の状態が見えないまま待機中と見なすまでの時間（届けた直後はまだ待機中のことがあるため）。
+const TURN_START_GRACE: Duration = Duration::from_secs(20);
+
+impl MainTurn {
+    pub(super) fn started() -> MainTurn {
+        MainTurn {
+            sent: Some(Instant::now()),
+            seen_busy: false,
+        }
+    }
+
+    /// 今の状態（待機中か）を見て、答え終わったかを返す。
+    pub(super) fn settled(&mut self, idle: bool) -> bool {
+        if !idle {
+            self.seen_busy = true;
+            return false;
+        }
+        match self.sent {
+            None => true,
+            Some(at) => self.seen_busy || at.elapsed() >= TURN_START_GRACE,
+        }
+    }
+}
+
+/// 知らせを話題の Project ごとに分ける（最初に出た順。Project の決まらないものは None のまとまり）。
+pub fn notification_groups(board: &Board, msgs: &[Message]) -> Vec<(Option<String>, Vec<Message>)> {
+    let mut out: Vec<(Option<String>, Vec<Message>)> = vec![];
+    for m in msgs {
+        let p = board.message_project(m);
+        match out.iter_mut().find(|(q, _)| *q == p) {
+            Some((_, v)) => v.push(m.clone()),
+            None => out.push((p, vec![m.clone()])),
+        }
+    }
+    out
 }
 
 /// Main session への知らせの本文。
+/// 全部の知らせが同じ Project のものなら、頭に札（`[Project: web]`）を付ける（会話の欄でその Project に入る）。
 pub fn compose_notification(board: &Board, msgs: &[Message]) -> String {
-    let mut out = format!("[ccc] Task Board からの知らせ（{} 件）", msgs.len());
+    let projects: Vec<Option<String>> = msgs.iter().map(|m| board.message_project(m)).collect();
+    let tag = match projects.first() {
+        Some(Some(p)) if projects.iter().all(|q| q.as_deref() == Some(p.as_str())) => {
+            format!("{} ", ccc2_board::topic::tag(p))
+        }
+        _ => String::new(),
+    };
+    let mut out = format!("[ccc] {tag}Task Board からの知らせ（{} 件）", msgs.len());
     for m in msgs {
         let epic = m.epic_id.and_then(|id| board.get_epic(id).ok());
         let tl = epic

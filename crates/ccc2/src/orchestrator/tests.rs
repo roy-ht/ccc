@@ -1087,3 +1087,77 @@ fn clearing_recall_stops_main_first() {
     assert_eq!(board.list_rules().unwrap().len(), 1);
     assert_eq!(board.list_memos().unwrap().len(), 1);
 }
+
+/// 知らせは Project ごとに分け、1 つの Project の分には札を付ける（specs/ccc2/threads.md 4 章）
+#[test]
+fn notifications_are_grouped_and_tagged_by_project() {
+    use super::notify::notification_groups;
+    let b = Board::open_in_memory().unwrap();
+    let mut pids = vec![];
+    for name in ["web", "infra"] {
+        let p = b
+            .create_project(&NewProject {
+                name: name.into(),
+                host: None,
+                dir: format!("/src/{name}"),
+                shared: vec![],
+                copied: vec![],
+                cleanup: vec![],
+                instructions: String::new(),
+            })
+            .unwrap();
+        pids.push(p.id);
+    }
+    let epic = |pid: i64| {
+        b.create_epic(&NewEpic {
+            cwd: "/tmp".into(),
+            project_id: Some(pid),
+            ..NewEpic::new("調査", "g")
+        })
+        .unwrap()
+        .id
+    };
+    let (w, i) = (epic(pids[0]), epic(pids[1]));
+    let mk = |epic_id: Option<i64>, reference: Option<String>| {
+        b.add_message(&NewMessage {
+            epic_id,
+            kind: MessageKind::Ask,
+            author: "x".into(),
+            body: "どうしますか".into(),
+            reference,
+            notify_main: true,
+        })
+        .unwrap()
+    };
+    let msgs = vec![
+        mk(Some(w), None),
+        mk(Some(i), None),
+        mk(None, Some(format!("project:{}", pids[0]))),
+        mk(None, None),
+    ];
+    let g = notification_groups(&b, &msgs);
+    let names: Vec<(Option<&str>, usize)> = g.iter().map(|(p, v)| (p.as_deref(), v.len())).collect();
+    assert_eq!(names, vec![(Some("web"), 2), (Some("infra"), 1), (None, 1)]);
+    let text = compose_notification(&b, &g[0].1);
+    assert!(
+        text.starts_with("[ccc] [Project: web] Task Board からの知らせ（2 件）"),
+        "{text}"
+    );
+    // Project の無いもの・混ざったものには札を付けない
+    let text = compose_notification(&b, &g[2].1);
+    assert!(text.starts_with("[ccc] Task Board からの知らせ（1 件）"), "{text}");
+    let text = compose_notification(&b, &msgs);
+    assert!(text.starts_with("[ccc] Task Board からの知らせ（4 件）"), "{text}");
+}
+
+/// 入力を届けた後は、作業中を見てから待機中に戻るまで（見えなければ一定の時間まで）答え終わったとしない
+#[test]
+fn main_turn_settles_after_busy_then_idle() {
+    use super::notify::MainTurn;
+    let mut t = MainTurn::default();
+    assert!(t.settled(true), "まだ何も届けていない");
+    let mut t = MainTurn::started();
+    assert!(!t.settled(true), "届けた直後の待機中は、まだ始まっていないだけ");
+    assert!(!t.settled(false));
+    assert!(t.settled(true));
+}

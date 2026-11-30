@@ -184,6 +184,8 @@ pub struct Orchestrator {
     epic_rules_seen: Option<EpicRulesSeen>,
     last_rules_check: Option<Instant>,
     last_main_notify: Option<Instant>,
+    /// Main session が最後の入力に答え終わったか（知らせを Project ごとに送る順番に使う。notify.rs）
+    main_turn: notify::MainTurn,
     /// 人間への通知（台帳の更新と配り）を最後に行った時刻
     last_alerts: Option<Instant>,
     last_alert_prune: Option<Instant>,
@@ -463,6 +465,7 @@ impl Orchestrator {
             epic_rules_seen: None,
             last_rules_check: None,
             last_main_notify: None,
+            main_turn: Default::default(),
             last_alerts: None,
             last_alert_prune: None,
             last_merge_check: None,
