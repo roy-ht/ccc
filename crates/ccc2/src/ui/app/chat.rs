@@ -4,12 +4,14 @@
 //! - 書いている途中のものは API の中継から一文字ずつ
 //! - 選択肢や確認が出ているときは、ボタンで答える欄を出す（TUI の選択画面は記録に載らないため。answer.rs）
 
+use super::chat_filter::{ChatFilter, OTHER};
 use super::*;
 use crate::ui::image_view;
 use crate::ui::markdown::{self, Align, Block, Rich};
 use crate::ui::refs::{self, Ref};
 use crate::ui::selectable::{CopySelection, SelectAllText, Selection};
 use crate::ui::stream::Preview;
+use ccc2_board::topic::strip_tag;
 use ccc2_board::{Part, SystemKind};
 use gpui::{ClipboardItem, CursorStyle, MouseMoveEvent, MouseUpEvent, WeakEntity};
 use std::path::PathBuf;
@@ -24,6 +26,8 @@ const PARTS: i64 = 1024;
 
 /// 会話の画面に出す履歴の件数。
 const HISTORY: i64 = 300;
+/// Main session の会話を読む件数（Project で絞り込んだときに遡る分。chat_filter.rs）。
+const MAIN_HISTORY: i64 = 1500;
 
 /// 会話の欄で画像を出すときの、相対パスの起点と読んでよい場所。
 pub(super) struct ChatImages {
@@ -305,16 +309,28 @@ impl BoardApp {
         if switched || rev != self.chat_rev {
             self.chat_rev = rev;
             self.chat_agent = Some(agent.clone());
+            // Main session は絞り込みと未読のために多めに読む（「すべて」で並べるのは直近 HISTORY 件）
+            let n = if agent == launch::MAIN {
+                MAIN_HISTORY
+            } else {
+                HISTORY
+            };
             self.chat_msgs = self
                 .chat
                 .as_ref()
-                .and_then(|c| c.messages(&agent, HISTORY).ok())
+                .and_then(|c| c.messages(&agent, n).ok())
                 .unwrap_or_default();
             self.chat_topics = if agent == launch::MAIN {
                 self.reply_topics()
             } else {
                 HashMap::new()
             };
+            self.rebuild_chat_keys();
+        }
+        if agent == launch::MAIN {
+            // 既読にするのは、会話の欄（TUI でない）が見えているときだけ
+            let viewing = !self.show_tui && !self.layout.left_collapsed();
+            self.chat_filter_tick(viewing);
         }
         self.preview = self.streams.get(&agent);
         let sig = chat_signature(&self.chat_msgs, &self.preview);
@@ -443,9 +459,6 @@ impl BoardApp {
     /// 発言の中身の解析はしない（描くのは見えている行だけ。`chat_item`）。
     fn chat_items(&self, agent: &str) -> ChatItems {
         let mut items: Vec<(Item, i64, u64)> = vec![];
-        if self.chat_msgs.is_empty() && self.preview.shown().is_empty() {
-            items.push((Item::Empty, i64::MIN, 0));
-        }
         // 道具の連続は 1 行にまとめる（鍵は最初の道具の発言）
         let mut tools: Vec<String> = vec![];
         let mut tools_key = 0;
@@ -457,6 +470,13 @@ impl BoardApp {
             items.push((Item::Tools(std::mem::take(tools)), key, sig));
         };
         let fold_ccc = agent == launch::MAIN;
+        // Main session は Project で絞り込む（chat_filter.rs）。「すべて」は直近 HISTORY 件だけ並べる
+        let filter = fold_ccc.then_some(&self.chat_filter);
+        let shows = |key: &str| filter.is_none_or(|f| f.shows(key));
+        let skip_before = match filter {
+            Some(ChatFilter::All) => self.chat_msgs.len().saturating_sub(HISTORY as usize),
+            _ => 0,
+        };
         // Main session が出したフォームは、出した時刻の位置に挟む（会話の始まりより前のものは、答え待ちだけ先頭に出す）
         let mut forms: std::collections::VecDeque<&ccc2_board::Form> = if fold_ccc {
             let first = self.chat_msgs.first().map_or(0, |m| m.created_at);
@@ -464,6 +484,7 @@ impl BoardApp {
                 .forms
                 .iter()
                 .filter(|f| f.created_at >= first || f.state == ccc2_board::FormState::Open)
+                .filter(|f| shows(self.form_keys.get(&f.id).map_or(OTHER, String::as_str)))
                 .collect();
             v.sort_by_key(|f| (f.created_at, f.id));
             v.into()
@@ -512,6 +533,9 @@ impl BoardApp {
                 prev_key,
             );
             prev_key = m.id * PARTS;
+            if fold_ccc && (idx < skip_before || !shows(self.chat_key(m.id))) {
+                continue;
+            }
             if m.role == ChatRole::Tool {
                 // 道具の結果から話題の材料だけを残した行（名前が無い）は出さない
                 if !m.text.is_empty() {
@@ -529,7 +553,7 @@ impl BoardApp {
                 ChatRole::System(_) => items.push((Item::System { idx }, key, open(key))),
                 // 人間の文に混ざった補足は、その部分だけを折りたたむ
                 ChatRole::Human => {
-                    let shown = ccc2_board::strip_pasted_tags(&m.text);
+                    let shown = human_shown(&m.text);
                     let n = ccc2_board::split_reminders(&shown).len();
                     for part in 0..n {
                         let k = key + (part as i64).min(PARTS - 1);
@@ -549,8 +573,14 @@ impl BoardApp {
         }
         put_forms(&mut items, &mut tools, tools_key, None, prev_key);
         flush(&mut items, &mut tools, tools_key);
+        // 書いている途中・書き終わったばかりの返答は、今のターン（最後の発言）の札で絞り込む
+        let live_shown = self
+            .chat_msgs
+            .last()
+            .is_none_or(|m| shows(self.chat_key(m.id)));
         // 書き終わったが、まだ履歴に無い返答
         if let Some((at, text)) = &self.preview.done
+            && live_shown
             && at.elapsed() < DONE_GRACE
             && !self
                 .chat_msgs
@@ -562,8 +592,15 @@ impl BoardApp {
             items.push((Item::Done, DONE_KEY, hash_of(text)));
         }
         for (n, l) in self.preview.shown().into_iter().enumerate() {
+            if !live_shown {
+                break;
+            }
             let sig = hash_of(&(l.text.len(), l.thinking.len(), l.tools.len()));
             items.push((Item::Live(n), LIVE_KEY + n as i64, sig));
+        }
+        if items.is_empty() {
+            let sig = hash_of(&format!("{:?}", filter));
+            items.push((Item::Empty, i64::MIN, sig));
         }
         let ids = items.iter().map(|(_, k, s)| (*k, *s)).collect();
         let focus = items
@@ -671,7 +708,15 @@ impl BoardApp {
             Item::Empty => div()
                 .text_xs()
                 .text_color(theme::dim())
-                .child("まだ会話がありません（claude が話し始めると、ここに並びます）")
+                .child(match (&self.chat_filter, agent == launch::MAIN) {
+                    (ChatFilter::Project(p), true) => format!(
+                        "{p} の会話はまだありません（ここで書くと {p} の話として Main session に送ります）"
+                    ),
+                    (ChatFilter::Other, true) => {
+                        "どの Project の札も無い会話はまだありません".to_string()
+                    }
+                    _ => "まだ会話がありません（claude が話し始めると、ここに並びます）".to_string(),
+                })
                 .into_any_element(),
             Item::Tools(t) => tool_line(t),
             Item::Form { id, key } => match self.forms.iter().find(|f| f.id == *id) {
@@ -709,7 +754,7 @@ impl BoardApp {
                 let images = self.chat_images(&agent);
                 let key = m.id * PARTS + (*part as i64).min(PARTS - 1);
                 let at = Some(m.created_at);
-                let shown = ccc2_board::strip_pasted_tags(&m.text);
+                let shown = human_shown(&m.text);
                 match ccc2_board::split_reminders(&shown).into_iter().nth(*part) {
                     Some(Part::Text(t)) => {
                         bubble(sel, known, images.as_ref(), key, m.role, t, at, cx)
@@ -726,11 +771,11 @@ impl BoardApp {
                     known,
                     m.id * PARTS,
                     Fold {
-                        title: ccc_fold_title(&m.text),
+                        title: ccc_fold_title(&strip_tag(&m.text)),
                         color: theme::dim(),
                         body: FoldBody::Markdown,
                     },
-                    &m.text,
+                    &strip_tag(&m.text),
                     Some(m.created_at),
                     cx,
                 ),
@@ -1178,6 +1223,11 @@ const CCC_KINDS: &[(&str, &str)] = &[
 
 /// `[ccc]` で始まる Task Board からの知らせを、折りたたんだときの 1 行の見出しにする。
 ///
+/// 画面に出す人間の文（入力の頭の札と、貼り付けの印を外す）。
+fn human_shown(text: &str) -> String {
+    ccc2_board::strip_pasted_tags(&strip_tag(text)).into_owned()
+}
+
 /// 知らせの細かい形（orchestrator/notify.rs の compose_notification）に頼りすぎないよう、次だけを見る。
 /// - 先頭行に「Task Board からの知らせ」があれば一覧とみなし、件数は先頭行の「（N 件）」から（無ければ「- 」の行の数）。
 ///   「- 」で始まる各行から、種類の語（`CCC_KINDS`）と最初の「Epic #N」（無ければ最初の「#N」）を拾って並べる。

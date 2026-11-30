@@ -77,7 +77,11 @@ fn form_project(
     args: &Value,
     epic_id: Option<i64>,
 ) -> Result<Option<String>, String> {
-    if let Some(name) = args["project"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(name) = args["project"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return crate::tools::find_project_pub(board, name).map(|p| Some(p.name));
     }
     if let Some(p) = epic_id.and_then(|id| board.epic_project_name(id)) {

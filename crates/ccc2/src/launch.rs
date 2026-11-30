@@ -437,7 +437,10 @@ pub fn recent_conversation(chat: &[ChatMessage], limit: usize) -> String {
             ChatRole::Ccc => ("ccc2".to_string(), m.text.trim().to_string()),
             // thread_post で別の Project の話として書いたもの
             ChatRole::Assistant => match m.topic.as_ref().and_then(|t| t.project.as_deref()) {
-                Some(p) => (format!("あなた（thread_post: {p}）"), m.text.trim().to_string()),
+                Some(p) => (
+                    format!("あなた（thread_post: {p}）"),
+                    m.text.trim().to_string(),
+                ),
                 None => ("あなた".to_string(), m.text.trim().to_string()),
             },
             ChatRole::Tool | ChatRole::System(_) => continue,

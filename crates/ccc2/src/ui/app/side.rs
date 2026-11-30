@@ -424,6 +424,8 @@ impl BoardApp {
                         .child(self.notice("main-blocked", &msg, cx)),
                 )
             })
+            // 会話を Project で絞り込むチップ（chat_filter.rs）
+            .when(!self.show_tui, |d| d.child(self.chat_filter_bar(cx)))
             .child(
                 // 今の対象の Project は見出しの「対象: …」の札で示す（会話の応答ごとの左端の線は chat.rs）
                 div().flex_1().min_h_0().mx_3().child(if self.show_tui {
@@ -472,6 +474,18 @@ impl BoardApp {
                                 )),
                         )
                     })
+                    .when_some(
+                        self.ask.is_none().then(|| self.chat_send_hint()).flatten(),
+                        |d, hint| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::dim())
+                                    .truncate()
+                                    .child(hint),
+                            )
+                        },
+                    )
                     .child(div().flex().child(self.main_input.clone())),
             )
     }

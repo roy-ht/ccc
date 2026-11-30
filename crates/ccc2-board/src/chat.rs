@@ -867,7 +867,10 @@ mod tests {
         );
         // 道具の名前の行は出さない（発言として出す）・前の対象の材料にもしない
         assert!(!m.iter().any(|x| x.text == "mcp__ccc2__thread_post"));
-        assert_eq!(s.topics_before("main", m.last().unwrap(), 5).unwrap().len(), 0);
+        assert_eq!(
+            s.topics_before("main", m.last().unwrap(), 5).unwrap().len(),
+            0
+        );
     }
 
     #[test]

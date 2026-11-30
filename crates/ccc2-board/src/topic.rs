@@ -168,7 +168,9 @@ fn split_tag(text: &str) -> Option<(&str, &str, &str)> {
     if name.is_empty() || name.contains('\n') {
         return None;
     }
-    let tail = rest[end + 1..].strip_prefix(' ').unwrap_or(&rest[end + 1..]);
+    let tail = rest[end + 1..]
+        .strip_prefix(' ')
+        .unwrap_or(&rest[end + 1..]);
     let before = &body[..start];
     Some((before, name, tail))
 }

@@ -1136,7 +1136,8 @@ fn notifications_are_grouped_and_tagged_by_project() {
         mk(None, None),
     ];
     let g = notification_groups(&b, &msgs);
-    let names: Vec<(Option<&str>, usize)> = g.iter().map(|(p, v)| (p.as_deref(), v.len())).collect();
+    let names: Vec<(Option<&str>, usize)> =
+        g.iter().map(|(p, v)| (p.as_deref(), v.len())).collect();
     assert_eq!(names, vec![(Some("web"), 2), (Some("infra"), 1), (None, 1)]);
     let text = compose_notification(&b, &g[0].1);
     assert!(
@@ -1145,9 +1146,15 @@ fn notifications_are_grouped_and_tagged_by_project() {
     );
     // Project の無いもの・混ざったものには札を付けない
     let text = compose_notification(&b, &g[2].1);
-    assert!(text.starts_with("[ccc] Task Board からの知らせ（1 件）"), "{text}");
+    assert!(
+        text.starts_with("[ccc] Task Board からの知らせ（1 件）"),
+        "{text}"
+    );
     let text = compose_notification(&b, &msgs);
-    assert!(text.starts_with("[ccc] Task Board からの知らせ（4 件）"), "{text}");
+    assert!(
+        text.starts_with("[ccc] Task Board からの知らせ（4 件）"),
+        "{text}"
+    );
 }
 
 /// 入力を届けた後は、作業中を見てから待機中に戻るまで（見えなければ一定の時間まで）答え終わったとしない
@@ -1157,7 +1164,10 @@ fn main_turn_settles_after_busy_then_idle() {
     let mut t = MainTurn::default();
     assert!(t.settled(true), "まだ何も届けていない");
     let mut t = MainTurn::started();
-    assert!(!t.settled(true), "届けた直後の待機中は、まだ始まっていないだけ");
+    assert!(
+        !t.settled(true),
+        "届けた直後の待機中は、まだ始まっていないだけ"
+    );
     assert!(!t.settled(false));
     assert!(t.settled(true));
 }

@@ -124,6 +124,21 @@ impl BoardApp {
             ("accounts", _) => self.accounts_open = !self.accounts_open,
             // theme-menu: 見出しのテーマのメニューを開く・閉じる
             ("theme-menu", _) => self.theme_open = !self.theme_open,
+            // chat-filter all|other|<Project 名>（Main の会話の欄のチップを押す）/ chat-filter more（「ほか ▾」を開く・閉じる）
+            ("chat-filter", _) => {
+                use super::chat_filter::ChatFilter;
+                let f = match b {
+                    "more" => {
+                        self.chat_more_open = !self.chat_more_open;
+                        cx.notify();
+                        return;
+                    }
+                    "all" => ChatFilter::All,
+                    "other" => ChatFilter::Other,
+                    p => ChatFilter::Project(p.to_string()),
+                };
+                self.set_chat_filter(f, cx);
+            }
             // main-menu: Main の欄のメニュー（☰）を開く・閉じる
             ("main-menu", _) => self.main_menu_open = !self.main_menu_open,
             // clear-recall（確認の窓を開く。tui.rs の dev_window_command）/ clear-recall key enter|escape（キーを押す）

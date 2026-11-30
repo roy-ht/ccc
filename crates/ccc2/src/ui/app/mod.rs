@@ -16,6 +16,7 @@ mod answer;
 mod board;
 mod changes;
 mod chat;
+mod chat_filter;
 mod clear_recall;
 mod detail;
 mod dev;
@@ -262,6 +263,20 @@ pub struct BoardApp {
     chat_msgs: Vec<ChatMessage>,
     /// Main session の会話の、claude の応答ごとの話題（Project と Epic のラベル。ccc2_board::topic）
     chat_topics: HashMap<i64, ccc2_board::topic::ReplyTopic>,
+    /// Main session の会話の絞り込みと未読（chat_filter.rs）
+    chat_filter: chat_filter::ChatFilter,
+    chat_read: chat_filter::ReadMarks,
+    /// 発言の id → 札の鍵（Project の名前か「その他」）。Main session だけ
+    chat_keys: HashMap<i64, String>,
+    /// フォームの番号 → 札の鍵
+    form_keys: HashMap<i64, String>,
+    /// 鍵ごとの未読の数・答え待ちの数
+    chat_unread: HashMap<String, usize>,
+    chat_waiting: HashMap<String, usize>,
+    /// 並べている Project のチップ
+    chat_chips: Vec<String>,
+    /// 「ほか ▾」の一覧を開いているか
+    chat_more_open: bool,
     chat_sig: (usize, i64, usize, bool),
     /// 書き終わった返答を、履歴に入るまで見せている間か（過ぎたら会話の欄を描き直す）
     chat_done_live: bool,
@@ -595,6 +610,17 @@ impl BoardApp {
             chat_rev: u64::MAX,
             chat_msgs: vec![],
             chat_topics: HashMap::new(),
+            chat_filter: Default::default(),
+            chat_read: chat_filter::ReadMarks::load(
+                paths.ui_state().with_file_name("chat-read.json"),
+                ccc2_board::now_ms(),
+            ),
+            chat_keys: HashMap::new(),
+            form_keys: HashMap::new(),
+            chat_unread: HashMap::new(),
+            chat_waiting: HashMap::new(),
+            chat_chips: vec![],
+            chat_more_open: false,
             chat_sig: (0, 0, 0, false),
             chat_done_live: false,
             chat_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)),
@@ -1048,6 +1074,8 @@ impl BoardApp {
             return;
         }
         self.release_on_send(launch::MAIN);
+        // Project で絞り込んでいれば、その Project の札を付けて送る（chat_filter.rs）
+        let text = self.with_filter_tag(text);
         match self.board.enqueue(launch::MAIN, &text) {
             Ok(_) => self.flash("Main session に送りました"),
             Err(e) => self.flash(format!("送れませんでした: {e}")),

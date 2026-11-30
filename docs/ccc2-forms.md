@@ -23,6 +23,7 @@ AskUserQuestion の表示はそのまま残す。
   "title": "残りの判断（Epic #12）",
   "intro": "フォーム全体の説明（Markdown。任意）",
   "epic_id": 12,
+  "project": "web",
   "sections": [
    {"title": "設計", "questions": [
     {"id": "plan", "kind": "choice", "label": "どの案にしますか",
@@ -121,6 +122,9 @@ AskUserQuestion の表示はそのまま残す。
 ```
 
 Task Board のやり取りにも同じ文を残す（`epic_id` を付けたフォームはその Epic、無ければ全体）。
+フォームに話題の Project（`project`。省くと `epic_id` の Epic の Project、それも無ければ Main が最後に受けた入力の札）があれば、
+答えの知らせの頭に札を付ける（`[ccc] [Project: web] フォーム F1「…」に人間が答えました。`）。会話の欄では、フォームと答えの知らせが
+その Project のチップで絞り込んだ会話に入る（`docs/ccc2-chat-filter.md`）。
 
 ## 5. 作らないもの・次の段階
 

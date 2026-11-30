@@ -251,7 +251,9 @@ fn form_project_follows_arg_then_epic_then_the_input_tag_and_answer_carries_it()
     assert!(!err);
     assert_eq!(main.board.get_form(1).unwrap().spec.project, None);
     // 札の付いた入力のあと: その札
-    main.board.note_main_input("[Project: infra] どう？").unwrap();
+    main.board
+        .note_main_input("[Project: infra] どう？")
+        .unwrap();
     call(&main, "form", sample());
     assert_eq!(
         main.board.get_form(2).unwrap().spec.project.as_deref(),
@@ -275,7 +277,9 @@ fn form_project_follows_arg_then_epic_then_the_input_tag_and_answer_carries_it()
         .unwrap();
     let out = main.board.pending_outbox().unwrap();
     assert!(
-        out[0].text.starts_with("[ccc] [Project: infra] フォーム F2"),
+        out[0]
+            .text
+            .starts_with("[ccc] [Project: infra] フォーム F2"),
         "{}",
         out[0].text
     );
@@ -297,12 +301,18 @@ fn thread_post_checks_the_project() {
         .unwrap();
     let (err, text) = call(&main, "thread_post", json!({"project": "web", "text": "x"}));
     assert!(!err, "{text}");
-    assert!(text.contains("Project「web」の話として書きました"), "{text}");
+    assert!(
+        text.contains("Project「web」の話として書きました"),
+        "{text}"
+    );
     let (err, _) = call(&main, "thread_post", json!({"project": "zzz", "text": "x"}));
     assert!(err);
     let (err, _) = call(&main, "thread_post", json!({"project": "web", "text": " "}));
     assert!(err);
     // Epic Agent には出さない
-    let w = server(Board::open_in_memory().unwrap(), Role::Worker { epic_id: 1 });
+    let w = server(
+        Board::open_in_memory().unwrap(),
+        Role::Worker { epic_id: 1 },
+    );
     assert!(!names(&w).contains(&"thread_post".to_string()));
 }

@@ -149,6 +149,18 @@ impl BoardApp {
         if self.chat_agent.as_deref() != Some(launch::MAIN) {
             return;
         }
+        // 絞り込みで隠れているフォームなら、そのフォームの Project（か「すべて」）に切り替える
+        if let Some(key) = self.form_keys.get(&id).cloned()
+            && !self.chat_filter.shows(&key)
+        {
+            let f = if key == super::chat_filter::OTHER {
+                super::chat_filter::ChatFilter::Other
+            } else {
+                super::chat_filter::ChatFilter::Project(key)
+            };
+            self.set_chat_filter(f, cx);
+            return;
+        }
         let Some(ix) = self.form_slots.borrow().get(&id).copied() else {
             // まだ描いていない（切り替えた直後）。次の読み直しで行う
             return;
