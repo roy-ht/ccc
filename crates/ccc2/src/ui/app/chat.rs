@@ -174,18 +174,26 @@ pub(crate) struct ChatModel {
     ids: Vec<(i64, u64)>,
 }
 
+/// `chat_items` の結果。
+pub(super) struct ChatItems {
+    items: Vec<Item>,
+    /// 行ごとの鍵と中身の目印
+    ids: Vec<(i64, u64)>,
+    /// 行ごとのフォーカス（答え待ちのフォームの枠。中の入力欄にフォーカスがあれば、見えなくても描く）
+    focus: Vec<Option<gpui::FocusHandle>>,
+    /// フォームの番号 → 行の位置
+    slots: HashMap<i64, usize>,
+}
+
 impl ChatModel {
     /// 新しい並びにする。前の並びと比べ、足した・消した行は list の splice、
     /// 鍵が同じで中身の目印が変わった行は測り直し（remeasure_items）を頼む。
-    fn sync(
-        &mut self,
-        agent: &str,
-        items: Vec<Item>,
-        ids: Vec<(i64, u64)>,
-        list: &gpui::ListState,
-    ) {
+    fn sync(&mut self, agent: &str, c: ChatItems, list: &gpui::ListState) {
+        let ChatItems {
+            items, ids, focus, ..
+        } = c;
         if self.agent != agent || list.item_count() != self.ids.len() {
-            list.splice(0..list.item_count(), ids.len());
+            list.splice_focusable(0..list.item_count(), focus);
         } else {
             let (old, new) = (&self.ids, &ids);
             let head = old
@@ -200,7 +208,10 @@ impl ChatModel {
                 .take_while(|(a, b)| a.0 == b.0)
                 .count();
             if head + tail < old.len() || head + tail < new.len() {
-                list.splice(head..old.len() - tail, new.len() - head - tail);
+                list.splice_focusable(
+                    head..old.len() - tail,
+                    focus[head..new.len() - tail].iter().cloned(),
+                );
             }
             let changed = |i: usize, j: usize| old[i].1 != new[j].1;
             for i in 0..head {
@@ -220,9 +231,6 @@ impl ChatModel {
         self.ids = ids;
     }
 }
-
-/// `chat_items` の結果: 行・行ごとの鍵と中身の目印・フォームの番号から行の位置。
-type ChatItems = (Vec<Item>, Vec<(i64, u64)>, HashMap<i64, usize>);
 
 /// 行の中身の目印。
 fn hash_of(v: &impl std::hash::Hash) -> u64 {
@@ -487,8 +495,9 @@ impl BoardApp {
                         id: f.id,
                         key: key + 500 + n * 100,
                     },
-                    // フォームの行の鍵は発言と重ならないよう負にする
-                    -f.id - 1,
+                    // フォームの行の鍵は発言と重ならないよう負にする。答える途中の状態（入力欄とフォーカス）が
+                    // できた・消えたときは別の行として入れ替える（list にフォーカスを渡し直すため）
+                    -2 * f.id - 1 - self.form_drafts.contains_key(&f.id) as i64,
                     sig,
                 ));
             }
@@ -557,7 +566,19 @@ impl BoardApp {
             items.push((Item::Live(n), LIVE_KEY + n as i64, sig));
         }
         let ids = items.iter().map(|(_, k, s)| (*k, *s)).collect();
-        (items.into_iter().map(|(i, ..)| i).collect(), ids, slots)
+        let focus = items
+            .iter()
+            .map(|(i, ..)| match i {
+                Item::Form { id, .. } => self.form_drafts.get(id).map(|d| d.focus.clone()),
+                _ => None,
+            })
+            .collect();
+        ChatItems {
+            items: items.into_iter().map(|(i, ..)| i).collect(),
+            ids,
+            focus,
+            slots,
+        }
     }
 
     /// 会話の欄の発言の並び（スクロールする部分）。ChatPane（cached view）が描く。
@@ -565,11 +586,9 @@ impl BoardApp {
     /// 中身が変わった行だけ測り直す（`ChatModel::sync`）。
     pub(super) fn chat_list(&self, agent: &str, cx: &mut Context<Self>) -> AnyElement {
         self.chat_select.begin();
-        let (items, ids, slots) = self.chat_items(agent);
-        *self.form_slots.borrow_mut() = slots;
-        self.chat_model
-            .borrow_mut()
-            .sync(agent, items, ids, &self.chat_list);
+        let mut c = self.chat_items(agent);
+        *self.form_slots.borrow_mut() = std::mem::take(&mut c.slots);
+        self.chat_model.borrow_mut().sync(agent, c, &self.chat_list);
         let board = cx.weak_entity();
         let rows = gpui::list(self.chat_list.clone(), move |ix, _window, cx| {
             board

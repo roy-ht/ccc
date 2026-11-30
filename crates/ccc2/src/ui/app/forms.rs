@@ -29,6 +29,8 @@ pub(super) struct FormDraft {
     /// 開いている折りたたみ（推しの理由・選択肢の見本）
     open: HashSet<String>,
     error: Option<String>,
+    /// フォームの枠のフォーカス（中の入力欄にフォーカスがある間は、会話の欄の list が見えなくても描き続ける）
+    pub focus: gpui::FocusHandle,
 }
 
 /// 押したときの答えの変え方。
@@ -121,6 +123,7 @@ impl BoardApp {
                     answer: f.spec.recommended(),
                     comments,
                     comment_open: HashSet::new(),
+                    focus: cx.focus_handle(),
                     inputs,
                     open: HashSet::new(),
                     error: None,
@@ -531,6 +534,11 @@ impl BoardApp {
                     )));
                 }
             }
+        }
+        // 中の入力欄にフォーカスがあるかを list が確かめられるよう、枠でフォーカスを追う
+        // （枠を押してもフォーカスは移らない: 上の on_mouse_down で止めている）
+        if let Some(d) = draft {
+            card = card.track_focus(&d.focus);
         }
         card.into_any_element()
     }
