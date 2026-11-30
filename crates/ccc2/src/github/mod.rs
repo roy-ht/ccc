@@ -752,7 +752,7 @@ impl Hub {
         let bid = self.board.board_id().unwrap_or_default();
         let fetched = format!("refs/ccc/{bid}/github/{}", parent.name);
         let spec = FetchSpec {
-            dir: local.root.clone(),
+            dir: local.root,
             url: repo.https_url(),
             refspecs: vec![format!("+refs/heads/{}:{fetched}", parent.name)],
         };

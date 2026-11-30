@@ -938,7 +938,7 @@ impl BoardApp {
                         f.name
                     )))
                     .child(div().text_xs().text_color(theme::dim()).child(format!(
-                        "分岐元 {parent}。手元の {parent} にマージの内容が入っているかを見てからマージ済みにします（ccc2 は fetch しません。古ければ先に git pull してください）。ブランチは消しません。"
+                        "分岐元 {parent}。手元の {parent} にマージの内容が入っているかを見てからマージ済みにします（この窓では ccc2 は fetch しません。古ければ先に git pull してください。GitHub 連携を入れた Project では、ccc2 がマージに気づくと自分で分岐元を取ってきて確定します）。ブランチは消しません。"
                     )))
                     .child(self.plain_row(
                         "載せ替える子",

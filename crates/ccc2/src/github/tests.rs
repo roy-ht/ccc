@@ -959,8 +959,8 @@ fn merge_stage() -> MergeStage {
     gitc(&rd, &["commit", "-q", "-m", "A (#19)"]);
     let remote_main = gitc(&rd, &["rev-parse", "HEAD"]);
     let ls = ld.canonicalize().unwrap().display().to_string();
-    let mut t = setup(on(|_| {}), FeatureState::InReview, false);
-    *t.push.remote.lock().unwrap() = Some(rd.clone());
+    let t = setup(on(|_| {}), FeatureState::InReview, false);
+    *t.push.remote.lock().unwrap() = Some(rd);
     let b = &t.hub.board;
     let p = b
         .create_project(&NewProject {
