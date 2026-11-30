@@ -152,7 +152,10 @@ impl BoardApp {
         };
         self.form_jump = None;
         self.chat_follow.hold();
-        self.chat_scroll.scroll_to_top_of_item(ix);
+        self.chat_list.scroll_to(gpui::ListOffset {
+            item_ix: ix,
+            offset_in_item: px(0.),
+        });
         self.notify_chat(cx);
         cx.notify();
     }

@@ -48,6 +48,14 @@ impl BoardApp {
         }
     }
 
+    /// 見えている所だけを描く欄（会話の欄）では、見えていない所の文字も選べる文字の一覧に足す
+    /// （すべて選ぶ・コピーの前に呼ぶ）。
+    pub(super) fn declare_hidden(&self, area: TextArea, cx: &mut Context<Self>) {
+        if area == TextArea::Chat {
+            self.chat_declare_all(cx);
+        }
+    }
+
     fn focus_of(&self, area: TextArea) -> &gpui::FocusHandle {
         match area {
             TextArea::Detail => &self.detail_focus,
@@ -128,6 +136,7 @@ impl BoardApp {
                 cx.listener(move |this, _: &CopySelection, _, cx| this.copy_selection(area, cx)),
             )
             .on_action(cx.listener(move |this, _: &SelectAllText, _, cx| {
+                this.declare_hidden(area, cx);
                 this.selection_of(area).select_all();
                 cx.notify();
             }))
@@ -188,6 +197,7 @@ impl BoardApp {
     /// 欄で選んでいる文字をクリップボードへ写す。
     pub(super) fn copy_selection(&mut self, area: TextArea, cx: &mut Context<Self>) {
         self.text_menu = None;
+        self.declare_hidden(area, cx);
         if let Some(t) = self.selection_of(area).selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(t));
             self.flash("コピーしました");
@@ -222,6 +232,7 @@ impl BoardApp {
                     menu_item("text-menu-all", "すべて選択（⌘A）", true).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.text_menu = None;
+                            this.declare_hidden(area, cx);
                             this.selection_of(area).select_all();
                             cx.notify();
                         },

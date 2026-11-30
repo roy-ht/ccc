@@ -296,6 +296,7 @@ impl BoardApp {
                     "chat" => text_select::TextArea::Chat,
                     _ => text_select::TextArea::Detail,
                 };
+                self.declare_hidden(area, cx);
                 eprintln!(
                     "ccc2: text-sel {b}: {:?}",
                     self.selection_of(area).selected_text()

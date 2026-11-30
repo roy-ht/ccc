@@ -5,6 +5,9 @@
 //! - 各まとまりは前回描いた形（`TextLayout`）を持ち、マウスの位置から何文字目かを求める
 //! - 選んでいる範囲は「まとまりの鍵（並びの順）と文字の位置」の組 2 つで持つ。
 //!   鍵は表示の順に増える値なので、新しい発言が足されても選んだ範囲はずれない
+//! - 見えている所だけを描く欄（会話の欄。gpui の list）では `Selection::keyed` を使う。
+//!   まとまりを描く順が表示の順とは限らないので、鍵の順に並べ直し、同じ鍵は後から描いたもので置き換える。
+//!   見えていないまとまりは `declare` で形の無いまま足せる（すべて選ぶ・コピーで、見えていない所の文字も写すため）
 
 use super::markdown::{Rich, Style};
 use super::theme;
@@ -14,6 +17,7 @@ use gpui::{
     TextLayout, TextRun, TextStyle, UnderlineStyle, Window, actions, px,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -59,6 +63,14 @@ struct Inner {
     moved: bool,
     /// `auto` で配る鍵の次の通し番号（描き始めに 0 へ戻す）
     auto_seq: u32,
+    /// 鍵の順に並べ、同じ鍵を置き換えるか（`Selection::keyed`）
+    keyed: bool,
+    /// keyed のとき: 鍵から `segs` の位置
+    index: HashMap<Key, usize>,
+    /// keyed のとき: `segs` が鍵の順に並んでいないかもしれない
+    unsorted: bool,
+    /// `declare` の間か（すでにある鍵は置き換えない）
+    declaring: bool,
 }
 
 /// 選んでいる範囲と、選べる文字の一覧。
@@ -66,11 +78,45 @@ struct Inner {
 pub struct Selection(Rc<RefCell<Inner>>);
 
 impl Selection {
+    /// 見えている所だけを描く欄の版（描く順が表示の順でなくてよい。鍵の順を表示の順とみなす）。
+    pub fn keyed() -> Selection {
+        let s = Selection::default();
+        s.0.borrow_mut().keyed = true;
+        s
+    }
+
     /// 描き始めに呼ぶ（前回の一覧を捨てる）。
     pub fn begin(&self) {
         let mut inner = self.0.borrow_mut();
         inner.segs.clear();
+        inner.index.clear();
+        inner.unsorted = false;
         inner.auto_seq = 0;
+    }
+
+    /// 見えていないまとまりを足す間（`f` の中で作った `SelText` は描かなくてよい）。
+    /// すでに描いて登録した鍵は置き換えない（描いた形を残す）。keyed のときだけ意味がある。
+    pub fn declare(&self, f: impl FnOnce()) {
+        self.0.borrow_mut().declaring = true;
+        f();
+        self.0.borrow_mut().declaring = false;
+    }
+
+    /// keyed のとき、`segs` を鍵の順に並べ直す（問い合わせの前に呼ぶ）。
+    fn normalize(&self) {
+        let mut inner = self.0.borrow_mut();
+        if !inner.unsorted {
+            return;
+        }
+        inner.segs.sort_by_key(|s| s.key);
+        let index = inner
+            .segs
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.key, i))
+            .collect();
+        inner.index = index;
+        inner.unsorted = false;
     }
 
     /// 鍵を描く順の通し番号で配る版（詳細の欄のように、まとまりに決まった番号が無い所で使う）。
@@ -91,14 +137,29 @@ impl Selection {
         let sel = Self::range_of(&inner, key, &rich.text);
         let slot = Rc::new(RefCell::new(None));
         let text = SharedString::from(rich.text.clone());
-        inner.segs.push(Seg {
+        let seg = Seg {
             key,
             text: text.clone(),
             sep,
             prefix: prefix.to_string(),
             links: rich.links.clone(),
             slot: slot.clone(),
-        });
+        };
+        if !inner.keyed {
+            inner.segs.push(seg);
+        } else if let Some(&i) = inner.index.get(&key) {
+            // 同じ鍵を描き直した（後から描いた形を使う）。見えていない所を足している間は置き換えない
+            if !inner.declaring {
+                inner.segs[i] = seg;
+            }
+        } else {
+            if inner.segs.last().is_some_and(|l| l.key > key) {
+                inner.unsorted = true;
+            }
+            let i = inner.segs.len();
+            inner.index.insert(key, i);
+            inner.segs.push(seg);
+        }
         SelText {
             text,
             runs: rich.runs.clone(),
@@ -179,6 +240,7 @@ impl Selection {
 
     /// 離したとき。動かさずに離したところがリンクなら、その行き先を返す。
     pub fn mouse_up(&self, p: Point<Pixels>) -> Option<String> {
+        self.normalize();
         let (moved, was) = {
             let mut inner = self.0.borrow_mut();
             let was = inner.dragging;
@@ -208,6 +270,7 @@ impl Selection {
 
     /// その位置の文字がリンクなら、その行き先（文字の上にあるときだけ）。
     pub fn link_at(&self, p: Point<Pixels>) -> Option<String> {
+        self.normalize();
         let inner = self.0.borrow();
         inner.segs.iter().find_map(|seg| {
             let layout = seg.slot.borrow().clone()?;
@@ -221,6 +284,7 @@ impl Selection {
 
     /// 全部を選ぶ。
     pub fn select_all(&self) {
+        self.normalize();
         let mut inner = self.0.borrow_mut();
         let (Some(first), Some(last)) = (inner.segs.first(), inner.segs.last()) else {
             return;
@@ -254,6 +318,7 @@ impl Selection {
 
     /// 選んでいる文字がかかる、最初と最後のまとまりの鍵（引用で元の文字の行を求めるため）。
     pub fn selected_keys(&self) -> Option<(Key, Key)> {
+        self.normalize();
         let inner = self.0.borrow();
         let mut it = inner
             .segs
@@ -267,6 +332,7 @@ impl Selection {
 
     /// 選んでいる文字がかかる、すべてのまとまりの鍵（表示の順）。
     pub fn selected_key_list(&self) -> Vec<Key> {
+        self.normalize();
         let inner = self.0.borrow();
         inner
             .segs
@@ -279,6 +345,7 @@ impl Selection {
     /// その位置が、選んでいる文字のかかるまとまりの上か（右クリックで選んだ文字に対する操作を出すか決める）。
     /// まとまりの枠（段落の幅いっぱい）の中なら上とみなす。
     pub fn over_selection(&self, p: Point<Pixels>) -> bool {
+        self.normalize();
         let inner = self.0.borrow();
         inner.segs.iter().any(|s| {
             Self::range_of(&inner, s.key, &s.text).is_some()
@@ -291,6 +358,7 @@ impl Selection {
 
     /// 選んでいる文字（コピー用）。
     pub fn selected_text(&self) -> Option<String> {
+        self.normalize();
         let inner = self.0.borrow();
         let mut out = String::new();
         let mut first = true;
@@ -312,6 +380,7 @@ impl Selection {
 
     /// マウスの位置にある文字。まとまりの外なら、いちばん近いまとまりの端。
     fn hit(&self, p: Point<Pixels>) -> Option<Pos> {
+        self.normalize();
         let inner = self.0.borrow();
         let laid: Vec<(&Seg, TextLayout)> = inner
             .segs
@@ -557,6 +626,26 @@ mod tests {
         assert_eq!(t.sel, Some(0..3));
         s.clear();
         assert_eq!(s.selected_text(), None);
+    }
+
+    #[test]
+    fn keyed_orders_by_key_and_declares_hidden_parts() {
+        // 見えている所だけを描く欄: 描く順は表示の順でなくてよく、同じ鍵は置き換える
+        let s = Selection::keyed();
+        s.begin();
+        let _ = s.text((3, 1), &Rich::plain("c"), "\n", "");
+        let _ = s.text((1, 1), &Rich::plain("a"), "\n", "");
+        let _ = s.text((3, 1), &Rich::plain("c2"), "\n", "");
+        s.select_all();
+        assert_eq!(s.selected_text().as_deref(), Some("a\nc2"));
+        // 見えていない所を足す: すでにある鍵は置き換えない
+        s.declare(|| {
+            let _ = s.text((2, 1), &Rich::plain("b"), "\n", "");
+            let _ = s.text((3, 1), &Rich::plain("ignored"), "\n", "");
+        });
+        s.select_all();
+        assert_eq!(s.selected_text().as_deref(), Some("a\nb\nc2"));
+        assert_eq!(s.selected_key_list(), vec![(1, 1), (2, 1), (3, 1)]);
     }
 
     #[test]

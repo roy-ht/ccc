@@ -13,6 +13,7 @@ use crate::ui::stream::Preview;
 use ccc2_board::{Part, SystemKind};
 use gpui::{ClipboardItem, CursorStyle, MouseMoveEvent, MouseUpEvent, WeakEntity};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// 書き終わって履歴に取り込まれる前の返答・書いている途中の返答の鍵（履歴の id より後ろに並ぶ）。
 const DONE_KEY: i64 = i64::MAX - 1000;
@@ -139,6 +140,98 @@ impl ChatFollow {
     }
 }
 
+/// 会話の欄の list の 1 行に描くもの（発言は `chat_msgs` の位置で指す。中身は描くときに読む）。
+#[derive(Debug, Clone)]
+pub(super) enum Item {
+    /// まだ会話が無い
+    Empty,
+    /// 道具の連続（1 行にまとめる）
+    Tools(Vec<String>),
+    /// Main session が出したフォーム（`key` は選べる文字の鍵の起点）
+    Form { id: i64, key: i64 },
+    /// claude が差し込んだ知らせ（折りたたむ）
+    System { idx: usize },
+    /// 人間の文の部分（補足は折りたたむ）
+    HumanPart { idx: usize, part: usize },
+    /// Main session に届いた Task Board からの知らせ（折りたたむ）
+    CccFold { idx: usize },
+    /// Main session の claude の応答（話題のラベル付き）
+    Reply { idx: usize },
+    /// そのほかの発言
+    Bubble { idx: usize },
+    /// 書き終わったが、まだ履歴に無い返答
+    Done,
+    /// 書いている途中の返答（`Preview::shown` の位置）
+    Live(usize),
+}
+
+/// 会話の欄の list に並べているもの。
+#[derive(Default)]
+pub(crate) struct ChatModel {
+    agent: String,
+    items: Rc<Vec<Item>>,
+    /// 行ごとの鍵と中身の目印（前に並べたものと比べ、変わった行だけ list に測り直させる）
+    ids: Vec<(i64, u64)>,
+}
+
+impl ChatModel {
+    /// 新しい並びにする。前の並びと比べ、足した・消した行は list の splice、
+    /// 鍵が同じで中身の目印が変わった行は測り直し（remeasure_items）を頼む。
+    fn sync(
+        &mut self,
+        agent: &str,
+        items: Vec<Item>,
+        ids: Vec<(i64, u64)>,
+        list: &gpui::ListState,
+    ) {
+        if self.agent != agent || list.item_count() != self.ids.len() {
+            list.splice(0..list.item_count(), ids.len());
+        } else {
+            let (old, new) = (&self.ids, &ids);
+            let head = old
+                .iter()
+                .zip(new.iter())
+                .take_while(|(a, b)| a.0 == b.0)
+                .count();
+            let tail = old[head..]
+                .iter()
+                .rev()
+                .zip(new[head..].iter().rev())
+                .take_while(|(a, b)| a.0 == b.0)
+                .count();
+            if head + tail < old.len() || head + tail < new.len() {
+                list.splice(head..old.len() - tail, new.len() - head - tail);
+            }
+            let changed = |i: usize, j: usize| old[i].1 != new[j].1;
+            for i in 0..head {
+                if changed(i, i) {
+                    list.remeasure_items(i..i + 1);
+                }
+            }
+            for t in 0..tail {
+                let (i, j) = (old.len() - 1 - t, new.len() - 1 - t);
+                if changed(i, j) {
+                    list.remeasure_items(j..j + 1);
+                }
+            }
+        }
+        self.agent = agent.to_string();
+        self.items = Rc::new(items);
+        self.ids = ids;
+    }
+}
+
+/// `chat_items` の結果: 行・行ごとの鍵と中身の目印・フォームの番号から行の位置。
+type ChatItems = (Vec<Item>, Vec<(i64, u64)>, HashMap<i64, usize>);
+
+/// 行の中身の目印。
+fn hash_of(v: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+
 /// 書き終わった返答を、履歴に取り込まれるまで見せておく時間。
 const DONE_GRACE: Duration = Duration::from_secs(8);
 
@@ -226,9 +319,9 @@ impl BoardApp {
         let changed = sig != self.chat_sig || switched || done_live != self.chat_done_live;
         self.chat_done_live = done_live;
         self.chat_sig = sig;
-        let h = &self.chat_scroll;
+        let l = &self.chat_list;
         // 最下段までの残り（前に描いたときの配置で測る）
-        let rest = h.max_offset().y + h.offset().y;
+        let rest = l.max_offset_for_scrollbar().y + l.scroll_px_offset_for_scrollbar().y;
         let act = self.chat_follow.tick(
             switched,
             changed,
@@ -236,7 +329,7 @@ impl BoardApp {
             self.chat_select.is_dragging(),
         );
         if act.scroll {
-            self.chat_scroll.scroll_to_bottom();
+            self.chat_list.scroll_to_end();
         }
         if changed || act.notify || act.scroll {
             // 会話の欄（cached view）は自分では描き直さないので、ここで頼む（スクロールの位置を変えたときも）
@@ -334,37 +427,26 @@ impl BoardApp {
     /// 「最新へ」: 最下段へ移り、追いかけを再開する。
     pub(super) fn chat_jump_latest(&mut self, cx: &mut Context<Self>) {
         self.chat_follow.resume();
-        self.chat_scroll.scroll_to_bottom();
+        self.chat_list.scroll_to_end();
         cx.notify();
     }
 
-    /// 会話の欄の発言の並び（スクロールする部分）。ChatPane（cached view）が描く。
-    pub(super) fn chat_list(&self, agent: &str, cx: &mut Context<Self>) -> AnyElement {
-        let sel = &self.chat_select;
-        sel.begin();
-        let known = self.ref_known();
-        let known: &dyn Fn(Ref) -> bool = &known;
-        let images = self.chat_images(agent);
-        let images = images.as_ref();
-        // 会話の欄の子は直に並べる（フォームの番号のボタンで、その子の位置へ飛ぶため。forms.rs）
-        let mut list = Items::default();
+    /// 会話の欄に並べるもの（list の 1 行ずつ）と、その目印・フォームの位置を作る。
+    /// 発言の中身の解析はしない（描くのは見えている行だけ。`chat_item`）。
+    fn chat_items(&self, agent: &str) -> ChatItems {
+        let mut items: Vec<(Item, i64, u64)> = vec![];
         if self.chat_msgs.is_empty() && self.preview.shown().is_empty() {
-            list = list.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::dim())
-                    .child("まだ会話がありません（claude が話し始めると、ここに並びます）"),
-            );
+            items.push((Item::Empty, i64::MIN, 0));
         }
-        // 道具の連続は 1 行にまとめる
+        // 道具の連続は 1 行にまとめる（鍵は最初の道具の発言）
         let mut tools: Vec<String> = vec![];
-        let flush = |list: Items, tools: &mut Vec<String>| {
+        let mut tools_key = 0;
+        let flush = |items: &mut Vec<(Item, i64, u64)>, tools: &mut Vec<String>, key: i64| {
             if tools.is_empty() {
-                return list;
+                return;
             }
-            let line = tool_line(tools);
-            tools.clear();
-            list.child(line)
+            let sig = hash_of(&*tools);
+            items.push((Item::Tools(std::mem::take(tools)), key, sig));
         };
         let fold_ccc = agent == launch::MAIN;
         // Main session が出したフォームは、出した時刻の位置に挟む（会話の始まりより前のものは、答え待ちだけ先頭に出す）
@@ -381,12 +463,11 @@ impl BoardApp {
             Default::default()
         };
         let mut slots = HashMap::new();
-        let mut put_forms = |list: Items,
+        let mut put_forms = |items: &mut Vec<(Item, i64, u64)>,
                              tools: &mut Vec<String>,
+                             tools_key: i64,
                              before: Option<i64>,
-                             key: i64,
-                             cx: &mut Context<Self>| {
-            let mut list = list;
+                             key: i64| {
             let mut n = 0;
             while let Some(f) = forms
                 .front()
@@ -394,86 +475,71 @@ impl BoardApp {
             {
                 let f = *f;
                 forms.pop_front();
-                list = flush(list, tools);
-                slots.insert(f.id, list.0.len());
+                flush(items, tools, tools_key);
                 n += 1;
-                let c = forms::FormCtx {
-                    sel,
-                    known,
-                    key: key + 500 + n * 100,
-                };
-                list = list.child(self.form_card(f, &c, cx));
+                slots.insert(f.id, items.len());
+                let sig = hash_of(&(
+                    format!("{:?}", f.state),
+                    self.form_drafts.contains_key(&f.id),
+                ));
+                items.push((
+                    Item::Form {
+                        id: f.id,
+                        key: key + 500 + n * 100,
+                    },
+                    // フォームの行の鍵は発言と重ならないよう負にする
+                    -f.id - 1,
+                    sig,
+                ));
             }
-            list
         };
         let mut prev_key = 0;
-        for m in &self.chat_msgs {
-            list = put_forms(list, &mut tools, Some(m.created_at), prev_key, cx);
+        for (idx, m) in self.chat_msgs.iter().enumerate() {
+            put_forms(
+                &mut items,
+                &mut tools,
+                tools_key,
+                Some(m.created_at),
+                prev_key,
+            );
             prev_key = m.id * PARTS;
             if m.role == ChatRole::Tool {
                 // 道具の結果から話題の材料だけを残した行（名前が無い）は出さない
                 if !m.text.is_empty() {
+                    if tools.is_empty() {
+                        tools_key = m.id * PARTS;
+                    }
                     tools.push(m.text.clone());
                 }
                 continue;
             }
-            list = flush(list, &mut tools);
+            flush(&mut items, &mut tools, tools_key);
             let key = m.id * PARTS;
-            let at = Some(m.created_at);
+            let open = |k: i64| self.chat_open.contains(&k) as u64;
             match m.role {
-                // claude が差し込んだ知らせは「システム」として折りたたむ
-                ChatRole::System(kind) => {
-                    list = list.child(self.system_fold(sel, known, key, kind, &m.text, at, cx));
-                }
-                // 人間の文に混ざった補足は、その部分だけを折りたたむ。貼り付けの印（pasted_content）は出さない
+                ChatRole::System(_) => items.push((Item::System { idx }, key, open(key))),
+                // 人間の文に混ざった補足は、その部分だけを折りたたむ
                 ChatRole::Human => {
                     let shown = ccc2_board::strip_pasted_tags(&m.text);
-                    for (i, part) in ccc2_board::split_reminders(&shown).into_iter().enumerate() {
-                        let key = key + (i as i64).min(PARTS - 1);
-                        list = list.child(match part {
-                            Part::Text(t) => bubble(sel, known, images, key, m.role, t, at, cx),
-                            Part::System(kind, t) => {
-                                self.system_fold(sel, known, key, kind, t, at, cx)
-                            }
-                        });
+                    let n = ccc2_board::split_reminders(&shown).len();
+                    for part in 0..n {
+                        let k = key + (part as i64).min(PARTS - 1);
+                        items.push((Item::HumanPart { idx, part }, k, open(k)));
                     }
                 }
-                // Main session に届いた Task Board からの知らせ（`[ccc]`）も、1 行の見出しにたたむ
-                ChatRole::Ccc if fold_ccc => {
-                    list = list.child(self.fold(
-                        sel,
-                        known,
-                        key,
-                        Fold {
-                            title: ccc_fold_title(&m.text),
-                            color: theme::dim(),
-                            body: FoldBody::Markdown,
-                        },
-                        &m.text,
-                        at,
-                        cx,
-                    ));
-                }
-                // Main session の claude の応答には、話題のラベルと左端の線（Project の色）を付ける
+                ChatRole::Ccc if fold_ccc => items.push((Item::CccFold { idx }, key, open(key))),
                 ChatRole::Assistant if fold_ccc => {
-                    let label = self.chat_topics.get(&m.id).map(|t| self.topic_label(t));
-                    list = list.child(reply_bubble(
-                        sel,
-                        known,
-                        images,
-                        key,
-                        &m.text,
-                        at,
-                        label.as_ref(),
-                        cx,
-                    ));
+                    let label = self
+                        .chat_topics
+                        .get(&m.id)
+                        .map(|t| (t.project.clone(), t.epics.clone()));
+                    items.push((Item::Reply { idx }, key, hash_of(&label)))
                 }
-                role => list = list.child(bubble(sel, known, images, key, role, &m.text, at, cx)),
+                _ => items.push((Item::Bubble { idx }, key, 0)),
             }
         }
-        list = put_forms(list, &mut tools, None, prev_key, cx);
-        list = flush(list, &mut tools);
-        *self.form_slots.borrow_mut() = slots;
+        put_forms(&mut items, &mut tools, tools_key, None, prev_key);
+        flush(&mut items, &mut tools, tools_key);
         // 書き終わったが、まだ履歴に無い返答
         if let Some((at, text)) = &self.preview.done
             && at.elapsed() < DONE_GRACE
@@ -484,39 +550,37 @@ impl BoardApp {
                 .take(5)
                 .any(|m| m.role == ChatRole::Assistant && m.text.trim() == text.trim())
         {
-            list = list.child(bubble(
-                sel,
-                known,
-                images,
-                DONE_KEY,
-                ChatRole::Assistant,
-                text,
-                None,
-                cx,
-            ));
+            items.push((Item::Done, DONE_KEY, hash_of(text)));
         }
         for (n, l) in self.preview.shown().into_iter().enumerate() {
-            if !l.tools.is_empty() && l.text.is_empty() {
-                list = list.child(tool_line(&l.tools));
-            }
-            if !l.thinking.is_empty() && l.text.is_empty() {
-                list = list.child(
-                    div()
-                        .text_xs()
-                        .italic()
-                        .text_color(theme::muted())
-                        .child(format!("考えています… {}", tail_chars(&l.thinking, 160))),
-                );
-            }
-            if !l.text.is_empty() {
-                list = list.child(writing_bubble(sel, known, LIVE_KEY + n as i64, &l.text, cx));
-            }
+            let sig = hash_of(&(l.text.len(), l.thinking.len(), l.tools.len()));
+            items.push((Item::Live(n), LIVE_KEY + n as i64, sig));
         }
+        let ids = items.iter().map(|(_, k, s)| (*k, *s)).collect();
+        (items.into_iter().map(|(i, ..)| i).collect(), ids, slots)
+    }
+
+    /// 会話の欄の発言の並び（スクロールする部分）。ChatPane（cached view）が描く。
+    /// 並びは gpui の list で、描くのは見えている行（と前後の少し）だけ。行の高さは list が覚えておき、
+    /// 中身が変わった行だけ測り直す（`ChatModel::sync`）。
+    pub(super) fn chat_list(&self, agent: &str, cx: &mut Context<Self>) -> AnyElement {
+        self.chat_select.begin();
+        let (items, ids, slots) = self.chat_items(agent);
+        *self.form_slots.borrow_mut() = slots;
+        self.chat_model
+            .borrow_mut()
+            .sync(agent, items, ids, &self.chat_list);
+        let board = cx.weak_entity();
+        let rows = gpui::list(self.chat_list.clone(), move |ix, _window, cx| {
+            board
+                .update(cx, |b, cx| b.chat_item(ix, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+        .size_full()
+        .pb_2();
         div()
             .id(SharedString::from(format!("chat-{agent}")))
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.chat_scroll)
             .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, window, _| {
                 let dy = e.delta.pixel_delta(window.line_height()).y;
                 this.chat_follow.wheel(f32::from(dy));
@@ -527,6 +591,7 @@ impl BoardApp {
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_chat_selection(cx)))
             .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
+                this.chat_declare_all(cx);
                 this.chat_select.select_all();
                 cx.notify();
             }))
@@ -566,12 +631,183 @@ impl BoardApp {
                     this.chat_select.mouse_up(e.position);
                 }),
             )
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .children(list.0)
+            .child(rows)
             .into_any_element()
+    }
+
+    /// 会話の欄の list の `ix` 番目の行を描く（見えている行だけ呼ばれる）。
+    fn chat_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let (items, agent) = {
+            let m = self.chat_model.borrow();
+            (m.items.clone(), m.agent.clone())
+        };
+        let Some(item) = items.get(ix) else {
+            return div().into_any_element();
+        };
+        let sel = &self.chat_select;
+        let known = self.ref_known();
+        let known: &dyn Fn(Ref) -> bool = &known;
+        let msg = |idx: usize| self.chat_msgs.get(idx);
+        let el: AnyElement = match item {
+            Item::Empty => div()
+                .text_xs()
+                .text_color(theme::dim())
+                .child("まだ会話がありません（claude が話し始めると、ここに並びます）")
+                .into_any_element(),
+            Item::Tools(t) => tool_line(t),
+            Item::Form { id, key } => match self.forms.iter().find(|f| f.id == *id) {
+                Some(f) => {
+                    let c = forms::FormCtx {
+                        sel,
+                        known,
+                        key: *key,
+                    };
+                    self.form_card(f, &c, cx)
+                }
+                None => div().into_any_element(),
+            },
+            Item::System { idx } => match msg(*idx) {
+                Some(m) => {
+                    let ChatRole::System(kind) = m.role else {
+                        return div().into_any_element();
+                    };
+                    self.system_fold(
+                        sel,
+                        known,
+                        m.id * PARTS,
+                        kind,
+                        &m.text,
+                        Some(m.created_at),
+                        cx,
+                    )
+                }
+                None => div().into_any_element(),
+            },
+            Item::HumanPart { idx, part } => {
+                let Some(m) = msg(*idx) else {
+                    return div().into_any_element();
+                };
+                let images = self.chat_images(&agent);
+                let key = m.id * PARTS + (*part as i64).min(PARTS - 1);
+                let at = Some(m.created_at);
+                let shown = ccc2_board::strip_pasted_tags(&m.text);
+                match ccc2_board::split_reminders(&shown).into_iter().nth(*part) {
+                    Some(Part::Text(t)) => {
+                        bubble(sel, known, images.as_ref(), key, m.role, t, at, cx)
+                    }
+                    Some(Part::System(kind, t)) => {
+                        self.system_fold(sel, known, key, kind, t, at, cx)
+                    }
+                    None => div().into_any_element(),
+                }
+            }
+            Item::CccFold { idx } => match msg(*idx) {
+                Some(m) => self.fold(
+                    sel,
+                    known,
+                    m.id * PARTS,
+                    Fold {
+                        title: ccc_fold_title(&m.text),
+                        color: theme::dim(),
+                        body: FoldBody::Markdown,
+                    },
+                    &m.text,
+                    Some(m.created_at),
+                    cx,
+                ),
+                None => div().into_any_element(),
+            },
+            Item::Reply { idx } => match msg(*idx) {
+                Some(m) => {
+                    let images = self.chat_images(&agent);
+                    let label = self.chat_topics.get(&m.id).map(|t| self.topic_label(t));
+                    reply_bubble(
+                        sel,
+                        known,
+                        images.as_ref(),
+                        m.id * PARTS,
+                        &m.text,
+                        Some(m.created_at),
+                        label.as_ref(),
+                        cx,
+                    )
+                }
+                None => div().into_any_element(),
+            },
+            Item::Bubble { idx } => match msg(*idx) {
+                Some(m) => {
+                    let images = self.chat_images(&agent);
+                    bubble(
+                        sel,
+                        known,
+                        images.as_ref(),
+                        m.id * PARTS,
+                        m.role,
+                        &m.text,
+                        Some(m.created_at),
+                        cx,
+                    )
+                }
+                None => div().into_any_element(),
+            },
+            Item::Done => match &self.preview.done {
+                Some((_, text)) => {
+                    let images = self.chat_images(&agent);
+                    bubble(
+                        sel,
+                        known,
+                        images.as_ref(),
+                        DONE_KEY,
+                        ChatRole::Assistant,
+                        text,
+                        None,
+                        cx,
+                    )
+                }
+                None => div().into_any_element(),
+            },
+            Item::Live(n) => match self.preview.shown().get(*n) {
+                Some(l) => {
+                    let mut col = div().flex().flex_col().gap_2();
+                    if !l.tools.is_empty() && l.text.is_empty() {
+                        col = col.child(tool_line(&l.tools));
+                    }
+                    if !l.thinking.is_empty() && l.text.is_empty() {
+                        col = col.child(
+                            div()
+                                .text_xs()
+                                .italic()
+                                .text_color(theme::muted())
+                                .child(format!("考えています… {}", tail_chars(&l.thinking, 160))),
+                        );
+                    }
+                    if !l.text.is_empty() {
+                        col = col.child(writing_bubble(
+                            sel,
+                            known,
+                            LIVE_KEY + *n as i64,
+                            &l.text,
+                            cx,
+                        ));
+                    }
+                    col.into_any_element()
+                }
+                None => div().into_any_element(),
+            },
+        };
+        // 行と行の間・欄の左右の余白（list には間の指定が無いので、行ごとに付ける）
+        div().w_full().px_2().pt_2().child(el).into_any_element()
+    }
+
+    /// 会話の欄の、見えていない行の文字も選べる文字の一覧に足す（すべて選ぶ・コピー・返答する の前に呼ぶ）。
+    /// 見えている行は描いた形のまま残す。
+    pub(super) fn chat_declare_all(&self, cx: &mut Context<Self>) {
+        let n = self.chat_model.borrow().items.len();
+        self.chat_select.declare(|| {
+            for ix in 0..n {
+                let _ = self.chat_item(ix, cx);
+            }
+        });
     }
 
     /// 会話の欄（TUI の画面の代わりに出す）。
@@ -820,6 +1056,8 @@ impl BoardApp {
         if self.menu.is_some() || !self.chat_select.over_selection(at) {
             return false;
         }
+        // 選んだ範囲が見えていない行にかかっていても、そこまで含めて確かめる
+        self.chat_declare_all(cx);
         let keys = self.chat_select.selected_key_list();
         let role_of = |id: i64| self.chat_msgs.iter().find(|m| m.id == id).map(|m| m.role);
         if keys.is_empty() || !keys.iter().all(|k| is_reply_key(k.0, &role_of)) {
@@ -834,6 +1072,7 @@ impl BoardApp {
     /// 「返答する」: 選んでいる文を引用の形（`> `）にして、今の会話の相手への入力欄の末尾に足す（送りはしない）。
     pub(super) fn reply_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text_menu = None;
+        self.chat_declare_all(cx);
         let Some(quote) = self
             .chat_select
             .selected_text()
@@ -858,6 +1097,7 @@ impl BoardApp {
 
     /// 会話の欄で選んでいる文字をクリップボードへ。
     fn copy_chat_selection(&mut self, cx: &mut Context<Self>) {
+        self.chat_declare_all(cx);
         if let Some(t) = self.chat_select.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(t));
             self.flash("コピーしました");
@@ -1041,17 +1281,6 @@ fn tail_chars(s: &str, n: usize) -> String {
 /// 書き終わって履歴に取り込まれる前の返答・書いている途中の返答も応答とみなす。
 fn is_reply_key(key: i64, role_of: &dyn Fn(i64) -> Option<ChatRole>) -> bool {
     key >= DONE_KEY || role_of(key.div_euclid(PARTS)) == Some(ChatRole::Assistant)
-}
-
-/// 会話の欄に直に並べる子（`child` で足していく）。
-#[derive(Default)]
-struct Items(Vec<AnyElement>);
-
-impl Items {
-    fn child(mut self, e: impl IntoElement) -> Self {
-        self.0.push(e.into_any_element());
-        self
-    }
 }
 
 fn tool_line(tools: &[String]) -> AnyElement {

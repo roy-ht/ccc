@@ -265,7 +265,10 @@ pub struct BoardApp {
     chat_sig: (usize, i64, usize, bool),
     /// 書き終わった返答を、履歴に入るまで見せている間か（過ぎたら会話の欄を描き直す）
     chat_done_live: bool,
-    chat_scroll: ScrollHandle,
+    /// 会話の欄の並び（gpui の list。見えている発言だけを描く。chat.rs）
+    chat_list: gpui::ListState,
+    /// 会話の欄に並べているもの（list の何番目に何を描くか。chat.rs の ChatModel）
+    chat_model: std::cell::RefCell<chat::ChatModel>,
     /// 会話の欄の発言の並び（エージェントの名前ごと）。打鍵のたびに全部を描き直さないよう、gpui の cached view にする
     /// （chat.rs の ChatPane。描き直すのは `notify_chat` を呼んだときだけ）
     chat_panes: HashMap<String, Entity<chat::ChatPane>>,
@@ -338,7 +341,7 @@ pub struct BoardApp {
     forms: Vec<Form>,
     /// 答え待ちのフォームの、答える途中の状態（フォームの番号ごと）
     form_drafts: HashMap<i64, forms::FormDraft>,
-    /// 会話の欄でフォームを描いた位置（会話の欄の何番目の子か。番号のボタンで飛ぶため）
+    /// 会話の欄でフォームを描いた位置（会話の欄の list の何番目か。番号のボタンで飛ぶため）
     form_slots: std::cell::RefCell<HashMap<i64, usize>>,
     /// 番号のボタンで頼まれた、フォームへの移動（描いた後に行う）
     form_jump: Option<i64>,
@@ -594,12 +597,13 @@ impl BoardApp {
             chat_topics: HashMap::new(),
             chat_sig: (0, 0, 0, false),
             chat_done_live: false,
-            chat_scroll: ScrollHandle::new(),
+            chat_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)),
+            chat_model: Default::default(),
             chat_panes: HashMap::new(),
             chat_quiet: false,
             chat_drawn: Instant::now(),
             chat_follow: Default::default(),
-            chat_select: Default::default(),
+            chat_select: crate::ui::selectable::Selection::keyed(),
             chat_focus: cx.focus_handle(),
             detail_select: Default::default(),
             detail_focus: cx.focus_handle(),
