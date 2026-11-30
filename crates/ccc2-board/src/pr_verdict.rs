@@ -128,6 +128,16 @@ pub fn new_reviews(prev: Option<&Value>, now: &Value) -> Vec<PrReview> {
         .collect()
 }
 
+/// 前に読んだときは承認（APPROVED）で、今は取り下げ（DISMISSED）になったレビュー。
+/// push で古い承認を外す設定の PR では、push の後にこうなる（マージには再承認が要る）。
+pub fn dismissed_approvals(prev: Option<&Value>, now: &Value) -> Vec<PrReview> {
+    let before = prev.map(parse_reviews).unwrap_or_default();
+    parse_reviews(now)
+        .into_iter()
+        .filter(|r| r.state == "DISMISSED" && before.iter().any(|b| b.id == r.id && b.approved()))
+        .collect()
+}
+
 /// 判定の一覧を 1 行に（「alice 承認・bob 変更を求める」）。無ければ空。
 pub fn verdicts_line(list: &[PrReview]) -> String {
     list.iter()
@@ -230,5 +240,23 @@ mod tests {
         assert_eq!(new_reviews(None, &before).len(), 1);
         assert!(new_reviews(Some(&now), &now).is_empty());
         assert!(new_reviews(None, &Value::Null).is_empty());
+    }
+
+    #[test]
+    fn dismissed_approvals_are_only_approved_then_dismissed() {
+        let before = json!([
+            rv(1, "alice", "APPROVED", "LGTM", "2026-01-01T00:00:00Z"),
+            rv(2, "bob", "CHANGES_REQUESTED", "x", "2026-01-01T00:00:00Z"),
+        ]);
+        let now = json!([
+            rv(1, "alice", "DISMISSED", "LGTM", "2026-01-01T00:00:00Z"),
+            rv(2, "bob", "DISMISSED", "x", "2026-01-01T00:00:00Z"),
+        ]);
+        let d = dismissed_approvals(Some(&before), &now);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].author, "alice");
+        // 初めて読んだとき・変わらないときは無い
+        assert!(dismissed_approvals(None, &now).is_empty());
+        assert!(dismissed_approvals(Some(&now), &now).is_empty());
     }
 }

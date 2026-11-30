@@ -200,6 +200,124 @@ pub fn source_label(board: &Board, name: &str) -> String {
     format!("{name}（{label}）")
 }
 
+/// 手元のブランチと GitHub 上の PR の先頭の関係。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadRelation {
+    /// 同じコミット
+    Same,
+    /// 手元が先（push していないコミットがある）
+    LocalAhead,
+    /// GitHub が先（手元に無いコミットがある）
+    RemoteAhead,
+    /// 食い違い（両方に相手の無いコミットがある。force push など）
+    Diverged,
+    /// GitHub の先頭のコミットが手元に無い（GitHub が先か食い違い。fetch すると分かる）
+    RemoteMissing,
+    /// 手元にブランチが無い
+    NoLocal,
+    /// 確かめられない（理由）
+    Unknown(String),
+}
+
+impl HeadRelation {
+    pub fn label(&self) -> String {
+        match self {
+            HeadRelation::Same => "手元と同じ".into(),
+            HeadRelation::LocalAhead => "手元が先（push していないコミットがある）".into(),
+            HeadRelation::RemoteAhead => "GitHub が先（手元に無いコミットがある）".into(),
+            HeadRelation::Diverged => {
+                "食い違い（手元と GitHub の両方に相手に無いコミットがある。force push など）".into()
+            }
+            HeadRelation::RemoteMissing => {
+                "GitHub が先か食い違い（GitHub の先頭のコミットが手元に無い。fetch すると分かる）"
+                    .into()
+            }
+            HeadRelation::NoLocal => "手元にブランチが無い".into(),
+            HeadRelation::Unknown(why) => format!("手元との関係は分かりません（{why}）"),
+        }
+    }
+
+    /// push の案内が要るか（手元が先・食い違いのとき）。
+    pub fn needs_push(&self) -> bool {
+        matches!(self, HeadRelation::LocalAhead | HeadRelation::Diverged)
+    }
+}
+
+/// 手元の `branch` の先頭と、GitHub 上の先頭 `remote_sha` の関係（手元の git を読むだけ。通信はしない）。
+/// 手元の先頭（無ければ None）も返す。
+pub fn head_relation(
+    repo_dir: &std::path::Path,
+    branch: &str,
+    remote_sha: &str,
+) -> (Option<String>, HeadRelation) {
+    if remote_sha.is_empty() {
+        return (
+            None,
+            HeadRelation::Unknown("GitHub 上の先頭をまだ読んでいません".into()),
+        );
+    }
+    if !repo_dir.is_dir() {
+        return (
+            None,
+            HeadRelation::Unknown("手元のリポジトリを読めません".into()),
+        );
+    }
+    let repo = ccc2_stack::Repo {
+        root: repo_dir.to_path_buf(),
+    };
+    let Some(local) = repo.try_rev(&format!("refs/heads/{branch}")) else {
+        return (None, HeadRelation::NoLocal);
+    };
+    if local == remote_sha {
+        return (Some(local), HeadRelation::Same);
+    }
+    if repo.try_rev(remote_sha).is_none() {
+        return (Some(local), HeadRelation::RemoteMissing);
+    }
+    let rel = match (
+        repo.is_ancestor(remote_sha, &local),
+        repo.is_ancestor(&local, remote_sha),
+    ) {
+        (Ok(true), _) => HeadRelation::LocalAhead,
+        (_, Ok(true)) => HeadRelation::RemoteAhead,
+        (Ok(false), Ok(false)) => HeadRelation::Diverged,
+        (Err(err), _) | (_, Err(err)) => HeadRelation::Unknown(err.to_string()),
+    };
+    (Some(local), rel)
+}
+
+/// 先頭のコミットの短い形（10 文字）。
+pub fn short_sha(s: &str) -> &str {
+    &s[..s.len().min(10)]
+}
+
+/// 「・GitHub 上の先頭 abc（手元と同じ）・衝突なし」の形（pr_status の 1 行に足す）。
+pub fn head_text(f: &Feature, r: &PrRead) -> String {
+    let (_, rel) = head_relation(std::path::Path::new(&f.repo), &f.name, &r.head_sha);
+    let mut s = format!(
+        "・GitHub 上の先頭 {}（{}",
+        short_sha(&r.head_sha),
+        rel.label()
+    );
+    if let Some(at) = r.head_seen_at.filter(|_| r.prev_head_sha.is_some()) {
+        s.push_str(&format!(
+            "。{} に {} から変わった{}",
+            ago(Some(at)),
+            short_sha(r.prev_head_sha.as_deref().unwrap_or("")),
+            match r.force_pushed {
+                Some(true) => "・force push",
+                _ => "",
+            }
+        ));
+    }
+    s.push('）');
+    let c = r.conflict_text();
+    if !c.is_empty() {
+        s.push_str(&format!("・{c}"));
+    }
+    s
+}
+
 pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<String, String> {
     let r = board.pr_read(f.id).map_err(e)?;
     let threads = board.pr_threads(f.id).map_err(e)?;
@@ -232,6 +350,12 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
             "・判定: {}",
             if v.is_empty() { "まだ無し" } else { &v }
         ));
+    }
+    if let Some(r) = r
+        .as_ref()
+        .filter(|r| r.read_at.is_some() && !r.head_sha.is_empty() && r.state == "open" && !r.merged)
+    {
+        s.push_str(&head_text(f, r));
     }
     s.push_str(&format!(
         "・未解決 {unresolved} 件（新しい {new} 件）・最後に読んだ {}・取り方 {}",

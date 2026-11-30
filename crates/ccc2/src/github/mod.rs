@@ -264,6 +264,23 @@ pub struct ReadResult {
     pub merged_now: bool,
     /// 今回閉じられたと分かった（マージなし）
     pub closed_now: bool,
+    /// 先頭のコミットが変わった（前の先頭・今の先頭・force push か）
+    pub head_change: Option<HeadChange>,
+    /// 衝突が出た（Some(true)）・消えた（Some(false)）
+    pub conflict_change: Option<bool>,
+    /// 今回取り下げられた承認（APPROVED → DISMISSED）
+    pub dismissed: Vec<PrReview>,
+    /// 読んだ PR（知らせの文に使う）
+    pub rec: PrRead,
+}
+
+/// 先頭のコミットの変化。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadChange {
+    pub prev: String,
+    pub now: String,
+    /// force push か（GitHub の compare で前の先頭が今の先頭の祖先でなければ true。分からなければ None）
+    pub force: Option<bool>,
 }
 
 pub struct Hub {
@@ -540,11 +557,13 @@ impl Hub {
                             None,
                             MessageKind::System,
                             format!(
-                                "GitHub: {} の PR #{} を読み直しました（{}）。{}pr_status で詳しく読めます",
+                                "GitHub: {} の PR #{} を読み直しました（{}）。{}{}{}pr_status で詳しく読めます",
                                 f.name,
                                 r.number,
                                 counts_text(&self.board, &r),
+                                head_state_text(f, &r),
                                 new_reviews_text(&r),
+                                joined(&changes_list(f, &r)),
                             ),
                         )
                         .reference(format!("feature:{}", f.id))
@@ -594,6 +613,7 @@ impl Hub {
         }
         match self.read(p, g, f, false, now) {
             Ok(r) => {
+                let changes = changes_list(f, &r);
                 if !r.new_threads.is_empty() || !r.new_reviews.is_empty() {
                     let _ = self.board.mark_pr_threads_notified(f.id);
                     let todo = poll_todo(f, g, &r);
@@ -602,11 +622,28 @@ impl Hub {
                             None,
                             MessageKind::System,
                             format!(
-                                "GitHub: {} の PR #{} に新しいレビュー（{}）。{}{todo}",
+                                "GitHub: {} の PR #{} に新しいレビュー（{}）。{}{}{todo}",
                                 f.name,
                                 r.number,
                                 counts_text(&self.board, &r),
                                 new_reviews_text(&r),
+                                joined(&changes),
+                            ),
+                        )
+                        .reference(format!("feature:{}", f.id))
+                        .notify(true),
+                    );
+                } else if !changes.is_empty() {
+                    self.post(
+                        ccc_msg(
+                            None,
+                            MessageKind::System,
+                            format!(
+                                "GitHub: {} の PR #{} が変わりました。{}{}",
+                                f.name,
+                                r.number,
+                                joined(&changes),
+                                changes_todo(&r),
                             ),
                         )
                         .reference(format!("feature:{}", f.id))
@@ -728,6 +765,51 @@ impl Hub {
         } else if let Ok(all) = self.board.pr_threads(f.id) {
             new_threads = all.iter().filter(|t| t.is_new()).map(|t| t.id).collect();
         }
+        // 先頭のコミットの変化（push。前の先頭が今の先頭の祖先でなければ force push）
+        let prev_head = prev
+            .as_ref()
+            .map(|r| r.head_sha.clone())
+            .filter(|h| !h.is_empty());
+        let head_change = match prev_head {
+            Some(old) if !info.head_sha.is_empty() && old != info.head_sha => {
+                let force = self
+                    .with_api(g, now, |api| {
+                        api.compare_status(&repo, &old, &info.head_sha)
+                    })
+                    .ok()
+                    .and_then(|st| match st.as_str() {
+                        "ahead" => Some(false),
+                        "diverged" | "behind" => Some(true),
+                        _ => None,
+                    });
+                Some(HeadChange {
+                    prev: old,
+                    now: info.head_sha.clone(),
+                    force,
+                })
+            }
+            _ => None,
+        };
+        let (head_seen_at, prev_head_sha, force_pushed) = match (&head_change, &prev) {
+            (Some(c), _) => (Some(now), Some(c.prev.clone()), c.force),
+            (None, Some(p)) if p.head_sha == info.head_sha => {
+                (p.head_seen_at, p.prev_head_sha.clone(), p.force_pushed)
+            }
+            _ => (Some(now), None, None),
+        };
+        // 衝突の有無（GitHub が計算中なら前の値を残す）
+        let prev_conflict = prev.as_ref().and_then(|r| r.conflict);
+        let conflict_now = if info.mergeable_state == "dirty" {
+            Some(true)
+        } else {
+            info.mergeable.map(|m| !m)
+        };
+        let conflict = conflict_now.or(prev_conflict);
+        let conflict_change = match (prev_conflict, conflict_now) {
+            (p, Some(true)) if p != Some(true) && info.state == "open" => Some(true),
+            (Some(true), Some(false)) => Some(false),
+            _ => None,
+        };
         let was_merged = prev.as_ref().is_some_and(|r| r.merged);
         let was_closed = prev.as_ref().is_some_and(|r| r.state == "closed");
         let rec = PrRead {
@@ -747,8 +829,30 @@ impl Hub {
             threads_at,
             error: None,
             wait_until: None,
+            base_sha: info.base_sha.clone(),
+            mergeable_state: info.mergeable_state.clone(),
+            conflict,
+            head_seen_at,
+            prev_head_sha,
+            force_pushed,
+            relation: ccc2_mcp::github::head_relation(
+                std::path::Path::new(&f.repo),
+                &f.name,
+                &info.head_sha,
+            )
+            .1
+            .label(),
         };
         self.board.save_pr_read(&rec).map_err(|e| e.to_string())?;
+        // feature_list の「PR の時点」を GitHub 上の先頭に合わせる
+        if f.state == FeatureState::InReview
+            && !info.head_sha.is_empty()
+            && f.pr_rev.as_deref() != Some(info.head_sha.as_str())
+        {
+            let _ =
+                self.board
+                    .set_feature_state(f.id, FeatureState::InReview, Some(&info.head_sha));
+        }
         // 記録した PR に URL が無ければ埋める
         if (f.pr_url.is_none() || f.pr_number.is_none())
             && let Some(p) = f.project_id.and_then(|id| self.board.get_project(id).ok())
@@ -769,6 +873,8 @@ impl Hub {
         self.shared.lock().unwrap().rev += 1;
         let new_reviews = pr_verdict::new_reviews(prev.as_ref().map(|r| &r.reviews), &rec.reviews);
         let verdicts = pr_verdict::latest_verdicts(&rec.reviews);
+        let dismissed =
+            pr_verdict::dismissed_approvals(prev.as_ref().map(|r| &r.reviews), &rec.reviews);
         Ok(ReadResult {
             number: n,
             new_threads,
@@ -777,6 +883,10 @@ impl Hub {
             verdicts,
             merged_now: info.merged && !was_merged,
             closed_now: info.state == "closed" && !info.merged && !was_closed,
+            head_change,
+            conflict_change,
+            dismissed,
+            rec,
         })
     }
 
@@ -1233,6 +1343,9 @@ fn new_change_requests(r: &ReadResult) -> Vec<&PrReview> {
 fn poll_todo(f: &Feature, g: &GithubSettings, r: &ReadResult) -> String {
     let changes = new_change_requests(r);
     if r.new_threads.is_empty() && changes.is_empty() {
+        if !r.dismissed.is_empty() {
+            return "マージの前に再承認が要ることを人間に伝えてください".into();
+        }
         if r.new_reviews.iter().any(|x| x.approved()) {
             return "承認されました。人間に伝えてください（マージは人間が GitHub で行います）"
                 .into();
@@ -1260,4 +1373,77 @@ fn poll_todo(f: &Feature, g: &GithubSettings, r: &ReadResult) -> String {
             "直す指摘があります。{body_only}review_fix の Epic を起こすか、人間に確かめてください"
         )
     }
+}
+
+/// 文の並びを「。」でつなぐ（末尾にも「。」。空なら空）。
+fn joined(list: &[String]) -> String {
+    list.iter().map(|x| format!("{x}。")).collect()
+}
+
+/// 今の GitHub 上の先頭・手元との関係・衝突の有無（読み直しの知らせに付ける）。
+fn head_state_text(f: &Feature, r: &ReadResult) -> String {
+    if r.rec.head_sha.is_empty() || r.rec.state != "open" || r.rec.merged {
+        return String::new();
+    }
+    format!(
+        "{}。",
+        ccc2_mcp::github::head_text(f, &r.rec).trim_start_matches('・')
+    )
+}
+
+/// 前に読んだときからの変化（先頭のコミット・衝突・承認の取り下げ）の文。
+fn changes_list(f: &Feature, r: &ReadResult) -> Vec<String> {
+    use ccc2_mcp::github::{head_relation, short_sha};
+    let mut out = vec![];
+    if let Some(c) = &r.head_change {
+        let (_, rel) = head_relation(std::path::Path::new(&f.repo), &f.name, &c.now);
+        out.push(format!(
+            "先頭のコミットが {} → {} に変わりました（{}）。手元の {}: {}",
+            short_sha(&c.prev),
+            short_sha(&c.now),
+            match c.force {
+                Some(true) => "force push",
+                Some(false) => "push",
+                None => "push。force push かは分かりません",
+            },
+            f.name,
+            rel.label()
+        ));
+    }
+    match r.conflict_change {
+        Some(true) => out.push(format!(
+            "base（{}）と衝突しています（GitHub の判定）",
+            r.rec.base_ref
+        )),
+        Some(false) => out.push("衝突が消えました".into()),
+        None => {}
+    }
+    if !r.dismissed.is_empty() {
+        let who: Vec<&str> = r.dismissed.iter().map(|d| d.author.as_str()).collect();
+        out.push(format!(
+            "{} の承認が取り下げられました（push で古い承認を外す設定と思われます）。マージには再承認が要ります",
+            who.join("・")
+        ));
+    }
+    out
+}
+
+/// 変化だけ（新しいレビュー・スレッドなし）の知らせの「次にすること」。
+fn changes_todo(r: &ReadResult) -> String {
+    let mut todo = vec![];
+    if r.conflict_change == Some(true) {
+        todo.push("衝突を直すには、手元で base を取り込むか載せ替えて push し直すことが要ります");
+    }
+    if r.head_change.is_some() {
+        todo.push(
+            "push を案内する前に、pr_status で GitHub 上の先頭と手元の関係を確かめてください",
+        );
+    }
+    if !r.dismissed.is_empty() {
+        todo.push("マージの前に再承認が要ることを人間に伝えてください");
+    }
+    if todo.is_empty() {
+        todo.push("必要なら人間に伝えてください");
+    }
+    todo.join("。")
 }

@@ -120,6 +120,61 @@ pub struct PrRead {
     pub error: Option<String>,
     /// rate limit で待つ時刻（ミリ秒）
     pub wait_until: Option<i64>,
+    /// base の先頭のコミット（GitHub 上）
+    #[serde(default)]
+    pub base_sha: String,
+    /// GitHub の mergeable_state（clean / dirty / blocked / behind / unstable / unknown など。読んだときのまま）
+    #[serde(default)]
+    pub mergeable_state: String,
+    /// 最後に分かった衝突の有無（Some(true) = 衝突あり）。GitHub が計算中のときは前の値を残す
+    #[serde(default)]
+    pub conflict: Option<bool>,
+    /// 今の先頭（head_sha）に初めて気づいた時刻（ミリ秒）
+    #[serde(default)]
+    pub head_seen_at: Option<i64>,
+    /// 前の先頭（先頭が変わったときの、その前の値）
+    #[serde(default)]
+    pub prev_head_sha: Option<String>,
+    /// 前の先頭から今の先頭への push が force push だったか（分からなければ None）
+    #[serde(default)]
+    pub force_pushed: Option<bool>,
+    /// 読んだ時点の、手元のブランチと GitHub 上の先頭の関係（画面に出す文。道具は読むたびに確かめ直す）
+    #[serde(default)]
+    pub relation: String,
+}
+
+impl PrRead {
+    /// GitHub が衝突の有無を計算中（開いている PR で、mergeable_state が unknown・空）。
+    pub fn conflict_computing(&self) -> bool {
+        self.state == "open"
+            && !self.merged
+            && matches!(self.mergeable_state.as_str(), "" | "unknown")
+    }
+
+    /// 衝突の有無の短い文（閉じた PR・まだ読んでいなければ空）。
+    pub fn conflict_text(&self) -> String {
+        if self.read_at.is_none() || self.state != "open" || self.merged {
+            return String::new();
+        }
+        let known = match self.conflict {
+            Some(true) => "衝突あり",
+            Some(false) => "衝突なし",
+            None => "",
+        };
+        if self.conflict_computing() {
+            if known.is_empty() {
+                "衝突: GitHub が計算中".into()
+            } else {
+                format!("衝突: GitHub が計算中（前回は{known}）")
+            }
+        } else if known.is_empty() {
+            String::new()
+        } else if self.mergeable_state == "behind" && self.conflict == Some(false) {
+            "衝突なし（base が先に進んでいる）".into()
+        } else {
+            known.into()
+        }
+    }
 }
 
 /// レビューのスレッド（番号は ccc2 の中の番号）。

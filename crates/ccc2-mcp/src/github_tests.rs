@@ -399,3 +399,91 @@ fn pr_status_and_pr_reviews_show_verdicts_even_without_threads() {
         "{t}"
     );
 }
+
+#[test]
+fn pr_status_and_feature_list_show_github_head_and_conflict() {
+    let s = setup();
+    let b = Board::open(&s.path).unwrap();
+    enable(&b, s.pid, |_| {});
+    b.set_feature_pr(s.feat, None, Some(19)).unwrap();
+    b.set_feature_state(s.feat, FeatureState::InReview, Some("abc"))
+        .unwrap();
+    let mut r = PrRead {
+        feature_id: s.feat,
+        repo: "example-org/example-repo".into(),
+        number: 19,
+        state: "open".into(),
+        read_at: Some(now_ms()),
+        head_sha: "def4567890abcdef".into(),
+        prev_head_sha: Some("abc1234567aaaa".into()),
+        head_seen_at: Some(now_ms()),
+        force_pushed: Some(true),
+        mergeable_state: "dirty".into(),
+        conflict: Some(true),
+        ..Default::default()
+    };
+    b.save_pr_read(&r).unwrap();
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    let (err, t) = call(&main, "pr_status", json!({"project": "p"}));
+    assert!(!err, "{t}");
+    assert!(
+        t.contains("GitHub 上の先頭 def4567890（手元との関係は分かりません（手元のリポジトリを読めません）。")
+            && t.contains("abc1234567 から変わった・force push）・衝突あり"),
+        "{t}"
+    );
+    let (err, t) = call(&main, "feature_list", json!({"project": "p"}));
+    assert!(
+        !err && t.contains("（GitHub 上の先頭 def4567890（") && t.contains("・衝突あり）"),
+        "{t}"
+    );
+    // GitHub が計算中なら前の値を添える
+    r.mergeable_state = "unknown".into();
+    b.save_pr_read(&r).unwrap();
+    let (_, t) = call(&main, "pr_status", json!({"project": "p"}));
+    assert!(t.contains("衝突: GitHub が計算中（前回は衝突あり）"), "{t}");
+}
+
+#[test]
+fn head_relation_tells_same_ahead_behind_and_diverged() {
+    use crate::github::{HeadRelation, head_relation};
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let git = |args: &[&str]| -> String {
+        let o = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(d)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "--allow-empty", "-q", "-m", "a"]);
+    let a = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "-b", "feat/a"]);
+    git(&["commit", "--allow-empty", "-q", "-m", "b"]);
+    let b = git(&["rev-parse", "HEAD"]);
+    assert_eq!(head_relation(d, "feat/a", &b).1, HeadRelation::Same);
+    // 手元が先（GitHub は a のまま）
+    assert_eq!(head_relation(d, "feat/a", &a).1, HeadRelation::LocalAhead);
+    // GitHub が先（手元は a に戻した）・食い違い（手元で別のコミット）
+    git(&["checkout", "-q", "main"]);
+    git(&["branch", "-q", "-f", "feat/a", &a]);
+    assert_eq!(head_relation(d, "feat/a", &b).1, HeadRelation::RemoteAhead);
+    git(&["checkout", "-q", "feat/a"]);
+    git(&["commit", "--allow-empty", "-q", "-m", "c"]);
+    assert_eq!(head_relation(d, "feat/a", &b).1, HeadRelation::Diverged);
+    assert!(head_relation(d, "feat/a", &b).1.needs_push());
+    // 手元に無いコミット・手元に無いブランチ
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        head_relation(d, "feat/a", missing).1,
+        HeadRelation::RemoteMissing
+    );
+    assert_eq!(head_relation(d, "feat/none", &b).1, HeadRelation::NoLocal);
+}

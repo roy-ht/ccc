@@ -117,6 +117,12 @@ pub struct PrInfo {
     pub body: String,
     /// 先頭のブランチ（fork なら `owner:branch`）
     pub head_label: String,
+    /// base の先頭のコミット
+    pub base_sha: String,
+    /// 衝突なくマージできるか（GitHub が計算中なら None）
+    pub mergeable: Option<bool>,
+    /// clean / dirty（衝突）/ blocked / behind / unstable / has_hooks / draft / unknown（計算中）
+    pub mergeable_state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -386,6 +392,18 @@ impl<'a> Api<'a> {
     pub fn pull(&self, repo: &Repo, number: i64) -> Result<(PrInfo, bool), ApiError> {
         let (v, changed) = self.get_cached(&repo.rest(&format!("/pulls/{number}")))?;
         Ok((pr_info(&v), changed))
+    }
+
+    /// `GET /compare/{base}...{head}` の status（identical / ahead / behind / diverged）。
+    /// 前の先頭から今の先頭へ、履歴が続いているか（force push でないか）を見るのに使う。
+    pub fn compare_status(&self, repo: &Repo, base: &str, head: &str) -> Result<String, ApiError> {
+        let (res, _) = self.send(
+            Method::Get,
+            &repo.rest(&format!("/compare/{base}...{head}?per_page=1")),
+            None,
+            None,
+        )?;
+        Ok(s(&Self::parse(&res)?["status"]))
     }
 
     /// `GET /pulls/{n}/reviews`。
@@ -676,6 +694,9 @@ pub fn pr_info(v: &Value) -> PrInfo {
         author: login(&v["user"]),
         body: s(&v["body"]),
         head_label: s(&v["head"]["label"]),
+        base_sha: s(&v["base"]["sha"]),
+        mergeable: v["mergeable"].as_bool(),
+        mergeable_state: s(&v["mergeable_state"]),
     }
 }
 

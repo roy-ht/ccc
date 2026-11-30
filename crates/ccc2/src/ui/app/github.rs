@@ -294,6 +294,45 @@ impl BoardApp {
                 ));
             }
             col = col.child(r);
+            // GitHub 上の先頭・手元との関係（読んだ時点）・衝突の有無
+            if let Some(rd) = read
+                .as_ref()
+                .filter(|r| r.read_at.is_some() && !r.head_sha.is_empty())
+                .filter(|r| r.state == "open" && !r.merged)
+            {
+                let conflict = rd.conflict_text();
+                let color = if rd.conflict_computing() {
+                    theme::dim()
+                } else if rd.conflict == Some(true) {
+                    theme::danger()
+                } else {
+                    theme::ok()
+                };
+                let mut head = format!(
+                    "GitHub 上の先頭 {}",
+                    ccc2_mcp::github::short_sha(&rd.head_sha)
+                );
+                if !rd.relation.is_empty() {
+                    head.push_str(&format!("（読んだ時点で{}）", rd.relation));
+                }
+                if rd.prev_head_sha.is_some() {
+                    head.push_str(&format!(
+                        "・{} に {} から変わった{}",
+                        ccc2_mcp::github::ago(rd.head_seen_at),
+                        ccc2_mcp::github::short_sha(rd.prev_head_sha.as_deref().unwrap_or("")),
+                        if rd.force_pushed == Some(true) {
+                            "（force push）"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                col = col.child(
+                    row()
+                        .when(!conflict.is_empty(), |d| d.child(chip(&conflict, color)))
+                        .child(div().text_color(theme::dim()).child(head)),
+                );
+            }
             if let Some(e) = read.as_ref().and_then(|r| r.error.clone()) {
                 col = col.child(div().text_color(theme::danger()).child(format!("⚠ {e}")));
             }

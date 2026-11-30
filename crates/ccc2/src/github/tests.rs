@@ -775,3 +775,130 @@ fn pr_url_of_another_repository_is_refused() {
     f.pr_url = Some("https://github.com/other-org/other/pull/3".into());
     assert!(Hub::pr_number(&f, &repo).unwrap_err().contains("違う"));
 }
+
+#[test]
+fn polling_tells_force_push_conflict_and_dismissed_approval() {
+    let mut t = setup(on(|g| g.polling = true), FeatureState::InReview, false);
+    // 例は架空のもの: 承認された PR に、人間が手で force push した。衝突も出た
+    let approved = r#"[{"id":7,"user":{"login":"reviewer"},"state":"APPROVED","body":"LGTM","submitted_at":"2026-11-27T00:00:00Z"}]"#;
+    let clean = PR.replace(
+        r#""user""#,
+        r#""mergeable":true,"mergeable_state":"clean","user""#,
+    );
+    full_read_with(&t.rec, &clean, approved, NO_THREADS);
+    t.hub.tick(1_000_000);
+    let n1 = messages(&t.hub).len();
+    let r = t.hub.board.pr_read(t.fid).unwrap().unwrap();
+    assert_eq!(
+        (r.conflict, r.mergeable_state.as_str()),
+        (Some(false), "clean")
+    );
+    assert_eq!(r.prev_head_sha, None);
+    // 先頭が変わり、衝突が出て、承認が取り下げられた
+    let dismissed = approved.replace("APPROVED", "DISMISSED");
+    let dirty = PR.replace("abc123", "def456").replace(
+        r#""user""#,
+        r#""mergeable":false,"mergeable_state":"dirty","user""#,
+    );
+    full_read_with(&t.rec, &dirty, &dismissed, NO_THREADS);
+    t.rec.reply(
+        Method::Get,
+        &format!("{BASE}/compare/abc123...def456?per_page=1"),
+        Response::json(200, r#"{"status":"diverged"}"#, &[]),
+    );
+    t.hub.tick(1_061_000);
+    let msgs = messages(&t.hub);
+    assert_eq!(msgs.len(), n1 + 1);
+    let last = msgs.last().unwrap();
+    assert!(
+        last.notify_main > 0
+            && last
+                .body
+                .contains("先頭のコミットが abc123 → def456 に変わりました（force push）")
+            && last.body.contains("base（main）と衝突しています")
+            && last.body.contains("reviewer の承認が取り下げられました")
+            && last.body.contains("再承認が要ります"),
+        "{}",
+        last.body
+    );
+    let r = t.hub.board.pr_read(t.fid).unwrap().unwrap();
+    assert_eq!(
+        (r.conflict, r.force_pushed, r.prev_head_sha.as_deref()),
+        (Some(true), Some(true), Some("abc123"))
+    );
+    // feature_list の「PR の時点」も GitHub 上の先頭になる
+    assert_eq!(
+        t.hub.board.get_feature(t.fid).unwrap().pr_rev.as_deref(),
+        Some("def456")
+    );
+    // GitHub が計算中（mergeable が null）なら知らせず、前の値を残す
+    let computing = PR.replace("abc123", "def456").replace(
+        r#""user""#,
+        r#""mergeable":null,"mergeable_state":"unknown","user""#,
+    );
+    full_read_with(&t.rec, &computing, &dismissed, NO_THREADS);
+    t.hub.tick(1_122_000);
+    assert_eq!(messages(&t.hub).len(), n1 + 1);
+    let r = t.hub.board.pr_read(t.fid).unwrap().unwrap();
+    assert_eq!(r.conflict, Some(true));
+    assert_eq!(r.prev_head_sha.as_deref(), Some("abc123"));
+    // 衝突が消えた（先頭は同じ・普通の push ではない）
+    let solved = PR.replace("abc123", "def456").replace(
+        r#""user""#,
+        r#""mergeable":true,"mergeable_state":"blocked","user""#,
+    );
+    full_read_with(&t.rec, &solved, &dismissed, NO_THREADS);
+    t.hub.tick(1_183_000);
+    let msgs = messages(&t.hub);
+    assert_eq!(msgs.len(), n1 + 2);
+    let last = msgs.last().unwrap();
+    assert!(
+        last.body.contains("が変わりました。衝突が消えました。")
+            && !last.body.contains("先頭のコミット"),
+        "{}",
+        last.body
+    );
+    // 普通の push（前の先頭が祖先）
+    let pushed = PR.replace("abc123", "fed789").replace(
+        r#""user""#,
+        r#""mergeable":true,"mergeable_state":"blocked","user""#,
+    );
+    full_read_with(&t.rec, &pushed, &dismissed, NO_THREADS);
+    t.rec.reply(
+        Method::Get,
+        &format!("{BASE}/compare/def456...fed789?per_page=1"),
+        Response::json(200, r#"{"status":"ahead"}"#, &[]),
+    );
+    t.hub.tick(1_244_000);
+    let last = messages(&t.hub).pop().unwrap();
+    assert!(
+        last.body.contains("def456 → fed789 に変わりました（push）")
+            && last.body.contains("pr_status で GitHub 上の先頭")
+            && !last.body.contains("衝突"),
+        "{}",
+        last.body
+    );
+    assert_no_token(&t.hub);
+    assert_eq!(t.rec.writes(), 0);
+}
+
+#[test]
+fn refresh_tells_github_head_and_conflict() {
+    let mut t = setup(on(|_| {}), FeatureState::InReview, false);
+    let pr = PR.replace(
+        r#""user""#,
+        r#""mergeable":true,"mergeable_state":"clean","user""#,
+    );
+    full_read(&t.rec, &pr);
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
+    t.hub.tick(1_000_000);
+    let last = messages(&t.hub).pop().unwrap();
+    assert!(
+        last.body.contains("GitHub 上の先頭 abc123（") && last.body.contains("・衝突なし。"),
+        "{}",
+        last.body
+    );
+}

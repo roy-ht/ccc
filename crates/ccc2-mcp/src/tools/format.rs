@@ -647,6 +647,13 @@ fn feature_line(board: &Board, f: &Feature, depth: usize) -> Result<String, Stri
         if !v.is_empty() {
             s.push_str(&format!("（判定: {v}）"));
         }
+        // GitHub 上の先頭・手元との関係・衝突の有無（開いている PR だけ）
+        if r.read_at.is_some() && !r.head_sha.is_empty() && r.state == "open" && !r.merged {
+            s.push_str(&format!(
+                "（{}）",
+                crate::github::head_text(f, &r).trim_start_matches('・')
+            ));
+        }
     }
     if let Some(u) = &f.pr_url {
         s.push_str(&format!(" {u}"));
