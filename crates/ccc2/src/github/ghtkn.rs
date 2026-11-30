@@ -93,6 +93,8 @@ pub struct GhtknView {
     pub gave_up: Option<String>,
     /// unlock の窓を出す
     pub unlock_wanted: bool,
+    /// 窓で「後で」を押した（locked のままでも出し直さない。unlock 済み・止まった・起動し直したと分かったら戻す）
+    pub unlock_dismissed: bool,
     pub unlock_busy: bool,
     pub unlock_error: Option<String>,
     pub unlock_fails: u32,
@@ -290,11 +292,12 @@ pub fn apply_status(g: &mut GhtknView, st: Result<AgentStatus, StatusError>) {
                     refresh: s.refresh_token_enabled,
                 }
             };
-            if s.locked && g.wanted {
+            if s.locked && g.wanted && !g.unlock_dismissed {
                 g.unlock_wanted = true;
             }
             if !s.locked {
                 g.unlock_wanted = false;
+                g.unlock_dismissed = false;
                 g.unlock_fails = 0;
                 g.unlock_error = None;
             }
@@ -302,6 +305,7 @@ pub fn apply_status(g: &mut GhtknView, st: Result<AgentStatus, StatusError>) {
         Err(StatusError::NotRunning) => {
             g.agent = AgentState::NotRunning;
             g.agent_version = None;
+            g.unlock_dismissed = false;
         }
         Err(e @ StatusError::Unsupported(_)) => {
             g.agent = AgentState::Unsupported {
@@ -346,6 +350,7 @@ fn start_agent(now: i64) {
             g.started_pid = Some(pid);
             g.agent = AgentState::Locked { initialized: true };
             g.unlock_wanted = true;
+            g.unlock_dismissed = false;
             let _ = std::fs::write(
                 state_file(),
                 serde_json::to_string(&Started { pid, at: now }).unwrap_or_default(),
@@ -490,14 +495,21 @@ pub fn apply_unlock(g: &mut GhtknView, r: UnlockResult) {
     }
 }
 
-/// 窓の「後で」: パスフレーズの間違いの数を戻して窓を閉じる（次に locked と分かったら、また出す）。
+/// 窓の「後で」: パスフレーズの間違いの数を戻して窓を閉じる。locked のままの確かめ直しでは出し直さない
+/// （画面の「unlock…」で開ける。agent が unlock された・止まった・起動し直した後に locked と分かったら、また出す）。
 pub fn dismiss_unlock() {
     let v = view();
     let mut g = v.lock().unwrap();
+    dismiss(&mut g);
+    bump(&mut g);
+}
+
+/// 「後で」を状態にする（試験できるよう分ける）。
+pub fn dismiss(g: &mut GhtknView) {
+    g.unlock_dismissed = true;
     g.unlock_wanted = false;
     g.unlock_fails = 0;
     g.unlock_error = None;
-    bump(&mut g);
 }
 
 /// 「GitHub にログイン（ghtkn）」: 人間が押したときだけ device flow を始める。
@@ -628,5 +640,55 @@ mod tests {
         g.cli_version = Some("0.5.0".into());
         g.agent_version = Some("0.4.2".into());
         assert!(g.version_mismatch());
+    }
+    // 見本の答え（架空の値）。unlock 済みの agent は omitempty で locked を返さない
+    const UNLOCKED: &str = r#"{"protocol_version":1,"version":"0.0.1","ok":true,"count":2,"initialized":true,"refresh_token_enabled":true,"refresh_token_ttl":3600}"#;
+    const LOCKED: &str =
+        r#"{"protocol_version":1,"version":"0.0.1","ok":true,"locked":true,"initialized":true}"#;
+
+    #[test]
+    fn unlocked_status_without_locked_field_closes_the_window() {
+        let mut g = GhtknView {
+            wanted: true,
+            ..Default::default()
+        };
+        apply_status(&mut g, gk::parse_status(UNLOCKED));
+        assert_eq!(g.agent, AgentState::Unlocked { refresh: true });
+        assert!(!g.unlock_wanted);
+        // 何度確かめ直しても出ない
+        apply_status(&mut g, gk::parse_status(UNLOCKED));
+        assert!(!g.unlock_wanted);
+        // 窓が出ていても、unlock 済みと分かれば閉じる
+        g.unlock_wanted = true;
+        apply_status(&mut g, gk::parse_status(UNLOCKED));
+        assert!(!g.unlock_wanted);
+    }
+
+    #[test]
+    fn locked_status_opens_the_window_and_later_respects_dismiss() {
+        let mut g = GhtknView {
+            wanted: true,
+            ..Default::default()
+        };
+        apply_status(&mut g, gk::parse_status(LOCKED));
+        assert_eq!(g.agent, AgentState::Locked { initialized: true });
+        assert!(g.unlock_wanted);
+        // 「後で」: locked のままの確かめ直しでは出し直さない
+        dismiss(&mut g);
+        apply_status(&mut g, gk::parse_status(LOCKED));
+        assert!(!g.unlock_wanted);
+        // unlock された後に、また locked になったら出す
+        apply_status(&mut g, gk::parse_status(UNLOCKED));
+        apply_status(&mut g, gk::parse_status(LOCKED));
+        assert!(g.unlock_wanted);
+        // agent が止まって起動し直し、locked と分かったときも出す
+        dismiss(&mut g);
+        apply_status(&mut g, Err(StatusError::NotRunning));
+        apply_status(&mut g, gk::parse_status(LOCKED));
+        assert!(g.unlock_wanted);
+        // 支えを使わない設定なら出さない
+        let mut off = GhtknView::default();
+        apply_status(&mut off, gk::parse_status(LOCKED));
+        assert!(!off.unlock_wanted);
     }
 }

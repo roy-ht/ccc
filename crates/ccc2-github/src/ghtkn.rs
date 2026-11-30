@@ -102,8 +102,9 @@ pub fn parse_status(line: &str) -> Result<AgentStatus, StatusError> {
             v["error"].as_str().unwrap_or("ok=false").to_string(),
         ));
     }
+    // agent（Go）は bool を omitempty で返すので、項目が無いのは false（unlock 済みなら locked が来ない）
     Ok(AgentStatus {
-        locked: v["locked"].as_bool().unwrap_or(true),
+        locked: v["locked"].as_bool().unwrap_or(false),
         initialized: v["initialized"].as_bool().unwrap_or(false),
         version: v["version"].as_str().unwrap_or("").to_string(),
         protocol_version: pv,

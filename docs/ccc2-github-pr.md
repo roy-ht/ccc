@@ -70,7 +70,10 @@ ghtkn の取り方を使う Project があると、ブランチの画面の上�
   GUI が開いている間だけ 10 分に 3 回まで起動し直す。0 で終われば人間が止めたとみなす（帯の「起動する」で起動し直せる）
 - ccc2 を終えても既定で止めない（`stop_on_exit: true` の取り方があれば、ccc2 が起動した agent だけ止める）
 - **unlock**: locked と分かると unlock の窓が出る（帯の「unlock…」でも開く）。初めて（initialized=false）は新しいパスフレーズを 2 回。
-  ccc2 は pty の中で `ghtkn agent unlock --enable-refresh` を動かし、プロンプトにパスフレーズを書いたらすぐ消す。5 回違えば止める（「後で」で戻る）
+  ccc2 は pty の中で `ghtkn agent unlock --enable-refresh` を動かし、プロンプトにパスフレーズを書いたらすぐ消す。5 回違えば止める（「後で」で戻る）。
+  「後で」を押した後は、locked のままの確かめ直しでは窓を出し直さない（帯の「unlock…」で開ける）。agent が unlock された・止まった・
+  ccc2 が起動し直した後に locked と分かれば、また出す。STATUS の答えの bool は Go の omitempty で false のとき省かれるので、
+  `locked` が無い答えは unlock 済みと読む
 - **ログイン**: 帯の「GitHub にログイン（ghtkn）」を押したときだけ `GHTKN_OPEN_BROWSER=false ghtkn auth [app]` を動かし、コード・URL・残り時間を窓に出す
 - CLI と agent の版が違えば「起動し直す」が出る（stop → start → unlock。人間が押したときだけ）
 - ghtkn が refresh の失敗の警告（漏れたかもしれない）を出したら、Main session に目立つ知らせを出す

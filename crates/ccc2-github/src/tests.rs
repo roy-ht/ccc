@@ -654,6 +654,13 @@ fn ghtkn_socket_path_and_status() {
     );
     let st = crate::ghtkn::parse_status(r#"{"ok":true,"locked":false,"initialized":true,"version":"0.4.2","protocol_version":1,"refresh_token_enabled":true}"#).unwrap();
     assert!(!st.locked && st.refresh_token_enabled);
+    // omitempty: unlock 済みの agent は locked を返さない（架空の値）
+    let st = crate::ghtkn::parse_status(r#"{"protocol_version":1,"version":"0.0.1","ok":true,"count":1,"initialized":true,"refresh_token_enabled":true,"refresh_token_ttl":3600}"#).unwrap();
+    assert!(!st.locked && st.initialized && st.refresh_token_enabled);
+    // false の項目はすべて省かれる
+    let st =
+        crate::ghtkn::parse_status(r#"{"protocol_version":1,"ok":true,"locked":true}"#).unwrap();
+    assert!(st.locked && !st.initialized && !st.refresh_token_enabled);
     assert_eq!(
         crate::ghtkn::parse_status(r#"{"ok":true,"protocol_version":2}"#),
         Err(crate::ghtkn::StatusError::Unsupported(2))
