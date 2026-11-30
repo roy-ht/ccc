@@ -196,10 +196,30 @@ impl ChatModel {
         let ChatItems {
             items, ids, focus, ..
         } = c;
+        // 見ている位置（一番上の行の鍵と、その行の中の位置）。最下段（行の数の位置）にいるときは覚えない
+        let top = list.logical_scroll_top();
+        let anchor = (self.agent == agent && top.item_ix < self.ids.len())
+            .then(|| (self.ids[top.item_ix].0, top.offset_in_item));
         if self.agent != agent || list.item_count() != self.ids.len() {
             list.splice_focusable(0..list.item_count(), focus);
         } else {
-            let (old, new) = (&self.ids, &ids);
+            let mut old = &self.ids[..];
+            let mut new = &ids[..];
+            // 前の端: 読む範囲（直近の件数）がずれて先頭の行が抜けた・足された分を先に合わせる。
+            // 前後の共通の部分だけで比べると、先頭が違うだけで全体を入れ替え、位置が先頭に戻ってしまう
+            let mut base = 0;
+            if let (Some(o), Some(n)) = (old.first(), new.first())
+                && o.0 != n.0
+            {
+                if let Some(k) = old.iter().position(|x| x.0 == n.0) {
+                    list.splice(0..k, 0);
+                    old = &old[k..];
+                } else if let Some(k) = new.iter().position(|x| x.0 == o.0) {
+                    list.splice_focusable(0..0, focus[..k].iter().cloned());
+                    new = &new[k..];
+                    base = k;
+                }
+            }
             let head = old
                 .iter()
                 .zip(new.iter())
@@ -213,21 +233,34 @@ impl ChatModel {
                 .count();
             if head + tail < old.len() || head + tail < new.len() {
                 list.splice_focusable(
-                    head..old.len() - tail,
-                    focus[head..new.len() - tail].iter().cloned(),
+                    base + head..base + old.len() - tail,
+                    focus[base + head..base + new.len() - tail].iter().cloned(),
                 );
             }
             let changed = |i: usize, j: usize| old[i].1 != new[j].1;
             for i in 0..head {
                 if changed(i, i) {
-                    list.remeasure_items(i..i + 1);
+                    list.remeasure_items(base + i..base + i + 1);
                 }
             }
             for t in 0..tail {
                 let (i, j) = (old.len() - 1 - t, new.len() - 1 - t);
                 if changed(i, j) {
-                    list.remeasure_items(j..j + 1);
+                    list.remeasure_items(base + j..base + j + 1);
                 }
+            }
+        }
+        // 入れ替えた範囲に見ている行が入ると、list は位置をその範囲の先頭に戻す。
+        // 同じ鍵の行が残っていれば、その行の同じ位置に戻す
+        if let Some((key, offset_in_item)) = anchor
+            && let Some(j) = ids.iter().position(|x| x.0 == key)
+        {
+            let now = list.logical_scroll_top();
+            if now.item_ix != j || now.offset_in_item != offset_in_item {
+                list.scroll_to(gpui::ListOffset {
+                    item_ix: j,
+                    offset_in_item,
+                });
             }
         }
         self.agent = agent.to_string();
@@ -1865,6 +1898,131 @@ mod tests {
         f.wheel(10.);
         assert!(f.tick(true, true, false, false).scroll);
         assert!(f.follow);
+    }
+
+    /// 発言の鍵 `keys` を並べた ChatItems（中身はどれも同じ行）。
+    fn items_of(keys: impl IntoIterator<Item = i64>) -> ChatItems {
+        let ids: Vec<(i64, u64)> = keys.into_iter().map(|k| (k, 0)).collect();
+        ChatItems {
+            items: ids.iter().map(|_| Item::Done).collect(),
+            focus: ids.iter().map(|_| None).collect(),
+            ids,
+            slots: HashMap::new(),
+        }
+    }
+
+    /// 会話の欄の list と並び（Main の「すべて」のように、直近 `n` 件の窓を並べる）。
+    struct Pane {
+        model: ChatModel,
+        list: gpui::ListState,
+        follow: ChatFollow,
+        last: i64,
+        n: i64,
+    }
+
+    impl Pane {
+        fn new(n: i64) -> Pane {
+            let mut p = Pane {
+                model: ChatModel::default(),
+                list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)),
+                follow: ChatFollow::default(),
+                last: n,
+                n,
+            };
+            p.render();
+            p.list.scroll_to_end();
+            p
+        }
+
+        fn render(&mut self) {
+            let keys = (self.last - self.n + 1..=self.last).map(|m| m * PARTS);
+            self.model.sync(launch::MAIN, items_of(keys), &self.list);
+        }
+
+        /// 新しい発言が届いた（chat_tick → 描き直し）。`at_bottom` は前に描いたときに最下段にいたか。
+        fn arrive(&mut self, at_bottom: bool) {
+            self.last += 1;
+            if self.follow.tick(false, true, at_bottom, false).scroll {
+                self.list.scroll_to_end();
+            }
+            self.render();
+        }
+
+        /// 見ている一番上の行の発言の番号と、行の中の位置。
+        fn top(&self) -> (i64, Pixels) {
+            let t = self.list.logical_scroll_top();
+            let key = self.model.ids.get(t.item_ix).map_or(-1, |x| x.0 / PARTS);
+            (key, t.offset_in_item)
+        }
+    }
+
+    #[test]
+    fn jump_then_new_message_keeps_position() {
+        // 直近 300 件の窓。答え待ちのフォームの位置（発言 250 の行）へ移った（apply_form_jump と同じ操作）
+        let mut p = Pane::new(300);
+        p.follow.hold();
+        p.list.scroll_to(gpui::ListOffset {
+            item_ix: 249,
+            offset_in_item: px(12.),
+        });
+        assert_eq!(p.top(), (250, px(12.)));
+        // 新しい発言が何件届いても（窓の先頭の発言が抜けても）、同じ行の同じ位置を見たまま
+        for _ in 0..3 {
+            p.arrive(false);
+            assert_eq!(p.top(), (250, px(12.)));
+        }
+        assert_eq!(p.list.logical_scroll_top().item_ix, 246);
+        // 新しい発言があることは「最新へ」で知らせる
+        assert!(p.follow.unseen && !p.follow.follow);
+        // 窓が無い（先頭が抜けない）並びでも同じ
+        let mut q = Pane::new(5);
+        q.follow.hold();
+        q.list.scroll_to(gpui::ListOffset {
+            item_ix: 2,
+            offset_in_item: px(0.),
+        });
+        q.last += 1;
+        q.follow.tick(false, true, false, false);
+        q.model.sync(
+            launch::MAIN,
+            items_of((1..=q.last).map(|m| m * PARTS)),
+            &q.list,
+        );
+        assert_eq!(q.top(), (3, px(0.)));
+    }
+
+    #[test]
+    fn new_message_at_bottom_scrolls_to_latest() {
+        let mut p = Pane::new(300);
+        for _ in 0..3 {
+            p.arrive(true);
+            // 最下段（行の数の位置）へ送られる
+            assert_eq!(p.list.logical_scroll_top().item_ix, p.list.item_count());
+            assert_eq!(p.list.item_count(), 300);
+        }
+        assert!(p.follow.follow && !p.follow.unseen);
+    }
+
+    #[test]
+    fn sync_keeps_measured_rows_when_window_slides() {
+        // 窓の先頭が抜けて後ろに足されるときは、抜けた行・足した行だけを入れ替える（全体を入れ替えない）
+        let mut p = Pane::new(4);
+        p.list.scroll_to(gpui::ListOffset {
+            item_ix: 1,
+            offset_in_item: px(0.),
+        });
+        p.last += 1;
+        p.render();
+        assert_eq!(p.top(), (2, px(0.)));
+        assert_eq!(p.list.item_count(), 4);
+        // 先頭に足された（古い発言を読み足した）ときも、見ている行を保つ
+        p.model.sync(
+            launch::MAIN,
+            items_of((0..=p.last).map(|m| m * PARTS)),
+            &p.list,
+        );
+        assert_eq!(p.top(), (2, px(0.)));
+        assert_eq!(p.list.item_count(), 6);
     }
 
     #[test]
