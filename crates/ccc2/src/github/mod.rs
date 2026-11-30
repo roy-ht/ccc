@@ -17,7 +17,7 @@ pub mod transport;
 
 use crate::config::GithubAccount;
 use crate::msg::{CccMsg, ccc_msg};
-use ccc2_board::github::{GH_CREATE, GH_REFRESH, GH_SEND, GH_SOURCE};
+use ccc2_board::github::{GH_CREATE, GH_REFRESH, GH_SEND, GH_SETTLED, GH_SOURCE};
 use ccc2_board::pr_verdict::PrReview;
 use ccc2_board::*;
 use ccc2_github::api::{Api, ApiError, Auth, Etags};
@@ -295,6 +295,8 @@ pub struct Hub {
     wait_until: HashMap<String, i64>,
     /// 取り方ごとに、Main に知らせた状態の種類（同じものは 2 度知らせない）
     told: HashMap<String, String>,
+    /// マージの片付けで分岐元を取ってこられなかったと知らせたフィーチャーブランチ（同じ失敗は 2 度知らせない）
+    settle_failed: std::collections::HashSet<i64>,
     pub shared: HubRef,
 }
 
@@ -309,6 +311,7 @@ impl Hub {
             polled: HashMap::new(),
             wait_until: HashMap::new(),
             told: HashMap::new(),
+            settle_failed: Default::default(),
             shared,
         }
     }
@@ -569,7 +572,7 @@ impl Hub {
                         .reference(format!("feature:{}", f.id))
                         .notify(true),
                     );
-                    self.tell_merged(f, &r);
+                    self.tell_merged(p, g, f, &r, now);
                 }
                 Err(e) => self.post(
                     ccc_msg(
@@ -591,17 +594,18 @@ impl Hub {
         {
             return;
         }
-        if self
-            .board
-            .pr_read(f.id)
-            .ok()
-            .flatten()
-            .is_some_and(|r| r.merged || r.state == "closed")
-        {
+        let read = self.board.pr_read(f.id).ok().flatten();
+        let last = self.polled.get(&f.id).copied().unwrap_or(0);
+        let due = now - last >= g.interval() as i64 * 1000 && !self.rate_limited(g, now);
+        if read.as_ref().is_some_and(|r| r.merged) {
+            // マージ済みと分かったのに確定できていない（分岐元を取れなかった）: 間隔ごとに取り直す
+            if due && !self.settled(f.id) {
+                self.polled.insert(f.id, now);
+                self.settle_merged(p, g, f, now);
+            }
             return;
         }
-        let last = self.polled.get(&f.id).copied().unwrap_or(0);
-        if now - last < g.interval() as i64 * 1000 || self.rate_limited(g, now) {
+        if read.as_ref().is_some_and(|r| r.state == "closed") || !due {
             return;
         }
         self.polled.insert(f.id, now);
@@ -650,7 +654,7 @@ impl Hub {
                         .notify(true),
                     );
                 }
-                self.tell_merged(f, &r);
+                self.tell_merged(p, g, f, &r, now);
             }
             Err(e) => eprintln!("ccc2: GitHub: {} の PR を読めません: {e}", f.name),
         }
@@ -660,20 +664,16 @@ impl Hub {
         self.wait_until.get(g.source()).is_some_and(|u| now < *u)
     }
 
-    fn tell_merged(&self, f: &Feature, r: &ReadResult) {
+    fn tell_merged(
+        &mut self,
+        p: &Project,
+        g: &GithubSettings,
+        f: &Feature,
+        r: &ReadResult,
+        now: i64,
+    ) {
         if r.merged_now && f.state == FeatureState::InReview {
-            self.post(
-                ccc_msg(
-                    None,
-                    MessageKind::System,
-                    format!(
-                        "GitHub: {} の PR #{} はマージされました。手元の分岐元を pull すると ccc2 がマージ済みと確定します（確定は人間か Main session: feature_update(state=merged)）",
-                        f.name, r.number
-                    ),
-                )
-                .reference(format!("feature:{}", f.id))
-                .notify(true),
-            );
+            self.settle_merged(p, g, f, now);
         } else if r.closed_now && f.state == FeatureState::InReview {
             self.post(
                 ccc_msg(
@@ -688,6 +688,111 @@ impl Hub {
                 .notify(true),
             );
         }
+    }
+
+    /// マージの片付けを済ませたか（確定したか、確定できないと Main に知らせた）。
+    fn settled(&self, fid: i64) -> bool {
+        self.board
+            .get_meta(&format!("{GH_SETTLED}{fid}"))
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// GitHub でマージされた PR のブランチを片付ける（人間の pull を待たない）。
+    /// ccc2 が GitHub から分岐元を取ってきて（`refs/ccc/<board>/github/<分岐元>`）、マージ済みに確定し、
+    /// 子を載せ替える。手元の分岐元は安全なときだけ fast-forward で進める。
+    /// 確定できなければ（後継が決まらないなど）、Main に知らせて任せる。取ってこられなければ次の見回りでやり直す。
+    pub fn settle_merged(&mut self, p: &Project, g: &GithubSettings, f: &Feature, now: i64) {
+        let key = format!("{GH_SETTLED}{}", f.id);
+        let Some(read) = self.board.pr_read(f.id).ok().flatten() else {
+            return;
+        };
+        let n = read.number;
+        let parent = f.parent_id.and_then(|id| self.board.get_feature(id).ok());
+        let tell = |hub: &Hub, kind: MessageKind, text: String| {
+            hub.post(
+                ccc_msg(None, kind, text)
+                    .reference(format!("feature:{}", f.id))
+                    .notify(true),
+            );
+        };
+        let ask_main = |hub: &Hub, why: &str| {
+            let _ = hub.board.set_meta(&key, &now.to_string());
+            let head = hub.env.pusher.head(std::path::Path::new(&f.repo), &f.name);
+            let _ = hub.board.set_feature_merged_hint(f.id, head.as_deref());
+            tell(
+                hub,
+                MessageKind::Decision,
+                format!(
+                    "GitHub: {} の PR #{n} はマージされました。ただし ccc2 は自動では確定できませんでした: {why}。後継のブランチを決めて、画面の「マージを確定…」か feature_update(state=merged, successor=…) で確定してください",
+                    f.name
+                ),
+            );
+        };
+        let Some(parent) = parent else {
+            return ask_main(self, "分岐元が分かりません");
+        };
+        if !read.base_ref.is_empty() && read.base_ref != parent.name {
+            return ask_main(
+                self,
+                &format!(
+                    "PR の base（{}）が ccc2 の分岐元（{}）と違います",
+                    read.base_ref, parent.name
+                ),
+            );
+        }
+        let (repo, local) = match self
+            .repo_of(p, g)
+            .and_then(|r| ccc2_mcp::features::project_repo(p).map(|l| (r, l)))
+        {
+            Ok(v) => v,
+            Err(e) => return ask_main(self, &e),
+        };
+        let bid = self.board.board_id().unwrap_or_default();
+        let fetched = format!("refs/ccc/{bid}/github/{}", parent.name);
+        let spec = FetchSpec {
+            dir: local.root.clone(),
+            url: repo.https_url(),
+            refspecs: vec![format!("+refs/heads/{}:{fetched}", parent.name)],
+        };
+        if let Err(e) = self.with_token(g, now, |t, pusher| pusher.fetch(t, &spec)) {
+            // 1 度だけ知らせて、次の見回りでやり直す
+            if self.settle_failed.insert(f.id) {
+                tell(
+                    self,
+                    MessageKind::Failure,
+                    format!(
+                        "GitHub: {} の PR #{n} はマージされましたが、GitHub から {} を取ってこられませんでした（{e}）。次の見回りでやり直します",
+                        f.name, parent.name
+                    ),
+                );
+            }
+            return;
+        }
+        self.settle_failed.remove(&f.id);
+        match ccc2_mcp::features::confirm_merged_fetched(&self.board, p, f, &fetched, "ccc") {
+            Ok((text, not_advanced)) => {
+                let _ = self.board.set_meta(&key, &now.to_string());
+                let local_text = match not_advanced {
+                    None => format!("手元の {} も GitHub の先頭まで進めました", parent.name),
+                    Some(why) => format!(
+                        "手元の {0} は進めていません（{why}）。確定と載せ替えは GitHub から取ってきた {0} で行いました",
+                        parent.name
+                    ),
+                };
+                tell(
+                    self,
+                    MessageKind::System,
+                    format!(
+                        "GitHub: {} の PR #{n} はマージされました。ccc2 が GitHub から {} を取ってきて確かめ、片付けました。{local_text}。{text}",
+                        f.name, parent.name
+                    ),
+                );
+            }
+            Err(why) => ask_main(self, &why),
+        }
+        self.shared.lock().unwrap().rev += 1;
     }
 
     /// PR を読んで Task Board に置く。REST は ETag 付き。変化があったとき・`force`・5 分ごとにスレッドを読む。

@@ -556,6 +556,9 @@ impl BoardApp {
             chip("古い default の登録", theme::warn())
         } else if trunk {
             chip("default", feature_color(f))
+        } else if ccc2_mcp::github::merge_pending(&self.board, f) {
+            // マージされたと分かっていて確定していない間は「レビュー待ち」と出さない
+            chip("マージ済み（確定待ち）", theme::warn())
         } else {
             chip(f.state.label(), feature_color(f))
         };

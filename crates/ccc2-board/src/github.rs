@@ -19,6 +19,8 @@ pub const GH_CREATE: &str = "github.create:";
 pub const GH_SOURCE: &str = "github.source:";
 /// review_fix の Epic の対象のスレッド（`epic.pr_threads:<epic_id>`。値は番号の JSON 配列）
 pub const EPIC_PR_THREADS: &str = "epic.pr_threads:";
+/// GitHub でマージされた PR のブランチの片付け（分岐元を取ってきて確定）を済ませた印（`github.settled:<feature_id>`。値は時刻）
+pub const GH_SETTLED: &str = "github.settled:";
 /// ghtkn の agent の状態（`github.ghtkn`。値は JSON。ccc2 本体が書く。画面と道具が読む）
 pub const GH_GHTKN: &str = "github.ghtkn";
 

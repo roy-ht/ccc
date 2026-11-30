@@ -902,3 +902,257 @@ fn refresh_tells_github_head_and_conflict() {
         last.body
     );
 }
+
+/// マージの片付けの試験の舞台: 手元のリポジトリ（main・feat/a・その上の feat/c）と、
+/// feat/a を main へ squash でマージした偽物の GitHub（手元を複製したリポジトリ）。
+struct MergeStage {
+    t: T,
+    local: tempfile::TempDir,
+    _remote: tempfile::TempDir,
+    pid: i64,
+    fid: i64,
+    child: i64,
+    remote_main: String,
+}
+
+fn gitc(dir: &std::path::Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn merge_stage() -> MergeStage {
+    let local = tempfile::tempdir().unwrap();
+    let ld = local.path();
+    gitc(ld, &["init", "-q", "-b", "main"]);
+    std::fs::write(ld.join("a.txt"), "1\n").unwrap();
+    gitc(ld, &["add", "."]);
+    gitc(ld, &["commit", "-q", "-m", "base"]);
+    let fork = gitc(ld, &["rev-parse", "HEAD"]);
+    gitc(ld, &["checkout", "-q", "-b", "feat/a"]);
+    std::fs::write(ld.join("b.txt"), "b\n").unwrap();
+    gitc(ld, &["add", "."]);
+    gitc(ld, &["commit", "-q", "-m", "a"]);
+    let a_head = gitc(ld, &["rev-parse", "HEAD"]);
+    gitc(ld, &["checkout", "-q", "-b", "feat/c"]);
+    std::fs::write(ld.join("c.txt"), "c\n").unwrap();
+    gitc(ld, &["add", "."]);
+    gitc(ld, &["commit", "-q", "-m", "c"]);
+    gitc(ld, &["checkout", "-q", "main"]);
+    // 偽物の GitHub: feat/a を main へ squash でマージした
+    let remote = tempfile::tempdir().unwrap();
+    let rd = remote.path().join("r");
+    gitc(
+        remote.path(),
+        &["clone", "-q", &ld.display().to_string(), "r"],
+    );
+    gitc(&rd, &["merge", "-q", "--squash", "origin/feat/a"]);
+    gitc(&rd, &["commit", "-q", "-m", "A (#19)"]);
+    let remote_main = gitc(&rd, &["rev-parse", "HEAD"]);
+    let ls = ld.canonicalize().unwrap().display().to_string();
+    let mut t = setup(on(|_| {}), FeatureState::InReview, false);
+    *t.push.remote.lock().unwrap() = Some(rd.clone());
+    let b = &t.hub.board;
+    let p = b
+        .create_project(&NewProject {
+            name: "q".into(),
+            dir: ls.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    b.set_project_github(p.id, &on(|_| {})).unwrap();
+    let trunk = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: ls.clone(),
+            name: "main".into(),
+            kind: Some(FeatureKind::Trunk),
+            ..Default::default()
+        })
+        .unwrap();
+    let f = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: ls.clone(),
+            name: "feat/a".into(),
+            parent_id: Some(trunk.id),
+            ..Default::default()
+        })
+        .unwrap();
+    b.set_feature_fork(f.id, Some(trunk.id), &fork).unwrap();
+    let c = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: ls,
+            name: "feat/c".into(),
+            parent_id: Some(f.id),
+            ..Default::default()
+        })
+        .unwrap();
+    b.set_feature_fork(c.id, Some(f.id), &a_head).unwrap();
+    b.set_feature_pr(
+        f.id,
+        Some("https://github.com/example-org/example-repo/pull/19"),
+        Some(19),
+    )
+    .unwrap();
+    b.set_feature_state(f.id, FeatureState::InReview, Some(&a_head))
+        .unwrap();
+    let pr = format!(
+        r#"{{"number":19,"state":"closed","merged":true,"title":"A","html_url":"https://github.com/example-org/example-repo/pull/19","head":{{"ref":"feat/a","sha":"{a_head}"}},"base":{{"ref":"main","sha":"{remote_main}"}},"user":{{"login":"alice"}}}}"#
+    );
+    full_read_with(&t.rec, &pr, "[]", NO_THREADS);
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", f.id), "1")
+        .unwrap();
+    MergeStage {
+        pid: p.id,
+        fid: f.id,
+        child: c.id,
+        remote_main,
+        local,
+        _remote: remote,
+        t,
+    }
+}
+
+#[test]
+fn merged_pr_is_settled_without_pull_and_local_trunk_is_fast_forwarded() {
+    let mut m = merge_stage();
+    let _ = m.pid;
+    m.t.hub.tick(1_000_000);
+    let b = &m.t.hub.board;
+    let f = b.get_feature(m.fid).unwrap();
+    assert_eq!(f.state, FeatureState::Merged);
+    // 手元の main（開いていて変更なし）は GitHub の先頭まで進んだ
+    assert_eq!(gitc(m.local.path(), &["rev-parse", "main"]), m.remote_main);
+    let last = messages(&m.t.hub)
+        .into_iter()
+        .rfind(|x| x.body.contains("片付けました"))
+        .unwrap();
+    assert!(
+        last.notify_main > 0
+            && last
+                .body
+                .contains("手元の main も GitHub の先頭まで進めました"),
+        "{}",
+        last.body
+    );
+    // 子は main へ付け替え、載せ替えを頼んだ（手元の main の上に載せるので、載せ替えの先は付けない）
+    let c = b.get_feature(m.child).unwrap();
+    assert_eq!(c.parent_id, f.parent_id);
+    assert!(
+        b.get_meta(&format!(
+            "{}{}",
+            ccc2_mcp::features::RESTACK_REQUEST,
+            m.child
+        ))
+        .unwrap()
+        .is_some()
+    );
+    assert!(
+        b.get_meta(&format!("{}{}", ccc2_mcp::features::RESTACK_ONTO, m.child))
+            .unwrap()
+            .is_none()
+    );
+    assert!(!ccc2_mcp::github::merge_pending(b, &f));
+    assert_eq!(m.t.rec.writes(), 0);
+    assert_no_token(&m.t.hub);
+}
+
+#[test]
+fn merged_pr_is_settled_on_the_fetched_trunk_when_local_trunk_is_dirty() {
+    let mut m = merge_stage();
+    let before = gitc(m.local.path(), &["rev-parse", "main"]);
+    std::fs::write(m.local.path().join("a.txt"), "書きかけ\n").unwrap();
+    m.t.hub.tick(1_000_000);
+    let b = &m.t.hub.board;
+    assert_eq!(b.get_feature(m.fid).unwrap().state, FeatureState::Merged);
+    // 手元の main には触れない
+    assert_eq!(gitc(m.local.path(), &["rev-parse", "main"]), before);
+    let last = messages(&m.t.hub)
+        .into_iter()
+        .rfind(|x| x.body.contains("片付けました"))
+        .unwrap();
+    assert!(
+        last.body.contains("手元の main は進めていません")
+            && last.body.contains("コミットしていない変更")
+            && last
+                .body
+                .contains("GitHub から取ってきた main で行いました"),
+        "{}",
+        last.body
+    );
+    // 子は取ってきた main の先頭の上に載せ替わる
+    let onto_key = format!("{}{}", ccc2_mcp::features::RESTACK_ONTO, m.child);
+    assert_eq!(
+        b.get_meta(&onto_key).unwrap().as_deref(),
+        Some(m.remote_main.as_str())
+    );
+    let c = b.get_feature(m.child).unwrap();
+    let r = ccc2_mcp::features::restack(b, &c).unwrap();
+    assert!(
+        r.texts
+            .iter()
+            .any(|t| t.contains("GitHub から取ってきた main の先頭")),
+        "{:?}",
+        r.texts
+    );
+    let new_c = gitc(m.local.path(), &["rev-parse", "feat/c"]);
+    assert_eq!(
+        gitc(m.local.path(), &["rev-parse", &format!("{new_c}~1")]),
+        m.remote_main
+    );
+    assert!(b.get_meta(&onto_key).unwrap().is_none());
+}
+
+#[test]
+fn merged_pr_that_cannot_be_settled_is_left_to_main_and_shown_as_pending() {
+    let mut m = merge_stage();
+    // 後継が決まらない: 子が 2 つあり、feat/a に動いている Epic が残っている
+    let b = &m.t.hub.board;
+    let f = b.get_feature(m.fid).unwrap();
+    b.add_feature(&NewFeature {
+        project_id: Some(m.pid),
+        repo: f.repo.clone(),
+        name: "feat/d".into(),
+        parent_id: Some(f.id),
+        ..Default::default()
+    })
+    .unwrap();
+    b.create_epic(&NewEpic {
+        project_id: Some(m.pid),
+        base_branch: Some("feat/a".into()),
+        review_fix: true,
+        ..NewEpic::new("残り", "feat/a の指摘を直す")
+    })
+    .unwrap();
+    m.t.hub.tick(1_000_000);
+    let b = &m.t.hub.board;
+    let f = b.get_feature(m.fid).unwrap();
+    assert_eq!(f.state, FeatureState::InReview);
+    assert!(ccc2_mcp::github::merge_pending(b, &f));
+    assert_eq!(
+        ccc2_mcp::github::state_label(b, &f),
+        "マージ済み（確定待ち）"
+    );
+    let last = messages(&m.t.hub)
+        .into_iter()
+        .rfind(|x| x.body.contains("自動では確定できませんでした"))
+        .unwrap();
+    assert!(
+        last.notify_main > 0 && last.body.contains("successor"),
+        "{}",
+        last.body
+    );
+}

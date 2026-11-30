@@ -635,7 +635,12 @@ fn feature_line(board: &Board, f: &Feature, depth: usize) -> Result<String, Stri
             )
         })
         .collect();
-    let mut s = format!("{}- {} [{}]", "  ".repeat(depth), f.name, f.state_label());
+    let mut s = format!(
+        "{}- {} [{}]",
+        "  ".repeat(depth),
+        f.name,
+        crate::github::state_label(board, f)
+    );
     if let Some(n) = f.pr_number {
         s.push_str(&format!(" PR #{n}"));
     }

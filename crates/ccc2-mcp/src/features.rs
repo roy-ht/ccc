@@ -15,6 +15,9 @@ use std::path::Path;
 
 /// 載せ替えの頼みの meta のキーの頭（後ろにフィーチャーブランチの番号）。
 pub const RESTACK_REQUEST: &str = "features.restack:";
+/// 載せ替えの先（`features.restack_onto:<feature_id>`。値はコミット）。分岐元が GitHub でマージされ、
+/// ccc2 が取ってきた分岐元の先頭へ手元の分岐元を進められなかったとき、その先頭の上に載せ替える
+pub const RESTACK_ONTO: &str = "features.restack_onto:";
 /// 載せ替えの衝突を直す Epic を起こしたときの、元の先頭（後ろにフィーチャーブランチの番号）。
 const RESTACK_FROM: &str = "features.restack_from:";
 /// 同じ Change・ブランチの直しを、自動で起こすのをやめる失敗の回数。
@@ -184,7 +187,73 @@ pub fn confirm_merged(
         if f.state == FeatureState::Merged {
             return retarget_after_merge(board, p, &f, successor);
         }
-        confirm_merged_inner(board, p, &f, successor, force, by)
+        confirm_merged_inner(board, p, &f, successor, force, by, None)
+    })
+}
+
+/// GitHub でマージされた PR のブランチ `f` を、ccc2 が GitHub から取ってきた分岐元（`fetched` の ref）で確定する。
+/// 手元の分岐元は、安全なとき（GitHub の先頭へ前に進めるだけで済み、開いている作業ディレクトリに
+/// コミットしていない変更が無い）だけ fast-forward で進める。進めなかったら、確定と子の載せ替えは取ってきた先頭で行う。
+/// （確定の文, 手元の分岐元を進めなかった理由）を返す。確定できなければ Err（理由）。
+pub fn confirm_merged_fetched(
+    board: &Board,
+    p: &Project,
+    f: &Feature,
+    fetched: &str,
+    by: &str,
+) -> Result<(String, Option<String>), String> {
+    crate::shared::with_shared(board, p, || {
+        let f = fresh(board, f)?;
+        if f.state.is_finished() {
+            return Ok((format!("{} はもう{}です", f.name, f.state_label()), None));
+        }
+        let repo = project_repo(p)?;
+        let parent = f
+            .parent_id
+            .map(|id| board.get_feature(id))
+            .transpose()
+            .map_err(e)?
+            .ok_or_else(|| format!("{} の分岐元が分かりません", f.name))?;
+        let to = repo.rev(fetched).map_err(e)?;
+        let not_advanced = advance_trunk(&repo, &parent.name, &to)?;
+        let onto = not_advanced.as_ref().map(|_| fetched);
+        let t = confirm_merged_inner(board, p, &f, None, false, by, onto)?;
+        Ok((t, not_advanced))
+    })
+}
+
+/// 手元のブランチ `name` を `to` へ fast-forward で進める。進めなかったら理由を返す。
+fn advance_trunk(repo: &Repo, name: &str, to: &str) -> Result<Option<String>, String> {
+    let full = format!("refs/heads/{name}");
+    let Some(from) = repo.try_rev(&full) else {
+        return Ok(Some(format!("手元に {name} がありません")));
+    };
+    if from == to {
+        return Ok(None);
+    }
+    if !repo.is_ancestor(&from, to).map_err(e)? {
+        return Ok(Some(format!(
+            "手元の {name} に GitHub に無いコミットがあり、前に進めるだけでは済みません"
+        )));
+    }
+    if let Some(dir) = repo.worktree_of(&full).map_err(e)? {
+        let files = Repo { root: dir.clone() }.uncommitted().map_err(e)?;
+        if !files.is_empty() {
+            return Ok(Some(format!(
+                "{name} を開いている {} にコミットしていない変更があります（{}）",
+                dir.display(),
+                files.join(", ")
+            )));
+        }
+    }
+    Ok(match repo.advance_branch(name, &from, to).map_err(e)? {
+        ccc2_stack::Advance::Done => None,
+        ccc2_stack::Advance::Dirty(dir, files) => Some(format!(
+            "{name} を開いている {} に進めると上書きされる変更があります（{}）",
+            dir.display(),
+            files.join(", ")
+        )),
+        ccc2_stack::Advance::Moved => Some(format!("{name} が途中で動きました")),
     })
 }
 
@@ -487,6 +556,7 @@ fn confirm_merged_inner(
     successor: Option<&str>,
     force: bool,
     by: &str,
+    onto: Option<&str>,
 ) -> Result<String, String> {
     if f.is_trunk() || f.state.is_finished() {
         return Err(format!("{} は{}です", f.name, f.state_label()));
@@ -499,7 +569,15 @@ fn confirm_merged_inner(
         .map_err(e)?
         .ok_or_else(|| format!("{} の分岐元が分かりません", f.name))?;
     let head = repo.rev(&format!("refs/heads/{}", f.name)).map_err(e)?;
-    let merged = repo.branch_merged_into(&parent.name, &f.name).map_err(e)?;
+    // `onto`: ccc2 が GitHub から取ってきた分岐元（手元の分岐元を進められなかったとき）。無ければ手元の分岐元
+    let base_rev = onto.unwrap_or(&parent.name);
+    let merged = repo.branch_merged_into(base_rev, &f.name).map_err(e)?;
+    if merged.is_none() && onto.is_some() {
+        return Err(format!(
+            "GitHub から取ってきた {} に {} の中身が入っていません",
+            parent.name, f.name
+        ));
+    }
     if merged.is_none() && !force {
         return Err(format!(
             "手元の {} に {} の中身が入っていません。人間に {} を最新にしてもらってから（git pull。ccc2 は fetch しません）、もう一度知らせてください。入っていないままマージ済みにするなら force=true（子は載せ替えません）",
@@ -572,6 +650,11 @@ fn confirm_merged_inner(
             )
             .map_err(e)?;
         if merged.is_some() {
+            if let Some(o) = onto {
+                board
+                    .set_meta(&format!("{RESTACK_ONTO}{}", k.id), &repo.rev(o).map_err(e)?)
+                    .map_err(e)?;
+            }
             board
                 .set_meta(&format!("{RESTACK_REQUEST}{}", k.id), by)
                 .map_err(e)?;
@@ -582,7 +665,9 @@ fn confirm_merged_inner(
             "子のフィーチャーブランチ {} の分岐元を {} にしました{}",
             kids.iter().map(|k| k.name.clone()).collect::<Vec<_>>().join("・"),
             parent.name,
-            if merged.is_some() {
+            if merged.is_some() && onto.is_some() {
+                "。ccc2 が GitHub から取ってきた分岐元の先頭の上に載せ替えて、結果を知らせます"
+            } else if merged.is_some() {
                 "。ccc2 が載せ替えて、結果を知らせます"
             } else {
                 "（まだ載せ替えていません。分岐元を最新にしてから feature_restack で載せ替えてください）"
@@ -682,19 +767,39 @@ fn restack_one(board: &Board, f: &Feature, out: &mut RestackReport) -> Result<()
             notify,
         ))
     };
-    match repo
-        .restack_branch(&f.name, &fork, &parent.name, &backup)
+    let onto_key = format!("{RESTACK_ONTO}{}", f.id);
+    let onto = board
+        .get_meta(&onto_key)
         .map_err(e)?
-    {
+        .filter(|r| repo.try_rev(r).is_some());
+    let onto_name = match &onto {
+        Some(r) => format!(
+            "GitHub から取ってきた {} の先頭 {}",
+            parent.name,
+            &r[..r.len().min(10)]
+        ),
+        None => format!("{} の今の先頭", parent.name),
+    };
+    let result = repo
+        .restack_branch(
+            &f.name,
+            &fork,
+            onto.as_deref().unwrap_or(&parent.name),
+            &backup,
+        )
+        .map_err(e)?;
+    if !matches!(result, Restack::Dirty(..)) {
+        board.delete_meta(&onto_key).map_err(e)?;
+    }
+    match result {
         Restack::UpToDate(_) => {}
         Restack::Done { old, new, onto } => {
             board
                 .set_feature_fork(f.id, Some(parent.id), &onto)
                 .map_err(e)?;
             let mut t = format!(
-                "{} を {} の今の先頭の上に載せ替えました（{} → {}。古い先頭は {} に残しています）",
+                "{} を {onto_name} の上に載せ替えました（{} → {}。古い先頭は {} に残しています）",
                 f.name,
-                parent.name,
                 &old[..old.len().min(10)],
                 &new[..new.len().min(10)],
                 backup
@@ -1041,7 +1146,7 @@ fn detect_one(board: &Board, p: &Project, id: i64, out: &mut Vec<String>) -> Res
             .map_err(e)?;
         // マージされたと分かったら自動で確定し、子の載せ替えまで行う（人間の判断。設計 5.1）。
         // 後継のブランチが決まらない（残っている Epic・成果があり、子が 1 つでない）ときだけ人間に聞く
-        match confirm_merged_inner(board, p, &f, None, false, "ccc") {
+        match confirm_merged_inner(board, p, &f, None, false, "ccc", None) {
             Ok(t) => {
                 out.push(format!(
                     "PR がマージされたので自動で確定しました（{}）。{t}",

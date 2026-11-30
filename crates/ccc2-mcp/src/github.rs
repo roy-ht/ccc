@@ -200,6 +200,21 @@ pub fn source_label(board: &Board, name: &str) -> String {
     format!("{name}（{label}）")
 }
 
+/// マージされたと分かっていて、まだマージ済みに確定していない（レビュー待ちのまま）。
+pub fn merge_pending(board: &Board, f: &Feature) -> bool {
+    f.state == FeatureState::InReview
+        && (f.merged_hint.is_some() || board.pr_read(f.id).ok().flatten().is_some_and(|r| r.merged))
+}
+
+/// 状態の名前（マージされたと分かっていて確定していない間は「マージ済み（確定待ち）」）。
+pub fn state_label(board: &Board, f: &Feature) -> String {
+    if merge_pending(board, f) {
+        "マージ済み（確定待ち）".into()
+    } else {
+        f.state_label().to_string()
+    }
+}
+
 /// 手元のブランチと GitHub 上の PR の先頭の関係。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadRelation {
@@ -325,7 +340,7 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
     let new = threads.iter().filter(|t| t.is_new()).count();
     let drafts = board.list_pr_drafts(f.id).map_err(e)?;
     let open_drafts = drafts.iter().filter(|d| d.state.is_open()).count();
-    let mut s = format!("- {} [{}]", f.name, f.state_label());
+    let mut s = format!("- {} [{}]", f.name, state_label(board, f));
     match (&r, f.pr_number) {
         (Some(r), _) if r.number > 0 => {
             let st = if r.merged {
