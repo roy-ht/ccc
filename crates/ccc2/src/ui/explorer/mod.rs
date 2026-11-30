@@ -195,6 +195,10 @@ enum DocItem {
     Block(Block),
     /// 画像だけの段落（代わりの文字と場所）
     Images(Vec<(String, ImgSrc)>),
+    /// mermaid のコードブロック（描けなければ元のコードブロックを出す）
+    Mermaid(Block),
+    /// 文書に直接書いた `<svg>…</svg>`（元の文字）
+    Svg(String),
 }
 
 enum MenuKind {
@@ -828,6 +832,37 @@ impl Explorer {
                         row.into_any_element()
                     }
                     DocItem::Block(b) => block_view(sel, b, &mut |s| key(s), sep),
+                    DocItem::Mermaid(b) => {
+                        let Block::Code { text, .. } = b else {
+                            unreachable!()
+                        };
+                        let bg = crate::ui::diagram::hex(theme::card());
+                        match crate::ui::diagram::mermaid(text, theme_is_dark(), &bg) {
+                            Ok(fig) => figure_box(&fig, theme::card()),
+                            Err(why) => failed(
+                                &format!("mermaid の図（{}）", crate::ui::diagram::mermaid_kind(text)),
+                                &why,
+                                block_view(sel, b, &mut |s| key(s), sep),
+                            ),
+                        }
+                    }
+                    DocItem::Svg(text) => match crate::ui::diagram::svg(text) {
+                        // 色を決めていない SVG が多い（黒い線・文字）ので、テーマによらず白い地に置く
+                        Ok(fig) => figure_box(&fig, gpui::rgb(0xffffff)),
+                        Err(why) => failed(
+                            "SVG",
+                            &why,
+                            block_view(
+                                sel,
+                                &Block::Code {
+                                    lang: "svg".into(),
+                                    text: text.clone(),
+                                },
+                                &mut |s| key(s),
+                                sep,
+                            ),
+                        ),
+                    },
                 };
                 div().pb_2().child(el).into_any_element()
             })
@@ -993,6 +1028,41 @@ impl Explorer {
 }
 
 /// Markdown の 1 まとまりを描く（文字は `sel` に登録して選べるようにする）。
+/// 今のテーマが暗いか（地の色の明るさで決める）。
+fn theme_is_dark() -> bool {
+    let c = theme::card();
+    0.299 * c.r + 0.587 * c.g + 0.114 * c.b < 0.5
+}
+
+/// 描いた図を、地の色の付いた枠に置く。
+fn figure_box(fig: &crate::ui::diagram::Figure, bg: gpui::Rgba) -> AnyElement {
+    div()
+        .p_2()
+        .rounded_md()
+        .bg(bg)
+        .border_1()
+        .border_color(theme::border())
+        .max_w_full()
+        .child(crate::ui::diagram::view(fig, PREVIEW_IMG_MAX_H))
+        .into_any_element()
+}
+
+/// 描けなかった図（印と理由、その下に元の文字）。
+fn failed(what: &str, why: &str, source: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::warn())
+                .child(format!("⚠ {what}を描けませんでした: {why}")),
+        )
+        .child(source)
+        .into_any_element()
+}
+
 fn block_view(
     sel: &Selection,
     b: &Block,
@@ -1452,5 +1522,23 @@ mod tests {
         assert_eq!(b[0].1, ImgSrc::Remote("https://example.com/x.png".into()));
         assert_eq!(b[1].1, ImgSrc::Missing("none.png".into()));
         assert_eq!(doc[3].1, 6..7);
+    }
+
+    #[test]
+    fn preview_picks_mermaid_and_inline_svg() {
+        let root = Path::new("/r");
+        let src = "```mermaid\ngraph TD; A-->B\n```\n\n<svg width=\"1\" height=\"1\">\n<rect/>\n\n</svg>\n\n本文\n\n<svg 閉じない\n\n終わり";
+        let doc = build_doc(src, &root.join("a.md"), root);
+        assert!(matches!(doc[0].0, DocItem::Mermaid(_)));
+        // 空行をはさんでも </svg> までを 1 つにする
+        let DocItem::Svg(t) = &doc[1].0 else {
+            panic!("SVG")
+        };
+        assert!(t.ends_with("</svg>"));
+        assert_eq!(doc[1].1, 4..8);
+        assert!(matches!(doc[2].0, DocItem::Block(Block::Para(_))));
+        // 閉じていない <svg> はふつうの段落のまま
+        assert!(matches!(doc[3].0, DocItem::Block(Block::Para(_))));
+        assert_eq!(doc.len(), 5);
     }
 }

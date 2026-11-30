@@ -135,6 +135,17 @@ pub fn thumb(id: impl Into<SharedString>, path: &Path, alt: &str, max_h: f32) ->
         format!("{label}（押すと Finder で場所を示します）")
     };
     let body: gpui::AnyElement = match probed {
+        // SVG は外を指す参照・動く仕組みを取り除いてから描く。色を決めていないものが多いので白い地に置く
+        Probe::Ok(_) if is_svg(path) => match crate::ui::diagram::svg_file(path) {
+            Ok(fig) => div()
+                .p_1()
+                .rounded_sm()
+                .bg(gpui::rgb(0xffffff))
+                .max_w_full()
+                .child(crate::ui::diagram::view(&fig, max_h))
+                .into_any_element(),
+            Err(why) => notice(&format!("🖼 SVG を描けませんでした（{why}）: {label}")),
+        },
         Probe::Ok(dims) => {
             let fallback = {
                 move || {
@@ -189,6 +200,11 @@ pub fn thumb(id: impl Into<SharedString>, path: &Path, alt: &str, max_h: f32) ->
         .into_any_element()
 }
 
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+}
+
 fn notice(text: &str) -> gpui::AnyElement {
     div()
         .px_2()
@@ -217,6 +233,10 @@ pub fn open(path: PathBuf, cx: &mut App) {
         }
     };
     // 窓は画像の大きさ（ただし画面に収まる大きさまで）。はみ出す分は窓の中でスクロールする
+    let svg = is_svg(&path)
+        .then(|| crate::ui::diagram::svg_file(&path).ok())
+        .flatten();
+    let dims = dims.or(svg.as_ref().map(|f| (f.w as u32, f.h as u32)));
     let (w, h) = dims.map_or((800., 600.), |(w, h)| (w as f32, h as f32));
     let display = cx
         .primary_display()
@@ -243,7 +263,7 @@ pub fn open(path: PathBuf, cx: &mut App) {
             }),
             ..Default::default()
         },
-        |_, cx| cx.new(|_| ImageWindow { path, dims }),
+        |_, cx| cx.new(|_| ImageWindow { path, dims, svg }),
     );
 }
 
@@ -251,11 +271,24 @@ pub fn open(path: PathBuf, cx: &mut App) {
 pub struct ImageWindow {
     path: PathBuf,
     dims: Option<(u32, u32)>,
+    /// SVG は取り除いた後に描いたもの（ファイルを直に読ませない）
+    svg: Option<crate::ui::diagram::Figure>,
 }
 
 impl Render for ImageWindow {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let image = img(self.path.clone()).with_fallback(|| {
+        let source = match (&self.svg, is_svg(&self.path)) {
+            (Some(f), _) => gpui::ImageSource::Render(f.image.clone()),
+            (None, true) => {
+                return div()
+                    .p_4()
+                    .text_color(theme::warn())
+                    .child("SVG を描けませんでした")
+                    .into_any_element();
+            }
+            (None, false) => self.path.clone().into(),
+        };
+        let image = img(source).with_fallback(|| {
             div()
                 .p_4()
                 .text_color(theme::warn())
@@ -271,8 +304,13 @@ impl Render for ImageWindow {
             .id("image-window")
             .size_full()
             .overflow_scroll()
-            .bg(theme::bg())
+            .bg(if self.svg.is_some() {
+                gpui::rgb(0xffffff)
+            } else {
+                theme::bg()
+            })
             .child(div().flex_none().child(image))
+            .into_any_element()
     }
 }
 

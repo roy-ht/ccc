@@ -61,41 +61,79 @@ pub(super) fn resolve_local(root: &Path, doc: &Path, link: &str) -> Option<PathB
     p.starts_with(root).then_some(p)
 }
 
-/// プレビューのまとまりを作る（画像だけの段落は画像にする）。
+/// プレビューのまとまりを作る（画像だけの段落は画像に、mermaid のコードブロックと直接書いた
+/// `<svg>` は図にする）。
 pub(super) fn build_doc(src: &str, path: &Path, root: &Path) -> Vec<(DocItem, Range<usize>)> {
     let lines: Vec<&str> = src.lines().collect();
-    markdown::parse_lines(src)
-        .into_iter()
-        .map(|(b, r)| {
-            if matches!(b, Block::Para(_)) {
-                let imgs: Option<Vec<(String, String)>> = lines
-                    .get(r.clone())
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|l| markdown::images_only(l))
-                    .collect::<Option<Vec<_>>>()
-                    .map(|v| v.into_iter().flatten().collect());
-                if let Some(imgs) = imgs {
-                    let items = imgs
-                        .into_iter()
-                        .map(|(alt, url)| {
-                            let src = if url.starts_with("http://") || url.starts_with("https://") {
-                                ImgSrc::Remote(url)
-                            } else {
-                                match resolve_local(root, path, &url) {
-                                    Some(p) if p.is_file() => ImgSrc::Local(p),
-                                    _ => ImgSrc::Missing(url),
-                                }
-                            };
-                            (alt, src)
-                        })
-                        .collect();
-                    return (DocItem::Images(items), r);
-                }
-            }
-            (DocItem::Block(b), r)
-        })
-        .collect()
+    let blocks = markdown::parse_lines(src);
+    let closes = |r: &Range<usize>| {
+        lines
+            .get(r.clone())
+            .unwrap_or_default()
+            .iter()
+            .any(|l| l.contains("</svg>"))
+    };
+    let mut out = vec![];
+    let mut i = 0;
+    while i < blocks.len() {
+        let (b, r) = &blocks[i];
+        i += 1;
+        // 直接書いた <svg>：</svg> のある行までのまとまりを 1 つにする（閉じていなければふつうに出す）
+        if matches!(b, Block::Para(_))
+            && lines
+                .get(r.start)
+                .is_some_and(|l| l.trim_start().starts_with("<svg"))
+            && let Some(last) = (i - 1..blocks.len()).find(|&j| closes(&blocks[j].1))
+        {
+            let range = r.start..blocks[last].1.end;
+            out.push((DocItem::Svg(lines[range.clone()].join("\n")), range));
+            i = last + 1;
+            continue;
+        }
+        out.push((
+            item(
+                b.clone(),
+                lines.get(r.clone()).unwrap_or_default(),
+                path,
+                root,
+            ),
+            r.clone(),
+        ));
+    }
+    out
+}
+
+/// 1 つのまとまり（`src` はその元の文字の行）。
+fn item(b: Block, src: &[&str], path: &Path, root: &Path) -> DocItem {
+    if let Block::Code { lang, .. } = &b
+        && lang.eq_ignore_ascii_case("mermaid")
+    {
+        return DocItem::Mermaid(b);
+    }
+    if matches!(b, Block::Para(_))
+        && let Some(imgs) = src
+            .iter()
+            .map(|l| markdown::images_only(l))
+            .collect::<Option<Vec<_>>>()
+    {
+        let items = imgs
+            .into_iter()
+            .flatten()
+            .map(|(alt, url)| {
+                let src = if url.starts_with("http://") || url.starts_with("https://") {
+                    ImgSrc::Remote(url)
+                } else {
+                    match resolve_local(root, path, &url) {
+                        Some(p) if p.is_file() => ImgSrc::Local(p),
+                        _ => ImgSrc::Missing(url),
+                    }
+                };
+                (alt, src)
+            })
+            .collect();
+        return DocItem::Images(items);
+    }
+    DocItem::Block(b)
 }
 
 /// コードブロックの言語名（引用の ``` の後ろに付ける）。

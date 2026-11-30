@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::SystemTime;
 
 /// 描いた図（画面での大きさは `w`×`h`。画像はその 2 倍の画素で描いてある）。
 #[derive(Clone)]
