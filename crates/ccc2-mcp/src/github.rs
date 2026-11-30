@@ -38,7 +38,7 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
             vec![
                 tool(
                     "pr_status",
-                    "フィーチャーブランチの PR の状態（開いている・マージ済み）、未解決のスレッドの数と前に知らせてから増えたもの、最後に読んだ時刻、トークンの取り方の状態、下書きの数を読む。ccc2 が最後に読んだ結果で、GitHub には問い合わせない（すぐ読み直すなら pr_refresh）。feature を省くと、その Project の PR のあるブランチをすべて。",
+                    "フィーチャーブランチの PR の状態（開いている・マージ済み）、レビューの判定（人ごとの最新の承認・変更の求めと本文の要点。本文だけの承認も出る）、未解決のスレッドの数と前に知らせてから増えたもの、最後に読んだ時刻、トークンの取り方の状態、下書きの数を読む。ccc2 が最後に読んだ結果で、GitHub には問い合わせない（すぐ読み直すなら pr_refresh）。feature を省くと、その Project の PR のあるブランチをすべて。",
                     json!({"project": s("Project の名前"), "feature": s("フィーチャーブランチの名前（省略可）")}),
                     &["project"],
                 ),
@@ -79,7 +79,7 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
                 ),
                 tool(
                     "pr_reviews",
-                    "当て先の PR のレビュー本体（状態・本文）と、会話欄のコメント。",
+                    "当て先の PR のレビュー（人ごとの最新の判定と、送った順のレビューの判定・本文。行のスレッドの無い本文だけの変更の求めも直す対象）と、会話欄のコメント。",
                     json!({}),
                     &[],
                 ),
@@ -222,6 +222,17 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
         (_, Some(n)) => s.push_str(&format!(" PR #{n}")),
         _ => s.push_str(" PR なし"),
     }
+    let verdicts = r
+        .as_ref()
+        .map(|r| pr_verdict::latest_verdicts(&r.reviews))
+        .unwrap_or_default();
+    if r.as_ref().is_some_and(|r| r.read_at.is_some()) {
+        let v = pr_verdict::verdicts_line(&verdicts);
+        s.push_str(&format!(
+            "・判定: {}",
+            if v.is_empty() { "まだ無し" } else { &v }
+        ));
+    }
     s.push_str(&format!(
         "・未解決 {unresolved} 件（新しい {new} 件）・最後に読んだ {}・取り方 {}",
         ago(r.as_ref().and_then(|r| r.read_at)),
@@ -240,6 +251,20 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
         .is_some()
     {
         s.push_str("・読み直しを待っています");
+    }
+    for v in &verdicts {
+        let gist = v.gist(80);
+        s.push_str(&format!(
+            "\n  - {} {}（{}）{}",
+            v.author,
+            v.label(),
+            v.submitted_at,
+            if gist.is_empty() {
+                String::new()
+            } else {
+                format!(": {gist}")
+            }
+        ));
     }
     Ok(s)
 }
@@ -445,18 +470,26 @@ fn reviews_text(board: &Board, f: &Feature) -> Result<String, String> {
         return Ok(format!("{} の PR はまだ読んでいません", f.name));
     };
     let mut out = format!(
-        "PR #{} {}（最後に読んだ {}）\n\n## レビュー\n",
+        "PR #{} {}（最後に読んだ {}）\n\n## 人ごとの最新の判定\n",
         r.number,
         r.title,
         ago(r.read_at)
     );
-    for v in r.reviews.as_array().into_iter().flatten() {
+    let verdicts = pr_verdict::latest_verdicts(&r.reviews);
+    if verdicts.is_empty() {
+        out.push_str("- まだ無し\n");
+    }
+    for v in &verdicts {
+        out.push_str(&format!("- {} [{}]\n", v.author, v.label()));
+    }
+    out.push_str("\n## レビュー（送った順。本文だけの変更の求めも直す対象）\n");
+    for v in pr_verdict::parse_reviews(&r.reviews) {
         out.push_str(&format!(
             "- {} [{}]（{}）{}\n",
-            v["author"].as_str().unwrap_or(""),
-            v["state"].as_str().unwrap_or(""),
-            v["submitted_at"].as_str().unwrap_or(""),
-            match v["body"].as_str().unwrap_or("").trim() {
+            v.author,
+            v.label(),
+            v.submitted_at,
+            match v.body.trim() {
                 "" => String::new(),
                 b => format!(": {}", b.replace('\n', "\n  ")),
             }

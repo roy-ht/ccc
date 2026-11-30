@@ -339,3 +339,63 @@ fn epic_create_pr_threads_needs_review_fix() {
     );
     assert!(err && t.contains("review_fix"), "{t}");
 }
+
+#[test]
+fn pr_status_and_pr_reviews_show_verdicts_even_without_threads() {
+    let s = setup();
+    let b = Board::open(&s.path).unwrap();
+    enable(&b, s.pid, |_| {});
+    b.set_feature_pr(s.feat, None, Some(19)).unwrap();
+    b.set_feature_state(s.feat, FeatureState::InReview, Some("abc"))
+        .unwrap();
+    // 例は架空のもの: 本文だけの承認と、本文だけの変更の求め（行のスレッドは無い）
+    b.save_pr_read(&PrRead {
+        feature_id: s.feat,
+        repo: "example-org/example-repo".into(),
+        number: 19,
+        state: "open".into(),
+        read_at: Some(now_ms()),
+        reviews: json!([
+            {"id": 1, "author": "alice", "state": "COMMENTED", "body": "", "submitted_at": "2026-11-26T00:00:00Z"},
+            {"id": 2, "author": "alice", "state": "APPROVED", "body": "LGTM", "submitted_at": "2026-11-27T00:00:00Z"},
+            {"id": 3, "author": "bob", "state": "CHANGES_REQUESTED", "body": "名前を変えてください\n理由は…", "submitted_at": "2026-11-28T00:00:00Z"}
+        ]),
+        ..Default::default()
+    })
+    .unwrap();
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    let (err, t) = call(&main, "pr_status", json!({"project": "p"}));
+    assert!(!err, "{t}");
+    assert!(
+        t.contains("判定: alice 承認・bob 変更を求める・未解決 0 件")
+            && t.contains("- alice 承認（2026-11-27T00:00:00Z）: LGTM")
+            && t.contains("- bob 変更を求める（2026-11-28T00:00:00Z）: 名前を変えてください"),
+        "{t}"
+    );
+    let (err, t) = call(&main, "feature_list", json!({"project": "p"}));
+    assert!(
+        !err && t.contains("PR #19（判定: alice 承認・bob 変更を求める）"),
+        "{t}"
+    );
+    let epic = b
+        .create_epic(&NewEpic {
+            project_id: Some(s.pid),
+            base_branch: Some("feat/a".into()),
+            review_fix: true,
+            ..NewEpic::new("直す", "PR の指摘を直す")
+        })
+        .unwrap();
+    let w = server(
+        Board::open(&s.path).unwrap(),
+        Role::Worker { epic_id: epic.id },
+    );
+    let (err, t) = call(&w, "pr_reviews", json!({}));
+    assert!(!err, "{t}");
+    assert!(
+        t.contains("## 人ごとの最新の判定\n- alice [承認]\n- bob [変更を求める]")
+            && t.contains(
+                "- bob [変更を求める]（2026-11-28T00:00:00Z）: 名前を変えてください\n  理由は…"
+            ),
+        "{t}"
+    );
+}

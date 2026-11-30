@@ -230,6 +230,25 @@ impl BoardApp {
                     theme::accent(),
                 ))
                 .child(div().text_color(theme::dim()).child(state))
+                .children(
+                    // 人ごとの最新の判定（本文だけの承認・変更の求めも見えるように）
+                    read.as_ref()
+                        .map(|r| ccc2_board::pr_verdict::latest_verdicts(&r.reviews))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|v| v.approved() || v.changes_requested())
+                        .map(|v| {
+                            chip(
+                                &format!("{} {}", v.author, v.label()),
+                                if v.approved() {
+                                    theme::ok()
+                                } else {
+                                    theme::danger()
+                                },
+                            )
+                            .into_any_element()
+                        }),
+                )
                 .child(chip(
                     &format!("未解決 {unresolved}"),
                     if unresolved > 0 {

@@ -639,6 +639,15 @@ fn feature_line(board: &Board, f: &Feature, depth: usize) -> Result<String, Stri
     if let Some(n) = f.pr_number {
         s.push_str(&format!(" PR #{n}"));
     }
+    // ccc2 が読んだレビューの判定（人ごとの最新。詳しくは pr_status）
+    if let Some(r) = board.pr_read(f.id).ok().flatten() {
+        let v = ccc2_board::pr_verdict::verdicts_line(&ccc2_board::pr_verdict::latest_verdicts(
+            &r.reviews,
+        ));
+        if !v.is_empty() {
+            s.push_str(&format!("（判定: {v}）"));
+        }
+    }
     if let Some(u) = &f.pr_url {
         s.push_str(&format!(" {u}"));
     }
