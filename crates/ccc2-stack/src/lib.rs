@@ -786,17 +786,30 @@ impl Repo {
 
     /// 載せ替えの衝突を直す worktree で、`fork..head` のコミットを今の先頭の上に積む途中にする（`git cherry-pick`）。
     /// 衝突したファイルを返す（空なら最後まで積めた）。
+    ///
+    /// 積むのは first-parent でたどったコミットだけ（`restack_branch` と同じ）。ブランチにマージのコミット
+    /// （ほかのブランチや当て先を取り込んだもの）があれば、それは第 1 親からの差分として積み（`-m 1`）、
+    /// 取り込んだ側のコミットは 1 つずつは積まない。積むと空になるコミット（当て先から入った変更だけのもの）は落とす。
+    /// 取り込んだ側の親は、直しを終えた後に `restore_imported_parents` で付け直す。
+    /// マージのコミットが無いブランチは、今までどおり `fork..head` をそのまま積む。
     pub fn start_cherry_pick(&self, fork: &str, head: &str) -> Result<Vec<String>> {
-        let out = self.run(
-            &[
-                "-c",
-                "core.editor=true",
-                "cherry-pick",
-                "--allow-empty",
-                &format!("{fork}..{head}"),
-            ],
-            &[],
-        )?;
+        let commits = self.first_parent_commits(fork, head)?;
+        let mut has_merge = false;
+        for c in &commits {
+            if self.parents(&c.rev)?.len() > 1 {
+                has_merge = true;
+                break;
+            }
+        }
+        let range = format!("{fork}..{head}");
+        let mut args = vec!["-c", "core.editor=true", "cherry-pick", "--allow-empty"];
+        if has_merge {
+            args.extend(["-m", "1", "--empty=drop"]);
+            args.extend(commits.iter().map(|c| c.rev.as_str()));
+        } else {
+            args.push(&range);
+        }
+        let out = self.run(&args, &[])?;
         if out.ok {
             return Ok(vec![]);
         }
@@ -809,6 +822,88 @@ impl Repo {
             return Err(GitError(format!("cherry-pick: {}", out.stderr.trim())));
         }
         Ok(files)
+    }
+
+    /// コミットの親（第 1 親が先頭）。
+    fn parents(&self, rev: &str) -> Result<Vec<String>> {
+        Ok(self
+            .git(&["rev-list", "--parents", "-n", "1", rev])?
+            .split_whitespace()
+            .skip(1)
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// 載せ替えの直し（`start_cherry_pick` で `fork..old` を `start` の上に積み、衝突を直した結果 `new`）に、
+    /// 元のブランチのマージのコミットが取り込んでいた側の親を付け直す（`imported_parents` と同じ考え方。
+    /// 当て先の祖先になっている親・ccc2 のブランチからしかたどれない親は付けない）。作り直した先頭を返す（参照は動かさない）。
+    ///
+    /// - `start..new` の first-parent のコミットのうち、元のマージのコミットを積んだもの（作者・作者の日時・説明が同じ）を
+    ///   作り直して親を足す。その後のコミットも、中身と説明を変えずに親だけ付け替えて作り直す
+    /// - 対応するコミットが見つからない（直しの中で落とした・まとめた）マージの、取り込んだ側の親は、先頭を作り直して足す
+    /// - 元のブランチにマージのコミットが無い・足す親が無いときは `new` をそのまま返す
+    pub fn restore_imported_parents(
+        &self,
+        fork: &str,
+        old: &str,
+        start: &str,
+        new: &str,
+    ) -> Result<String> {
+        let mut merges = vec![];
+        for c in self.first_parent_commits(fork, old)? {
+            if self.parents(&c.rev)?.len() > 1 {
+                let (a, body) = self.author_of(&c.rev)?;
+                merges.push((c.rev, (a.name, a.email, a.date, body)));
+            }
+        }
+        if merges.is_empty() {
+            return Ok(new.to_string());
+        }
+        let mut acc = start.to_string();
+        let mut changed = false;
+        for c in self.first_parent_commits(start, new)? {
+            let (author, body) = self.author_of(&c.rev)?;
+            let key = (
+                author.name.clone(),
+                author.email.clone(),
+                author.date.clone(),
+                body.clone(),
+            );
+            let own = self.parents(&c.rev)?;
+            let mut extra = vec![];
+            if let Some(i) = merges.iter().position(|(_, k)| *k == key) {
+                let (m, _) = merges.remove(i);
+                extra = self.imported_parents(&m, &acc)?;
+                extra.retain(|k| !own.contains(k));
+            }
+            if extra.is_empty() && !changed {
+                acc = c.rev;
+                continue;
+            }
+            let mut parents: Vec<&str> = vec![acc.as_str()];
+            parents.extend(own.iter().skip(1).map(String::as_str));
+            parents.extend(extra.iter().map(String::as_str));
+            acc = self.commit_tree(&self.tree_of(&c.rev)?, &parents, &body, Some(&author), true)?;
+            changed = true;
+        }
+        // 対応するコミットが見つからなかったマージの、取り込んだ側の親は先頭に足す
+        let mut rest: Vec<String> = vec![];
+        for (m, _) in &merges {
+            for k in self.imported_parents(m, &acc)? {
+                if !rest.contains(&k) {
+                    rest.push(k);
+                }
+            }
+        }
+        let rest = self.independent(&rest)?;
+        if rest.is_empty() || acc == start {
+            return Ok(acc);
+        }
+        let (author, body) = self.author_of(&acc)?;
+        let own = self.parents(&acc)?;
+        let mut parents: Vec<&str> = own.iter().map(String::as_str).collect();
+        parents.extend(rest.iter().map(String::as_str));
+        self.commit_tree(&self.tree_of(&acc)?, &parents, &body, Some(&author), true)
     }
 
     /// `rev` を一時の worktree（`dir`。終わったら消す）に取り出し、`cmd`（空白で区切った引数。シェルを介さない）を流す。

@@ -1610,7 +1610,12 @@ mod tests {
             .args(args)
             .output()
             .unwrap();
-        assert!(out.status.success(), "git {args:?}");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
@@ -2874,6 +2879,130 @@ mod tests {
             board.list_changes().unwrap().is_empty(),
             "直しは成果として記録しない"
         );
+    }
+
+    /// マージのコミットを持つブランチ（C がほかのブランチ feat/other と main を取り込んだ）の載せ替えで衝突したときも、
+    /// 直しの Epic の準備は first-parent のコミットだけを積む（マージのコミットは第 1 親からの差分）。
+    /// 閉じた後の結果には、取り込んだ feat/other が祖先に残る（main を取り込んだマージは、当て先から入っているので落ちる）
+    #[test]
+    fn restack_fix_keeps_imported_parents_of_merge_commits() {
+        let (_t, repo, board, paths) = setup();
+        let p = project_in(&board, &repo, true);
+        let (pf, _) = ccc2_mcp::features::create_feature(&board, &p, "feat/p", None).unwrap();
+        git(&repo, &["checkout", "-q", "feat/p"]);
+        std::fs::write(repo.join("a.txt"), "p\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "p"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        ccc2_mcp::features::mark_in_review(&board, &p, &board.get_feature(pf.id).unwrap()).unwrap();
+        let (cf, _) =
+            ccc2_mcp::features::create_feature(&board, &p, "feat/c", Some("feat/p")).unwrap();
+        // ccc2 の外のブランチ（取り込む側）
+        git(&repo, &["checkout", "-q", "-b", "feat/other", "main"]);
+        std::fs::write(repo.join("o.txt"), "o\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "other"]);
+        let other = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        // main に P と関係しない変更（C が取り込む）
+        git(&repo, &["checkout", "-q", "main"]);
+        std::fs::write(repo.join("m.txt"), "m\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "main work"]);
+        // C: P と同じ行を変え、feat/other と main を取り込み、もう 1 つ積む
+        git(&repo, &["checkout", "-q", "feat/c"]);
+        std::fs::write(repo.join("a.txt"), "p\nc\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "c"]);
+        git(
+            &repo,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "Merge feat/other",
+                "feat/other",
+            ],
+        );
+        git(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "Merge main", "main"],
+        );
+        std::fs::write(repo.join("c2.txt"), "c2\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "c2"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        // main 側では P の変更を書き換えて入れた（squash の後に同じ行を直した）
+        std::fs::write(repo.join("a.txt"), "P!\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "P (#1) edited"]);
+        let pf = board.get_feature(pf.id).unwrap();
+        ccc2_mcp::features::confirm_merged(&board, &p, &pf, None, true, "human").unwrap();
+        let cf = board.get_feature(cf.id).unwrap();
+        let r = ccc2_mcp::features::restack(&board, &cf).unwrap();
+        assert!(r.texts[0].contains("衝突"), "{:?}", r.texts);
+        let fix = board
+            .list_epics()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.base.as_deref() == Some(format!("restack:{}", cf.id).as_str()))
+            .expect("直しの Epic を自動で起こす");
+        let notes = assign_worktree(&board, &paths, &fix, Some(&p)).unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("cherry-pick の途中") && n.contains("a.txt")),
+            "{notes:?}"
+        );
+        let fix = board.get_epic(fix.id).unwrap();
+        let wd = PathBuf::from(fix.workdir.as_deref().unwrap());
+        std::fs::write(wd.join("a.txt"), "P!\nc\n").unwrap();
+        git(&wd, &["add", "-A"]);
+        git(
+            &wd,
+            &["-c", "core.editor=true", "cherry-pick", "--continue"],
+        );
+        board.set_epic_state(fix.id, EpicState::Done).unwrap();
+        let text = register_change(&board, &board.get_epic(fix.id).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(text.contains("feat/c を動かしました"), "{text}");
+        // 中身: 解消した a.txt・取り込んだ o.txt と m.txt・後の c2.txt
+        assert_eq!(git(&repo, &["show", "feat/c:a.txt"]), "P!\nc\n");
+        assert_eq!(git(&repo, &["show", "feat/c:o.txt"]), "o\n");
+        assert_eq!(git(&repo, &["show", "feat/c:c2.txt"]), "c2\n");
+        // first-parent は main の先頭から c・feat/other の取り込み・c2（取り込んだ側のコミットは個別に積まない。
+        // main を取り込んだマージは、積むと空になる（当て先から入っている）ので落ちる）
+        assert_eq!(
+            git(
+                &repo,
+                &["log", "--first-parent", "--format=%s", "main..feat/c"]
+            )
+            .trim(),
+            "c2\nMerge feat/other\nc"
+        );
+        // 取り込んだ feat/other は祖先に残る（コミットはそのまま）
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["merge-base", "--is-ancestor", &other, "feat/c"])
+                .status()
+                .unwrap()
+                .success(),
+            "取り込んだ側が祖先に残る"
+        );
+        let parents = git(
+            &repo,
+            &["log", "--first-parent", "--format=%s %p", "main..feat/c"],
+        );
+        let line = |s: &str| {
+            parents
+                .lines()
+                .find(|l| l.starts_with(s))
+                .unwrap()
+                .split_whitespace()
+                .count()
+        };
+        assert_eq!(line("Merge feat/other"), 4, "{parents}"); // 件名 2 語 + 親 2 つ
+        assert_eq!(line("c2"), 2, "{parents}"); // 件名 1 語 + 親 1 つ
+        assert!(board.get_feature(cf.id).unwrap().conflict.is_none());
     }
 
     /// マージの前のテスト: 積み直した結果で流し、通ればマージ、落ちればマージせずに直しの Epic を起こす

@@ -825,6 +825,180 @@ fn restack_conflict_changes_nothing_and_can_be_resolved() {
     );
 }
 
+/// 載せ替えの衝突を直すための、マージのコミットを持つブランチ C（P から分かれ、ほかのブランチ feat/other と main を取り込む）。
+/// main は P の変更を書き換えて入れている（C の最初のコミットが衝突する）。返すのは C の分岐の時点と、feat/other の先頭。
+fn branch_with_merges(tmp: &Tmp, repo: &Repo) -> (String, String) {
+    let dir = tmp.path();
+    git(dir, &["checkout", "-q", "-b", "feat/p"]);
+    fs::write(dir.join("b.txt"), "p\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "p"]);
+    let fork = repo.rev("feat/p").unwrap();
+    git(dir, &["checkout", "-q", "-b", "feat/other", "main"]);
+    fs::write(dir.join("o.txt"), "o\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "other"]);
+    git(dir, &["checkout", "-q", "main"]);
+    fs::write(dir.join("m.txt"), "m\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "main work"]);
+    git(dir, &["checkout", "-q", "-b", "feat/c", "feat/p"]);
+    fs::write(dir.join("b.txt"), "p\nc\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "c"]);
+    git(
+        dir,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge feat/other",
+            "feat/other",
+        ],
+    );
+    git(dir, &["merge", "-q", "--no-ff", "-m", "Merge main", "main"]);
+    fs::write(dir.join("c2.txt"), "c2\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "c2"]);
+    git(dir, &["checkout", "-q", "main"]);
+    fs::write(dir.join("b.txt"), "P!\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "P (#1) edited"]);
+    (fork, repo.rev("feat/other").unwrap())
+}
+
+/// マージのコミットを持つブランチでも、直しの worktree は first-parent のコミットだけを積む途中になる
+/// （取り込んだ側のコミットは 1 つずつ積まない）。衝突を直して最後まで積み、取り込んだ側の親を付け直すと、
+/// feat/other は祖先に残り、main を取り込んだ親（当て先の祖先）は足さない
+#[test]
+fn restack_fix_of_branch_with_merges_keeps_imported_parents() {
+    let (tmp, repo) = setup("restack-merges");
+    let (fork, other) = branch_with_merges(&tmp, &repo);
+    let old = repo.rev("feat/c").unwrap();
+    let wt = tmp.path().join("wt-fix");
+    let start = repo
+        .create_worktree(&wt, "ccc/fix", "main")
+        .unwrap()
+        .base_rev;
+    let r = Repo::discover(&wt).unwrap();
+    assert_eq!(
+        r.start_cherry_pick(&fork, &old).unwrap(),
+        vec!["b.txt".to_string()]
+    );
+    fs::write(wt.join("b.txt"), "P!\nc\n").unwrap();
+    git(&wt, &["add", "-A"]);
+    git(
+        &wt,
+        &["-c", "core.editor=true", "cherry-pick", "--continue"],
+    );
+    let fixed = r.rev("HEAD").unwrap();
+    let subjects: Vec<String> = repo
+        .first_parent_commits(&start, &fixed)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.subject)
+        .collect();
+    // main を取り込んだマージは、積むと空になる（当て先から入っている）ので落ちる
+    assert_eq!(subjects, vec!["c", "Merge feat/other", "c2"]);
+    assert!(
+        !is_ancestor(&repo, &other, &fixed),
+        "cherry-pick だけでは親が落ちる"
+    );
+    let new = repo
+        .restore_imported_parents(&fork, &old, &start, &fixed)
+        .unwrap();
+    assert!(is_ancestor(&repo, &other, &new), "取り込んだ側が祖先に残る");
+    assert_eq!(repo.tree_of(&new).unwrap(), repo.tree_of(&fixed).unwrap());
+    let log = repo.first_parent_commits(&start, &new).unwrap();
+    let merge = log
+        .iter()
+        .find(|c| c.subject == "Merge feat/other")
+        .unwrap();
+    assert_eq!(parents_of(&repo, &merge.rev)[1], other);
+    assert_eq!(
+        parents_of(&repo, &log[2].rev).len(),
+        1,
+        "c2 はふつうのコミット"
+    );
+    let show = |p: &str| repo.git(&["show", &format!("{new}:{p}")]).unwrap();
+    assert_eq!(show("b.txt"), "P!\nc\n");
+    assert_eq!(show("o.txt"), "o\n");
+    assert_eq!(show("m.txt"), "m\n");
+    assert_eq!(show("c2.txt"), "c2\n");
+}
+
+/// 直しの中でマージのコミットに当たるコミットが無くなっても（まとめた・落とした）、取り込んだ側の親は先頭に足す
+#[test]
+fn restore_imported_parents_falls_back_to_the_head() {
+    let (tmp, repo) = setup("restack-merges-squashed");
+    let (fork, other) = branch_with_merges(&tmp, &repo);
+    let old = repo.rev("feat/c").unwrap();
+    let wt = tmp.path().join("wt-fix");
+    let start = repo
+        .create_worktree(&wt, "ccc/fix", "main")
+        .unwrap()
+        .base_rev;
+    // 直しの Agent が cherry-pick を使わず、1 つのコミットにまとめた
+    fs::write(wt.join("b.txt"), "P!\nc\n").unwrap();
+    fs::write(wt.join("o.txt"), "o\n").unwrap();
+    fs::write(wt.join("c2.txt"), "c2\n").unwrap();
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-q", "-m", "all"]);
+    let r = Repo::discover(&wt).unwrap();
+    let fixed = r.rev("HEAD").unwrap();
+    let new = repo
+        .restore_imported_parents(&fork, &old, &start, &fixed)
+        .unwrap();
+    assert_eq!(parents_of(&repo, &new), vec![start, other]);
+    assert_eq!(repo.tree_of(&new).unwrap(), repo.tree_of(&fixed).unwrap());
+}
+
+/// マージのコミットが無いブランチの直しは、今までどおり `fork..head` を積み、親の付け直しでは何も変えない
+#[test]
+fn restore_imported_parents_keeps_plain_branch() {
+    let (tmp, repo) = setup("restack-plain");
+    let dir = tmp.path();
+    let fork = repo.rev("main").unwrap();
+    git(dir, &["checkout", "-q", "-b", "feat/c"]);
+    fs::write(dir.join("b.txt"), "c\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "c"]);
+    fs::write(dir.join("c2.txt"), "c2\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "c2"]);
+    git(dir, &["checkout", "-q", "main"]);
+    fs::write(dir.join("b.txt"), "main\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "main side"]);
+    let old = repo.rev("feat/c").unwrap();
+    let wt = tmp.path().join("wt-fix");
+    let start = repo
+        .create_worktree(&wt, "ccc/fix", "main")
+        .unwrap()
+        .base_rev;
+    let r = Repo::discover(&wt).unwrap();
+    assert_eq!(
+        r.start_cherry_pick(&fork, &old).unwrap(),
+        vec!["b.txt".to_string()]
+    );
+    fs::write(wt.join("b.txt"), "main\nc\n").unwrap();
+    git(&wt, &["add", "-A"]);
+    git(
+        &wt,
+        &["-c", "core.editor=true", "cherry-pick", "--continue"],
+    );
+    let fixed = r.rev("HEAD").unwrap();
+    let subjects: Vec<String> = repo
+        .first_parent_commits(&start, &fixed)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.subject)
+        .collect();
+    assert_eq!(subjects, vec!["c", "c2"]);
+    assert_eq!(
+        repo.restore_imported_parents(&fork, &old, &start, &fixed)
+            .unwrap(),
+        fixed,
+        "作り直さない"
+    );
+}
+
 /// マージの前のテスト: 一時の worktree で流し、結果と出力の末尾を返す。終わったら worktree を消す
 #[test]
 fn check_runs_in_a_temporary_worktree() {

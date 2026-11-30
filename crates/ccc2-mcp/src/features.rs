@@ -793,6 +793,7 @@ fn start_restack_fix(
         "フィーチャーブランチ {name} を、分岐元 {parent} の今の先頭の上に載せ替えようとして衝突しました（{files}）。\n\
          この worktree は {parent} の今の先頭から作ってあり、{name} の分岐の時点より後のコミットを積む途中（git cherry-pick の途中）です。\n\
          衝突を直して git add し、git cherry-pick --continue で最後まで積んでください（途中でまた止まったら同じように直します）。\n\
+         {name} にマージのコミット（ほかのブランチの取り込み）があれば、第 1 親からの差分として積んでいます（取り込んだ側の親は、閉じるときに ccc2 が付け直します）。\n\
          両方の変更の意図が生きるようにします。どちらを残すかが目的から決まらない・片方が消した物をもう片方が直している・直した後にテストやビルドが通らず目的を変える必要がある、といった意味の判断が要るときは、ask で相談してください。\n\
          積み終えたら report_done で報告します。閉じると ccc2 が {name} をこの結果に動かします。",
         name = f.name,
@@ -858,6 +859,14 @@ fn finish_restack_fix_inner(board: &Board, epic: &Epic, feature_id: i64) -> Resu
             dir.display()
         ));
     }
+    // 元のブランチのマージのコミットが取り込んでいた側の親を付け直す（直しの準備は第 1 親からの差分だけを積むため）
+    let fork = from.split_whitespace().next().unwrap_or("");
+    let new = if fork.is_empty() || old.is_empty() {
+        new
+    } else {
+        repo.restore_imported_parents(fork, &old, start, &new)
+            .map_err(e)?
+    };
     repo.update_ref(&backup, &now).map_err(e)?;
     repo.update_ref(&format!("refs/heads/{}", f.name), &new)
         .map_err(e)?;

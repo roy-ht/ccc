@@ -112,6 +112,11 @@ ccc2 の外で当て先に入った Change（人間が手でマージしたな�
 - 同じ base の失敗・中止した直しの Epic の数と `changes.attempts` の和が `FIX_LIMIT`（2）に達したら、自動では起こさず、Main session に知らせて人間の判断を待つ。
   `attempts` は、直しの Epic が完了した後にまたテストが落ちたときに 1 足す。Main session の `change_resolve` は上限を見ない
 - 載せ替えの直しの元の先頭は meta の `features.restack_from:<番号>` に「分岐の時点 先頭」の形で置く。閉じたときにフィーチャーブランチがその先頭から動いていれば、結果に動かさずに断る
+- 載せ替えの直しの worktree で積むのは first-parent のコミットだけ（`Repo::start_cherry_pick`）。フィーチャーブランチに
+  マージの commit があれば、`git cherry-pick -m 1 --empty=drop` で第 1 親からの差分として積み、取り込んだ側の commit は
+  1 つずつ積まない（積むと空になる当て先の取り込みは落とす）。マージの commit が無いブランチは今までどおり `fork..head` を積む。
+  閉じるときに `Repo::restore_imported_parents` が、元のマージの commit を積んだコミット（作者・日時・説明で見分ける）を
+  作り直して取り込んだ側の親を足す（選び方は `imported_parents` と同じ。見分けられなければ先頭に足す）
 
 ## 4. 載せ替え
 
