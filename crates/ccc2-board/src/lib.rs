@@ -26,6 +26,7 @@ mod model;
 pub mod form;
 mod notification;
 pub mod pr_review;
+pub mod pr_verdict;
 mod project;
 mod review;
 mod schema;

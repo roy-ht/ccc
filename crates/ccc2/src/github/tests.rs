@@ -176,14 +176,26 @@ const THREADS: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{
  {"id":"PRRT_1","isResolved":false,"isOutdated":false,"path":"src/a.rs","line":10,"viewerCanReply":true,"viewerCanResolve":true,
   "comments":{"nodes":[{"databaseId":1001,"author":{"login":"reviewer"},"body":"直して","createdAt":"2026-11-26T00:00:00Z","diffHunk":"@@"}]}}]}}}}}"#;
 
+const REVIEWS: &str = r#"[{"id":1,"user":{"login":"reviewer"},"state":"CHANGES_REQUESTED","body":"見て","submitted_at":""}]"#;
+const NO_THREADS: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}"#;
+
 /// 1 回の読み（REST 4 本 + GraphQL）の応答を足す。
 fn full_read(rec: &Recorded, pr: &str) {
+    full_read_with(rec, pr, REVIEWS, THREADS);
+}
+
+/// レビューとスレッドを選んで、1 回の読みの応答を足す。
+fn full_read_with(rec: &Recorded, pr: &str, reviews: &str, threads: &str) {
     rec.reply(
         Method::Get,
         &format!("{BASE}/pulls/19"),
         Response::json(200, pr, &[("ETag", "\"p\"")]),
     );
-    rec.reply(Method::Get, &format!("{BASE}/pulls/19/reviews?per_page=100"), Response::json(200, r#"[{"id":1,"user":{"login":"reviewer"},"state":"CHANGES_REQUESTED","body":"見て","submitted_at":""}]"#, &[("ETag", "\"r\"")]));
+    rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19/reviews?per_page=100"),
+        Response::json(200, reviews, &[("ETag", "\"r\"")]),
+    );
     rec.reply(
         Method::Get,
         &format!("{BASE}/pulls/19/comments?per_page=100"),
@@ -197,7 +209,7 @@ fn full_read(rec: &Recorded, pr: &str) {
     rec.reply(
         Method::Post,
         "https://api.github.com/graphql",
-        Response::json(200, THREADS, &[]),
+        Response::json(200, threads, &[]),
     );
 }
 
@@ -323,6 +335,74 @@ fn polling_uses_etags_and_tells_new_reviews_once() {
     );
     assert_eq!(messages(&t.hub).len(), n1);
     assert_no_token(&t.hub);
+}
+
+#[test]
+fn refresh_shows_body_only_approval() {
+    // 例は架空のもの: 行のスレッドの無い、本文だけの承認（LGTM）
+    let mut t = setup(on(|_| {}), FeatureState::InReview, false);
+    let reviews = r#"[{"id":7,"user":{"login":"reviewer"},"state":"APPROVED","body":"LGTM","submitted_at":"2026-11-27T00:00:00Z"}]"#;
+    full_read_with(&t.rec, PR, reviews, NO_THREADS);
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
+    t.hub.tick(1_000_000);
+    let last = messages(&t.hub).pop().unwrap();
+    assert!(
+        last.body
+            .contains("判定: reviewer 承認・未解決 0 件・新しい 0 件")
+            && last.body.contains("新しいレビュー: reviewer 承認「LGTM」"),
+        "{}",
+        last.body
+    );
+}
+
+#[test]
+fn polling_tells_body_only_change_request_and_later_approval() {
+    let mut t = setup(
+        on(|g| {
+            g.polling = true;
+            g.auto_review_fix = true;
+        }),
+        FeatureState::InReview,
+        false,
+    );
+    // 例は架空のもの: 本文だけの変更の求め（行のスレッドは無い）
+    let cr = r#"[{"id":7,"user":{"login":"reviewer"},"state":"CHANGES_REQUESTED","body":"名前を変えてください\n理由は…","submitted_at":"2026-11-27T00:00:00Z"}]"#;
+    full_read_with(&t.rec, PR, cr, NO_THREADS);
+    t.hub.tick(1_000_000);
+    let last = messages(&t.hub).pop().unwrap();
+    assert!(
+        last.notify_main > 0
+            && last.body.contains("判定: reviewer 変更を求める")
+            && last.body.contains("「名前を変えてください」")
+            && last.body.contains("直す指摘があります")
+            && last.body.contains("本文だけ")
+            && last.body.contains("review_fix=true）")
+            && !last.body.contains("pr_threads=["),
+        "{}",
+        last.body
+    );
+    let n1 = messages(&t.hub).len();
+    // 変わらなければ知らせない（304）
+    not_modified(&t.rec);
+    t.hub.tick(1_061_000);
+    assert_eq!(messages(&t.hub).len(), n1);
+    // 同じ人が後で承認した
+    let ok = r#"[{"id":7,"user":{"login":"reviewer"},"state":"CHANGES_REQUESTED","body":"名前を変えてください","submitted_at":"2026-11-27T00:00:00Z"},
+                 {"id":8,"user":{"login":"reviewer"},"state":"APPROVED","body":"","submitted_at":"2026-11-28T00:00:00Z"}]"#;
+    full_read_with(&t.rec, PR, ok, NO_THREADS);
+    t.hub.tick(1_122_000);
+    let last = messages(&t.hub).pop().unwrap();
+    assert_eq!(messages(&t.hub).len(), n1 + 1);
+    assert!(
+        last.body.contains("判定: reviewer 承認")
+            && last.body.contains("承認されました")
+            && !last.body.contains("直す指摘"),
+        "{}",
+        last.body
+    );
 }
 
 #[test]

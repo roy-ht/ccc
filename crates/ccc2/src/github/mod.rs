@@ -18,6 +18,7 @@ pub mod transport;
 use crate::config::GithubAccount;
 use crate::msg::{CccMsg, ccc_msg};
 use ccc2_board::github::{GH_CREATE, GH_REFRESH, GH_SEND, GH_SOURCE};
+use ccc2_board::pr_verdict::PrReview;
 use ccc2_board::*;
 use ccc2_github::api::{Api, ApiError, Auth, Etags};
 use ccc2_github::push::{FetchSpec, PushSpec};
@@ -255,6 +256,10 @@ pub struct ReadResult {
     pub number: i64,
     pub new_threads: Vec<i64>,
     pub unresolved: usize,
+    /// 前に読んだときから増えた・判定が変わったレビュー（本文の無いコメントは除く）
+    pub new_reviews: Vec<PrReview>,
+    /// 人ごとの最新の判定
+    pub verdicts: Vec<PrReview>,
     /// 今回マージされたと分かった
     pub merged_now: bool,
     /// 今回閉じられたと分かった（マージなし）
@@ -535,12 +540,11 @@ impl Hub {
                             None,
                             MessageKind::System,
                             format!(
-                                "GitHub: {} の PR #{} を読み直しました（未解決 {} 件・新しい {} 件{}）。pr_status で詳しく読めます",
+                                "GitHub: {} の PR #{} を読み直しました（{}）。{}pr_status で詳しく読めます",
                                 f.name,
                                 r.number,
-                                r.unresolved,
-                                r.new_threads.len(),
-                                threads_list(&self.board, &r.new_threads)
+                                counts_text(&self.board, &r),
+                                new_reviews_text(&r),
                             ),
                         )
                         .reference(format!("feature:{}", f.id))
@@ -590,29 +594,19 @@ impl Hub {
         }
         match self.read(p, g, f, false, now) {
             Ok(r) => {
-                if !r.new_threads.is_empty() {
+                if !r.new_threads.is_empty() || !r.new_reviews.is_empty() {
                     let _ = self.board.mark_pr_threads_notified(f.id);
-                    let ids: Vec<String> = r.new_threads.iter().map(|i| i.to_string()).collect();
-                    let todo = if g.auto_review_fix {
-                        format!(
-                            "この Project は自動でレビュー対応を起こす設定です。review_fix の Epic を起こしてください（epic_create の feature={}・review_fix=true・pr_threads=[{}]）",
-                            f.name,
-                            ids.join(",")
-                        )
-                    } else {
-                        "review_fix の Epic を起こすか、人間に確かめてください".into()
-                    };
+                    let todo = poll_todo(f, g, &r);
                     self.post(
                         ccc_msg(
                             None,
                             MessageKind::System,
                             format!(
-                                "GitHub: {} の PR #{} に新しいレビュー（未解決 {} 件・新しい {} 件{}）。{todo}",
+                                "GitHub: {} の PR #{} に新しいレビュー（{}）。{}{todo}",
                                 f.name,
                                 r.number,
-                                r.unresolved,
-                                r.new_threads.len(),
-                                threads_list(&self.board, &r.new_threads)
+                                counts_text(&self.board, &r),
+                                new_reviews_text(&r),
                             ),
                         )
                         .reference(format!("feature:{}", f.id))
@@ -773,10 +767,14 @@ impl Hub {
             .map(|t| t.iter().filter(|t| !t.resolved).count())
             .unwrap_or(0);
         self.shared.lock().unwrap().rev += 1;
+        let new_reviews = pr_verdict::new_reviews(prev.as_ref().map(|r| &r.reviews), &rec.reviews);
+        let verdicts = pr_verdict::latest_verdicts(&rec.reviews);
         Ok(ReadResult {
             number: n,
             new_threads,
             unresolved,
+            new_reviews,
+            verdicts,
             merged_now: info.merged && !was_merged,
             closed_now: info.state == "closed" && !info.merged && !was_closed,
         })
@@ -1196,4 +1194,70 @@ fn threads_list(board: &Board, ids: &[i64]) -> String {
         })
         .collect();
     format!(": {}", v.join("・"))
+}
+
+/// 知らせの括弧の中（判定・未解決・新しいスレッド）。
+fn counts_text(board: &Board, r: &ReadResult) -> String {
+    let v = pr_verdict::verdicts_line(&r.verdicts);
+    format!(
+        "判定: {}・未解決 {} 件・新しい {} 件{}",
+        if v.is_empty() {
+            "まだ無し".into()
+        } else {
+            v
+        },
+        r.unresolved,
+        r.new_threads.len(),
+        threads_list(board, &r.new_threads)
+    )
+}
+
+/// 新しいレビュー（判定と本文の要点）の文。無ければ空。
+fn new_reviews_text(r: &ReadResult) -> String {
+    if r.new_reviews.is_empty() {
+        return String::new();
+    }
+    let v: Vec<String> = r.new_reviews.iter().take(10).map(|x| x.short(60)).collect();
+    format!("新しいレビュー: {}。", v.join("・"))
+}
+
+/// 今も変更を求めたままの、新しい変更の求め（同じ人が後で承認したものは除く）。
+fn new_change_requests(r: &ReadResult) -> Vec<&PrReview> {
+    r.verdicts
+        .iter()
+        .filter(|v| v.changes_requested() && r.new_reviews.iter().any(|n| n.id == v.id))
+        .collect()
+}
+
+/// polling の知らせの「次にすること」。
+fn poll_todo(f: &Feature, g: &GithubSettings, r: &ReadResult) -> String {
+    let changes = new_change_requests(r);
+    if r.new_threads.is_empty() && changes.is_empty() {
+        if r.new_reviews.iter().any(|x| x.approved()) {
+            return "承認されました。人間に伝えてください（マージは人間が GitHub で行います）"
+                .into();
+        }
+        return "必要なら人間に伝えてください".into();
+    }
+    let body_only = if r.new_threads.is_empty() {
+        "行のスレッドの無い変更の求め（本文だけ）です。Epic Agent は pr_reviews で本文を読めます。"
+    } else {
+        ""
+    };
+    if g.auto_review_fix {
+        let threads = if r.new_threads.is_empty() {
+            String::new()
+        } else {
+            let ids: Vec<String> = r.new_threads.iter().map(|i| i.to_string()).collect();
+            format!("・pr_threads=[{}]", ids.join(","))
+        };
+        format!(
+            "直す指摘があります。{body_only}この Project は自動でレビュー対応を起こす設定です。review_fix の Epic を起こしてください（epic_create の feature={}・review_fix=true{threads}）",
+            f.name
+        )
+    } else {
+        format!(
+            "直す指摘があります。{body_only}review_fix の Epic を起こすか、人間に確かめてください"
+        )
+    }
 }
