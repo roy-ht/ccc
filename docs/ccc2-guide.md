@@ -570,6 +570,11 @@ Project の「Explorer」（サマリーの各 Project の行の右端・Project
   - 画像は、文書からの相対パス（`/` で始まれば worktree の根から）で、worktree の中にあるものだけを出す。
     欄の幅に収まる大きさに縮めて出し（拡大はしない）、押すと原寸の画像を別の窓で開く。画像のファイルを選んだときも同じ。
     外部の URL の画像は読み込まず「外部の画像（読み込みません）」と出る（押すとブラウザで開く）
+  - 図: ` ```mermaid ` のコードブロックはその場で図にする（flowchart/graph・sequenceDiagram のほか、
+    stateDiagram・classDiagram・erDiagram・gantt・pie・mindmap・journey・timeline・gitGraph・quadrantChart も描ける）。
+    色は今のテーマの明るさに合わせる。描けない図・壊れた図は「⚠ … を描けませんでした」と理由を出し、その下に元の文を出す
+  - SVG: 直接書いた `<svg>…</svg>` と、画像として参照した `.svg` のファイルはその場に描く。色を決めていない SVG が多いので、
+    テーマによらず白い地に置く。描く前に、外を指す参照（ファイル・ネットワーク）と、動く仕組み（スクリプト・イベントの属性など）を取り除く
   - リンクを押すと移る: `#見出し` は文書の中のその見出しへ、相対パスは Explorer でその文書を開き（`a.md#見出し` もできる）、
     `http(s)://` は既定のブラウザで開く。「← 戻る」で前の文書に戻る
 - **コード**: 拡張子ごとに色分けする（Rust・Python・TypeScript/JavaScript・shell・TOML・YAML・JSON・Markdown など）。厳密な構文解析はしない

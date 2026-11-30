@@ -24,7 +24,9 @@ pub struct Figure {
 pub type Why = String;
 
 /// 1 つの図の大きさの上限（画面での縦横。これを超えるものは描かない）。
-const MAX_SIDE: f32 = 4000.;
+const MAX_SIDE: f32 = 20000.;
+/// 画像にするときの縦横の上限（画面での大きさ。これを超える図は縮めて描く。画素はこの 2 倍）。
+const MAX_RASTER_SIDE: f32 = 4000.;
 /// SVG の文字の大きさの上限。
 pub const MAX_SVG_BYTES: usize = 4 * 1024 * 1024;
 /// mermaid の文の大きさの上限。
@@ -234,15 +236,15 @@ fn rasterize(svg: &str) -> Result<Figure, Why> {
     let parsed = RENDERER
         .parse_svg(svg.as_bytes())
         .map_err(|e| format!("SVG を描けません（{e}）"))?;
-    // 先に小さく描いて画面での大きさを知り、大きすぎるものは描かない
-    let image = RENDERER
-        .render_parsed(&parsed, 1.0)
+    // 先に小さく描いて画面での大きさを知る
+    let probe = RENDERER
+        .render_parsed(&parsed, 0.5)
         .map_err(|e| format!("SVG を描けません（{e}）"))?;
-    let s = image.size(0);
-    let scale = gpui::SMOOTH_SVG_SCALE_FACTOR;
+    let s = probe.size(0);
+    let unit = gpui::SMOOTH_SVG_SCALE_FACTOR * 0.5;
     let (w, h) = (
-        i32::from(s.width) as f32 / scale,
-        i32::from(s.height) as f32 / scale,
+        i32::from(s.width) as f32 / unit,
+        i32::from(s.height) as f32 / unit,
     );
     if w < 1. || h < 1. {
         return Err("大きさが 0 です".into());
@@ -250,6 +252,11 @@ fn rasterize(svg: &str) -> Result<Figure, Why> {
     if w > MAX_SIDE || h > MAX_SIDE {
         return Err(format!("大きすぎます（{w:.0}×{h:.0}）"));
     }
+    // 画像の画素の数を抑える（大きい図は粗く描く。画面では欄の幅に縮めるので、たいてい足りる）
+    let scale = (MAX_RASTER_SIDE / w.max(h)).min(1.0);
+    let image = RENDERER
+        .render_parsed(&parsed, scale)
+        .map_err(|e| format!("SVG を描けません（{e}）"))?;
     Ok(Figure { image, w, h })
 }
 
@@ -378,6 +385,35 @@ mod tests {
                 mermaid_kind(c),
                 if r.is_ok() { "ok" } else { "ng" }
             );
+        }
+    }
+
+    /// 手元の文書の mermaid の図がすべて描けるか見る（`CCC2_MERMAID_DIR` の下の .md。手で走らせる）。
+    #[test]
+    #[ignore]
+    fn mermaid_local_docs() {
+        let Some(dir) = std::env::var_os("CCC2_MERMAID_DIR") else {
+            return;
+        };
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.extension().is_none_or(|x| x != "md") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            for (b, _) in crate::ui::markdown::parse_lines(&text) {
+                if let crate::ui::markdown::Block::Code { lang, text } = b
+                    && lang == "mermaid"
+                {
+                    let r = mermaid(&text, false, "#ffffff");
+                    eprintln!(
+                        "DOC {} {} {}",
+                        p.file_name().unwrap().to_string_lossy(),
+                        mermaid_kind(&text),
+                        r.err().unwrap_or_else(|| "ok".into())
+                    );
+                }
+            }
         }
     }
 

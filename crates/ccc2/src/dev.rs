@@ -80,6 +80,14 @@ fn dev_command(line: &str, cx: &mut App) {
                 let _ = h.update(cx, |v, window, cx| v.open(&id, window, cx));
             }
         }
+        // xp-open <根> [ファイル]: アカウントの画面を通さずに Explorer を開く（プレビューの見た目の確かめ用）
+        "xp-open" => {
+            let mut it = rest.split_whitespace();
+            if let Some(root) = it.next() {
+                let file = it.next().map(std::path::PathBuf::from);
+                ui::explorer::open_at(root.to_string(), file, 0x6c7086, None, cx);
+            }
+        }
         // xp <命令>: 開いている Explorer の窓への命令（ui/explorer/mod.rs の dev_command）
         "xp" => {
             for h in cx.windows() {
