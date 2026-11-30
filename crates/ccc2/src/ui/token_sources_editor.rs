@@ -317,7 +317,7 @@ impl TokenSourcesEditor {
             )
             .child(div().flex_1().min_w_0().text_xs().child(summary(def)));
         if confirming {
-            let a = n.clone();
+            let a = n;
             return r
                 .child(
                     div()
@@ -368,7 +368,7 @@ impl TokenSourcesEditor {
             ));
         }
         let a = n.clone();
-        let b = n.clone();
+        let b = n;
         r.child(button(
             &format!("tok-edit-{i}"),
             "直す",

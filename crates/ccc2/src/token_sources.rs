@@ -675,8 +675,10 @@ mod tests {
 
     #[test]
     fn draft_rejects_missing_values() {
-        let mut d = Draft::default();
-        d.host = "https://github.com".into();
+        let mut d = Draft {
+            host: "https://github.com".into(),
+            ..Default::default()
+        };
         assert!(d.to_def().is_err());
         d.host = "github.com".into();
         d.kind = "command";
