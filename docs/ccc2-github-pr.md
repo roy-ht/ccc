@@ -97,6 +97,10 @@ ghtkn の取り方を使う Project があると、ブランチの画面の上�
    └ 送る    ccc2 が push（入れていれば）→ 返信 → 解決 の順に送り、読み直す
 ```
 
+- **レビューの判定**: ccc2 は `GET /pulls/{n}/reviews` から人ごとの最新の判定を出す（承認・変更を求める・取り下げのうち最後のもの。どれも無い人はコメント。書きかけ〔PENDING〕は数えない）。
+  `pr_status`・`feature_list`・読み直しの知らせ・ブランチの画面の PR の欄（承認は緑・変更を求めるは赤の chip）に出るので、本文だけの承認（LGTM）も「未解決 0 件」に埋もれない
+- **新しいレビューの知らせ**: 前に読んだときから増えた・判定が変わった（取り下げなど）レビューを、判定と本文の要点で知らせる（本文の無いコメントは行のスレッドとして知らせるので除く）。
+  polling では、新しいスレッドか新しいレビューがあれば知らせる。今も変更を求めたままの新しい変更の求めは、行のスレッドが無くても「直す指摘があります」として review_fix を勧める（`pr_threads` は省く。Epic Agent は `pr_reviews` で本文を読む）。承認だけなら「承認されました」
 - 承認の窓では、下書きごとに送る・送らないを選べる。送る順（push → 返信 → 解決）を出す
 - push を入れていない Project で手元の先頭が PR の先頭と違えば「push してから承認してください」と出し、送るときにも確かめて送らない
 - 「直しを求める…」: コメントを、下書きを作った Epic Agent（動いていれば）か Main session に渡す。「送らない」は下書きを取り下げる
@@ -127,6 +131,7 @@ Slack・macOS の通知には中身（ブランチ・PR・取り方の名前）�
 |---|---|
 | `crates/ccc2-github/` | トークンの取り方（`source.rs`）・メモリの覚え（`tokens.rs`）・REST/GraphQL（`api.rs`。ETag・401 の取り直し・rate limit と権限の見分け）・ghtkn（`ghtkn.rs`。STATUS・pty の unlock・device flow の読み取り）・push（`push.rs`）。通信は `http::Transport` を通す（試験は `Recorded`） |
 | `crates/ccc2-relay/src/fetch.rs` | HTTPS の要求を 1 回送る（hyper ＋ rustls。https だけ・リダイレクトを追わない・本文の上限） |
+| `crates/ccc2-board/src/pr_verdict.rs` | レビューの判定のまとめ（人ごとの最新の判定・前に読んだときから増えた・変わったレビュー） |
 | `crates/ccc2-board/src/github.rs` | 移行の手順 23 の表: `projects.github`（設定の JSON）・`pr_reads`（読んだ PR）・`pr_threads`（ccc2 の中の番号・`notified`）・`pr_drafts`（下書き。`approved` は `approve_pr_drafts` だけ）。meta の頼み `github.refresh:`・`github.send:`・`github.create:` と取り方の状態 `github.source:` |
 | `crates/ccc2-mcp/src/github.rs` | 道具（Main: `pr_status`・`pr_refresh`・`pr_create`。Epic Agent〔review_fix・連携を入れた Project だけ〕: `pr_threads`・`pr_reviews`・`pr_reply_draft`・`pr_comment_draft`・`pr_drafts`）。`epic_create` の `pr_threads` は `epic.pr_threads:<番号>` に置く |
 | `crates/ccc2/src/github/mod.rs` | アカウントごとのスレッド `Hub`（1 秒ごと）: 読み直しの頼み・polling・承認した送信・PR の作成・接続の確かめ。`workspace.rs` で起こす |
