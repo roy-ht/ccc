@@ -153,6 +153,7 @@ impl BoardApp {
         self.form_jump = None;
         self.chat_follow.hold();
         self.chat_scroll.scroll_to_top_of_item(ix);
+        self.notify_chat(cx);
         cx.notify();
     }
 

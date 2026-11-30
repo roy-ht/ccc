@@ -3,6 +3,33 @@
 use super::*;
 
 impl BoardApp {
+    /// 打鍵の速さの測り（dev.rs の `perf-type`）: Main session の入力欄に、本物の打鍵と同じ道筋（IME の口）で 1 文字を入れる。
+    /// `mark` なら変換中の文字として入れる（日本語入力の途中）。
+    pub fn dev_type_main(
+        &mut self,
+        ch: &str,
+        mark: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler;
+        let fh = self.main_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        let ch = ch.to_string();
+        self.main_input.update(cx, |i, cx| {
+            if mark {
+                i.replace_and_mark_text_in_range(None, &ch, None, window, cx)
+            } else {
+                i.replace_text_in_range(None, &ch, window, cx)
+            }
+        });
+    }
+
+    /// 打鍵の速さの測り: 入力欄の今の文字（変換中の文字を含む）。
+    pub fn dev_main_text(&self, cx: &gpui::App) -> String {
+        self.main_input.read(cx).text()
+    }
+
     /// 開発・画面確認用の操作（`CCC2_DEV_CMD` のファイルに書かれた命令）。
     pub fn dev_command(&mut self, line: &str, cx: &mut Context<Self>) {
         let mut it = line.splitn(3, ' ');

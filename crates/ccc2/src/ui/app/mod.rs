@@ -263,7 +263,16 @@ pub struct BoardApp {
     /// Main session の会話の、claude の応答ごとの話題（Project と Epic のラベル。ccc2_board::topic）
     chat_topics: HashMap<i64, ccc2_board::topic::ReplyTopic>,
     chat_sig: (usize, i64, usize, bool),
+    /// 書き終わった返答を、履歴に入るまで見せている間か（過ぎたら会話の欄を描き直す）
+    chat_done_live: bool,
     chat_scroll: ScrollHandle,
+    /// 会話の欄の発言の並び（エージェントの名前ごと）。打鍵のたびに全部を描き直さないよう、gpui の cached view にする
+    /// （chat.rs の ChatPane。描き直すのは `notify_chat` を呼んだときだけ）
+    chat_panes: HashMap<String, Entity<chat::ChatPane>>,
+    /// 定期の読み直し（tick）の cx.notify() では会話の欄を描き直さない印（会話が変わったときは tick・chat_tick が自分で頼む）
+    chat_quiet: bool,
+    /// 会話の欄を tick で最後に描き直させた時刻
+    chat_drawn: Instant,
     /// 会話の欄を最下段へ追いかけるか（人間が上へスクロールしている間は止める。chat.rs の ChatFollow）
     chat_follow: chat::ChatFollow,
     /// 会話の欄で選んでいる文字（マウスで選んで ⌘C でコピー）
@@ -476,6 +485,13 @@ impl BoardApp {
                 }
             }),
         ]);
+        // 画面の操作（会話の文を選ぶ・たたみを開くなど）で描き直すときは、会話の欄も描き直す。
+        // 定期の読み直しの描き直しは除く（会話の欄は変わったときだけ chat_tick・tick が頼む）
+        subs.push(cx.observe_self(|this, cx| {
+            if !std::mem::take(&mut this.chat_quiet) {
+                this.notify_chat(cx);
+            }
+        }));
         // 定期的に読み直す（会話の画面は 100ms ごと、ほかは 500ms ごと）
         cx.spawn(async move |this, cx| {
             loop {
@@ -577,7 +593,11 @@ impl BoardApp {
             chat_msgs: vec![],
             chat_topics: HashMap::new(),
             chat_sig: (0, 0, 0, false),
+            chat_done_live: false,
             chat_scroll: ScrollHandle::new(),
+            chat_panes: HashMap::new(),
+            chat_quiet: false,
+            chat_drawn: Instant::now(),
             chat_follow: Default::default(),
             chat_select: Default::default(),
             chat_focus: cx.focus_handle(),
@@ -760,13 +780,18 @@ impl BoardApp {
         self.profile_error = self.shared.lock().unwrap().profile_error.clone();
         self.auth = auth;
         self.auth_stalled = stalled;
-        let changed = v != self.data_version
-            || stack_rev != self.stack_rev
-            || self.last_reload.elapsed() > Duration::from_secs(5);
+        let data_changed = v != self.data_version || stack_rev != self.stack_rev;
+        let changed = data_changed || self.last_reload.elapsed() > Duration::from_secs(5);
         self.data_version = v;
         self.stack_rev = stack_rev;
         if changed {
             self.reload();
+        }
+        // 読み直したもの（フォーム・Epic・Project の色・番号のリンク）が会話の欄に出るので、変わったときは描き直す。
+        // 変わらなくても、発言の「何分前」を進めるため 1 分ごとに描き直す
+        if data_changed || self.chat_drawn.elapsed() > Duration::from_secs(60) {
+            self.chat_drawn = Instant::now();
+            self.notify_chat(cx);
         }
         self.probe_reviews();
         self.runtime = rt;
@@ -787,6 +812,8 @@ impl BoardApp {
         if let Side::Agent(id) = self.side {
             self.request_read(&format!("epic-{id}"), Duration::from_millis(1000));
         }
+        // ほかの欄のための定期の描き直し。会話の欄は描き直さない（上で変わったときだけ頼んだ）
+        self.chat_quiet = true;
         cx.notify();
     }
 

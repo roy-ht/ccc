@@ -108,6 +108,9 @@ fn dev_command(line: &str, cx: &mut App) {
             let focus = (!rest.trim().is_empty()).then(|| rest.trim().to_string());
             workspace::open_settings(focus, cx);
         }
+        // perf-type <回数> [mark]: Main session の入力欄に 1 文字ずつ入れ、そのたびに窓を描き直す時間を測って標準エラーに出す
+        // （打鍵の遅れの測り。mark なら日本語入力の変換中として入れる）
+        "perf-type" => perf_type(rest, cx),
         "close" => {
             if let Some(w) = cx
                 .global::<Workspace>()
@@ -137,6 +140,55 @@ fn dev_command(line: &str, cx: &mut App) {
             });
         }
     }
+}
+
+fn perf_type(arg: &str, cx: &mut App) {
+    let mut it = arg.split_whitespace();
+    let n: usize = it.next().and_then(|n| n.parse().ok()).unwrap_or(30);
+    let mark = it.next() == Some("mark");
+    let ws = cx.global::<Workspace>();
+    let Some(w) = ws
+        .last
+        .as_ref()
+        .and_then(|id| ws.open.get(id))
+        .and_then(|o| o.window)
+    else {
+        eprintln!("ccc2: perf-type: 開いているアカウントがありません");
+        return;
+    };
+    // 1 回目は描いた結果を作り直すことがあるので、先に 1 度描いておく
+    let _ = cx.update_window(w.into(), |_, window, cx| window.draw(cx).clear(cx));
+    let mut times = vec![];
+    let mut composed = String::new();
+    for k in 0..n {
+        // 変換中なら、変換中の文字を 1 文字ずつ伸ばす（IME が送るのと同じく、毎回変換中の文字の全体を入れ直す）
+        let ch = if mark {
+            composed.push('あ');
+            composed.clone()
+        } else {
+            ["a", "b", "c", "\u{3042}"][k % 4].to_string()
+        };
+        let _ = w.update(cx, |v, window, cx| v.dev_type_main(&ch, mark, window, cx));
+        let t = std::time::Instant::now();
+        let _ = cx.update_window(w.into(), |_, window, cx| window.draw(cx).clear(cx));
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let avg = times.iter().sum::<f64>() / times.len().max(1) as f64;
+    let at = |q: f64| {
+        times
+            .get(((times.len() as f64 - 1.0) * q) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let text = w.read(cx).map(|v| v.dev_main_text(cx)).unwrap_or_default();
+    eprintln!(
+        "ccc2: perf-type n={n} mark={mark} avg={avg:.2}ms p50={:.2}ms p90={:.2}ms max={:.2}ms text_chars={}",
+        at(0.5),
+        at(0.9),
+        at(1.0),
+        text.chars().count()
+    );
 }
 
 fn snapshot_targets(

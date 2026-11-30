@@ -11,7 +11,7 @@ use crate::ui::refs::{self, Ref};
 use crate::ui::selectable::{CopySelection, SelectAllText, Selection};
 use crate::ui::stream::Preview;
 use ccc2_board::{Part, SystemKind};
-use gpui::{ClipboardItem, CursorStyle, MouseMoveEvent, MouseUpEvent};
+use gpui::{ClipboardItem, CursorStyle, MouseMoveEvent, MouseUpEvent, WeakEntity};
 use std::path::PathBuf;
 
 /// 書き終わって履歴に取り込まれる前の返答・書いている途中の返答の鍵（履歴の id より後ろに並ぶ）。
@@ -142,7 +142,34 @@ impl ChatFollow {
 /// 書き終わった返答を、履歴に取り込まれるまで見せておく時間。
 const DONE_GRACE: Duration = Duration::from_secs(8);
 
+/// 会話の欄の発言の並び（スクロールする部分）を描く view。
+///
+/// gpui は窓の根の view（BoardApp）を描き直すたびに子の要素もすべて作り直すので、入力欄に 1 文字打つだけで
+/// 数百件の発言の Markdown・配置・描画をやり直していた（長い会話で 1 打鍵に 100ms を超える）。
+/// ここを cached view にし、描き直すのは BoardApp が `notify_chat` を呼んだときだけにする。
+/// 中身は BoardApp の `chat_list` が作る（ボタン・マウスの処理は BoardApp の listener のまま）。
+pub(crate) struct ChatPane {
+    board: WeakEntity<BoardApp>,
+    agent: String,
+}
+
+impl Render for ChatPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let agent = self.agent.clone();
+        self.board
+            .update(cx, |b, cx| b.chat_list(&agent, cx))
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
 impl BoardApp {
+    /// 会話の欄の発言の並びを描き直す（cached view の ChatPane に知らせる）。
+    pub(super) fn notify_chat(&self, cx: &mut Context<Self>) {
+        for p in self.chat_panes.values() {
+            p.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// 左のパネルで今見ているエージェントの名前。
     pub(super) fn side_agent(&self) -> Option<String> {
         match self.side {
@@ -158,6 +185,14 @@ impl BoardApp {
             return;
         };
         self.streams.ensure(&agent);
+        if !self.chat_panes.contains_key(&agent) {
+            let board = cx.weak_entity();
+            let pane = cx.new(|_| ChatPane {
+                board,
+                agent: agent.clone(),
+            });
+            self.chat_panes.insert(agent.clone(), pane);
+        }
         if self.chat.is_none() {
             self.chat = ChatStore::open(&self.paths_dir.join("chat.db")).ok();
         }
@@ -182,7 +217,14 @@ impl BoardApp {
         }
         self.preview = self.streams.get(&agent);
         let sig = chat_signature(&self.chat_msgs, &self.preview);
-        let changed = sig != self.chat_sig || switched;
+        // 書き終わった返答を履歴に入るまで見せる間（DONE_GRACE）が過ぎたら消す
+        let done_live = self
+            .preview
+            .done
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() < DONE_GRACE);
+        let changed = sig != self.chat_sig || switched || done_live != self.chat_done_live;
+        self.chat_done_live = done_live;
         self.chat_sig = sig;
         let h = &self.chat_scroll;
         // 最下段までの残り（前に描いたときの配置で測る）
@@ -195,6 +237,10 @@ impl BoardApp {
         );
         if act.scroll {
             self.chat_scroll.scroll_to_bottom();
+        }
+        if changed || act.notify || act.scroll {
+            // 会話の欄（cached view）は自分では描き直さないので、ここで頼む（スクロールの位置を変えたときも）
+            self.notify_chat(cx);
         }
         if changed || act.notify {
             cx.notify();
@@ -292,8 +338,8 @@ impl BoardApp {
         cx.notify();
     }
 
-    /// 会話の欄（TUI の画面の代わりに出す）。
-    pub(super) fn chat_view(&self, agent: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// 会話の欄の発言の並び（スクロールする部分）。ChatPane（cached view）が描く。
+    pub(super) fn chat_list(&self, agent: &str, cx: &mut Context<Self>) -> AnyElement {
         let sel = &self.chat_select;
         sel.begin();
         let known = self.ref_known();
@@ -466,6 +512,70 @@ impl BoardApp {
                 list = list.child(writing_bubble(sel, known, LIVE_KEY + n as i64, &l.text, cx));
             }
         }
+        div()
+            .id(SharedString::from(format!("chat-{agent}")))
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.chat_scroll)
+            .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, window, _| {
+                let dy = e.delta.pixel_delta(window.line_height()).y;
+                this.chat_follow.wheel(f32::from(dy));
+            }))
+            // 文字をマウスで選んで ⌘C でコピーする（gpui の文字には選ぶ仕組みが無いため自前）
+            .track_focus(&self.chat_focus)
+            .key_context("Selectable")
+            .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_chat_selection(cx)))
+            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
+                this.chat_select.select_all();
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    window.focus(&this.chat_focus, cx);
+                    this.chat_select.mouse_down(e.position, e.modifiers.shift);
+                    cx.notify();
+                }),
+            )
+            // エージェントの応答の文を選んで、その上を右クリックしたときだけメニュー（返答する・コピー）を出す。
+            // それ以外の右クリックは今まで通り何もしない
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.chat_reply_menu(e.position, window, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if this.chat_select.mouse_move(e.position) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                    if let Some(url) = this.chat_select.mouse_up(e.position) {
+                        this.follow_link(&url, cx);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseUpEvent, _, _| {
+                    this.chat_select.mouse_up(e.position);
+                }),
+            )
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .children(list.0)
+            .into_any_element()
+    }
+
+    /// 会話の欄（TUI の画面の代わりに出す）。
+    pub(super) fn chat_view(&self, agent: &str, cx: &mut Context<Self>) -> AnyElement {
         let notice = self.relay_notice(agent);
         let prefix = if agent == launch::MAIN {
             "main-chat"
@@ -487,71 +597,14 @@ impl BoardApp {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("chat-{agent}")))
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.chat_scroll)
-                            .on_scroll_wheel(cx.listener(
-                                |this, e: &gpui::ScrollWheelEvent, window, _| {
-                                    let dy = e.delta.pixel_delta(window.line_height()).y;
-                                    this.chat_follow.wheel(f32::from(dy));
-                                },
-                            ))
-                            // 文字をマウスで選んで ⌘C でコピーする（gpui の文字には選ぶ仕組みが無いため自前）
-                            .track_focus(&self.chat_focus)
-                            .key_context("Selectable")
-                            .cursor(CursorStyle::IBeam)
-                            .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
-                                this.copy_chat_selection(cx)
-                            }))
-                            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
-                                this.chat_select.select_all();
-                                cx.notify();
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                                    window.focus(&this.chat_focus, cx);
-                                    this.chat_select.mouse_down(e.position, e.modifiers.shift);
-                                    cx.notify();
-                                }),
-                            )
-                            // エージェントの応答の文を選んで、その上を右クリックしたときだけメニュー（返答する・コピー）を出す。
-                            // それ以外の右クリックは今まで通り何もしない
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                                    this.chat_reply_menu(e.position, window, cx);
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                                if this.chat_select.mouse_move(e.position) {
-                                    cx.notify();
-                                }
-                            }))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, e: &MouseUpEvent, _, cx| {
-                                    if let Some(url) = this.chat_select.mouse_up(e.position) {
-                                        this.follow_link(&url, cx);
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .on_mouse_up_out(
-                                MouseButton::Left,
-                                cx.listener(|this, e: &MouseUpEvent, _, _| {
-                                    this.chat_select.mouse_up(e.position);
-                                }),
-                            )
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .p_2()
-                            .children(list.0),
-                    )
+                    // 発言の並びは cached view（ChatPane）で描く。まだ用意していなければ（切り替えた直後）その場で描く
+                    .child(match self.chat_panes.get(agent) {
+                        Some(p) => p
+                            .clone()
+                            .cached(gpui::StyleRefinement::default().size_full())
+                            .into_any_element(),
+                        None => self.chat_list(agent, cx),
+                    })
                     // 上へスクロールしている間に新しい出力が来たら「最新へ」を出す
                     .when(self.chat_follow.unseen, |d| {
                         d.child(
