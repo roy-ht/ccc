@@ -75,7 +75,8 @@ pub struct ChatMessage {
     pub text: String,
     /// 書かれた時刻（ミリ秒）
     pub created_at: i64,
-    /// 道具（Tool）の話題の材料（ccc2 の道具の Project・Epic。topic.rs）
+    /// 道具（Tool）の話題の材料（ccc2 の道具の Project・Epic。topic.rs）。
+    /// claude の返事（Assistant）に付いているものは、thread_post で別の Project に書いた発言の札
     pub topic: Option<ToolTopic>,
 }
 
@@ -372,7 +373,7 @@ impl ChatStore {
     ) -> crate::Result<Vec<ToolTopic>> {
         let rows: Vec<String> = query_list(
             &self.conn,
-            "SELECT topic FROM chat_messages WHERE agent = ?1 AND topic <> ''
+            "SELECT topic FROM chat_messages WHERE agent = ?1 AND topic <> '' AND role = 'tool'
                AND (created_at < ?2 OR (created_at = ?2 AND id < ?3))
              ORDER BY created_at DESC, id DESC LIMIT ?4",
             params![agent, before.created_at, before.id, limit],
@@ -477,6 +478,17 @@ fn parse_value(v: &Value) -> Vec<Entry> {
                 }
                 Some("tool_use") | Some("server_tool_use") => {
                     let name = b["name"].as_str().unwrap_or("").to_string();
+                    // Main が別の Project に書いた発言（thread_post）は、その Project の札の付いた返事として残す
+                    if let Some((project, text)) = crate::topic::thread_post(&name, &b["input"]) {
+                        out.push(Entry {
+                            topic: Some(ToolTopic {
+                                project: Some(project),
+                                epics: vec![],
+                            }),
+                            ..entry(i, ChatRole::Assistant, text)
+                        });
+                        continue;
+                    }
                     let topic = crate::topic::from_tool_use(&name, &b["input"]);
                     out.push(Entry {
                         topic,
@@ -821,6 +833,41 @@ mod tests {
         let again = s.messages("main", 100).unwrap();
         assert_eq!(again.iter().filter(|x| x.topic.is_some()).count(), 3);
         assert_eq!(again.len(), m.len());
+    }
+
+    #[test]
+    fn thread_post_becomes_a_reply_with_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let body = [
+            user("u1", serde_json::json!("[Project: ccc] 調子は？"), serde_json::json!({})),
+            assistant(
+                "a1",
+                serde_json::json!([
+                    {"type": "text", "text": "順調です"},
+                    {"type": "tool_use", "id": "t1", "name": "mcp__ccc2__thread_post", "input": {"project": "web", "text": "web の #5 が失敗しました"}},
+                    {"type": "tool_use", "id": "t2", "name": "mcp__ccc2__epic_get", "input": {"epic_id": 3}}
+                ]),
+            ),
+        ]
+        .concat();
+        std::fs::write(&path, &body).unwrap();
+        let s = ChatStore::open_in_memory().unwrap();
+        s.watch(path.to_str().unwrap(), "main", None).unwrap();
+        s.ingest_all().unwrap();
+        let m = s.messages("main", 100).unwrap();
+        let post = m
+            .iter()
+            .find(|x| x.text == "web の #5 が失敗しました")
+            .expect("書いた発言");
+        assert_eq!(post.role, ChatRole::Assistant);
+        assert_eq!(
+            post.topic.as_ref().and_then(|t| t.project.as_deref()),
+            Some("web")
+        );
+        // 道具の名前の行は出さない（発言として出す）・前の対象の材料にもしない
+        assert!(!m.iter().any(|x| x.text == "mcp__ccc2__thread_post"));
+        assert_eq!(s.topics_before("main", m.last().unwrap(), 5).unwrap().len(), 0);
     }
 
     #[test]

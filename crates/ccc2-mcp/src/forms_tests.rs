@@ -228,3 +228,81 @@ fn answer_with_wrong_shape_is_refused() {
     assert!(main.board.answer_form(1, &a, "main").is_err());
     assert_eq!(main.board.get_form(1).unwrap().state, FormState::Open);
 }
+
+#[test]
+fn form_project_follows_arg_then_epic_then_the_input_tag_and_answer_carries_it() {
+    let main = server(Board::open_in_memory().unwrap(), Role::Main);
+    for name in ["web", "infra"] {
+        main.board
+            .create_project(&NewProject {
+                name: name.into(),
+                host: None,
+                dir: format!("/src/{name}"),
+                shared: vec![],
+                copied: vec![],
+                cleanup: vec![],
+                instructions: String::new(),
+            })
+            .unwrap();
+    }
+    // 札の無い入力のあと: Project 無し
+    main.board.note_main_input("こんにちは").unwrap();
+    let (err, _) = call(&main, "form", sample());
+    assert!(!err);
+    assert_eq!(main.board.get_form(1).unwrap().spec.project, None);
+    // 札の付いた入力のあと: その札
+    main.board.note_main_input("[Project: infra] どう？").unwrap();
+    call(&main, "form", sample());
+    assert_eq!(
+        main.board.get_form(2).unwrap().spec.project.as_deref(),
+        Some("infra")
+    );
+    // 引数で指定（大文字・小文字は登録の名前にそろえる）・無い Project は断る
+    let mut a = sample();
+    a["project"] = json!("WEB");
+    call(&main, "form", a.clone());
+    assert_eq!(
+        main.board.get_form(3).unwrap().spec.project.as_deref(),
+        Some("web")
+    );
+    a["project"] = json!("zzz");
+    let (err, _) = call(&main, "form", a);
+    assert!(err);
+    // 答えの知らせに札が付く
+    let f = main.board.get_form(2).unwrap();
+    main.board
+        .answer_form(f.id, &f.spec.recommended(), "main")
+        .unwrap();
+    let out = main.board.pending_outbox().unwrap();
+    assert!(
+        out[0].text.starts_with("[ccc] [Project: infra] フォーム F2"),
+        "{}",
+        out[0].text
+    );
+}
+
+#[test]
+fn thread_post_checks_the_project() {
+    let main = server(Board::open_in_memory().unwrap(), Role::Main);
+    main.board
+        .create_project(&NewProject {
+            name: "web".into(),
+            host: None,
+            dir: "/src/web".into(),
+            shared: vec![],
+            copied: vec![],
+            cleanup: vec![],
+            instructions: String::new(),
+        })
+        .unwrap();
+    let (err, text) = call(&main, "thread_post", json!({"project": "web", "text": "x"}));
+    assert!(!err, "{text}");
+    assert!(text.contains("Project「web」の話として書きました"), "{text}");
+    let (err, _) = call(&main, "thread_post", json!({"project": "zzz", "text": "x"}));
+    assert!(err);
+    let (err, _) = call(&main, "thread_post", json!({"project": "web", "text": " "}));
+    assert!(err);
+    // Epic Agent には出さない
+    let w = server(Board::open_in_memory().unwrap(), Role::Worker { epic_id: 1 });
+    assert!(!names(&w).contains(&"thread_post".to_string()));
+}

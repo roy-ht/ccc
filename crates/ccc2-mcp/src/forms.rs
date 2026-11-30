@@ -49,6 +49,7 @@ pub fn list() -> Vec<Value> {
                 "title": s("フォームの題（何についての判断か。Epic があれば番号も）"),
                 "intro": s("フォーム全体の説明（Markdown。任意）"),
                 "epic_id": {"type": "integer", "description": "関係する Epic（任意。答えをその Epic のやり取りにも残す）"},
+                "project": s("話題の Project の名前（任意。会話の札になり、人間はその Project で絞り込んだ会話でも見る。省くと epic_id の Epic の Project、それも無ければ今の入力の札の Project）"),
                 "questions": {"type": "array", "items": question, "description": "質問の並び（見出しで区切らないとき）"},
                 "sections": {"type": "array", "items": {"type": "object", "properties": {
                     "title": s("見出し"),
@@ -70,15 +71,31 @@ fn e(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
 
+/// フォームの話題の Project: 引数の project、epic_id の Epic の Project、今の入力の札の順。
+fn form_project(
+    board: &Board,
+    args: &Value,
+    epic_id: Option<i64>,
+) -> Result<Option<String>, String> {
+    if let Some(name) = args["project"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return crate::tools::find_project_pub(board, name).map(|p| Some(p.name));
+    }
+    if let Some(p) = epic_id.and_then(|id| board.epic_project_name(id)) {
+        return Ok(Some(p));
+    }
+    Ok(board.main_turn_project())
+}
+
 /// フォームの道具。対象外の名前なら None。
 pub fn call(board: &Board, name: &str, args: &Value) -> Option<Result<String, String>> {
     let r = match name {
         "form" => (|| {
-            let spec = FormSpec::parse(args)?;
+            let mut spec = FormSpec::parse(args)?;
             let epic_id = match &args["epic_id"] {
                 Value::Null => None,
                 _ => Some(arg_i64(args, "epic_id")?),
             };
+            spec.project = form_project(board, args, epic_id)?;
             let f = board.add_form(epic_id, &spec).map_err(e)?;
             Ok(format!(
                 "フォーム {}「{}」を出しました（質問 {} 件）。答えは [ccc] の知らせで届きます（待たずに作業を続けてください）。",

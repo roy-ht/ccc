@@ -158,6 +158,7 @@ pub fn call(
     match (role, name) {
         (Role::Main, "project_list") => format::projects(board),
         (Role::Main, "project_focus") => main::project_focus(board, seen, args),
+        (Role::Main, "thread_post") => main::thread_post(board, args),
         (Role::Main, "board_overview") => format::overview_with(board, args),
         (Role::Main, "epic_get") => main::epic_get(board, seen, args),
         (Role::Main, "epic_create") => main::epic_create(board, args, author),

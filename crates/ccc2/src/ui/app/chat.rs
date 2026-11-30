@@ -364,7 +364,7 @@ impl BoardApp {
                 topic::apply(&mut focus, t, &epic_project);
             }
         }
-        topic::reply_topics(&self.chat_msgs, focus, &epic_project)
+        topic::message_topics(&self.chat_msgs, focus, &epic_project)
     }
 
     /// 応答のラベルの色（Project の色）と、押したときに開く Epic。

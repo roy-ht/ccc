@@ -30,6 +30,15 @@ pub fn list(role: &Role) -> Vec<Value> {
                 &["project"],
             ),
             tool(
+                "thread_post",
+                "会話の別の Project の話として書く。返事は入力の頭の札（[Project: X]）の Project の話として出るので、ほかの Project に触れるときはこれで分けて書く（人間の画面では、その Project で絞り込んだ会話に、あなたの発言として出る）。どの Project にも属さない話は、札の無い入力への返事にそのまま書く。",
+                json!({
+                    "project": s("書く先の Project の名前"),
+                    "text": s("本文（Markdown。人間が読む文として書く）"),
+                }),
+                &["project", "text"],
+            ),
+            tool(
                 "project_create",
                 "Project を作る。人間が Project を作るよう頼んだときだけ使う（自分の判断では作らない）。画面の「Project を作る」と同じ検査・既定値で作り（共有するディレクトリ・複製するファイル・片付けで消してよいもの・追加の指示は空、取り込み済みの Epic の自動の片付けは入れる）、作ったのが Main session であることを記録する。作ると対象の Project（project_focus と同じ）になる。名前・ディレクトリが既にある Project と重なるとき、ディレクトリが無いとき（create_dir を付けないとき）、場所がおかしいとき（絶対パスでない・. や .. を含む・ルートやホームそのもの・ccc2 の保存場所の中・ファイル）は、理由を返して作らない。ローカルの Project だけで、リモート（接続先＋ディレクトリ）は作れない（人間に画面で作ってもらう）。",
                 json!({

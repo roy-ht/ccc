@@ -22,6 +22,9 @@ pub struct FormSpec {
     #[serde(default)]
     pub intro: String,
     pub sections: Vec<FormSection>,
+    /// 話題の Project（会話の札。答えの知らせにも同じ札を付ける。specs/ccc2/threads.md）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// まとまり（見出しの区切り）。自由欄はまとまりごとに 1 つ。
@@ -165,6 +168,7 @@ impl Form {
                 title: "（読めないフォーム）".into(),
                 intro: String::new(),
                 sections: vec![],
+                project: None,
             }),
             state: FormState::parse(&state).unwrap_or(FormState::Withdrawn),
             answer: answer.and_then(|a| serde_json::from_str(&a).ok()),
@@ -485,6 +489,7 @@ impl FormSpec {
             title,
             intro: args["intro"].as_str().unwrap_or("").to_string(),
             sections,
+            project: None,
         })
     }
 
@@ -771,7 +776,14 @@ impl Board {
                 reference: Some(format!("form:{id}")),
                 notify_main: false,
             })?;
-            self.enqueue(notify, &format!("[ccc] {text}"))?;
+            // 答えの知らせには、フォームの話題の Project の札を付ける（会話の欄で同じ Project に入る）
+            let tag = form
+                .spec
+                .project
+                .as_deref()
+                .map(|p| format!("{} ", crate::topic::tag(p)))
+                .unwrap_or_default();
+            self.enqueue(notify, &format!("[ccc] {tag}{text}"))?;
             self.get_form(id)
         })
     }

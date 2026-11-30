@@ -31,6 +31,16 @@ pub(super) fn project_focus(board: &Board, seen: &Seen, args: &Value) -> Result<
     ))
 }
 
+/// 会話の別の Project の話として書く。本文は会話の記録（transcript）の道具の引数から ccc2 が取り込むので、
+/// ここでは宛先を確かめるだけ（ccc2_board::topic::thread_post。名前の大文字・小文字は画面で区別しない）。
+pub(super) fn thread_post(board: &Board, args: &Value) -> Result<String, String> {
+    let p = find_project(board, arg_str(args, "project")?)?;
+    if arg_str(args, "text")?.trim().is_empty() {
+        return Err("text（本文）が空です".into());
+    }
+    Ok(format!("Project「{}」の話として書きました。", p.name))
+}
+
 pub(super) fn epic_get(board: &Board, seen: &Seen, args: &Value) -> Result<String, String> {
     let id = arg_i64(args, "epic_id")?;
     let view = View::parse(args)?;
