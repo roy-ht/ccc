@@ -182,7 +182,23 @@ pub fn prepare_worktree(
     let branch_missing = base_branch != "HEAD" && !branch_exists(&main, &base_branch);
     let own_branch = epic_branch(board, epic.id)?;
     let restack = restack_fix_of(epic);
+    // 載せ替えの直しの印（`<分岐の時点> <元の先頭> [<載せ替えの先>]`）。載せ替えの先は、分岐元が GitHub で
+    // マージされ、手元の分岐元を進められなかったときに ccc2 が取ってきた分岐元の先頭
+    let restack_from = match restack {
+        Some(fid) => board
+            .get_meta(&format!("features.restack_from:{fid}"))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let restack_onto = restack_from
+        .split_whitespace()
+        .nth(2)
+        .filter(|o| main.try_rev(o).is_some())
+        .map(str::to_string);
     let base = match epic.base.as_deref() {
+        // 載せ替えの直しで、取ってきた分岐元の先頭があればそこから
+        _ if restack_onto.is_some() => restack_onto.unwrap_or_default(),
         // 解消の Epic は当て先の今の先頭から（その上で元の Change を合わせる・積む途中にする）
         _ if resolve.is_some() || restack.is_some() => base_branch,
         // 基準のブランチが消されていても、worktree か Epic のブランチが残っていれば、それで続けられる
@@ -230,15 +246,11 @@ pub fn prepare_worktree(
     if let Some(p) = project {
         place_extras(&repo.root, &wt.path, p, &mut place);
     }
-    if let (Some(fid), true) = (restack, fresh) {
+    if let (Some(_), true) = (restack, fresh) {
         let wrepo = Repo {
             root: wt.path.clone(),
         };
-        let from = board
-            .get_meta(&format!("features.restack_from:{fid}"))
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
-        let mut it = from.split_whitespace();
+        let mut it = restack_from.split_whitespace();
         match (it.next(), it.next()) {
             (Some(fork), Some(head)) => match wrepo.start_cherry_pick(fork, head) {
                 Ok(files) if files.is_empty() => place
@@ -2878,6 +2890,107 @@ mod tests {
         assert!(
             board.list_changes().unwrap().is_empty(),
             "直しは成果として記録しない"
+        );
+    }
+
+    /// 分岐元が GitHub でマージされ、手元の main を進められなかった（手元に GitHub に無いコミットがある）とき、
+    /// 取ってきた main の先頭の上への載せ替えで衝突したら、直しの Epic の worktree と基準もその先頭にする。
+    /// 閉じた後の結果は、手元の main が古いままでも、マージ済みの PR の中身（取ってきた main）を含む
+    #[test]
+    fn restack_fix_uses_the_fetched_trunk_when_local_trunk_was_not_advanced() {
+        let (_t, repo, board, paths) = setup();
+        let p = project_in(&board, &repo, true);
+        let (pf, _) = ccc2_mcp::features::create_feature(&board, &p, "feat/p", None).unwrap();
+        git(&repo, &["checkout", "-q", "feat/p"]);
+        std::fs::write(repo.join("a.txt"), "p\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "p"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        ccc2_mcp::features::mark_in_review(&board, &p, &board.get_feature(pf.id).unwrap()).unwrap();
+        let (cf, _) =
+            ccc2_mcp::features::create_feature(&board, &p, "feat/c", Some("feat/p")).unwrap();
+        git(&repo, &["checkout", "-q", "feat/c"]);
+        std::fs::write(repo.join("c.txt"), "c\n").unwrap();
+        git(&repo, &["add", "c.txt"]);
+        git(&repo, &["commit", "-q", "-m", "c"]);
+        // GitHub の main: P を squash でマージし、その後に別の人が c.txt を足した（取ってきたものとして refs/ccc/… に置く）
+        git(&repo, &["checkout", "-q", "-b", "gh-tmp", "main"]);
+        git(&repo, &["merge", "-q", "--squash", "feat/p"]);
+        git(&repo, &["commit", "-q", "-m", "P (#1)"]);
+        std::fs::write(repo.join("c.txt"), "x\n").unwrap();
+        git(&repo, &["add", "c.txt"]);
+        git(&repo, &["commit", "-q", "-m", "x"]);
+        let remote = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let fetched = "refs/ccc/test/github/main";
+        git(&repo, &["update-ref", fetched, &remote]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["branch", "-q", "-D", "gh-tmp"]);
+        // 手元の main には GitHub に無いコミットがある（前に進めるだけでは済まない）
+        std::fs::write(repo.join("m.txt"), "m\n").unwrap();
+        git(&repo, &["add", "m.txt"]);
+        git(&repo, &["commit", "-q", "-m", "local only"]);
+        let local_main = git(&repo, &["rev-parse", "main"]);
+        let pf = board.get_feature(pf.id).unwrap();
+        let (_, not_advanced) =
+            ccc2_mcp::features::confirm_merged_fetched(&board, &p, &pf, fetched, "ccc").unwrap();
+        assert!(not_advanced.unwrap().contains("GitHub に無いコミット"));
+        assert_eq!(
+            git(&repo, &["rev-parse", "main"]),
+            local_main,
+            "手元の main に触れない"
+        );
+        let cf = board.get_feature(cf.id).unwrap();
+        let r = ccc2_mcp::features::restack(&board, &cf).unwrap();
+        assert!(
+            r.texts[0].contains("GitHub から取ってきた main の先頭") && r.texts[0].contains("衝突"),
+            "{:?}",
+            r.texts
+        );
+        let fix = board
+            .list_epics()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.base.as_deref() == Some(format!("restack:{}", cf.id).as_str()))
+            .expect("直しの Epic を自動で起こす");
+        assert!(
+            fix.goal
+                .contains("GitHub から ccc2 が取ってきた main の先頭"),
+            "{}",
+            fix.goal
+        );
+        let notes = assign_worktree(&board, &paths, &fix, Some(&p)).unwrap();
+        assert!(
+            notes.iter().any(|n| n.contains("cherry-pick の途中")),
+            "{notes:?}"
+        );
+        let fix = board.get_epic(fix.id).unwrap();
+        // 直しの基準は取ってきた main の先頭
+        assert_eq!(fix.base_rev.as_deref(), Some(remote.as_str()));
+        let wd = PathBuf::from(fix.workdir.as_deref().unwrap());
+        std::fs::write(wd.join("c.txt"), "x\nc\n").unwrap();
+        git(&wd, &["add", "-A"]);
+        git(
+            &wd,
+            &["-c", "core.editor=true", "cherry-pick", "--continue"],
+        );
+        board.set_epic_state(fix.id, EpicState::Done).unwrap();
+        let text = register_change(&board, &board.get_epic(fix.id).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(text.contains("feat/c を動かしました"), "{text}");
+        // 手元の main は古いままでも、feat/c はマージ済みの PR の中身（取ってきた main）の上にある
+        assert_eq!(git(&repo, &["rev-parse", "feat/c^"]).trim(), remote);
+        assert_eq!(git(&repo, &["show", "feat/c:c.txt"]).trim(), "x\nc");
+        // マージ済みの PR の中身（P）が抜けていない
+        assert_eq!(git(&repo, &["show", "feat/c:a.txt"]).trim(), "p");
+        assert_eq!(git(&repo, &["rev-parse", "main"]), local_main);
+        let cf = board.get_feature(cf.id).unwrap();
+        assert_eq!(cf.fork_rev.as_deref(), Some(remote.as_str()));
+        assert!(cf.conflict.is_none());
+        assert!(
+            board
+                .get_meta(&format!("{}{}", ccc2_mcp::features::RESTACK_ONTO, cf.id))
+                .unwrap()
+                .is_none()
         );
     }
 

@@ -222,6 +222,29 @@ pub fn confirm_merged_fetched(
     })
 }
 
+/// 載せ替えの先（`features.restack_onto:` の印）。手元の分岐元がもうその先頭を含んでいれば印を消して None
+/// （手元の分岐元の今の先頭へ載せ替える）。
+fn restack_onto(
+    board: &Board,
+    repo: &Repo,
+    f: &Feature,
+    parent: &Feature,
+) -> Result<Option<String>, String> {
+    let key = format!("{RESTACK_ONTO}{}", f.id);
+    let Some(o) = board.get_meta(&key).map_err(e)? else {
+        return Ok(None);
+    };
+    if repo.try_rev(&o).is_none()
+        || repo
+            .is_ancestor(&o, &format!("refs/heads/{}", parent.name))
+            .unwrap_or(false)
+    {
+        board.delete_meta(&key).map_err(e)?;
+        return Ok(None);
+    }
+    Ok(Some(o))
+}
+
 /// 手元のブランチ `name` を `to` へ fast-forward で進める。進めなかったら理由を返す。
 fn advance_trunk(repo: &Repo, name: &str, to: &str) -> Result<Option<String>, String> {
     let full = format!("refs/heads/{name}");
@@ -767,11 +790,7 @@ fn restack_one(board: &Board, f: &Feature, out: &mut RestackReport) -> Result<()
             notify,
         ))
     };
-    let onto_key = format!("{RESTACK_ONTO}{}", f.id);
-    let onto = board
-        .get_meta(&onto_key)
-        .map_err(e)?
-        .filter(|r| repo.try_rev(r).is_some());
+    let onto = restack_onto(board, &repo, f, &parent)?;
     let onto_name = match &onto {
         Some(r) => format!(
             "GitHub から取ってきた {} の先頭 {}",
@@ -788,8 +807,11 @@ fn restack_one(board: &Board, f: &Feature, out: &mut RestackReport) -> Result<()
             &backup,
         )
         .map_err(e)?;
-    if !matches!(result, Restack::Dirty(..)) {
-        board.delete_meta(&onto_key).map_err(e)?;
+    // 載せ替えの先の印は、載せ替えが済むまで残す（衝突の直しも、その先頭を基準にする）
+    if matches!(result, Restack::UpToDate(_) | Restack::Done { .. }) {
+        board
+            .delete_meta(&format!("{RESTACK_ONTO}{}", f.id))
+            .map_err(e)?;
     }
     match result {
         Restack::UpToDate(_) => {}
@@ -831,10 +853,10 @@ fn restack_one(board: &Board, f: &Feature, out: &mut RestackReport) -> Result<()
             board
                 .set_feature_conflict(f.id, Some(&format!("{}（{files}）", c.commit)))
                 .map_err(e)?;
-            let started = start_restack_fix(board, &p, f, &parent, &fork, &files)?;
+            let started = start_restack_fix(board, &p, f, &parent, &fork, &files, onto.as_deref())?;
             let t = format!(
-                "{} を {} の上に載せ替えようとして衝突しました（{files}。何も変えていません）。{started}",
-                f.name, parent.name
+                "{} を {onto_name} の上に載せ替えようとして衝突しました（{files}。何も変えていません）。{started}",
+                f.name
             );
             note(t.clone(), true).map_err(e)?;
             out.texts.push(t);
@@ -875,6 +897,7 @@ fn start_restack_fix(
     parent: &Feature,
     fork: &str,
     files: &str,
+    onto: Option<&str>,
 ) -> Result<String, String> {
     let base = format!("restack:{}", f.id);
     let (running, failed) = fix_epics(board, &base)?;
@@ -891,18 +914,29 @@ fn start_restack_fix(
     board
         .set_meta(
             &format!("{RESTACK_FROM}{}", f.id),
-            &format!("{fork} {head}"),
+            &match onto {
+                Some(o) => format!("{fork} {head} {o}"),
+                None => format!("{fork} {head}"),
+            },
         )
         .map_err(e)?;
+    let at = match onto {
+        Some(o) => format!(
+            "GitHub から ccc2 が取ってきた {} の先頭 {}（手元の {} はまだ古いまま）",
+            parent.name,
+            &o[..o.len().min(10)],
+            parent.name
+        ),
+        None => format!("{} の今の先頭", parent.name),
+    };
     let goal = format!(
-        "フィーチャーブランチ {name} を、分岐元 {parent} の今の先頭の上に載せ替えようとして衝突しました（{files}）。\n\
-         この worktree は {parent} の今の先頭から作ってあり、{name} の分岐の時点より後のコミットを積む途中（git cherry-pick の途中）です。\n\
+        "フィーチャーブランチ {name} を、分岐元 {at} の上に載せ替えようとして衝突しました（{files}）。\n\
+         この worktree は {at} から作ってあり、{name} の分岐の時点より後のコミットを積む途中（git cherry-pick の途中）です。\n\
          衝突を直して git add し、git cherry-pick --continue で最後まで積んでください（途中でまた止まったら同じように直します）。\n\
          {name} にマージのコミット（ほかのブランチの取り込み）があれば、第 1 親からの差分として積んでいます（取り込んだ側の親は、閉じるときに ccc2 が付け直します）。\n\
          両方の変更の意図が生きるようにします。どちらを残すかが目的から決まらない・片方が消した物をもう片方が直している・直した後にテストやビルドが通らず目的を変える必要がある、といった意味の判断が要るときは、ask で相談してください。\n\
          積み終えたら report_done で報告します。閉じると ccc2 が {name} をこの結果に動かします。",
         name = f.name,
-        parent = parent.name
     );
     let ep = board
         .create_epic(&NewEpic {
@@ -980,6 +1014,9 @@ fn finish_restack_fix_inner(board: &Board, epic: &Epic, feature_id: i64) -> Resu
     board.set_feature_conflict(f.id, None).map_err(e)?;
     board
         .delete_meta(&format!("{RESTACK_FROM}{}", f.id))
+        .map_err(e)?;
+    board
+        .delete_meta(&format!("{RESTACK_ONTO}{}", f.id))
         .map_err(e)?;
     let me = board.get_feature(f.id).map_err(e)?;
     let mut texts = vec![format!(
