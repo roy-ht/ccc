@@ -625,6 +625,8 @@ worktree を使う Epic を Main session が閉じる（`epic_close`）と、ccc
 3. Project に「マージの前のテスト」があれば、積み直した結果を一時の worktree に取り出して流す（裏で動かす。30 分で止める）
 4. 対象ブランチを積み直した先頭へ fast-forward で進める（マージの commit は作らず、歴史をまっすぐにする。どの Epic の成果かは
    コミットの説明の `Ccc-Change` で分かる）。結果は Epic のやり取りと Main session に届き、Change は「マージ済み」になる
+   Epic のブランチでほかのブランチを取り込んだ（PR のブランチに main を git merge した など）ときは、その取り込みの
+   マージの commit は親を 2 つのまま積み直す（取り込んだ記録が残り、GitHub も PR の衝突が解けたと判断できる）
 
 - 前の Epic が衝突の解消中でも、独立した後の Epic は先にマージされる。`base=epic:<番号>` で前の Epic の上に積んだ Epic は、
   前の Epic の成果がマージされるまで待つ

@@ -958,3 +958,332 @@ fn change_that_took_in_target_still_conflicts_with_newer_target_changes() {
     let conflict = r.expect_err("本当の衝突");
     assert_eq!(conflict.files, vec!["a.txt".to_string()]);
 }
+
+/// コミットの親（first-parent が先頭）。
+fn parents_of(repo: &Repo, rev: &str) -> Vec<String> {
+    repo.git(&["rev-list", "--parents", "-n", "1", rev])
+        .unwrap()
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_string)
+        .collect()
+}
+
+fn is_ancestor(repo: &Repo, a: &str, b: &str) -> bool {
+    repo.run(&["merge-base", "--is-ancestor", a, b], &[])
+        .unwrap()
+        .ok
+}
+
+/// PR のブランチ `feat/pr`（レビュー待ち）と、その後に進んで PR と衝突する main を作る。
+/// 返すのは、PR のブランチから分かれて main を取り込み、衝突を直した Epic の成果。
+/// `before_merge` は main を取り込む前に Epic のブランチでする作業。
+fn epic_that_took_in_main(tmp: &Tmp, repo: &Repo, before_merge: &dyn Fn(&Path)) -> StackItem {
+    let dir = tmp.path();
+    git(dir, &["checkout", "-q", "-b", "feat/pr"]);
+    fs::write(dir.join("a.txt"), "1\npr\n3\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "pr"]);
+    git(dir, &["checkout", "-q", "main"]);
+    fs::write(dir.join("a.txt"), "1\nmain\n3\n").unwrap();
+    fs::write(dir.join("d.txt"), "main\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "main side"]);
+    // Epic: PR のブランチから分かれ、main を取り込んで衝突を直す
+    let wt = tmp.path().join("wt-1");
+    let w = repo.create_worktree(&wt, "ccc/task-1", "feat/pr").unwrap();
+    before_merge(&wt);
+    let st = Command::new("git")
+        .current_dir(&wt)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(["merge", "-q", "main"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!st.success(), "取り込みで衝突する");
+    fs::write(wt.join("a.txt"), "1\npr+main\n3\n").unwrap();
+    git(
+        &wt,
+        &["commit", "-q", "-am", "Merge branch 'main' into feat/pr"],
+    );
+    StackItem {
+        id: 1,
+        change_id: "c1".into(),
+        title: "take in main".into(),
+        base_rev: w.base_rev,
+        head_rev: "ccc/task-1".into(),
+    }
+}
+
+/// GitHub が PR（feat/pr → main）を衝突なしと判断できる形か: main が feat/pr の祖先にある。
+fn assert_main_taken_in(repo: &Repo, merged: &str) {
+    let main = repo.rev("main").unwrap();
+    assert!(is_ancestor(repo, &main, merged), "main が祖先に入る");
+    assert_eq!(repo.merge_base("main", merged).unwrap(), main);
+    let show = |p: &str| repo.git(&["show", &format!("{merged}:{p}")]).unwrap();
+    assert_eq!(show("a.txt"), "1\npr+main\n3\n");
+    assert_eq!(show("d.txt"), "main\n");
+}
+
+/// oute の Epic #140 の形: PR のブランチに main を取り込む Epic の成果を入れると、
+/// マージのコミットの第 2 親（main）が残り、main が PR のブランチの祖先に入る
+#[test]
+fn merge_commit_taking_in_other_branch_keeps_its_parent() {
+    let (tmp, repo) = setup("take-in-main");
+    let c = epic_that_took_in_main(&tmp, &repo, &|_| {});
+    let epic_head = repo.rev("ccc/task-1").unwrap();
+    // マージの前のテストを流すときは、prepare_merge の先頭でテストしてから同じ先頭へ進める
+    let p = repo
+        .prepare_merge("feat/pr", std::slice::from_ref(&c))
+        .unwrap()
+        .unwrap();
+    assert_main_taken_in(&repo, &p.head);
+    let MergeOutcome::Merged(merged) = repo
+        .merge_into_branch("feat/pr", std::slice::from_ref(&c))
+        .unwrap()
+    else {
+        panic!("マージされる");
+    };
+    assert_eq!(merged, repo.rev("feat/pr").unwrap());
+    assert_main_taken_in(&repo, &merged);
+    assert_eq!(
+        parents_of(&repo, &merged),
+        parents_of(&repo, &epic_head),
+        "PR のブランチの先頭（積む前）と main の 2 つが親"
+    );
+    assert!(repo.is_merged_into("feat/pr", &c).unwrap());
+}
+
+/// 当て先（PR のブランチ）が Epic の後に進んでいて積み直すときも、取り込んだ main を親に残す
+#[test]
+fn merge_commit_is_kept_when_target_moved() {
+    let (tmp, repo) = setup("take-in-main-moved");
+    let c = epic_that_took_in_main(&tmp, &repo, &|_| {});
+    // ほかの Epic の成果が PR のブランチに入る（衝突しない）
+    let dir = tmp.path();
+    git(dir, &["checkout", "-q", "feat/pr"]);
+    fs::write(dir.join("e.txt"), "other\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "other epic"]);
+    let before = repo.rev("feat/pr").unwrap();
+    let MergeOutcome::Merged(merged) = repo
+        .merge_into_branch("feat/pr", std::slice::from_ref(&c))
+        .unwrap()
+    else {
+        panic!("マージされる");
+    };
+    assert_main_taken_in(&repo, &merged);
+    assert_eq!(
+        parents_of(&repo, &merged),
+        vec![before, repo.rev("main").unwrap()]
+    );
+    assert_eq!(repo.git(&["show", "feat/pr:e.txt"]).unwrap(), "other\n");
+}
+
+/// 1 つずつ積めずに Change 全体を 1 つにまとめるときも、取り込んだ main をまとめたコミットの親に残す
+#[test]
+fn merge_parent_is_kept_when_whole_change_is_squashed() {
+    let (tmp, repo) = setup("take-in-main-whole");
+    let c = epic_that_took_in_main(&tmp, &repo, &|wt| {
+        fs::write(wt.join("b.txt"), "tmp\n").unwrap();
+        git(wt, &["commit", "-q", "-am", "try"]);
+    });
+    let wt = tmp.path().join("wt-1");
+    fs::write(wt.join("b.txt"), "x\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "undo"]);
+    // PR のブランチが、途中の commit と同じ所を変える（1 つずつでは衝突する）
+    let dir = tmp.path();
+    git(dir, &["checkout", "-q", "feat/pr"]);
+    fs::write(dir.join("b.txt"), "pr\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "pr changes b"]);
+    let before = repo.rev("feat/pr").unwrap();
+    let MergeOutcome::Merged(merged) = repo
+        .merge_into_branch("feat/pr", std::slice::from_ref(&c))
+        .unwrap()
+    else {
+        panic!("マージされる");
+    };
+    assert_eq!(
+        parents_of(&repo, &merged),
+        vec![before, repo.rev("main").unwrap()],
+        "1 つにまとめたコミットの親に main が残る"
+    );
+    assert_main_taken_in(&repo, &merged);
+    assert_eq!(repo.git(&["show", "feat/pr:b.txt"]).unwrap(), "pr\n");
+}
+
+/// ふつうの Epic と、当て先を取り込んだだけの Epic は、今までどおり親が 1 つのまっすぐな歴史になる
+#[test]
+fn ordinary_and_target_merging_changes_stay_linear() {
+    let (_tmp, repo) = setup("linear");
+    let a = task_change(&repo, &_tmp, 1, "b.txt", "one\n");
+    let MergeOutcome::Merged(m) = repo.merge_into_branch("main", &[a]).unwrap() else {
+        panic!("マージされる");
+    };
+    assert_eq!(parents_of(&repo, &m).len(), 1);
+
+    let (_tmp2, repo2, c) = branch_that_took_in_target("linear-took-in");
+    let before = repo2.rev("main").unwrap();
+    let MergeOutcome::Merged(m2) = repo2
+        .merge_into_branch("main", std::slice::from_ref(&c))
+        .unwrap()
+    else {
+        panic!("マージされる");
+    };
+    for r in repo2
+        .git(&["rev-list", &format!("{before}..{m2}")])
+        .unwrap()
+        .lines()
+    {
+        assert_eq!(
+            parents_of(&repo2, r).len(),
+            1,
+            "当て先の取り込みは親に残さない"
+        );
+    }
+}
+
+/// 競合の解消の Epic（元の Change を合わせたマージ）は、元の Change の commit を当て先の歴史に入れない
+#[test]
+fn resolved_change_does_not_keep_original_change_as_parent() {
+    let (tmp, repo) = setup("resolved-linear");
+    let a = task_change(&repo, &tmp, 1, "b.txt", "one\n");
+    let b = task_change(&repo, &tmp, 2, "b.txt", "two\n");
+    assert!(matches!(
+        repo.merge_into_branch("main", &[a]).unwrap(),
+        MergeOutcome::Merged(_)
+    ));
+    let wt = tmp.path().join("wt-resolve");
+    let w = repo.create_worktree(&wt, "ccc/resolve-2", "main").unwrap();
+    let r = Repo::discover(&wt).unwrap();
+    r.start_merge("ccc/task-2").unwrap();
+    fs::write(wt.join("b.txt"), "one\ntwo\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "resolve"]);
+    let b2 = StackItem {
+        base_rev: w.base_rev,
+        head_rev: "ccc/resolve-2".into(),
+        ..b
+    };
+    let MergeOutcome::Merged(m) = repo.merge_into_branch("main", &[b2]).unwrap() else {
+        panic!("マージされる");
+    };
+    assert_eq!(parents_of(&repo, &m).len(), 1);
+    let orig = repo.rev("ccc/task-2").unwrap();
+    assert!(
+        !is_ancestor(&repo, &orig, &m),
+        "元の Change の commit は入らない"
+    );
+}
+
+/// 載せ替え: フィーチャーブランチが前に取り込んだ main は新しい土台の祖先なので、親に残さない（まっすぐのまま）。
+/// main に無いブランチを取り込んだマージは、取り込んだ側を親に残す
+#[test]
+fn restack_keeps_only_merges_of_branches_not_in_onto() {
+    let (tmp, repo) = setup("restack-merge");
+    let dir = tmp.path();
+    let fork = repo.rev("main").unwrap();
+    // 取り込まれる別のブランチ topic（main には入っていない）
+    git(dir, &["checkout", "-q", "-b", "topic"]);
+    fs::write(dir.join("t.txt"), "topic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "topic"]);
+    // main が進む
+    git(dir, &["checkout", "-q", "main"]);
+    fs::write(dir.join("d.txt"), "m1\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "m1"]);
+    // feat/c: 分岐の時点から c、main を取り込み、topic を取り込む
+    git(dir, &["checkout", "-q", "-b", "feat/c", &fork]);
+    fs::write(dir.join("c.txt"), "c\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "c"]);
+    git(dir, &["merge", "-q", "--no-edit", "main"]);
+    git(dir, &["merge", "-q", "--no-edit", "topic"]);
+    // main がさらに進む
+    git(dir, &["checkout", "-q", "main"]);
+    fs::write(dir.join("e.txt"), "m2\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "m2"]);
+    let Restack::Done { new, .. } = repo
+        .restack_branch("feat/c", &fork, "main", "refs/ccc/t/restack/c")
+        .unwrap()
+    else {
+        panic!("載せ替えられる");
+    };
+    let onto = repo.rev("main").unwrap();
+    let revs: Vec<String> = repo
+        .git(&[
+            "rev-list",
+            "--first-parent",
+            "--reverse",
+            &format!("{onto}..{new}"),
+        ])
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let counts: Vec<usize> = revs.iter().map(|r| parents_of(&repo, r).len()).collect();
+    assert_eq!(
+        counts,
+        vec![1, 2],
+        "c はそのまま、main の取り込みは消え、topic の取り込みは残る"
+    );
+    assert_eq!(parents_of(&repo, &new)[1], repo.rev("topic").unwrap());
+    let show = |p: &str| repo.git(&["show", &format!("{new}:{p}")]).unwrap();
+    assert_eq!(show("d.txt"), "m1\n");
+    assert_eq!(show("e.txt"), "m2\n");
+    assert_eq!(show("t.txt"), "topic\n");
+}
+
+/// main を取り込んだ Epic の成果が PR のブランチと衝突し、競合の解消の Epic が合わせ直したときも、
+/// 元の Change の commit は入れずに、取り込んだ main は親に残す
+#[test]
+fn resolved_change_keeps_main_taken_in_by_original_change() {
+    let (tmp, repo) = setup("resolve-take-in");
+    let c = epic_that_took_in_main(&tmp, &repo, &|_| {});
+    // PR のブランチが、成果と同じ所を変える（そのままでは衝突する）
+    let dir = tmp.path();
+    git(dir, &["checkout", "-q", "feat/pr"]);
+    fs::write(dir.join("a.txt"), "1\npr2\n3\n").unwrap();
+    git(dir, &["commit", "-q", "-am", "pr again"]);
+    assert!(matches!(
+        repo.merge_into_branch("feat/pr", std::slice::from_ref(&c))
+            .unwrap(),
+        MergeOutcome::Conflict(_)
+    ));
+    git(dir, &["checkout", "-q", "main"]);
+    // 解消の worktree: PR のブランチの最新から始めて元の成果を合わせ、直してコミットする
+    let wt = tmp.path().join("wt-resolve");
+    let w = repo
+        .create_worktree(&wt, "ccc/resolve-1", "feat/pr")
+        .unwrap();
+    let r = Repo::discover(&wt).unwrap();
+    assert_eq!(
+        r.start_merge("ccc/task-1").unwrap(),
+        vec!["a.txt".to_string()]
+    );
+    fs::write(wt.join("a.txt"), "1\npr+main\n3\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "resolve"]);
+    let c2 = StackItem {
+        base_rev: w.base_rev,
+        head_rev: "ccc/resolve-1".into(),
+        ..c
+    };
+    let before = repo.rev("feat/pr").unwrap();
+    let MergeOutcome::Merged(merged) = repo
+        .merge_into_branch("feat/pr", std::slice::from_ref(&c2))
+        .unwrap()
+    else {
+        panic!("マージされる");
+    };
+    assert_main_taken_in(&repo, &merged);
+    assert_eq!(
+        parents_of(&repo, &merged),
+        vec![before, repo.rev("main").unwrap()]
+    );
+    let orig = repo.rev("ccc/task-1").unwrap();
+    assert!(
+        !is_ancestor(&repo, &orig, &merged),
+        "元の Change の commit は入らない"
+    );
+}

@@ -424,6 +424,8 @@ impl Repo {
     /// - Change の commit は first-parent をたどって 1 つずつ積む。競合の解消の Epic のブランチは
     ///   「統合ツリーの上で元の Change を合わせたマージの commit」なので、マージの commit の
     ///   第 1 親からの差分（元の変更＋解消）だけを積み、第 2 親側の元の commit は積まない
+    /// - ただし、Epic のブランチがほかのブランチ（PR のブランチへの main など）を取り込んだマージの commit は、
+    ///   取り込んだ側を第 2 親として残す（`imported_parents`。取り込んだ記録が当て先の歴史に残る）
     /// - 1 つずつでは積めないとき（途中の commit が衝突するなど）は、Change 全体を 1 つの commit にまとめて
     ///   3-way merge で積む（統合ツリーと同じ判定）。それでも衝突したら、衝突として返す
     /// - 起点は記録した分岐の時点だが、Epic のブランチが当て先を取り込んで実際の分かれ目が進んでいれば、
@@ -466,7 +468,8 @@ impl Repo {
                     break;
                 }
             };
-            if tree == self.tree_of(&acc)? {
+            let kept = self.imported_parents(&commit.rev, &acc)?;
+            if tree == self.tree_of(&acc)? && kept.is_empty() {
                 continue; // 既に入っている変更
             }
             let (author, body) = self.author_of(&commit.rev)?;
@@ -475,15 +478,26 @@ impl Repo {
             } else {
                 with_trailer(&body, &c.change_id)
             };
-            acc = self.commit_tree(&tree, &[&acc], &msg, Some(&author), sign)?;
+            let mut parents = vec![acc.as_str()];
+            parents.extend(kept.iter().map(String::as_str));
+            acc = self.commit_tree(&tree, &parents, &msg, Some(&author), sign)?;
         }
         if stepwise {
             return Ok(Ok(acc));
         }
-        // Change 全体を 1 つにまとめて積む
+        // Change 全体を 1 つにまとめて積む（取り込んだ側の親は、まとめたコミットの親として残す）
+        let mut kept_all: Vec<String> = vec![];
+        for commit in self.first_parent_commits(&mb, &head)? {
+            for k in self.imported_parents(&commit.rev, onto)? {
+                if !kept_all.contains(&k) {
+                    kept_all.push(k);
+                }
+            }
+        }
+        let kept_all = self.independent(&kept_all)?;
         match self.merge_tree(&mb, onto, &head)? {
             Merged::Clean(tree) => {
-                if tree == self.tree_of(onto)? {
+                if tree == self.tree_of(onto)? && kept_all.is_empty() {
                     return Ok(Ok(onto.to_string()));
                 }
                 let (author, _) = self.author_of(&head)?;
@@ -492,9 +506,11 @@ impl Repo {
                 } else {
                     with_trailer(&c.title, &c.change_id)
                 };
+                let mut parents = vec![onto];
+                parents.extend(kept_all.iter().map(String::as_str));
                 Ok(Ok(self.commit_tree(
                     &tree,
-                    &[onto],
+                    &parents,
                     &msg,
                     Some(&author),
                     sign,
@@ -507,6 +523,74 @@ impl Repo {
                 files,
             })),
         }
+    }
+
+    /// マージのコミット `rev` の第 2 親以降のうち、積み直したコミットの親として残すもの。
+    ///
+    /// Epic のブランチが、ほかのブランチ（PR のブランチに main を取り込むなど）を git merge したときの
+    /// 取り込んだ側の履歴を残す（落とすと、取り込んだ記録が消え、GitHub は PR がまだ衝突していると判断する）。
+    /// 次のどちらかに当たる親は残さない（今までどおり、第 1 親からの差分だけを積む）。
+    /// - すでに `onto`（積む先）の祖先（当て先を取り込んだだけ。歴史をまっすぐに保つ）
+    /// - ccc2 のブランチ（`ccc/` で始まるもの）からしかたどれない（競合の解消の Epic が合わせた元の Change など。
+    ///   元の Change の commit は積まない）。ただし、その親の側の first-parent にある、ほかのブランチを取り込んだ
+    ///   マージの commit の取り込んだ側は残す（main を取り込んだ Epic の成果を、解消の Epic が合わせたときなど）
+    fn imported_parents(&self, rev: &str, onto: &str) -> Result<Vec<String>> {
+        let mut kept = vec![];
+        self.collect_imported(rev, onto, &mut kept)?;
+        self.independent(&kept)
+    }
+
+    fn collect_imported(&self, rev: &str, onto: &str, kept: &mut Vec<String>) -> Result<()> {
+        let line = self.git(&["rev-list", "--parents", "-n", "1", rev])?;
+        for p in line.split_whitespace().skip(2) {
+            let anc = self.run(&["merge-base", "--is-ancestor", p, onto], &[])?;
+            match anc.code {
+                0 => continue,
+                1 => {}
+                _ => return Err(GitError(format!("merge-base: {}", anc.stderr.trim()))),
+            }
+            let refs = self.git(&[
+                "for-each-ref",
+                "--format=%(refname)",
+                "--contains",
+                p,
+                "refs/heads",
+                "refs/remotes",
+            ])?;
+            if refs.lines().any(|r| !is_ccc_ref(r.trim())) {
+                if !kept.iter().any(|k| k == p) {
+                    kept.push(p.to_string());
+                }
+                continue;
+            }
+            let merges = self.git(&[
+                "rev-list",
+                "--first-parent",
+                "--merges",
+                p,
+                &format!("^{onto}"),
+            ])?;
+            for m in merges.lines() {
+                self.collect_imported(m.trim(), onto, kept)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `revs` から、ほかのどれかの祖先になっているものを除く（親を重ねない）。
+    fn independent(&self, revs: &[String]) -> Result<Vec<String>> {
+        if revs.len() < 2 {
+            return Ok(revs.to_vec());
+        }
+        let mut args = vec!["merge-base", "--independent"];
+        args.extend(revs.iter().map(String::as_str));
+        let out = self.git(&args)?;
+        let keep: Vec<&str> = out.split_whitespace().collect();
+        Ok(revs
+            .iter()
+            .filter(|r| keep.contains(&r.as_str()))
+            .cloned()
+            .collect())
     }
 
     /// `changes` を `base` の先頭の上に積み直したときに衝突するか（参照は動かさない）。
@@ -614,7 +698,8 @@ impl Repo {
     }
 
     /// Change を、ブランチ `branch`（Epic の当て先）へマージする（積み直してから fast-forward で進める。
-    /// マージの commit は作らず、歴史をまっすぐにする。どの Epic の成果かは `Ccc-Change` trailer で分かる）。
+    /// Change を入れるマージの commit は作らず、歴史をまっすぐにする（Epic のブランチがほかのブランチを
+    /// 取り込んだマージの commit は、取り込んだ側の親を残して積み直す。`replay` を参照）。どの Epic の成果かは `Ccc-Change` trailer で分かる）。
     ///
     /// - 衝突したら何も変えずに `MergeOutcome::Conflict` を返す
     /// - 開いている作業ディレクトリに未コミットの変更があれば何も変えずに `Dirty`（`advance_branch`）
@@ -1176,6 +1261,19 @@ impl BranchMerge {
             BranchMerge::Squashed => "変更がまとめて入っていました（squash でマージされたもの）",
         }
     }
+}
+
+/// ccc2 が作るブランチ（`ccc/...`）の参照か（ローカルと、リモートの追跡ブランチの両方）。
+fn is_ccc_ref(full: &str) -> bool {
+    if let Some(b) = full.strip_prefix("refs/heads/") {
+        return b.starts_with("ccc/");
+    }
+    if let Some(r) = full.strip_prefix("refs/remotes/") {
+        return r
+            .split_once('/')
+            .is_some_and(|(_, b)| b.starts_with("ccc/"));
+    }
+    false
 }
 
 fn with_trailer(body: &str, change_id: &str) -> String {
