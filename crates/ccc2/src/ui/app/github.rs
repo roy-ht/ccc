@@ -839,8 +839,8 @@ impl BoardApp {
                 .child(set("PR の作成", g.create_pr, "create", |g| g.create_pr = !g.create_pr))
                 .child(set("他の人の PR のレビュー", g.review_prs, "review_prs", |g| g.review_prs = !g.review_prs)))
             .child(sources)
+            .child(note(&format!("取り方は設定の「GitHub 連携」で足す・直す・消すことができます（書いていなければ default = gh）。今の状態: {state}")))
             .child(row()
-                .child(note(&format!("取り方は設定の「GitHub 連携」で足す・直す・消すことができます（書いていなければ default = gh）。今の状態: {state}")))
                 .child(button(
                     "pf-gh-sources",
                     "取り方を設定で直す",

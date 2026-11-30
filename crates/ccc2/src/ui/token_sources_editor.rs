@@ -487,9 +487,14 @@ impl TokenSourcesEditor {
                         }
                     }
                     Some(Err(why)) => {
-                        apps = apps.child(div().text_xs().text_color(theme::warn()).child(
-                            format!("ghtkn の設定から選べません: {why}。下に手で入れてください"),
-                        ));
+                        // 長いパスでも折り返すように、横並びの箱ではなく 1 つの文の箱にする
+                        apps = div()
+                            .w_full()
+                            .text_xs()
+                            .text_color(theme::warn())
+                            .child(format!(
+                                "ghtkn の設定から選べません: {why}。下に手で入れてください"
+                            ));
                     }
                     None => {}
                 }
