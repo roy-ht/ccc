@@ -1,6 +1,7 @@
 pub mod app;
 pub mod chooser;
 mod components;
+mod diagram;
 pub mod diff_review;
 pub mod explorer;
 pub mod highlight;

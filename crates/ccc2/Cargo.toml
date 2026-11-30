@@ -28,6 +28,10 @@ unicode-width = "0.2"
 gpui = { package = "gpui-pre", version = "=0.3.8", features = ["render-to-image"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.8", features = ["font-kit", "runtime_shaders"] }
+# Explorer の Markdown のプレビューで mermaid の図を SVG にする（Rust だけ。CLI・PNG の機能は使わない）
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+# プレビューの SVG から外を指す参照・動く仕組みを取り除く（usvg と同じもの。Cargo.lock に既にある）
+roxmltree = "0.21.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.8", features = ["render-to-image"] }
