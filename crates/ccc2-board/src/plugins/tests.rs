@@ -308,7 +308,7 @@ fn requests_go_from_open_to_done_and_notify_main() {
     let r2 = b
         .add_plugin_request(&NewPluginRequest {
             op: Some(PluginOp::Remove),
-            plugin: n.plugin.clone(),
+            plugin: n.plugin,
             ..Default::default()
         })
         .unwrap();

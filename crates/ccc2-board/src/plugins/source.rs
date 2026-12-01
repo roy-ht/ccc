@@ -241,6 +241,7 @@ pub fn visible_candidates(
 
 /// 入れる依頼の、人間の確認に出す中身（Markdown）。
 pub fn install_detail(
+    account_dir: &Path,
     catalog: &Catalog,
     level: crate::Level,
     c: &Candidate,
@@ -266,10 +267,15 @@ pub fn install_detail(
         None => "- 中身: 取得する前なので確かめられません（承認すると store に取得します。取得した中身は plugin の一覧の「中身」で見られます）\n"
             .into(),
     };
+    let twice = if super::bundle::enabled_by_claude(account_dir).contains(&c.key()) {
+        "- **注意**: この plugin は claude の /plugin でも有効になっています。二重に読ませないよう、profile の settings.json の enabledPlugins から外すまで束に入れません\n"
+    } else {
+        ""
+    };
     format!(
         "### {} を入れる\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {lv}\n\
          - 起動し直し: Main session に効かせるには起動し直しが要ります（済んだ後に聞きます）。Epic Agent は次に起動するときから\n\
-         - 同梱の MCP: gateway ができるまでは、今と同じく claude が直接つなぎます（認証は claude がこのアカウントで持つ）\n\n{contents}",
+         - 同梱の MCP: gateway ができるまでは、今と同じく claude が直接つなぎます（認証は claude がこのアカウントで持つ）\n{twice}\n{contents}",
         c.key(),
         c.marketplace,
         c.from.label(),

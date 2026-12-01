@@ -107,11 +107,26 @@ fn prune(dir: &Path, current: &Path) {
         .filter(|e| e.path() != current && e.path().is_dir())
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
-    gens.sort_by(|a, b| b.0.cmp(&a.0));
+    gens.sort_by_key(|g| std::cmp::Reverse(g.0));
     for (_, p) in gens.into_iter().skip(KEEP.saturating_sub(1)) {
         // 中はリンクと ccc2 が作ったファイルだけ（リンク先は消えない）
         let _ = std::fs::remove_dir_all(p);
     }
+}
+
+/// profile の settings.json の `enabledPlugins` で有効になっている plugin（`name@marketplace`）。
+/// 人間が `/plugin` で入れたもの。ccc2 の束にも入れると二重に読ませるので、束には入れない（設計 4.4）。
+pub fn enabled_by_claude(account_dir: &Path) -> Vec<String> {
+    super::inspect::read_json(&account_dir.join("profile").join("settings.json"))
+        .and_then(|v| v.get("enabledPlugins").cloned())
+        .and_then(|v| v.as_object().cloned())
+        .map(|m| {
+            m.into_iter()
+                .filter(|(_, on)| on.as_bool() == Some(true))
+                .map(|(k, _)| k)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// エージェントの種類 `agent` の束を作る（同じ中身の世代があればそれを使う）。
@@ -120,7 +135,15 @@ pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Res
     let sel = Selection::load(account_dir)?;
     let mut out = Built::default();
     let mut picked = vec![];
+    let enabled = enabled_by_claude(account_dir);
     for u in sel.plugins.iter().filter(|u| u.to.includes(agent)) {
+        if enabled.contains(&u.id) {
+            out.skipped.push((
+                u.id.clone(),
+                "claude の /plugin でも有効になっているので、二重に読ませないよう束に入れません（profile の settings.json の enabledPlugins から外すと入ります）".into(),
+            ));
+            continue;
+        }
         match usable(&catalog, u, level) {
             Usable::Yes(e) => {
                 let name = manifest(&e.path)
@@ -375,6 +398,21 @@ mod tests {
     }
 
     #[test]
+    fn plugins_enabled_by_claude_are_not_loaded_twice() {
+        let (_t, root, acc) = setup(Level::A);
+        std::fs::write(
+            acc.join("profile/settings.json"),
+            json!({"enabledPlugins": {"acme-bridge@acme-market": true, "other@x": false}})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(enabled_by_claude(&acc), vec!["acme-bridge@acme-market"]);
+        let b = build(&root, &acc, Level::A, Agent::Main).unwrap();
+        assert!(b.plugins.is_empty());
+        assert!(b.skipped[0].1.contains("二重"), "{:?}", b.skipped);
+    }
+
+    #[test]
     fn old_generations_are_pruned() {
         let (_t, root, acc) = setup(Level::B);
         let mut dirs = vec![];
@@ -426,7 +464,7 @@ mod selftest {
             name: c.name.clone(),
             marketplace: "acme-market".into(),
             version: c.version.clone(),
-            path: src.clone(),
+            path: src,
             git_sha: None,
             level: Level::B,
             first_account: "work".into(),

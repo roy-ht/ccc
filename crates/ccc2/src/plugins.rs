@@ -291,7 +291,7 @@ mod tests {
         // 外す
         let rm = PluginRequest {
             op: PluginOp::Remove,
-            ..r.clone()
+            ..r
         };
         assert!(apply(&a, &rm).unwrap().contains("外しました"));
         assert!(Selection::load(&paths.dir).unwrap().plugins.is_empty());

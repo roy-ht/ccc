@@ -1,6 +1,8 @@
 # plugin・skill・MCP を ccc2 からアカウントごとに提供・管理する（設計の提案）
 
-Epic #157 の成果。**設計の提案まで**で、実装はしていない。人間が 12 章の「決めること」を決めてから実装に移る。
+Epic #157 の成果（設計の提案）。12 章の「決めること」は人間が決めた（F68。12 章の「答え」の列）。
+段階 ①（導入の管理）は Epic #158 で実装した（`docs/ccc2-plugins.md`）。その前に D11 の試しを行い、結果で前提を直した
+（`docs/ccc2-plugin-claude-trial.md`。直したところは本文に「試しの結果」と書いた）。② gateway・③ stdio と移行の画面はまだ。
 
 - 第一の案は「**ccc2 がアカウントごとに plugin を作り、Main session と Epic Agent には plugin として見せる**」形（3 章）。
   MCP は ccc2 の中継（gateway）を通し、トークンは ccc2 だけが持つ
@@ -69,16 +71,16 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 
 | 項目 | 確かめ方 | 内容 |
 |---|---|---|
-| `--plugin-dir <path>` | help | そのセッションだけ plugin をディレクトリ（か .zip）から読む。**plugin を並べたフォルダを渡すと子をそれぞれ読む**。繰り返せる |
+| `--plugin-dir <path>` | help・**試した** | そのセッションだけ plugin をディレクトリ（か .zip）から読む。繰り返せる。**試しの結果**: 並べたフォルダを渡すと読むのは**子 1 段だけ**（子に `.claude-plugin/plugin.json` が要る）。`<marketplace>/` や束の一番上を渡すと何も読まない → 写しを 1 つずつ渡す（3.3） |
 | `--plugin-dir-no-mcp <path>` | 文字列 | 「`--plugin-dir` と同じだが plugin の `.mcp.json` を読まない」。`claude agents` の説明と起動時の処理（preAction）に出るが、`claude --help` には無い隠しの引数 |
 | `CLAUDE_CODE_PLUGIN_DIRS` | 文字列 | plugin のディレクトリを環境変数で渡す口 |
-| `--mcp-config`・`--strict-mcp-config` | help | 後者は `--mcp-config` 以外の MCP を読まない。plugin の MCP も外れるかは文字列からは読み切れず、**確かめていない** |
+| `--mcp-config`・`--strict-mcp-config` | help・**試した** | 後者は `--mcp-config` 以外の MCP を読まない。**試しの結果**: plugin の MCP も外れる（skill・hooks は残る）。ccc2 は付けない |
 | `--setting-sources`・`--settings` | help | 設定の出どころを絞る・足す |
 | `claude plugin install/uninstall/update/list --json` | help | `--scope user|project|local`、`--json` で機械向けの 1 行。`update` は「起動し直しで効く」と表示。marketplace の命令を伴う導入は `--accept-command <sha256>` か `-y` が要る |
 | `claude plugin details <name>` | help | plugin の中身の一覧と、使うトークン量の見込み |
 | `claude plugin marketplace add/list/remove/update` | help | marketplace の管理 |
 | `claude mcp login <name> --no-browser` | help | HTTP/SSE の MCP の OAuth を、URL を表示して貼り戻す形で行う |
-| `/reload-plugins` | 文字列 | 動いているセッションで plugin を読み直すスラッシュコマンド。MCP までつなぎ直すかは**確かめていない** |
+| `/reload-plugins` | 文字列・**試した** | 動いているセッションで plugin を読み直すスラッシュコマンド。**試しの結果**: MCP が変わるときは `/reload-plugins` だけでは断られ、`/reload-plugins --force` で新しい plugin・サーバー・PreToolUse の hooks が使える（足した plugin の SessionStart は動かない。`--force` はプロンプトのキャッシュを捨てる）（6 章） |
 | 道具の名前 | 文字列 | plugin のサーバーの道具は `mcp__plugin_<plugin>_<サーバー>__<道具>`。名前の `[a-zA-Z0-9_-]` 以外は `_` になる |
 | `notifications/tools/list_changed` | 文字列 | 受け取って一覧を取り直す（既定で自動・間を 300ms 空ける） |
 | `disabledMcpServers`・`enabledMcpServers` | 文字列 | サーバーを名前で切る設定（`/mcp` の切り替えが書く）。どの設定ファイルのどの段に効くかは**確かめていない** |
@@ -86,7 +88,9 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 | `disableClaudeAiConnectors`・`ENABLE_CLAUDEAI_MCP_SERVERS` | 文字列 | claude.ai のコネクタを自動で読まない |
 | MCP の `headersHelper` | 文字列 | 見出しをコマンドで作る口がある（ccc2 はトークンを claude に渡さないので使わない） |
 | `${CLAUDE_PLUGIN_ROOT}`・`${CLAUDE_PLUGIN_DATA}` | 文字列・実物 | plugin の hooks・MCP の定義の中で展開される |
-| loopback の `http://127.0.0.1` を `type: "http"` の MCP に使えるか | — | **確かめていない**（実装の最初に試す。だめなら `type: "sse"` か stdio の小さな橋渡しにする。7.2） |
+| loopback の `http://127.0.0.1` を `type: "http"` の MCP に使えるか | **試した** | 使える（TLS なし）。claude は最初に `server/discover` を送り、-32601 を返すと `initialize` に戻る。SSE を開く `GET` は 405 でよい（7.2） |
+| plugin の `.mcp.json` の `${ENV}` | **試した** | url・headers とも展開される。`${X:-既定}` も効く。決まっていない変数は `${X}` の文字のまま送られる（警告だけでつなぐ）（4.3） |
+| 写し（シンボリックリンク）の plugin | **試した** | 読める。道具の名前 `mcp__plugin_<plugin>_<サーバー>__*`・hooks の matcher・`${CLAUDE_PLUGIN_ROOT}`（写しの場所。リンクを辿らない）が保たれる。`CLAUDE_PLUGIN_DATA` は `<CLAUDE_CONFIG_DIR>/plugins/data/<plugin>-inline`（4.1） |
 
 ---
 
@@ -124,10 +128,13 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 │   └── catalog.json                 入れた plugin の台帳（出どころ・バージョン・git の sha・レベル・同梱の MCP の指紋）
 └── accounts/<ID>/
     ├── profile/plugins.json         このアカウントで使う plugin と、Main / Epic Agent のどちらに出すか（正）
-    └── plugins/                     ccc2 が作る束（--plugin-dir で渡す。起動の前に作り直す）
-        ├── ccc2-<ID>/               ccc2 のアカウントの plugin
-        └── <marketplace>/<plugin>/<バージョン>/   外の plugin の写し（4 章）
+    └── plugins/                     ccc2 が作る束（起動の前に作り直す）
+        └── <main|worker>/<世代>/     出す先ごと・中身ごとの世代（試しの結果で決めた形）
+            ├── ccc2-<ID>/<…>/        ccc2 のアカウントの plugin（② から）
+            └── <marketplace>/<plugin>/<バージョン>/   外の plugin の写し（4 章）。--plugin-dir で 1 つずつ渡す
 ```
+
+- 段階 ① の実装では、本体の置き場所に `plugins/imported/<marketplace>/<plugin>/<バージョン>/`（アカウントの claude に入っていたものを写した本体）も使う（`docs/ccc2-plugins.md`）
 
 - 束は**バージョンごとのディレクトリ**にし、動いているセッションが使っているものは消さない（更新は 6 章）
 - エージェントは `~/.ccc2/plugins/`・`accounts/<ID>/plugins/`・`profile/plugins.json` を書けない（権限ルールを足す。今の protect_rules と同じ）
@@ -138,14 +145,14 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 |---|---|---|
 | アカウントで選んだ skill・command・agents・hooks | profile の `skills/` などから写す | 今は `claude/skills/` などに配っている。plugin に入れると呼び名が `ccc2-<ID>:<skill>` になる（12 章 D5） |
 | ccc2 が提供する hooks（将来） | 生成 | 例: gateway の状態の知らせ |
-| gateway に載せた「plugin に属さない MCP」 | `.mcp.json` に gateway の URL | profile/mcp.json のもの、人間が直接足した MCP。道具の名前は `mcp__plugin_ccc2-<ID>_<サーバー>__*` |
+| gateway に載せた「plugin に属さない MCP」 | `.mcp.json` に gateway の URL | profile/mcp.json のもの（**すべて**。D6）、人間が直接足した MCP。道具の名前は `mcp__plugin_ccc2-<ID>_<サーバー>__*` |
 | ccc2 自身の MCP（`mcp__ccc2__*`） | **入れない（推し）** | plugin に入れると道具の名前が `mcp__plugin_ccc2-<ID>_ccc2__*` に変わり、`--allowedTools mcp__ccc2`・役割の説明・golden テストをすべて直すことになる。エージェントごとの引数（`--role`・`--epic`）も plugin（アカウントで 1 つ）に書きにくい。今の `--mcp-config` のまま残す（12 章 D4） |
 
 ### 3.3 渡し方
 
 | 方法 | 確かめ | 利点 | 欠点 |
 |---|---|---|---|
-| **A. `--plugin-dir accounts/<ID>/plugins/`（推し）** | help で確かめた | 起動ごとに ccc2 が決められる。`claude/` に何も入れないので、人間が手で使う claude の操作とぶつからない。束のフォルダ 1 つで子を全部読む | 引数で渡した plugin が `/plugin` の画面でどう見えるか（無効にできてしまうか）は確かめていない |
+| **A. `--plugin-dir`（推し。D2 で決まった）** | 試した | 起動ごとに ccc2 が決められる。`claude/` に何も入れないので、人間が手で使う claude の操作とぶつからない。**試しの結果**、束のフォルダ 1 つでは子 1 段しか読まないので、写し（`<世代>/<marketplace>/<plugin>/<バージョン>/`）を 1 つずつ `--plugin-dir` で並べて渡す | 引数で渡した plugin が `/plugin` の画面でどう見えるか（無効にできてしまうか）は確かめていない |
 | B. `CLAUDE_CODE_PLUGIN_DIRS` | 文字列だけ | 引数を増やさない | 隠しの口。子のプロセス（サブエージェント・`claude agents`）へ引き継がれ方が読めない |
 | C. `claude/plugins/` に置き `enabledPlugins` で有効にする | 今の形 | Claude Code の普通の使い方 | claude が自分で更新・掃除する場所に ccc2 が書くことになる。`installed_plugins.json` の形はバージョンで変わりうる |
 | D. ccc2 が手元に marketplace を作る（`extraKnownMarketplaces` に path の marketplace） | 形は help の `--marketplace <path>` で確かめた | 人間の `/plugin` の画面からも見える | 導入の操作が claude 側になり、ccc2 の確認・レベルの判定を通らない道ができる |
@@ -172,6 +179,8 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 - ccc2 は外の plugin ごとに**写し**（shadow）を作る。写しは元と**同じ名前・同じ並び**（`<marketplace>/<plugin>/<バージョン>/`）にし、
   中身は元のファイルへのシンボリックリンク。**`.mcp.json` だけを ccc2 が作り**、同じサーバー名で gateway の URL を指す
   （plugin.json に `mcpServers` が書いてあれば、写しの plugin.json はそれを外して作る）
+- **試しの結果**: 写しの根（バージョンのディレクトリ）は本当のディレクトリにし、子（`skills/`・`hooks/` など）はディレクトリごとのリンクで足りる。
+  根そのものをリンクにすると `.mcp.json` を差し替えられない。`.claude-plugin/` は、plugin.json を作り直すときだけ本当のディレクトリにする
 - 道具の名前は `mcp__plugin_acme-bridge_<サーバー>__*` のまま変わらない → hooks の matcher・人間が書いた権限ルールがそのまま効く
 - `${CLAUDE_PLUGIN_ROOT}` は写しのディレクトリ。中はリンクなのでスクリプトはそのまま動く。隣の plugin を探すものは、
   依存する plugin（`plugin.json` の `dependencies`）も同じ束に写すので見つかる（Python の `os.path.abspath(__file__)` はリンクを辿らないので、写しの並びで探す）
@@ -215,8 +224,9 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 ```
 
 - `CCC2_GW_PORT`・`CCC2_GW_KEY`・`CCC2_AGENT` は `ccc2 exec` が起動の瞬間に環境変数で渡す（ディスクに鍵を書かない）。
-  plugin の `.mcp.json` で `${…}` が展開されるかは**確かめていない**。だめなら写しの `.mcp.json` に URL を直接書き、
-  鍵は URL のパスに入れる（ファイルは所有者だけが読める。API の中継の settings と同じ扱い）
+  **試しの結果**、plugin の `.mcp.json` の `${…}` は url・headers とも展開される（代わりの手は要らない）。
+  ただし決まっていない変数は `${X}` の文字のまま送られ、claude は止まらない。gateway は `${` が残った要求（パス・見出し）を拒み、
+  `ccc2 exec` は必ず変数を入れる
 - `CCC2_GW_KEY` は gateway に入るための鍵で、先の MCP のトークンではない。漏れても同じアカウントの gateway に入れるだけ（7.5）
 
 ### 4.4 ぶつかるときの決まり
@@ -264,7 +274,7 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 
 | 操作 | gateway の MCP | 動いているセッション | 新しいセッション |
 |---|---|---|---|
-| 入れる | 同梱の MCP を足す（認証が要れば「同意待ち」） | **起動し直しが要る**（claude はサーバーの一覧を起動時に読む）。`/reload-plugins` で足りるかは確かめていない | 写しが束に入り、すぐ使える |
+| 入れる | 同梱の MCP を足す（認証が要れば「同意待ち」） | **起動し直しが要る**（新しい写しは `--plugin-dir` で起動時にだけ渡せる。試しの結果、渡し済みの写しの `.mcp.json` を書き換えたなら `/reload-plugins --force` で足りる） | 写しが束に入り、すぐ使える |
 | 外す | その plugin のサーバーの道具の一覧を空にし `list_changed` を送る。呼ばれたら「外しました」のエラー | 道具はすぐ消える（起動し直し不要）。hooks・skill は起動し直すまで残る | 束から消える |
 | 更新（MCP の定義が同じ） | そのまま | hooks・skill は起動し直すまで古いバージョン（古い写しは使い終わるまで消さない） | 新しいバージョン |
 | 更新（サーバーが増えた） | 足す | 起動し直しが要る | 使える |
@@ -272,8 +282,11 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 | 更新（**先の URL・command が変わった**） | **新しいサーバーとして扱い、古いトークンを新しい先へ送らない**。同意し直しを人間に頼む | 古いセッションも新しい先へ切り替わる（名前が同じなので `list_changed` で済む）。同意が済むまで「同意待ち」のエラー | 同じ |
 | 更新（先の道具が変わった） | 先の `list_changed` をそのまま伝える | 起動し直し不要 | — |
 
-- 「起動し直しが要る」ときは、Main session に知らせ、人間に「いま起動し直すか / 次の起動からでよいか」を聞く。
+- 「起動し直しが要る」ときは、Main session に知らせ、人間に「いま起動し直すか / 次の起動からでよいか」を聞く（D9。① で実装）。
   Epic Agent は次に起こすときから（作業中の Epic を勝手に止めない）
+- **試しの結果**: `/reload-plugins --force` は、既に渡している写しの中身（`.mcp.json` のサーバーの増減・hooks）の変化を起動し直しなしで読ませられる。
+  ただしプロンプトのキャッシュを捨てる（その会話の費用が上がる）ので、使うなら人間に聞いてから。新しい plugin の追加とバージョンの更新
+  （写しのパスが変わる）は起動し直しが要る
 - 中継の側で済むもの: **道具の一覧の中身**（減る・変わる・先の道具が増える）、**先の URL の付け替え**、**認証の状態**
 - 起動し直しが要るもの: **サーバーの数が増える**こと、**hooks・skill・command・agents** の変化、plugin そのものの追加
 - 起動し直しを減らす別案（比べるため）: gateway を claude からは**サーバー 1 つ**（例: `ccc2-gw`）に見せ、全部の道具をまとめて出す。
@@ -299,8 +312,8 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 - **claude → gateway**: MCP の Streamable HTTP（`127.0.0.1` のランダムなポート、TLS なし）。パスは `/a/<ID>/p/<plugin>/s/<サーバー>`
   - 鍵（`Authorization: Bearer`）が合わなければ 401。アカウント ID がパスと鍵で食い違えば拒む（他のアカウントのものを呼べない）
   - `X-Ccc2-Agent`（`main`・`epic-<n>`）で、どのエージェントの呼び出しかを記録する（Task Board の利用量・記録に使う。内容は残さない）
-  - loopback の http が使えなければ（1.5 の確かめていない項目）: 案 a. API の中継と同じ使い捨ての証明書で TLS にする、
-    案 b. `ccc2 mcp-bridge` を stdio で起動させ、その中から unix socket で gateway へつなぐ
+  - **試しの結果**、loopback の http は使える（TLS も橋渡しも要らない）。claude は最初に `server/discover` を送るので、
+    gateway は知らなければ -32601 を返す（claude は `initialize` に戻る）。SSE を開く `GET` は 405 でよい
 - **gateway → 先**: `http`/`sse` は HTTPS。`stdio` は子のプロセス（エージェントの MCP のセッションごとに 1 つ起動するのを基本にする。
   状態を持つ stdio のサーバーを複数のセッションで共有すると混ざるため。軽いものは共有を選べるようにする）
 - **セッションの対応**: claude の MCP のセッション 1 つに、先のセッション 1 つを対応させる（`Mcp-Session-Id` を付け替える）。
@@ -416,8 +429,11 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
    - profile の settings.json の `enabledPlugins` から外し、`plugins.json` に書く
 3. 同梱の MCP の認証は**移せない**（claude が自分の Keychain の項目に持っていて、ccc2 は読まない）。
    移した後に gateway で同意し直す。済んだら claude の側のトークンは `claude mcp logout <name>` で消すよう案内する
-4. profile/mcp.json のサーバーを gateway に載せるかは、サーバーごとに人間が選ぶ（載せないものは今の `--mcp-config` のまま）
-5. 動いているセッションは起動し直すまで古い形のまま。全部起動し直した後に、古い形への戻し方（`plugins.json` を消す）を残す
+4. profile/mcp.json のサーバーは**すべて** gateway に載せる（D6 の答え）。gateway ができた段階で `--mcp-config` に profile/mcp.json を渡すのをやめ、
+   ccc2 のアカウントの plugin（`ccc2-<ID>`）の `.mcp.json` に gateway 向けで並べる。同意は移せないので gateway で同意し直す
+5. 写しの `CLAUDE_PLUGIN_DATA` は `<CLAUDE_CONFIG_DIR>/plugins/data/<plugin>-inline` になる（試しの結果）。`/plugin` で入れていたときの
+   データ（`<plugin>-<marketplace>` と見込む。確かめていない）を使い続けたい plugin は、移すときに写す
+6. 動いているセッションは起動し直すまで古い形のまま。全部起動し直した後に、古い形への戻し方（`plugins.json` を消す）を残す
 
 ---
 
@@ -442,16 +458,34 @@ Epic #157 の成果。**設計の提案まで**で、実装はしていない。
 
 ## 12. 人間が決めること（推し付き）
 
-| # | 決めること | 選択肢 | 推し |
-|---|---|---|---|
-| D1 | 外の plugin の扱い | 案 1 まとめ直す / **案 2 写し（同じ名前で `.mcp.json` だけ gateway 向け）** / 案 2' 隠しの引数 | 案 2。道具の名前と並びが変わらず、元の plugin を書き換えない |
-| D2 | 束の渡し方 | **`--plugin-dir`** / `CLAUDE_CODE_PLUGIN_DIRS` / `claude/plugins` に置く / 手元の marketplace | `--plugin-dir`（help で確かめた正式の口） |
-| D3 | plugin のレベルの初めの値 | **最初に入れたアカウントのレベル** / 常に S（人間が下げる）/ 常に B | 最初に入れたアカウントのレベル。人間が画面で上げ下げできる |
-| D4 | ccc2 自身の MCP を plugin に入れるか | 入れる / **入れない（今の `--mcp-config`）** | 入れない。道具の名前が変わり、役割の説明・テストを全部直すことになる |
-| D5 | アカウントの skill・command を ccc2 の plugin に入れるか | 入れる（呼び名が `ccc2-<ID>:<名前>` になる）/ **今の `claude/skills/` などに配るまま** | 今のまま。ccc2 の plugin には gateway の MCP と ccc2 が作る hooks だけを入れる（呼び名を変えない） |
-| D6 | plugin に属さない MCP（profile/mcp.json）を gateway に載せるか | **サーバーごとに人間が選ぶ** / 全部載せる / 載せない | サーバーごとに選ぶ。載せるものは ccc2 の plugin の `.mcp.json` に並べる |
-| D7 | claude.ai のコネクタ | 切る（`disableClaudeAiConnectors`）/ **アカウントごとに選ぶ（既定は今のまま）** | アカウントごとに選ぶ。トークンを ccc2 だけが持つ方針を徹底するなら切る |
-| D8 | 同じ MCP の同意をアカウントの間で共有するか | 共有する / **共有しない** | 共有しない（レベルの分離を崩さない） |
-| D9 | plugin を入れたとき動いている Main session | 自動で起動し直す / **人間に聞く** / 次の起動まで待つ | 人間に聞く |
-| D10 | 段階の順 | **① 導入の管理（store・確認・束）→ ② gateway（http の先・OAuth）→ ③ stdio の先・移行の画面** / gateway から | ①から。① だけでも「Main に頼んで入れる・外す」とレベルでの出し分けが使える |
-| D11 | 実装の前に確かめる Claude Code の振る舞い | 1.5 の「確かめていない」項目を、偽の MCP（127.0.0.1 の手元のサーバー）と偽の plugin で試す | 実装の最初の Task にする（本物の外の MCP にはつながない） |
+F68 で人間が答えた。D6 だけが推しと違う（**すべて gateway に載せる**）。
+
+| # | 決めること | 選択肢 | 推し | 答え（F68） |
+|---|---|---|---|---|
+| D1 | 外の plugin の扱い | 案 1 まとめ直す / **案 2 写し（同じ名前で `.mcp.json` だけ gateway 向け）** / 案 2' 隠しの引数 | 案 2。道具の名前と並びが変わらず、元の plugin を書き換えない | 推しどおり（案 2 写し） |
+| D2 | 束の渡し方 | **`--plugin-dir`** / `CLAUDE_CODE_PLUGIN_DIRS` / `claude/plugins` に置く / 手元の marketplace | `--plugin-dir`（help で確かめた正式の口） | 推しどおり（`--plugin-dir`。試しの結果、写しを 1 つずつ渡す） |
+| D3 | plugin のレベルの初めの値 | **最初に入れたアカウントのレベル** / 常に S（人間が下げる）/ 常に B | 最初に入れたアカウントのレベル。人間が画面で上げ下げできる | 推しどおり（最初に入れたアカウントのレベル。人間が画面で変える） |
+| D4 | ccc2 自身の MCP を plugin に入れるか | 入れる / **入れない（今の `--mcp-config`）** | 入れない。道具の名前が変わり、役割の説明・テストを全部直すことになる | 推しどおり（入れない） |
+| D5 | アカウントの skill・command を ccc2 の plugin に入れるか | 入れる（呼び名が `ccc2-<ID>:<名前>` になる）/ **今の `claude/skills/` などに配るまま** | 今のまま。ccc2 の plugin には gateway の MCP と ccc2 が作る hooks だけを入れる（呼び名を変えない） | 推しどおり（今のまま） |
+| D6 | plugin に属さない MCP（profile/mcp.json）を gateway に載せるか | **サーバーごとに人間が選ぶ** / 全部載せる / 載せない | サーバーごとに選ぶ。載せるものは ccc2 の plugin の `.mcp.json` に並べる | **全部載せる**（推しと違う。3.2・10 章を直した） |
+| D7 | claude.ai のコネクタ | 切る（`disableClaudeAiConnectors`）/ **アカウントごとに選ぶ（既定は今のまま）** | アカウントごとに選ぶ。トークンを ccc2 だけが持つ方針を徹底するなら切る | 推しどおり（アカウントごと。既定は今のまま） |
+| D8 | 同じ MCP の同意をアカウントの間で共有するか | 共有する / **共有しない** | 共有しない（レベルの分離を崩さない） | 推しどおり（共有しない） |
+| D9 | plugin を入れたとき動いている Main session | 自動で起動し直す / **人間に聞く** / 次の起動まで待つ | 人間に聞く | 推しどおり（人間に聞く。① で実装） |
+| D10 | 段階の順 | **① 導入の管理（store・確認・束）→ ② gateway（http の先・OAuth）→ ③ stdio の先・移行の画面** / gateway から | ①から。① だけでも「Main に頼んで入れる・外す」とレベルでの出し分けが使える | 推しどおり（① → ② → ③） |
+| D11 | 実装の前に確かめる Claude Code の振る舞い | 1.5 の「確かめていない」項目を、偽の MCP（127.0.0.1 の手元のサーバー）と偽の plugin で試す | 実装の最初の Task にする（本物の外の MCP にはつながない） | 推しどおり（Epic #158 で試した。`docs/ccc2-plugin-claude-trial.md`） |
+
+---
+
+## 13. gateway ができるまでの MCP の扱い（段階 ① の決まり）
+
+段階 ① では gateway が無い。それまでの MCP の扱いを次のように決めた（Epic #158）。
+
+- **写しの `.mcp.json` は ccc2 が作るが、中身は元の plugin の定義をそのまま写す**（`.mcp.json` と plugin.json の `mcpServers` をまとめたもの）。
+  claude が先へ直接つなぐ。これは ccc2 の管理の前（`/plugin` で入れた形）と同じつなぎ方で、使える機能を落とさない
+  - 認証（OAuth のトークン）は今と同じく claude がアカウントごとの claude の設定のディレクトリで持つ（D8: アカウントの間で共有しない、は満たす）
+  - ② で gateway ができたら、写しの `.mcp.json` を作る所だけを gateway 向け（4.3 の形）に替える。写し・束・`--plugin-dir` の作りは変えない
+- アカウントの画面で、plugin ごとに**同梱の MCP を切れる**（切ると写しに `.mcp.json` を作らない。skill・hooks は残る）。
+  gateway の前にトークンを claude に持たせたくない plugin は、切って使う
+- **profile/mcp.json（plugin に属さない MCP）は、① では今のまま `--mcp-config` で渡す**。D6 のとおり、② で gateway ができたら全部 gateway に載せる
+- ccc2 自身の MCP（`mcp__ccc2__*`）は D4 のとおり `--mcp-config` のまま
+- `--strict-mcp-config` は付けない（付けると plugin の MCP も外れる。試しの結果）

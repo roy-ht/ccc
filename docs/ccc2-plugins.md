@@ -1,0 +1,79 @@
+# plugin の導入の管理（段階 ①）
+
+ccc2 がアカウントごとに Claude Code の plugin を入れ・外し、Main session と Epic Agent に `--plugin-dir` で渡す仕組み。
+設計は `docs/ccc2-plugin-mcp-gateway-design.md`（決まったこと F68・D1〜D11）、Claude Code の振る舞いの試しは
+`docs/ccc2-plugin-claude-trial.md`。MCP の中継（gateway）は段階 ② で作る（まだ無い。13 章の扱い）。
+
+## 使い方
+
+1. 人間が Main session に「acme-bridge の plugin を入れて」と頼む（名前は架空）
+2. Main session が `plugin_search` で探し、`plugin_install_request` で**確認**（`P<番号>`）を作る
+3. 人間が **設定 → plugin** の欄で確認の「中身」（出どころ・レベル・skill・command・hooks の全文・同梱の MCP）を見て、承認か拒否を押す
+4. 承認すると ccc2 が本体を得て台帳に載せ、このアカウントの選びに足し、束を作り直す。結果は [ccc] の知らせで Main session に届く
+5. 済むと欄に「動いている Main session を起動し直しますか？」が出る（D9）。「いま起動し直す」か「次の起動から」を選ぶ。
+   Epic Agent は次に起動するときから効く
+
+外す（`plugin_remove_request`）も同じ流れ。人間は欄から直接「外す」「出す先」「同梱の MCP の入り切り」「レベル」を変えられ、
+「入れる」に `name@marketplace` を書いて確認を作ることもできる。
+
+## 置き場所
+
+| 場所 | 中身 | 書くもの |
+|---|---|---|
+| `~/.ccc2/plugins/catalog.json` | 台帳（全アカウント共通）: 本体の場所・バージョン・git の sha・**レベル**・最初に入れたアカウント・出どころ・同梱の MCP の指紋（値は持たない） | ccc2（承認の後）・人間（画面でレベル） |
+| `~/.ccc2/plugins/store/` | 導入に使う claude の設定のディレクトリ（`claude plugin install`・`marketplace add` をここで動かす） | ccc2 |
+| `~/.ccc2/plugins/imported/<marketplace>/<plugin>/<バージョン>/` | アカウントの claude に入っていた本体を写したもの | ccc2 |
+| `accounts/<ID>/profile/plugins.json` | このアカウントで使う plugin・出す先（main / worker / both）・同梱の MCP の入り切り（正） | ccc2・人間（画面） |
+| `accounts/<ID>/plugins/<main\|worker>/<世代>/<marketplace>/<plugin>/<バージョン>/` | 束（写し）。起動の前と変更のときに作り直す | ccc2 |
+| board.db の `plugin_requests` | 入れる・外す確認（状態・中身・結果・起動し直しの答え） | Main session の道具・画面 |
+
+エージェントは `~/.ccc2/plugins/**` と `accounts/<ID>/plugins/**` を Edit・Write できない（`profile/**` と同じく権限ルールで禁じる）。
+
+## 本体の得方（`ccc2-board/src/plugins/source.rs`）
+
+候補は手元だけから探す（Main session の道具はネットワークを使わない）。同じ `name@marketplace` は上のものを使う。
+
+1. **台帳**にある: 何も取らない（このアカウントの選びに足すだけ）
+2. **このアカウントの claude に入っている**（人間が `/plugin` で入れたもの）: 本体を `imported/` に写す（ネットワークを使わない）
+3. **store の marketplace** にある: 承認の後に `CLAUDE_CONFIG_DIR=~/.ccc2/plugins/store claude plugin install <name>@<marketplace> --scope user`。
+   marketplace の外（git など）の plugin は取得するまで中身を読めないので、確認には「取得する前なので確かめられません」と出る。
+   marketplace は人間が画面の「marketplace を足す」で足す（押したときだけネットワークを使う）
+
+## レベル（D3）
+
+- 台帳に初めて載せるとき、plugin のレベルは**入れたアカウントのレベル**にする。人間が画面で B → A → S を変えられる（全アカウントに効く）
+- plugin のレベルがアカウントより高いと、束に入れない（画面にはそのアカウント自身の選びに理由を出す）。
+  Main session の道具は、一覧にも検索にも**名前を出さない**（依頼も「見つかりません」になる）
+- レベルは起動時に固定した `levels.json` のものを使う
+
+## 束（写し。`ccc2-board/src/plugins/bundle.rs`）
+
+- 写しの根は本当のディレクトリ。子（`skills/`・`hooks/`・`commands/` など）は元へのリンク。**元の本体は書き換えない**
+- ccc2 が作るのは 2 つだけ
+  - `.mcp.json`: 元の `.mcp.json` と plugin.json の `mcpServers` をまとめたもの（gateway ができるまでは定義をそのまま写す）。同梱の MCP を切った plugin には作らない
+  - `.claude-plugin/plugin.json`: 元に `mcpServers` があるか plugin.json が無いときだけ、`mcpServers` を外し名前を足して作る（それ以外は `.claude-plugin/` ごとリンク）
+- 並びは元と同じ `<marketplace>/<plugin>/<バージョン>/`（隣の plugin を探すスクリプトのため）。`--plugin-dir` には写しを 1 つずつ渡す
+  （並べた親を渡しても子 1 段しか読まないため）
+- 中身（写しの作り方・本体・MCP の定義と入り切り）が変わると新しい世代のディレクトリを作る。動いているセッションが使う古い世代は、
+  新しいものから 4 つまで残す
+- 同じ名前（plugin.json の name）の plugin が 2 つあれば、後のものは入れない（道具の名前がぶつかるため）
+- profile の settings.json の `enabledPlugins` で有効な plugin（人間が `/plugin` で入れたもの）は、二重に読ませないよう束に入れない（確認の中身にも注意を出す）。`enabledPlugins` から外すと束に入る
+- 束を作れないときは plugin なしで起動する（エージェントは止めない。理由は ccc2 の記録に出る）
+
+## MCP（gateway ができるまで）
+
+設計 13 章のとおり。写しの `.mcp.json` は元の定義のままで、claude が直接つなぐ（ccc2 の管理の前と同じ）。認証は claude がアカウントごとに持つ。
+plugin ごとに画面で同梱の MCP を切れる。profile/mcp.json は ① では今のまま `--mcp-config`（② で全部 gateway に載せる。D6）。
+
+## 確かめ方
+
+- 単体の試験: `cargo test -p ccc2-board plugins`・`cargo test -p ccc2-mcp plugins`・`cargo test -p ccc2 --bin ccc2 plugin`
+- 本物の claude で写しを確かめる: `docs/ccc2-plugin-claude-trial.md` の 9 章（偽の API・偽の MCP。127.0.0.1 だけ）
+- 画面: `CCC2_DEV_CMD` の `settings` → `settings-section plugins` → `settings-plugins detail P1` / `approve P1` / `restart-later P1` / `add <name@marketplace>`
+
+## まだ無いもの
+
+- gateway（② ）と、写しの `.mcp.json` の gateway 向けの形・認証の状態の表示
+- 依存する plugin（plugin.json の `dependencies`）を一緒に入れること（確認には出す。今は人間が別に入れる）
+- 更新（`plugin_update_request`）と、更新の差分の確認
+- `/plugin` で入れた plugin を ccc2 の管理に移す画面（10 章。今は「入れる」で取り込み、`enabledPlugins` から外すのは人間）

@@ -182,3 +182,18 @@ python3 scripts/plugin-trial/summarize_logs.py
 
 - claude の実体は `CLAUDE_BIN` で変えられる（既定 `~/.local/share/claude/versions/2.1.333`）
 - `--debug-file` の `folder of plugins`・`one plugin` の行で、`--plugin-dir` をどう解釈したかが分かる
+
+## 9. ccc2 が作った束を読ませた確かめ（実装の後）
+
+実装した束の作り方（`crates/ccc2-board/src/plugins/bundle.rs`）で作った写しを、同じ偽の API・偽の MCP で読ませた。
+
+- 準備: `CCC2_PLUGIN_SELFTEST=<出す先> CCC2_PLUGIN_SELFTEST_SRC=<plugin の本体> cargo test -p ccc2-board plugin_selftest_prepare -- --ignored`
+  （台帳・選び・束を `<出す先>` の下に作り、`--plugin-dir` の引数を `<出す先>/args.txt` に書く）
+- 動かし方: `python3 scripts/plugin-trial/run_p.py <名前> 'CALL:^mcp__.*__ping$' $(cat <出す先>/args.txt)`
+
+| 写しの形 | 結果 |
+|---|---|
+| plugin.json に `mcpServers` が無い（`.claude-plugin/` をディレクトリごとリンク、`.mcp.json` は ccc2 が作る） | 道具 `mcp__plugin_acme-bridge_acme-bridge-wiki__ping` が出て呼べた。SessionStart・PreToolUse の hooks が動き、`CLAUDE_PLUGIN_ROOT` は写しの場所。skill `acme-bridge:acme-bridge-hello` も出た |
+| plugin.json に `mcpServers` がある（`.claude-plugin/` を本当のディレクトリにし、`mcpServers` を外した plugin.json を作る。MCP は `.mcp.json` にまとめる） | 同じく道具・hooks が効いた（7 章で「試していない」とした形を確かめた） |
+
+- `CLAUDE_PLUGIN_DATA` は `<CLAUDE_CONFIG_DIR>/plugins/data/acme-bridge-inline`（アカウントごとの claude の設定のディレクトリの下）だった

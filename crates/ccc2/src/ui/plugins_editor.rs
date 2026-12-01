@@ -288,6 +288,7 @@ impl PluginsEditor {
                 reason: "人間が画面で入れる".into(),
                 source: c.from.as_str().into(),
                 detail: source::install_detail(
+                    &paths.dir,
                     &cat,
                     self.level,
                     &c,
@@ -410,7 +411,7 @@ impl PluginsEditor {
                     .child(format!("{} を{}", r.plugin, r.op.label())),
             )
             .child(chip(r.state.label(), theme::dim()));
-        let l2 = label.clone();
+        let l2 = label;
         head = head.child(button(
             &format!("pl-detail-{id}"),
             if open { "中身を閉じる" } else { "中身" },
@@ -622,7 +623,7 @@ impl PluginsEditor {
                 }),
             ));
             let key = format!("plugin:{id}");
-            let k2 = key.clone();
+            let k2 = key;
             r = r.child(button(
                 &format!("pl-show-{i}"),
                 "中身",

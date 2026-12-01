@@ -239,7 +239,14 @@ fn install_request(board: &Board, p: &Peers, args: &Value) -> Result<String, Str
             target: to.as_str().into(),
             reason: reason.into(),
             source: c.from.as_str().into(),
-            detail: source::install_detail(&ctx.catalog, ctx.level, &c, to, reason),
+            detail: source::install_detail(
+                &ctx.account_dir,
+                &ctx.catalog,
+                ctx.level,
+                &c,
+                to,
+                reason,
+            ),
         })
         .map_err(e)?;
     Ok(format!(
