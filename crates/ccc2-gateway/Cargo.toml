@@ -23,7 +23,7 @@ base64 = "0.22"
 url = "2.5.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "time", "process"] }
 libc = "0.2"
 
 [dev-dependencies]

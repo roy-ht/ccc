@@ -10,6 +10,7 @@
 
 pub mod control;
 pub mod gateway;
+pub mod link;
 pub mod model;
 pub mod oauth;
 pub mod rpc;
@@ -17,7 +18,9 @@ pub mod tokens;
 pub mod upstream;
 
 pub use gateway::{Config, Gateway, route};
-pub use model::{Auth, Conn, ServerDef, ServerKey, ServerStatus, Status, fingerprint};
+pub use model::{
+    Auth, Conn, ServerDef, ServerKey, ServerStatus, Status, StdioSpec, Transport, fingerprint,
+};
 
 use std::path::{Path, PathBuf};
 

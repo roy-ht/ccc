@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 
 /// 中継するサーバーの見分け（plugin の名前とサーバーの名前）。
 /// plugin に属さない MCP（profile/mcp.json）は plugin の名前を `ccc2-<アカウント ID>` にする。
@@ -36,12 +37,58 @@ impl fmt::Display for ServerKey {
     }
 }
 
+/// 先へのつなぎ方。
+#[derive(Clone, PartialEq, Eq, Default)]
+pub enum Transport {
+    /// MCP の Streamable HTTP
+    #[default]
+    Http,
+    /// 古い形の HTTP + SSE（GET の流れで `endpoint` を受け、そこへ POST する）
+    Sse,
+    /// 子のプロセス（標準入出力に 1 行 1 つの JSON-RPC）
+    Stdio(StdioSpec),
+}
+
+impl Transport {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Transport::Http => "http",
+            Transport::Sse => "sse",
+            Transport::Stdio(_) => "stdio",
+        }
+    }
+}
+
+/// stdio のサーバーの起動のしかた（展開した後。引数・環境変数の値は secret を含みうるので Debug・状態・記録に出さない）。
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct StdioSpec {
+    pub command: String,
+    pub args: Vec<String>,
+    /// 子に渡す環境変数のすべて（ccc2 の環境変数を丸ごとは渡さない。アカウントの env と secret・定義の env・基本のもの）
+    pub env: BTreeMap<String, String>,
+    pub cwd: PathBuf,
+    /// エージェントのセッションの間で 1 つのプロセスを共有する（状態を持たない軽いものだけ。既定はセッションごとに 1 つ）
+    pub shared: bool,
+}
+
+impl StdioSpec {
+    /// 状態・記録に出す名前（コマンドのファイルの名前だけ）。
+    pub fn program_name(&self) -> String {
+        std::path::Path::new(&self.command)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+}
+
 /// 中継するサーバー 1 つの定義（ccc2 が台帳・選び・profile/mcp.json から作る）。
 /// `headers` の値は展開した後のもの（secret を含みうる）なので、Debug・状態に出さない。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ServerDef {
     pub key: ServerKey,
-    /// 先の URL（展開した後。http は 127.0.0.1・localhost だけ）
+    /// つなぎ方（http・sse・stdio）
+    pub transport: Transport,
+    /// 先の URL（http・sse。展開した後。http は 127.0.0.1・localhost だけ）
     pub url: String,
     /// 先へ送る固定の見出し（PAT など。展開した後）
     pub headers: BTreeMap<String, String>,
@@ -53,8 +100,14 @@ pub struct ServerDef {
 
 impl fmt::Debug for ServerDef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let program = match &self.transport {
+            Transport::Stdio(s) => s.program_name(),
+            _ => String::new(),
+        };
         f.debug_struct("ServerDef")
             .field("key", &self.key)
+            .field("kind", &self.transport.kind())
+            .field("program", &program)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .field("fingerprint", &self.fingerprint)
             .field("unusable", &self.unusable)
@@ -122,8 +175,17 @@ impl Auth {
 pub struct ServerStatus {
     pub plugin: String,
     pub server: String,
-    /// 先の URL の場所（スキームとホストだけ。パス・問い合わせは出さない）
+    /// つなぎ方（http・sse・stdio）
+    #[serde(default = "http_kind")]
+    pub kind: String,
+    /// 先の URL の場所（スキームとホストだけ。パス・問い合わせは出さない）。stdio はコマンドのファイルの名前
     pub host: String,
+    /// stdio: 動いている子のプロセスの数
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes: Option<usize>,
+    /// stdio: セッションの間で 1 つのプロセスを共有する
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     pub conn: Conn,
     pub auth: Auth,
     /// 最後に知った道具の数
@@ -133,6 +195,10 @@ pub struct ServerStatus {
     /// 中継した呼び出しの数（成否）
     pub calls: u64,
     pub errors: u64,
+}
+
+fn http_kind() -> String {
+    "http".into()
 }
 
 impl ServerStatus {

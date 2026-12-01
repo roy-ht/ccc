@@ -9,7 +9,8 @@
 //! - 応答は溜めずに流す（SSE のまま）。上限（`MAX_RESPONSE`）を超えたら切る
 //! - 記録（標準エラー）には道具の名前・エージェント・成否だけ。引数・結果・トークンは出さない
 
-use crate::model::{Auth, Conn, ServerDef, ServerKey, ServerStatus, Status, now_ms};
+use crate::link::{self, Down, Link, LinkError, SseError};
+use crate::model::{Auth, Conn, ServerDef, ServerKey, ServerStatus, Status, Transport, now_ms};
 use crate::oauth::{self, Discovered, OAuthError};
 use crate::rpc;
 use crate::tokens::{Client, Tokens, token_key};
@@ -44,8 +45,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const BACKOFF_SECS: &[i64] = &[5, 15, 30, 60, 120, 300];
 /// 使われていないセッションを片付けるまで。
 const IDLE_SESSION_MS: i64 = 24 * 3600 * 1000;
-/// 試しに使う MCP の版（claude が初期化に使う版が分からないとき）。
+/// 試しに使う MCP のバージョン（claude が初期化に使うバージョンが分からないとき）。
 const PROBE_PROTOCOL: &str = "2025-06-18";
+/// stdio・sse の初期化の答えを待つ上限（npx などの起動に時間のかかるものがあるため長め）。
+const INIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// gateway の設定。
 pub struct Config {
@@ -82,11 +85,45 @@ struct Server {
     refresh_lock: tokio::sync::Mutex<()>,
     /// 見回りの試しが動いている
     probing: AtomicBool,
+    /// 共有の stdio の線と、その初期化の答え
+    shared: tokio::sync::Mutex<Option<(Arc<Link>, Value)>>,
+    /// 開いた線（stdio の子のプロセスの数と、止めるときに使う）
+    links: Mutex<Vec<std::sync::Weak<Link>>>,
 }
 
 impl Server {
     fn token_key(&self) -> String {
         token_key(&self.def.key, &self.def.fingerprint)
+    }
+    fn is_http(&self) -> bool {
+        matches!(self.def.transport, Transport::Http)
+    }
+    fn is_shared(&self) -> bool {
+        matches!(&self.def.transport, Transport::Stdio(s) if s.shared)
+    }
+    fn track(&self, l: &Arc<Link>) {
+        let mut v = self.links.lock().unwrap();
+        v.retain(|w| w.strong_count() > 0);
+        v.push(Arc::downgrade(l));
+    }
+    fn live_links(&self) -> Vec<Arc<Link>> {
+        self.links
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect()
+    }
+    /// 動いている子のプロセスの数（stdio だけ）。
+    fn processes(&self) -> Option<usize> {
+        matches!(self.def.transport, Transport::Stdio(_))
+            .then(|| self.live_links().iter().filter(|l| l.running()).count())
+    }
+    /// 開いた線をすべて閉じる（外した・先が変わった）。
+    fn close_links(&self) {
+        for l in self.live_links() {
+            l.close();
+        }
     }
 }
 
@@ -95,6 +132,10 @@ struct Attached {
     /// 先のセッションの ID（先が使わなければ None）
     sid: Option<String>,
     fingerprint: String,
+    /// stdio・sse の線
+    link: Option<Arc<Link>>,
+    /// 共有の線（セッションが終わっても閉じない）
+    shared: bool,
 }
 
 struct Session {
@@ -409,7 +450,13 @@ impl Gateway {
                 ServerStatus {
                     plugin: s.def.key.plugin.clone(),
                     server: s.def.key.server.clone(),
-                    host: origin_of(&s.def.url),
+                    kind: s.def.transport.kind().into(),
+                    host: match &s.def.transport {
+                        Transport::Stdio(x) => x.program_name(),
+                        _ => origin_of(&s.def.url),
+                    },
+                    processes: s.processes(),
+                    shared: s.is_shared(),
                     conn: rt.conn.clone(),
                     auth: rt.auth.clone(),
                     tools: rt.tools,
@@ -453,6 +500,7 @@ impl Gateway {
     pub async fn set_servers(&self, defs: Vec<ServerDef>) {
         let mut changed = vec![];
         let mut added = vec![];
+        let mut old_servers: Vec<Arc<Server>> = vec![];
         {
             let mut map = self.inner.servers.write().unwrap();
             let mut removed = self.inner.removed.lock().unwrap();
@@ -463,7 +511,9 @@ impl Gateway {
                 .cloned()
                 .collect();
             for k in gone {
-                map.remove(&k);
+                if let Some(o) = map.remove(&k) {
+                    old_servers.push(o);
+                }
                 removed.insert(k.clone(), ());
                 changed.push(k);
             }
@@ -472,10 +522,14 @@ impl Gateway {
                 match map.get(&d.key) {
                     Some(old) if old.def == d => {}
                     Some(_) => {
-                        // 先（URL・見出し）が変わった: 新しいサーバーとして扱う（古いトークンを送らない）
+                        // 先（URL・見出し・コマンド）が変わった: 新しいサーバーとして扱う（古いトークンを送らない）
                         changed.push(d.key.clone());
                         added.push(d.key.clone());
-                        map.insert(d.key.clone(), Arc::new(Server::new(d, &self.inner.dir)));
+                        if let Some(o) =
+                            map.insert(d.key.clone(), Arc::new(Server::new(d, &self.inner.dir)))
+                        {
+                            old_servers.push(o);
+                        }
                     }
                     None => {
                         added.push(d.key.clone());
@@ -487,6 +541,11 @@ impl Gateway {
         for k in &changed {
             self.detach_all(k).await;
             self.notify_list_changed(k);
+        }
+        // 外した・入れ替えたサーバーの子のプロセス・流れを止める
+        for o in old_servers {
+            o.shared.lock().await.take();
+            o.close_links();
         }
         self.save_status();
         for k in added {
@@ -515,6 +574,13 @@ impl Gateway {
         let old = s.attached.lock().await.take();
         if let Some(h) = s.pump.lock().unwrap().take() {
             h.abort();
+        }
+        // stdio・sse: セッションの線は閉じる（共有の線は、切れていなければ残す）
+        if let Some(l) = old.as_ref().and_then(|a| a.link.clone()) {
+            if !old.as_ref().is_some_and(|a| a.shared) || !l.alive() {
+                l.close();
+            }
+            return;
         }
         if let (Some(att), Some(srv)) = (old, self.server(&s.key))
             && att.sid.is_some()
@@ -565,6 +631,9 @@ impl Gateway {
             }
         }
         self.detach_all(key).await;
+        if let Some((l, _)) = srv.shared.lock().await.take() {
+            l.close();
+        }
         self.probe(key).await;
         let st = self.status();
         Ok(st.server(key).map(|s| s.summary()).unwrap_or_default())
@@ -578,6 +647,9 @@ impl Gateway {
             .ok_or("そのサーバーは gateway にありません")?;
         if let Some(r) = &srv.def.unusable {
             return Err(format!("このサーバーは使えません（{r}）"));
+        }
+        if matches!(srv.def.transport, Transport::Stdio(_)) {
+            return Err("stdio のサーバーには同意が要りません".into());
         }
         if forget {
             self.inner
@@ -898,11 +970,12 @@ impl Gateway {
         None
     }
 
-    /// 先のセッションを張る（initialize と initialized）。
+    /// 先のセッションを張る（initialize と initialized）。`s` は stdio・sse の線から先の知らせを受けるセッション。
     async fn attach(
         &self,
         srv: &Arc<Server>,
         init_params: &Value,
+        s: Option<&Arc<Session>>,
     ) -> Result<(Attached, Value), Why> {
         if let Some(w) = self.blocked(srv) {
             return Err(w);
@@ -913,6 +986,19 @@ impl Gateway {
         {
             self.refresh(srv).await;
         }
+        if srv.is_http() {
+            self.attach_http(srv, init_params).await
+        } else {
+            self.attach_link(srv, init_params, s).await
+        }
+    }
+
+    /// http の先のセッションを張る。
+    async fn attach_http(
+        &self,
+        srv: &Arc<Server>,
+        init_params: &Value,
+    ) -> Result<(Attached, Value), Why> {
         let id = json!("ccc2-gw-init");
         let body =
             json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": init_params});
@@ -1002,9 +1088,189 @@ impl Gateway {
                 Attached {
                     sid,
                     fingerprint: srv.def.fingerprint.clone(),
+                    link: None,
+                    shared: false,
                 },
                 result,
             ));
+        }
+        Err(self.mark_consent(srv, None))
+    }
+
+    /// stdio・sse の線を張る（共有の stdio は、動いている線があれば使い回す）。
+    async fn attach_link(
+        &self,
+        srv: &Arc<Server>,
+        init_params: &Value,
+        s: Option<&Arc<Session>>,
+    ) -> Result<(Attached, Value), Why> {
+        let attached = |l: Arc<Link>, shared: bool| Attached {
+            sid: None,
+            fingerprint: srv.def.fingerprint.clone(),
+            link: Some(l),
+            shared,
+        };
+        if srv.is_shared() {
+            let mut slot = srv.shared.lock().await;
+            if let Some((l, init)) = slot.as_ref()
+                && l.alive()
+            {
+                return Ok((attached(l.clone(), true), init.clone()));
+            }
+            let sink = self.shared_sink(&srv.def.key);
+            let (l, init) = self.open_link(srv, init_params, Some(sink)).await?;
+            *slot = Some((l.clone(), init.clone()));
+            return Ok((attached(l, true), init));
+        }
+        let sink = s.map(|s| {
+            let w = Arc::downgrade(s);
+            let f: link::Sink = Arc::new(move |v: Value| match w.upgrade() {
+                Some(s) if s.has_stream() => {
+                    s.push(rpc::sse_event(&v));
+                    true
+                }
+                _ => false,
+            });
+            f
+        });
+        let (l, init) = self.open_link(srv, init_params, sink).await?;
+        Ok((attached(l, false), init))
+    }
+
+    /// 共有の線の知らせの渡し先: 知らせはそのサーバーのセッションすべてへ、問い合わせは最後に使ったセッションへ。
+    fn shared_sink(&self, key: &ServerKey) -> link::Sink {
+        let w = Arc::downgrade(&self.inner);
+        let key = key.clone();
+        Arc::new(move |v: Value| {
+            let Some(inner) = w.upgrade() else {
+                return false;
+            };
+            let list: Vec<Arc<Session>> = inner
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|s| s.key == key && s.has_stream())
+                .cloned()
+                .collect();
+            let ev = rpc::sse_event(&v);
+            if v.get("id").is_some_and(|i| !i.is_null()) {
+                match list.iter().max_by_key(|s| *s.last_used.lock().unwrap()) {
+                    Some(s) => {
+                        s.push(ev);
+                        true
+                    }
+                    None => false,
+                }
+            } else {
+                for s in &list {
+                    s.push(ev.clone());
+                }
+                true
+            }
+        })
+    }
+
+    /// 線を開き、初期化する（sse の 401 は 1 回だけ取り直してやり直す）。
+    async fn open_link(
+        &self,
+        srv: &Arc<Server>,
+        init_params: &Value,
+        sink: Option<link::Sink>,
+    ) -> Result<(Arc<Link>, Value), Why> {
+        let label = srv.def.key.label();
+        for attempt in 0..2 {
+            let l = match &srv.def.transport {
+                Transport::Stdio(spec) => {
+                    link::spawn_stdio(&label, spec).map_err(|e| self.mark_unreachable(srv, e))?
+                }
+                Transport::Sse => {
+                    let w = Arc::downgrade(&self.inner);
+                    let srv2 = srv.clone();
+                    let headers: link::HeadersFn = Arc::new(move || match w.upgrade() {
+                        Some(inner) => Gateway { inner }.up_headers(&srv2, None, None),
+                        None => HeaderMap::new(),
+                    });
+                    match link::connect_sse(&self.inner.up, &label, &srv.def.url, headers).await {
+                        Ok(l) => l,
+                        Err(SseError::Unauthorized(www)) => {
+                            if attempt == 0 {
+                                match self.refresh(srv).await {
+                                    Refreshed::Done => continue,
+                                    Refreshed::Unavailable(r) => {
+                                        return Err(Why::Unreachable(format!(
+                                            "トークンを取り直せません（{r}）"
+                                        )));
+                                    }
+                                    Refreshed::Rejected | Refreshed::NoToken => {}
+                                }
+                            }
+                            return Err(self.mark_consent(srv, www));
+                        }
+                        Err(e) => return Err(self.mark_unreachable(srv, e.to_string())),
+                    }
+                }
+                Transport::Http => return Err(Why::Unusable("http の先は線にしません".into())),
+            };
+            srv.track(&l);
+            l.set_sink(sink.clone());
+            {
+                // 子のプロセスが思いがけず終わった: 状態に出す（次の呼び出し・見回りで起動し直す。待ちは置かない）
+                let w = Arc::downgrade(&self.inner);
+                let (key, fp) = (srv.def.key.clone(), srv.def.fingerprint.clone());
+                l.set_on_lost(Arc::new(move |reason: String| {
+                    let Some(inner) = w.upgrade() else { return };
+                    let g = Gateway { inner };
+                    if let Some(srv) = g.server(&key).filter(|s| s.def.fingerprint == fp) {
+                        srv.rt.lock().unwrap().conn = Conn::Unreachable {
+                            reason,
+                            retry_at: now_ms(),
+                        };
+                        g.save_status();
+                    }
+                }));
+            }
+            let init = json!({"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": init_params});
+            let r = l.request("gw", init, INIT_TIMEOUT).await;
+            let v = match r {
+                Ok(v) => v,
+                Err(e) => {
+                    l.close();
+                    match e {
+                        LinkError::Timeout => {
+                            return Err(
+                                self.mark_unreachable(srv, "初期化の答えがありません".into())
+                            );
+                        }
+                        LinkError::Down(Down::Unauthorized(www)) => {
+                            if attempt == 0 {
+                                match self.refresh(srv).await {
+                                    Refreshed::Done => continue,
+                                    Refreshed::Unavailable(r) => {
+                                        return Err(Why::Unreachable(format!(
+                                            "トークンを取り直せません（{r}）"
+                                        )));
+                                    }
+                                    Refreshed::Rejected | Refreshed::NoToken => {}
+                                }
+                            }
+                            return Err(self.mark_consent(srv, www));
+                        }
+                        LinkError::Down(d) => return Err(self.mark_unreachable(srv, d.reason())),
+                    }
+                }
+            };
+            if v.get("result").is_none() {
+                l.close();
+                return Err(self.mark_unreachable(srv, "先が初期化を断りました".into()));
+            }
+            let _ = l.send(
+                "gw",
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            );
+            self.mark_connected(srv);
+            self.save_status();
+            return Ok((l, v["result"].clone()));
         }
         Err(self.mark_consent(srv, None))
     }
@@ -1017,10 +1283,23 @@ impl Gateway {
             "capabilities": {},
             "clientInfo": {"name": "ccc2-gateway", "version": env!("CARGO_PKG_VERSION")},
         });
-        let Ok((att, init)) = self.attach(&srv, &params).await else {
+        let Ok((att, init)) = self.attach(&srv, &params, None).await else {
             self.notify_list_changed(key);
             return;
         };
+        if let Some(l) = att.link.clone() {
+            let msg = json!({"jsonrpc": "2.0", "id": "tools", "method": "tools/list"});
+            if let Ok(v) = l.request("gw", msg, INIT_TIMEOUT).await {
+                self.remember_tools(&srv, &v["result"]);
+            }
+            // 試しのために起動した子のプロセスは止める（共有の線は残す）
+            if !att.shared {
+                l.close();
+            }
+            self.save_status();
+            self.notify_list_changed(key);
+            return;
+        }
         let mut h = self.up_headers(&srv, None, att.sid.as_deref());
         if let Some(p) = init["protocolVersion"]
             .as_str()
@@ -1115,13 +1394,24 @@ impl Gateway {
         }
         // GET の流れの生存確認と、使われていないセッションの片付け
         let ping = Bytes::from_static(b": ping\n\n");
-        let mut sessions = self.inner.sessions.lock().unwrap();
-        for s in sessions.values() {
-            s.push(ping.clone());
+        let mut idle = vec![];
+        {
+            let mut sessions = self.inner.sessions.lock().unwrap();
+            for s in sessions.values() {
+                s.push(ping.clone());
+            }
+            sessions.retain(|_, s| {
+                let keep = s.has_stream() || now - *s.last_used.lock().unwrap() < IDLE_SESSION_MS;
+                if !keep {
+                    idle.push(s.clone());
+                }
+                keep
+            });
         }
-        sessions
-            .retain(|_, s| s.has_stream() || now - *s.last_used.lock().unwrap() < IDLE_SESSION_MS);
-        drop(sessions);
+        // 片付けたセッションの子のプロセス・流れを止める
+        for s in idle {
+            self.detach(&s).await;
+        }
         self.save_status();
     }
 
@@ -1198,7 +1488,10 @@ impl Gateway {
         s.touch();
         let (tx, rx) = mpsc::channel(64);
         s.streams.lock().unwrap().push(tx);
-        self.start_pump(&s, req.headers().clone());
+        // http は先の GET の流れをつなぐ（stdio・sse は線が知らせを直接流す）
+        if self.server(&key).is_some_and(|x| x.is_http()) {
+            self.start_pump(&s, req.headers().clone());
+        }
         let mut r = Response::new(ChannelBody(rx).boxed());
         r.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -1267,7 +1560,12 @@ impl Gateway {
         let s = self.inner.sessions.lock().unwrap().remove(&id);
         if let Some(s) = s {
             let att = s.attached.lock().await.take();
-            if let (Some(att), Some(srv)) = (att, self.server(&s.key))
+            if let Some(l) = att.as_ref().and_then(|a| a.link.clone()) {
+                // セッションの子のプロセス・流れを止める（共有の線は残す）
+                if !att.as_ref().is_some_and(|a| a.shared) {
+                    l.close();
+                }
+            } else if let (Some(att), Some(srv)) = (att, self.server(&s.key))
                 && att.sid.is_some()
             {
                 let h = self.up_headers(&srv, Some(req.headers()), att.sid.as_deref());
@@ -1323,9 +1621,12 @@ impl Gateway {
             .chars()
             .take(80)
             .collect::<String>();
-        let r = self
-            .forward(&srv, &s, &parts.headers, body, &method, &id)
-            .await;
+        let r = if srv.is_http() {
+            self.forward(&srv, &s, &parts.headers, body, &method, &id)
+                .await
+        } else {
+            self.forward_link(&srv, &s, &msg, &method, &id).await
+        };
         if is_call {
             let ok = r.status().is_success() && r.headers().get("x-ccc2-local").is_none();
             {
@@ -1382,7 +1683,7 @@ impl Gateway {
             .insert(s.id.clone(), s.clone());
         eprintln!("ccc2 gateway: session {key} agent={}", s.agent);
         let mut att = s.attached.lock().await;
-        let r = match self.attach(&srv, &s.init_params).await {
+        let r = match self.attach(&srv, &s.init_params, Some(&s)).await {
             Ok((a, mut result)) => {
                 *att = Some(a);
                 rpc::force_list_changed(&mut result);
@@ -1463,7 +1764,7 @@ impl Gateway {
                     return accepted();
                 }
                 if a.is_none() {
-                    match self.attach(srv, &s.init_params).await {
+                    match self.attach(srv, &s.init_params, Some(s)).await {
                         Ok((x, _)) => {
                             *a = Some(x);
                             if s.has_stream() {
@@ -1575,12 +1876,138 @@ impl Gateway {
     }
 }
 
+impl Gateway {
+    /// stdio・sse の線へ中継する。要求は答えを待って 1 つの JSON の応答にし、知らせ・先の問い合わせへの答えは送るだけ。
+    async fn forward_link(
+        &self,
+        srv: &Arc<Server>,
+        s: &Arc<Session>,
+        msg: &Value,
+        method: &str,
+        id: &Value,
+    ) -> Response<GwBody> {
+        for attempt in 0..2 {
+            let att = {
+                let mut a = s.attached.lock().await;
+                if a.as_ref()
+                    .is_some_and(|x| x.fingerprint != srv.def.fingerprint)
+                {
+                    *a = None;
+                }
+                // 初期化の済んだ知らせは gateway が線を張るときに自分で送る（二重に送らない）
+                if method == "notifications/initialized" {
+                    return accepted();
+                }
+                // 切れた線（子のプロセスが終わった）は張り直す
+                if a.as_ref()
+                    .and_then(|x| x.link.as_ref())
+                    .is_some_and(|l| !l.alive())
+                {
+                    if let Some(l) = a.take().and_then(|x| x.link) {
+                        l.close();
+                    }
+                }
+                if a.is_none() {
+                    match self.attach(srv, &s.init_params, Some(s)).await {
+                        Ok((x, _)) => *a = Some(x),
+                        Err(w) => return self.local(s, Some(srv), method, id, &w),
+                    }
+                }
+                a.clone().unwrap()
+            };
+            let Some(l) = att.link.clone() else {
+                return self.local(s, Some(srv), method, id, &Why::Consent);
+            };
+            // 知らせ（id が無い）と、先の問い合わせへの答え（method が無い）は送るだけ
+            if id.is_null() || method.is_empty() {
+                return match l.send(&s.id, msg.clone()) {
+                    Ok(()) => accepted(),
+                    Err(_) if attempt == 0 => {
+                        self.detach(s).await;
+                        continue;
+                    }
+                    Err(d) => {
+                        let w = self.mark_unreachable(srv, d.reason());
+                        self.local(s, Some(srv), method, id, &w)
+                    }
+                };
+            }
+            match l.request(&s.id, msg.clone(), CALL_TIMEOUT).await {
+                Ok(v) => {
+                    if self.mark_connected(srv) {
+                        self.notify_list_changed(&srv.def.key);
+                    }
+                    if method == "tools/list" && v.get("result").is_some() {
+                        self.remember_tools(srv, &v["result"]);
+                    }
+                    return json_response(&v, Some(&s.id));
+                }
+                // 1 つの呼び出しの時間切れは、その呼び出しのエラーだけにする
+                Err(LinkError::Timeout) => {
+                    let w = Why::Unreachable("応答がありません（時間切れ）".into());
+                    return self.local(s, Some(srv), method, id, &w);
+                }
+                Err(LinkError::Down(Down::Unauthorized(www))) => {
+                    self.detach(s).await;
+                    if attempt == 0 {
+                        match self.refresh(srv).await {
+                            Refreshed::Done => continue,
+                            Refreshed::Unavailable(r) => {
+                                let w =
+                                    Why::Unreachable(format!("トークンを取り直せません（{r}）"));
+                                return self.local(s, Some(srv), method, id, &w);
+                            }
+                            Refreshed::Rejected | Refreshed::NoToken => {}
+                        }
+                    }
+                    let _ = self.inner.tokens.forget(&srv.token_key());
+                    let w = self.mark_consent(srv, www);
+                    return self.local(s, Some(srv), method, id, &w);
+                }
+                // 届いていない（先のセッションが切れた・書けない）: 張り直して 1 回やり直す
+                Err(LinkError::Down(Down::NotDelivered(r))) => {
+                    self.detach(s).await;
+                    if attempt == 0 {
+                        continue;
+                    }
+                    let w = self.mark_unreachable(srv, r);
+                    return self.local(s, Some(srv), method, id, &w);
+                }
+                // 届いた後に切れた（子のプロセスが終わった）: やり直さない（道具を 2 回呼ばない）。次の呼び出しで張り直す
+                Err(LinkError::Down(Down::Lost(r))) => {
+                    self.detach(s).await;
+                    let w = Why::Unreachable(format!("{r}。次の呼び出しで起動し直します"));
+                    return self.local(s, Some(srv), method, id, &w);
+                }
+            }
+        }
+        self.local(s, Some(srv), method, id, &Why::Consent)
+    }
+
+    /// 子のプロセスをすべて止める（gateway が終わるとき。同期で、SIGTERM → 0.5 秒 → SIGKILL）。
+    pub fn stop_children(&self) {
+        let links: Vec<Arc<Link>> = self.servers().iter().flat_map(|s| s.live_links()).collect();
+        if links.iter().all(|l| l.pid().is_none()) {
+            return;
+        }
+        for l in &links {
+            l.terminate_now(false);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        for l in &links {
+            l.terminate_now(true);
+        }
+    }
+}
+
 impl Server {
     fn new(def: ServerDef, dir: &std::path::Path) -> Server {
         let s = Server {
             rt: Mutex::new(Runtime::default()),
             refresh_lock: tokio::sync::Mutex::new(()),
             probing: AtomicBool::new(false),
+            shared: tokio::sync::Mutex::new(None),
+            links: Mutex::new(vec![]),
             def,
         };
         if let Some(r) = &s.def.unusable {

@@ -477,7 +477,8 @@ mod tests {
             acc.join("profile/mcp.json"),
             json!({"mcpServers": {
                 "notes": {"type": "http", "url": "https://notes.example.invalid/mcp"},
-                "local": {"command": "acme-local"}}})
+                "local": {"command": "acme-local"},
+                "socket": {"type": "ws", "url": "wss://ws.example.invalid/mcp"}}})
             .to_string(),
         )
         .unwrap();
@@ -496,7 +497,25 @@ mod tests {
             "http://127.0.0.1:${CCC2_GW_PORT}/a/work/p/acme-bridge/s/acme-bridge-wiki"
         );
         assert_eq!(wiki["headers"]["X-Ccc2-Agent"], "${CCC2_AGENT}");
-        // ccc2 のアカウントの plugin（profile/mcp.json の http だけ。stdio は --mcp-config のまま）
+        // stdio も gateway を指す（gateway が子のプロセスとして起動する）
+        assert_eq!(
+            mcp["mcpServers"]["acme-bridge-local"]["url"],
+            "http://127.0.0.1:${CCC2_GW_PORT}/a/work/p/acme-bridge/s/acme-bridge-local"
+        );
+        // gateway を切ると段階 ① の形（claude が自分で起動する元の定義）に戻る
+        let off_mcp: Value = serde_json::from_str(
+            &std::fs::read_to_string(off.plugins[0].join(".mcp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            off_mcp["mcpServers"]["acme-bridge-local"]["command"],
+            "${CLAUDE_PLUGIN_ROOT}/bin/server"
+        );
+        assert_eq!(
+            off_mcp["mcpServers"]["acme-bridge-wiki"]["url"],
+            "https://wiki.example.invalid/mcp"
+        );
+        // ccc2 のアカウントの plugin（profile/mcp.json の http・sse・stdio。知らない種類は --mcp-config のまま）
         let acct = &on.plugins[1];
         assert!(acct.ends_with("ccc2/account"));
         let m: Value = serde_json::from_str(
@@ -511,16 +530,20 @@ mod tests {
             a["mcpServers"]["notes"]["url"],
             "http://127.0.0.1:${CCC2_GW_PORT}/a/work/p/ccc2-work/s/notes"
         );
-        assert!(a["mcpServers"].get("local").is_none());
+        assert_eq!(
+            a["mcpServers"]["local"]["url"],
+            "http://127.0.0.1:${CCC2_GW_PORT}/a/work/p/ccc2-work/s/local"
+        );
+        assert!(a["mcpServers"].get("socket").is_none());
         assert_eq!(
             super::super::gateway::profile_direct(&acc).unwrap()["mcpServers"]
                 .as_object()
                 .unwrap()
                 .keys()
                 .collect::<Vec<_>>(),
-            vec!["local"]
+            vec!["socket"]
         );
-        // gateway に載せるサーバー（plugin の同梱と profile/mcp.json の http）
+        // gateway に載せるサーバー（plugin の同梱と profile/mcp.json の http・sse・stdio）
         let gw = super::super::gateway::servers_for(&root, &acc, Level::A, "work");
         let names: Vec<(String, String)> = gw
             .iter()
@@ -528,6 +551,8 @@ mod tests {
             .collect();
         assert!(names.contains(&("acme-bridge".into(), "acme-bridge-wiki".into())));
         assert!(names.contains(&("ccc2-work".into(), "notes".into())));
+        assert!(names.contains(&("ccc2-work".into(), "local".into())));
+        assert!(!names.contains(&("ccc2-work".into(), "socket".into())));
         // レベルの低いアカウントの gateway には、上のレベルの plugin のサーバーは載らない
         let low = super::super::gateway::servers_for(&root, &acc, Level::B, "work");
         assert!(low.iter().all(|s| s.plugin != "acme-bridge"), "{low:?}");

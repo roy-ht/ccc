@@ -291,8 +291,8 @@ pub fn trusted_dirs(project: Option<&Project>) -> Vec<String> {
 }
 
 /// `--mcp-config` に渡すファイル（ccc2 の Task Board と、profile のユーザー単位の MCP サーバー）。
-/// gateway を使うアカウントでは、profile/mcp.json の http のサーバーは ccc2 のアカウントの plugin（gateway 向け）に移すので、
-/// それ以外（stdio・sse。段階 ③ まで claude が直接つなぐ）だけを書いたファイルを渡す。
+/// gateway を使うアカウントでは、profile/mcp.json の http・sse・stdio のサーバーは ccc2 のアカウントの plugin（gateway 向け）に移すので、
+/// それ以外（`ws` など gateway が知らない種類。claude が直接つなぐ）だけを書いたファイルを渡す。
 fn mcp_args(account: &Account, paths: &Paths, ccc2: PathBuf) -> Vec<String> {
     let mut v = vec!["--mcp-config".into(), ccc2.display().to_string()];
     let Some(user) = crate::profile::mcp_config(paths) else {
@@ -357,6 +357,9 @@ pub fn agent_path(account: &Account, paths: &Paths) -> String {
     crate::search_path::for_account(&root, account.env.get("PATH").map(String::as_str))
 }
 
+/// claude.ai のコネクタを読み込むかの環境変数（claude 2.1.333 の `ENABLE_CLAUDEAI_MCP_SERVERS`。false で `disableClaudeAiConnectors` と同じ）。
+pub const CLAUDE_AI_CONNECTORS_ENV: &str = "ENABLE_CLAUDEAI_MCP_SERVERS";
+
 fn base_request(
     account: &Account,
     paths: &Paths,
@@ -389,6 +392,11 @@ fn base_request(
     // 設定で足したディレクトリを前に置いた PATH（core の PATH ではなく、毎回今の設定から作る。
     // 実行基盤を起動し直さなくても、次に起動するエージェントから効く）
     req.env.insert("PATH".into(), agent_path(account, paths));
+    // claude.ai のコネクタを切ったアカウント（既定は入。F68 の D7）: claude は claude.ai からコネクタの一覧を取らず、つながない
+    if !account.claude_ai_connectors && matches!(role, "main" | "worker") {
+        req.env
+            .insert(CLAUDE_AI_CONNECTORS_ENV.into(), "false".into());
+    }
     req.env.insert(
         "CLAUDE_CONFIG_DIR".into(),
         paths.claude_dir().display().to_string(),
@@ -1785,8 +1793,8 @@ mod tests {
         assert_eq!(dirs(&req.argv), ["acme-notes"]);
     }
 
-    /// gateway を使うアカウント: profile/mcp.json の http は ccc2 のアカウントの plugin（gateway 向け）に移り、
-    /// `--mcp-config` には残り（stdio）だけ。`ccc2 exec --gateway` でポート・鍵を渡す。切れば今までどおり
+    /// gateway を使うアカウント: profile/mcp.json の http・sse・stdio は ccc2 のアカウントの plugin（gateway 向け）に移り、
+    /// `--mcp-config` には残り（知らない種類）だけ。`ccc2 exec --gateway` でポート・鍵を渡す。切れば今までどおり
     #[test]
     fn gateway_accounts_move_http_mcp_to_the_gateway() {
         let t = tempfile::tempdir().unwrap();
@@ -1797,7 +1805,8 @@ mod tests {
         std::fs::write(
             p.profile().join("mcp.json"),
             r#"{"mcpServers": {"notes": {"type": "http", "url": "https://notes.example.invalid/mcp"},
-                "local": {"command": "acme-local"}}}"#,
+                "local": {"command": "acme-local"},
+                "socket": {"type": "ws", "url": "wss://ws.example.invalid/mcp"}}}"#,
         )
         .unwrap();
         let mut a = Account::new("acct", 0);
@@ -1825,7 +1834,8 @@ mod tests {
         );
         let d: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&direct).unwrap()).unwrap();
-        assert!(d["mcpServers"]["local"].is_object() && d["mcpServers"].get("notes").is_none());
+        assert!(d["mcpServers"]["socket"].is_object());
+        assert!(d["mcpServers"].get("notes").is_none() && d["mcpServers"].get("local").is_none());
         let dirs: Vec<&String> = on
             .argv
             .windows(2)
@@ -1836,6 +1846,40 @@ mod tests {
         assert!(dirs[0].ends_with("ccc2/account"));
         let w = worker(&a, &p, &epic(None), None, &[], None).unwrap();
         assert!(w.argv.contains(&"--gateway".to_string()));
+    }
+
+    /// claude.ai のコネクタ（F68 の D7）: 既定は今のまま（何も渡さない）。切ったアカウントは Main session・Epic Agent に
+    /// `ENABLE_CLAUDEAI_MCP_SERVERS=false` を渡す（claude は claude.ai のコネクタを読み込まない）
+    #[test]
+    fn claude_ai_connectors_can_be_turned_off_per_account() {
+        let t = tempfile::tempdir().unwrap();
+        let p = Paths {
+            dir: t.path().join("accounts").join("acct"),
+        };
+        let mut a = Account::new("acct", 0);
+        assert!(a.claude_ai_connectors, "既定は入");
+        let on = main_session(&a, &p, &empty_memory()).unwrap();
+        assert!(!on.env.contains_key(CLAUDE_AI_CONNECTORS_ENV));
+        a.claude_ai_connectors = false;
+        let off = main_session(&a, &p, &empty_memory()).unwrap();
+        assert_eq!(off.env[CLAUDE_AI_CONNECTORS_ENV], "false");
+        let w = worker(&a, &p, &epic(None), None, &[], None).unwrap();
+        assert_eq!(w.env[CLAUDE_AI_CONNECTORS_ENV], "false");
+        // 人間が env に書いた値より設定を優先する
+        a.env.insert(CLAUDE_AI_CONNECTORS_ENV.into(), "true".into());
+        let off = main_session(&a, &p, &empty_memory()).unwrap();
+        assert_eq!(off.env[CLAUDE_AI_CONNECTORS_ENV], "false");
+        // config.json: 既定（入）は書かない。切ると false を書く
+        let v = serde_json::to_value(Account::new("x", 0)).unwrap();
+        assert!(v.get("claude_ai_connectors").is_none());
+        let mut b = Account::new("x", 0);
+        b.claude_ai_connectors = false;
+        assert_eq!(
+            serde_json::to_value(&b).unwrap()["claude_ai_connectors"],
+            false
+        );
+        let back: Account = serde_json::from_value(serde_json::json!({"id": "x"})).unwrap();
+        assert!(back.claude_ai_connectors);
     }
 
     #[test]

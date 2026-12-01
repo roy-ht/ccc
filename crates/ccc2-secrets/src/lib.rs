@@ -128,17 +128,43 @@ pub struct Keychain;
 
 impl Backend for Keychain {
     fn list(&self, service: &str) -> Result<Vec<String>> {
+        refuse_in_tests();
         imp::list(service)
     }
     fn get(&self, service: &str, name: &str) -> Result<Option<String>> {
+        refuse_in_tests();
         imp::get(service, name)
     }
     fn set(&self, service: &str, name: &str, value: &str) -> Result<()> {
+        refuse_in_tests();
         imp::set(service, name, value)
     }
     fn delete(&self, service: &str, name: &str) -> Result<()> {
+        refuse_in_tests();
         imp::delete(service, name)
     }
+}
+
+/// 試験の実行ファイル（cargo の `target/<profile>/deps/` にあるもの）から本物の Keychain に触れたら止める。
+/// 試験が人間の secret の項目を読もうとして、macOS が人間に許可を求めることがあったため（Epic #164）。
+/// 試験は `Memory`・`CCC2_SECRETS=memory`・secret の読み方を渡す形を使う。本物で試すときだけ `CCC2_KEYCHAIN_TEST` を付ける。
+fn refuse_in_tests() {
+    if in_test_binary() && std::env::var_os("CCC2_KEYCHAIN_TEST").is_none() {
+        panic!(
+            "試験の中で本物の Keychain に触れようとしました（Memory か CCC2_SECRETS=memory を使ってください）"
+        );
+    }
+}
+
+/// cargo の試験の実行ファイルか（置き場所が `deps` のディレクトリ）。
+fn in_test_binary() -> bool {
+    static IN_TEST: OnceLock<bool> = OnceLock::new();
+    *IN_TEST.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().and_then(|d| d.file_name()).map(|n| n == "deps"))
+            .unwrap_or(false)
+    })
 }
 
 /// メモリに置く偽の保存先（テスト用）。`fail_*` で失敗を起こせる。

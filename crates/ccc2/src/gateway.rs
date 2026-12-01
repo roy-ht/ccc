@@ -10,7 +10,7 @@
 
 use crate::config::{Account, Config, Paths};
 use ccc2_board::Level;
-use ccc2_gateway::{ServerDef, ServerKey, State, Status, control};
+use ccc2_gateway::{ServerDef, ServerKey, State, Status, StdioSpec, Transport, control};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -47,18 +47,55 @@ pub fn expand(s: &str, var: &dyn Fn(&str) -> Option<String>) -> Result<String, S
     Ok(out)
 }
 
+/// stdio の子に渡す基本の環境変数（gateway のプロセスから。値に認証の情報を含まないもの）。
+const BASE_ENV: &[&str] = &[
+    "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR",
+];
+
 /// このアカウントの gateway に載せるサーバーの定義（展開した後）。
 pub fn defs(paths: &Paths, account: &Account, level: Level) -> Vec<ServerDef> {
+    let secrets = ccc2_secrets::Store::default();
+    let secret_of = |name: &str| -> Option<String> { secrets.get(name).ok().flatten() };
+    defs_with(paths, account, level, &secret_of)
+}
+
+/// `defs` の本体（secret の読み方を渡す。試験では Keychain を読まない）。
+fn defs_with(
+    paths: &Paths,
+    account: &Account,
+    level: Level,
+    secret_of: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ServerDef> {
     let Some(root) = ccc2_board::plugins::root_of(&paths.dir) else {
         return vec![];
     };
-    let secrets = ccc2_secrets::Store::default();
     let env_var = |name: &str| -> Option<String> {
         if let Some(v) = account.env.get(name) {
             return Some(v.clone());
         }
         let secret = account.secrets.get(name)?;
-        secrets.get(secret).ok().flatten()
+        secret_of(secret)
+    };
+    // stdio の子の環境変数: 基本のもの・PATH（設定で足したもの）・アカウントの env と secret（claude が直接起動していたときと同じ）。
+    // stdio のサーバーがあるときだけ作る（secret を要らないときに読まない）
+    let child_env_cell: std::cell::OnceCell<BTreeMap<String, String>> = std::cell::OnceCell::new();
+    let child_env = || {
+        child_env_cell.get_or_init(|| {
+            let mut e: BTreeMap<String, String> = BASE_ENV
+                .iter()
+                .filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?)))
+                .collect();
+            for (k, v) in &account.env {
+                e.insert(k.clone(), v.clone());
+            }
+            for k in account.secrets.keys() {
+                if let Some(v) = env_var(k) {
+                    e.insert(k.clone(), v);
+                }
+            }
+            e.insert("PATH".into(), crate::launch::agent_path(account, paths));
+            e
+        })
     };
     ccc2_board::plugins::gateway::servers_for(&root, &paths.dir, level, &account.id)
         .into_iter()
@@ -76,6 +113,16 @@ pub fn defs(paths: &Paths, account: &Account, level: Level) -> Vec<ServerDef> {
                 }
             };
             let key = ServerKey::new(&s.plugin, &s.server);
+            let kind = ccc2_board::plugins::gateway::kind_of(&s.def).to_string();
+            if kind == "stdio" {
+                let mut env = child_env().clone();
+                env.insert("CLAUDE_PLUGIN_DATA".into(), data.display().to_string());
+                if let Some(r) = &s.root {
+                    env.insert("CLAUDE_PLUGIN_ROOT".into(), r.display().to_string());
+                }
+                let shared = account.mcp_shared.contains(&key.label());
+                return stdio_def(key, &s.def, &var, env, data.clone(), shared);
+            }
             let mut unusable = None;
             let raw_url = s.def["url"].as_str().unwrap_or("");
             let url = match expand(raw_url, &var) {
@@ -107,8 +154,10 @@ pub fn defs(paths: &Paths, account: &Account, level: Level) -> Vec<ServerDef> {
                 unusable.get_or_insert("headersHelper・固定の OAuth client は gateway では未対応です".into());
             }
             let names: Vec<&str> = headers.keys().map(String::as_str).collect();
+            let transport = if kind == "sse" { Transport::Sse } else { Transport::Http };
             ServerDef {
-                fingerprint: ccc2_gateway::fingerprint("http", &url, &names),
+                fingerprint: ccc2_gateway::fingerprint(transport.kind(), &url, &names),
+                transport,
                 key,
                 url,
                 headers,
@@ -116,6 +165,79 @@ pub fn defs(paths: &Paths, account: &Account, level: Level) -> Vec<ServerDef> {
             }
         })
         .collect()
+}
+
+/// stdio のサーバーの定義（command・args・env・cwd を展開する）。作業ディレクトリは定義に `cwd` が無ければ plugin のデータの場所。
+fn stdio_def(
+    key: ServerKey,
+    def: &Value,
+    var: &dyn Fn(&str) -> Option<String>,
+    mut env: BTreeMap<String, String>,
+    data: std::path::PathBuf,
+    shared: bool,
+) -> ServerDef {
+    let mut unusable: Option<String> = None;
+    let mut ex = |what: &str, s: &str| -> String {
+        expand(s, var).unwrap_or_else(|n| {
+            unusable.get_or_insert(format!(
+                "{what} の変数 {n} が決まっていません（アカウントの環境変数か secret で渡してください）"
+            ));
+            String::new()
+        })
+    };
+    let raw_cmd = def["command"].as_str().unwrap_or("");
+    let command = ex("command", raw_cmd);
+    let raw_args: Vec<String> = def["args"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| {
+                    x.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| x.to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let args: Vec<String> = raw_args.iter().map(|a| ex("args", a)).collect();
+    if let Some(m) = def["env"].as_object() {
+        for (k, v) in m {
+            let v = ex(&format!("env {k}"), v.as_str().unwrap_or(""));
+            env.insert(k.clone(), v);
+        }
+    }
+    let cwd = match def["cwd"].as_str() {
+        Some(c) => std::path::PathBuf::from(ex("cwd", c)),
+        None => data,
+    };
+    if command.is_empty() {
+        unusable.get_or_insert("command がありません".into());
+    }
+    let mut names: Vec<&str> = def["env"]
+        .as_object()
+        .map(|m| m.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    names.sort_unstable();
+    // 指紋は展開する前の command と args（値を含めない）
+    let fp = ccc2_gateway::fingerprint(
+        "stdio",
+        &format!("{raw_cmd}\n{}", raw_args.join("\n")),
+        &names,
+    );
+    ServerDef {
+        key,
+        transport: Transport::Stdio(StdioSpec {
+            command,
+            args,
+            env,
+            cwd,
+            shared,
+        }),
+        url: String::new(),
+        headers: BTreeMap::new(),
+        fingerprint: fp,
+        unusable,
+    }
 }
 
 fn load_account(id: &str) -> Result<(Account, Paths), String> {
@@ -360,13 +482,16 @@ fn serve(id: &str) -> i32 {
         let sock = ccc2_gateway::socket_path(&paths.dir);
         {
             let (gw, reload) = (gw.clone(), reload.clone());
+            let gw2 = gw.clone();
             tokio::spawn(async move {
                 if let Err(e) = control::serve(
                     &sock,
                     gw,
                     reload,
-                    Arc::new(|| {
+                    Arc::new(move || {
                         eprintln!("ccc2 gateway: 止めます");
+                        // stdio の子のプロセスを止めてから終わる
+                        gw2.stop_children();
                         std::process::exit(0)
                     }),
                 )
@@ -387,6 +512,7 @@ fn serve(id: &str) -> i32 {
                     .is_ok_and(|c| !c.accounts.iter().any(|a| a.id == id && a.mcp_gateway));
                 if off {
                     eprintln!("ccc2 gateway: 設定で切られたので止めます");
+                    gw.stop_children();
                     std::process::exit(0);
                 }
                 let r = reload.clone();
@@ -598,7 +724,9 @@ mod tests {
                 "rooted": {"type": "http", "url": "http://127.0.0.1:9/${CLAUDE_PLUGIN_ROOT}"},
                 "missing": {"type": "http", "url": "https://x.example.invalid/${NOPE}"},
                 "plain": {"type": "http", "url": "http://mcp.example.invalid/mcp"},
-                "local": {"command": "acme-local"}}})
+                "local": {"command": "${CLAUDE_PLUGIN_ROOT}/bin/acme-local", "args": ["--key", "${ACME_KEY}"], "env": {"ACME_MODE": "test"}},
+                "local-missing": {"command": "acme-local", "env": {"X": "${NOPE}"}},
+                "events": {"type": "sse", "url": "https://events.example.invalid/sse"}}})
             .to_string(),
         )
         .unwrap();
@@ -628,9 +756,50 @@ mod tests {
         let mut account: Account =
             serde_json::from_value(json!({"id": "work", "mcp_gateway": true})).unwrap();
         account.env.insert("ACME_KEY".into(), "VALUE".into());
-        let d = defs(&paths, &account, Level::A);
+        account
+            .secrets
+            .insert("ACME_SECRET".into(), "acme-secret".into());
+        account.mcp_shared.push("acme-bridge/local-missing".into());
+        let secret_of = |n: &str| (n == "acme-secret").then(|| "SECRET-VALUE".to_string());
+        let d = defs_with(&paths, &account, Level::A, &secret_of);
         let get = |n: &str| d.iter().find(|x| x.key.server == n).unwrap();
-        assert_eq!(d.len(), 4, "stdio は載せない: {d:?}");
+        assert_eq!(d.len(), 7, "http・sse・stdio を載せる: {d:?}");
+        assert!(matches!(get("events").transport, Transport::Sse));
+        // stdio: command・args・env を展開し、子の環境変数はアカウントの env と secret・定義の env・基本のものだけ
+        let Transport::Stdio(local) = &get("local").transport else {
+            panic!("stdio ではない")
+        };
+        assert!(
+            local.command.ends_with("acme-bridge/0.6.0/bin/acme-local"),
+            "{}",
+            local.command
+        );
+        assert_eq!(local.args, vec!["--key", "VALUE"]);
+        assert_eq!(local.env["ACME_MODE"], "test");
+        assert_eq!(local.env["ACME_KEY"], "VALUE");
+        assert_eq!(local.env["ACME_SECRET"], "SECRET-VALUE");
+        assert!(local.env.contains_key("PATH") && local.env.contains_key("CLAUDE_PLUGIN_ROOT"));
+        assert!(
+            local
+                .cwd
+                .ends_with("claude/plugins/data/acme-bridge-inline")
+        );
+        assert!(!local.shared, "既定はセッションごと");
+        assert!(get("local").unusable.is_none());
+        assert!(!format!("{:?}", get("local")).contains("VALUE"));
+        let missing = get("local-missing");
+        assert!(missing.unusable.as_ref().unwrap().contains("NOPE"));
+        assert!(matches!(&missing.transport, Transport::Stdio(x) if x.shared));
+        // 指紋は展開する前の定義から（secret の値が変わっても別のサーバーにしない）
+        account.env.insert("ACME_KEY".into(), "OTHER".into());
+        let d2 = defs_with(&paths, &account, Level::A, &secret_of);
+        assert_eq!(
+            d2.iter()
+                .find(|x| x.key.server == "local")
+                .unwrap()
+                .fingerprint,
+            get("local").fingerprint
+        );
         assert_eq!(get("wiki").headers["X-Key"], "VALUE");
         assert!(get("wiki").unusable.is_none());
         assert!(get("rooted").url.contains("acme-bridge/0.6.0"));
@@ -641,6 +810,6 @@ mod tests {
             "見出しの値は Debug に出さない"
         );
         // レベルの低いアカウントには上のレベルの plugin のサーバーを載せない
-        assert!(defs(&paths, &account, Level::B).is_empty());
+        assert!(defs_with(&paths, &account, Level::B, &secret_of).is_empty());
     }
 }

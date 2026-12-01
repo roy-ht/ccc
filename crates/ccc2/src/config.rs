@@ -88,10 +88,21 @@ pub struct Account {
     /// GitHub の PR 連携（トークンの取り方の定義。値は書かない。specs/ccc2/github-pr-review.md 3.2）
     #[serde(default, skip_serializing_if = "GithubAccount::is_empty")]
     pub github: GithubAccount,
-    /// MCP の gateway を使う（plugin の同梱と profile/mcp.json の http の MCP を ccc2 の中継に載せる。docs/ccc2-mcp-gateway.md）。
+    /// MCP の gateway を使う（plugin の同梱と profile/mcp.json の http・sse・stdio の MCP を ccc2 の中継に載せる。docs/ccc2-mcp-gateway.md）。
     /// 既定は使わない（段階 ① の形: claude が先へ直接つなぐ）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp_gateway: bool,
+    /// gateway の stdio のサーバーのうち、エージェントのセッションの間で 1 つのプロセスを共有するもの（`<plugin>/<サーバー>`）。
+    /// 載っていないものはセッションごとに 1 つ起動する（既定。状態を持つサーバーで混ざらないように）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_shared: Vec<String>,
+    /// claude.ai のコネクタを読み込む（既定は入。切ると `ENABLE_CLAUDEAI_MCP_SERVERS=false` で起動する。docs/ccc2-mcp-gateway.md）
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub claude_ai_connectors: bool,
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// アカウントの GitHub の設定。取り方は ccc2 が実行するコマンドを含むので、エージェントが書き換えられない
@@ -175,6 +186,8 @@ impl Account {
             login_args: vec![],
             github: GithubAccount::default(),
             mcp_gateway: false,
+            mcp_shared: vec![],
+            claude_ai_connectors: true,
         }
     }
 

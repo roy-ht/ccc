@@ -2,7 +2,7 @@
 
 use crate::control;
 use crate::gateway::{Config, Gateway, GwBody, route};
-use crate::model::{Auth, Conn, ServerDef, ServerKey, fingerprint};
+use crate::model::{Auth, Conn, ServerDef, ServerKey, StdioSpec, Transport, fingerprint};
 use crate::tokens::Tokens;
 use crate::upstream::Upstream;
 use base64::Engine;
@@ -43,6 +43,8 @@ struct Fake {
     expires_in: i64,
     /// GET の流れ
     streams: Vec<mpsc::Sender<Bytes>>,
+    /// 古い形の SSE（`/sse` の流れ。セッションの ID → 流れ）
+    sse: HashMap<String, mpsc::Sender<Bytes>>,
     static_header: Option<String>,
 }
 
@@ -115,6 +117,9 @@ impl FakeServer {
     fn url(&self) -> String {
         format!("{}/mcp", self.origin())
     }
+    fn sse_url(&self) -> String {
+        format!("{}/sse", self.origin())
+    }
 
     fn push(&self, v: Value) {
         let ev = Bytes::from(format!("event: message\ndata: {v}\n\n"));
@@ -165,7 +170,11 @@ impl FakeServer {
                     .into_owned()
                     .collect();
                 assert_eq!(q["code_challenge_method"], "S256");
-                assert_eq!(q["resource"], self.url());
+                assert!(
+                    q["resource"] == self.url() || q["resource"] == self.sse_url(),
+                    "{}",
+                    q["resource"]
+                );
                 let mut st = self.st.lock().unwrap();
                 assert!(st.clients.contains(&q["client_id"]));
                 st.next += 1;
@@ -214,6 +223,9 @@ impl FakeServer {
                 );
             }
             _ => {}
+        }
+        if path == "/sse" || path == "/messages" {
+            return self.handle_sse(&method, &path, &query, &headers, &body);
         }
         if path != "/mcp" {
             return fjson(StatusCode::NOT_FOUND, json!({}));
@@ -331,6 +343,107 @@ impl FakeServer {
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "nope"}}),
             ),
         }
+    }
+}
+
+impl FakeServer {
+    /// 401 を返すべきか（認証を求める先で、有効なトークンが無い）。
+    fn unauthorized(&self, st: &Fake, headers: &HeaderMap) -> Option<Response<FBody>> {
+        if !st.oauth {
+            return None;
+        }
+        let tok = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|a| a.strip_prefix("Bearer "));
+        if tok.is_some_and(|t| st.valid.iter().any(|v| v == t)) {
+            return None;
+        }
+        let mut r = fjson(StatusCode::UNAUTHORIZED, json!({}));
+        r.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_str(&format!(
+                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
+                self.origin()
+            ))
+            .unwrap(),
+        );
+        Some(r)
+    }
+
+    /// 古い形の SSE の MCP: `GET /sse` で流れを開き（最初に endpoint を知らせる）、`POST /messages?sid=` の答えを流れで返す。
+    fn handle_sse(
+        &self,
+        method: &Method,
+        path: &str,
+        query: &str,
+        headers: &HeaderMap,
+        body: &Bytes,
+    ) -> Response<FBody> {
+        let msg: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let rpc_method = msg["method"].as_str().unwrap_or("").to_string();
+        let mut st = self.st.lock().unwrap();
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        st.static_header = headers
+            .get("x-acme-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        st.seen
+            .push((path.into(), method.to_string(), auth, rpc_method.clone()));
+        if st.down {
+            return fjson(StatusCode::SERVICE_UNAVAILABLE, json!({}));
+        }
+        if let Some(r) = self.unauthorized(&st, headers) {
+            return r;
+        }
+        if *method == Method::GET && path == "/sse" {
+            st.next += 1;
+            let sid = format!("sse-{}", st.next);
+            let (tx, rx) = mpsc::channel(32);
+            let _ = tx.try_send(Bytes::from(format!(
+                "event: endpoint\ndata: /messages?sid={sid}\n\n"
+            )));
+            st.sse.insert(sid, tx.clone());
+            st.streams.push(tx);
+            let mut r = Response::new(ChanBody(rx).boxed());
+            r.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/event-stream"),
+            );
+            return r;
+        }
+        if *method != Method::POST || path != "/messages" {
+            return fjson(StatusCode::NOT_FOUND, json!({}));
+        }
+        let sid = query.strip_prefix("sid=").unwrap_or("").to_string();
+        let Some(tx) = st.sse.get(&sid).cloned() else {
+            return fjson(StatusCode::NOT_FOUND, json!({}));
+        };
+        let id = msg["id"].clone();
+        let answer = match rpc_method.as_str() {
+            _ if id.is_null() => None,
+            "initialize" => Some(
+                json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": msg["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "fake-sse", "version": "1"}}}),
+            ),
+            "tools/list" => Some(
+                json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}}),
+            ),
+            "tools/call" => Some(
+                json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": format!("sse:{}", msg["params"]["arguments"]["text"].as_str().unwrap_or(""))}]}}),
+            ),
+            _ => Some(
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "nope"}}),
+            ),
+        };
+        if let Some(a) = answer {
+            let _ = tx.try_send(Bytes::from(format!("event: message\ndata: {a}\n\n")));
+        }
+        let mut r = fjson(StatusCode::ACCEPTED, json!({}));
+        *r.body_mut() = Full::new(Bytes::new()).boxed();
+        r
     }
 }
 
@@ -483,6 +596,7 @@ fn def(key: &ServerKey, url: &str) -> ServerDef {
     headers.insert("x-acme-key".to_string(), "STATIC-CANARY".to_string());
     ServerDef {
         key: key.clone(),
+        transport: Transport::Http,
         url: url.into(),
         fingerprint: fingerprint("http", url, &["x-acme-key"]),
         headers,
@@ -1018,3 +1132,415 @@ async fn control_socket_reports_and_operates_without_values() {
 
 #[allow(dead_code)]
 fn _types(_: GwBody) {}
+
+// ---------------- 段階 ③: stdio と sse ----------------
+
+/// 試し用の stdio の MCP（架空の `acme-local`）。1 行に 1 つの JSON-RPC を読み、決まった答えを返す。
+/// 道具: echo（文を返す）・env（作業ディレクトリと環境変数）・count（プロセスの中の数を 1 つ増やす）・crash（答えずに終わる）・
+/// notify（一覧の変化を知らせてから答える）・ask（先から roots/list を問い合わせ、答えが来てから答える）。
+/// `stubborn` を渡すと SIGTERM を無視し、標準入力が閉じても終わらない（止まらない子のプロセス）。
+const FAKE_STDIO: &str = r#"
+if [ "$1" = stubborn ]; then trap '' TERM; fi
+echo $$ >> pids
+n=0
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  m=$(printf '%s' "$line" | sed -nE 's/.*"method":"([^"]*)".*/\1/p')
+  [ -z "$id" ] && continue
+  case "$m" in
+    initialize) reply "$id" '{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"acme-local","version":"1"}}' ;;
+    tools/list) reply "$id" '{"tools":[{"name":"echo","inputSchema":{"type":"object"}},{"name":"env","inputSchema":{"type":"object"}},{"name":"count","inputSchema":{"type":"object"}},{"name":"crash","inputSchema":{"type":"object"}}]}' ;;
+    tools/call)
+      t=$(printf '%s' "$line" | sed -nE 's/.*"name":"([^"]*)".*/\1/p')
+      case "$t" in
+        echo) x=$(printf '%s' "$line" | sed -nE 's/.*"text":"([^"]*)".*/\1/p'); reply "$id" "{\"content\":[{\"type\":\"text\",\"text\":\"local:$x\"}]}" ;;
+        env) reply "$id" "{\"content\":[{\"type\":\"text\",\"text\":\"pwd=$(pwd) token=${ACME_TOKEN:-none} home=${HOME:-none} root=${CLAUDE_PLUGIN_ROOT:-none}\"}]}" ;;
+        count) n=$((n+1)); reply "$id" "{\"content\":[{\"type\":\"text\",\"text\":\"n=$n\"}]}" ;;
+        crash) exit 3 ;;
+        notify) printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'; reply "$id" '{"content":[{"type":"text","text":"notified"}]}' ;;
+        ask) printf '{"jsonrpc":"2.0","id":"srv-1","method":"roots/list"}\n'
+             IFS= read -r back
+             case "$back" in *srv-1*roots*|*roots*srv-1*) a=answered ;; *) a=wrong ;; esac
+             reply "$id" "{\"content\":[{\"type\":\"text\",\"text\":\"$a\"}]}" ;;
+      esac ;;
+    *) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"nope"}}\n' "$id" ;;
+  esac
+done
+if [ "$1" = stubborn ]; then while :; do sleep 1; done; fi
+"#;
+
+fn local_key() -> ServerKey {
+    ServerKey::new("acme-tools", "acme-local")
+}
+
+/// stdio の定義（作業ディレクトリに試しのスクリプトを置く）。
+fn stdio_def(key: &ServerKey, dir: &std::path::Path, mode: &str, shared: bool) -> ServerDef {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("server.sh"), FAKE_STDIO).unwrap();
+    let mut env = BTreeMap::new();
+    env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+    env.insert("ACME_TOKEN".to_string(), "SECRET-CANARY".to_string());
+    env.insert(
+        "CLAUDE_PLUGIN_ROOT".to_string(),
+        "/plugins/acme-tools".to_string(),
+    );
+    let args = vec!["server.sh".to_string(), mode.to_string()];
+    ServerDef {
+        key: key.clone(),
+        transport: Transport::Stdio(StdioSpec {
+            command: "sh".into(),
+            args: args.clone(),
+            env,
+            cwd: dir.to_path_buf(),
+            shared,
+        }),
+        url: String::new(),
+        headers: BTreeMap::new(),
+        fingerprint: fingerprint("stdio", &format!("sh {}", args.join(" ")), &[]),
+        unusable: None,
+    }
+}
+
+fn pids(dir: &std::path::Path) -> Vec<u32> {
+    std::fs::read_to_string(dir.join("pids"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
+}
+
+fn text_of(v: &Value) -> String {
+    v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
+}
+
+async fn call_tool(a: &mut Agent, name: &str, args: Value) -> Value {
+    a.rpc("tools/call", json!({"name": name, "arguments": args}))
+        .await
+        .json()
+}
+
+#[tokio::test]
+async fn stdio_servers_are_started_as_children_and_relayed() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("acme-local");
+    let s = gateway("work", vec![stdio_def(&local_key(), &work, "", false)]).await;
+    // 起動の試しで道具の一覧を控え、試しのプロセスは止める
+    assert!(eventually(|| s.gw.status().server(&local_key()).unwrap().tools == Some(4)).await);
+    assert!(eventually(|| s.gw.status().server(&local_key()).unwrap().processes == Some(0)).await);
+
+    let mut a = Agent::new(s.gw.port(), "work", &local_key(), "KEY-work");
+    let init = a.init().await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "acme-local");
+    assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true);
+    let list = a.rpc("tools/list", json!({})).await.json();
+    assert_eq!(list["id"], 7, "答えの id は claude の id に戻す");
+    assert_eq!(list["result"]["tools"][0]["name"], "echo");
+    let r = call_tool(&mut a, "echo", json!({"text": "hi"})).await;
+    assert_eq!(text_of(&r), "local:hi");
+
+    // 作業ディレクトリと環境変数は定義のものだけ（gateway の環境変数を丸ごとは渡さない）
+    let env = text_of(&call_tool(&mut a, "env", json!({})).await);
+    let cwd = std::fs::canonicalize(&work).unwrap();
+    assert!(env.contains(&format!("pwd={}", cwd.display())), "{env}");
+    assert!(
+        env.contains("token=SECRET-CANARY") && env.contains("home=none"),
+        "{env}"
+    );
+    assert!(env.contains("root=/plugins/acme-tools"), "{env}");
+
+    // 状態: 種類・コマンドの名前・子のプロセスの数（引数・環境変数の値は出さない）
+    let st = s.gw.status();
+    let ss = st.server(&local_key()).unwrap();
+    assert_eq!(ss.kind, "stdio");
+    assert_eq!(ss.host, "sh");
+    assert_eq!(ss.processes, Some(1));
+    assert!(matches!(ss.conn, Conn::Connected { .. }));
+    assert_eq!(ss.auth, Auth::NotRequired);
+    assert_eq!(ss.calls, 2);
+    let saved = std::fs::read_to_string(s.dir.join("status.json")).unwrap();
+    assert!(!saved.contains("SECRET-CANARY") && !saved.contains("server.sh"));
+    assert!(!format!("{:?}", stdio_def(&local_key(), &work, "", false)).contains("SECRET-CANARY"));
+
+    // claude がセッションを閉じると子のプロセスも止まる
+    let pid = *pids(&work).last().unwrap();
+    assert!(crate::alive(pid));
+    a.send(Method::DELETE, &a.base.clone(), None).await;
+    assert!(
+        eventually(|| !crate::alive(pid)).await,
+        "子のプロセスが止まらない"
+    );
+}
+
+#[tokio::test]
+async fn stdio_processes_are_per_session_unless_shared() {
+    let t = tempfile::tempdir().unwrap();
+    let solo = ServerKey::new("acme-tools", "solo");
+    let shared = ServerKey::new("acme-tools", "shared");
+    let s = gateway(
+        "work",
+        vec![
+            stdio_def(&solo, &t.path().join("solo"), "", false),
+            stdio_def(&shared, &t.path().join("shared"), "", true),
+        ],
+    )
+    .await;
+    let mut a1 = Agent::new(s.gw.port(), "work", &solo, "KEY-work");
+    let mut a2 = Agent::new(s.gw.port(), "work", &solo, "KEY-work");
+    a1.init().await;
+    a2.init().await;
+    assert_eq!(
+        text_of(&call_tool(&mut a1, "count", json!({})).await),
+        "n=1"
+    );
+    assert_eq!(
+        text_of(&call_tool(&mut a2, "count", json!({})).await),
+        "n=1",
+        "セッションごとに別のプロセス（状態が混ざらない）"
+    );
+    assert_eq!(s.gw.status().server(&solo).unwrap().processes, Some(2));
+
+    let mut b1 = Agent::new(s.gw.port(), "work", &shared, "KEY-work");
+    let mut b2 = Agent::new(s.gw.port(), "work", &shared, "KEY-work");
+    b1.init().await;
+    b2.init().await;
+    let first = text_of(&call_tool(&mut b1, "count", json!({})).await);
+    let second = text_of(&call_tool(&mut b2, "count", json!({})).await);
+    assert_eq!(
+        (first.as_str(), second.as_str()),
+        ("n=1", "n=2"),
+        "共有は 1 つのプロセス"
+    );
+    let st = s.gw.status();
+    assert_eq!(st.server(&shared).unwrap().processes, Some(1));
+    assert!(st.server(&shared).unwrap().shared);
+    // 共有の線はセッションが閉じても残る
+    b1.send(Method::DELETE, &b1.base.clone(), None).await;
+    assert_eq!(
+        text_of(&call_tool(&mut b2, "count", json!({})).await),
+        "n=3"
+    );
+    // gateway が終わるときは子のプロセスをすべて止める
+    let all: Vec<u32> = pids(&t.path().join("solo"))
+        .into_iter()
+        .chain(pids(&t.path().join("shared")))
+        .collect();
+    let gw = s.gw.clone();
+    tokio::task::spawn_blocking(move || gw.stop_children())
+        .await
+        .unwrap();
+    assert!(eventually(|| all.iter().all(|p| !crate::alive(*p))).await);
+}
+
+#[tokio::test]
+async fn crashed_children_are_reported_and_restarted() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("acme-local");
+    let s = gateway("work", vec![stdio_def(&local_key(), &work, "", false)]).await;
+    let mut a = Agent::new(s.gw.port(), "work", &local_key(), "KEY-work");
+    a.init().await;
+    let mut rx = a.open_stream().await;
+    assert_eq!(text_of(&call_tool(&mut a, "count", json!({})).await), "n=1");
+    // 呼び出しの途中で落ちた: その呼び出しは理由つきのエラー（やり直さない）。状態は「つながりません」
+    let r = call_tool(&mut a, "crash", json!({})).await;
+    assert_eq!(r["result"]["isError"], true);
+    let text = text_of(&r);
+    assert!(
+        text.contains("子のプロセスが終わりました") && text.contains("終了コード 3"),
+        "{text}"
+    );
+    assert!(
+        eventually(|| matches!(
+            s.gw.status().server(&local_key()).unwrap().conn,
+            Conn::Unreachable { .. }
+        ))
+        .await
+    );
+    // 次の呼び出しで起動し直す（新しいプロセスなので数は 1 から）。つながったら一覧の変化を知らせる
+    assert_eq!(text_of(&call_tool(&mut a, "count", json!({})).await), "n=1");
+    assert!(matches!(
+        s.gw.status().server(&local_key()).unwrap().conn,
+        Conn::Connected { .. }
+    ));
+    assert!(wait_for(&mut rx, "list_changed").await);
+    // 起動できないコマンドは「つながりません」と理由
+    let mut bad = stdio_def(&local_key(), &work, "", false);
+    if let Transport::Stdio(x) = &mut bad.transport {
+        x.command = "acme-missing-tool".into();
+    }
+    bad.fingerprint = "other".into();
+    s.gw.set_servers(vec![bad]).await;
+    let r = call_tool(&mut a, "echo", json!({"text": "x"})).await;
+    assert!(text_of(&r).contains("見つかりません"), "{r}");
+}
+
+#[tokio::test]
+async fn stdio_notifications_and_server_requests_reach_the_agent() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("acme-local");
+    let s = gateway("work", vec![stdio_def(&local_key(), &work, "", false)]).await;
+    let mut a = Agent::new(s.gw.port(), "work", &local_key(), "KEY-work");
+    a.init().await;
+    let mut rx = a.open_stream().await;
+    let r = call_tool(&mut a, "notify", json!({})).await;
+    assert_eq!(text_of(&r), "notified");
+    assert!(wait_for(&mut rx, "notifications/tools/list_changed").await);
+    // 先からの問い合わせ（roots/list）は claude の流れへ。claude の答えは先へ
+    let base = a.base.clone();
+    let session = a.session.clone();
+    let key = a.key.clone();
+    let port = s.gw.port();
+    let ask = tokio::spawn(async move {
+        let mut b = Agent::new(port, "work", &local_key(), &key);
+        b.base = base;
+        b.session = session;
+        call_tool(&mut b, "ask", json!({})).await
+    });
+    assert!(wait_for(&mut rx, "roots/list").await);
+    let g = a
+        .send(
+            Method::POST,
+            &a.base.clone(),
+            Some(json!({"jsonrpc": "2.0", "id": "srv-1", "result": {"roots": []}})),
+        )
+        .await;
+    assert_eq!(g.status, StatusCode::ACCEPTED);
+    assert_eq!(text_of(&ask.await.unwrap()), "answered");
+}
+
+#[tokio::test]
+async fn stubborn_children_are_killed() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("acme-local");
+    let s = gateway(
+        "work",
+        vec![stdio_def(&local_key(), &work, "stubborn", false)],
+    )
+    .await;
+    let mut a = Agent::new(s.gw.port(), "work", &local_key(), "KEY-work");
+    a.init().await;
+    assert_eq!(
+        text_of(&call_tool(&mut a, "echo", json!({"text": "x"})).await),
+        "local:x"
+    );
+    let pid = *pids(&work).last().unwrap();
+    // 外すと止める: 標準入力を閉じても SIGTERM でも止まらないので、SIGKILL で止める（2 秒 + 3 秒の後）
+    s.gw.set_servers(vec![]).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        crate::alive(pid),
+        "すぐには殺さない（標準入力を閉じて待つ）"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while crate::alive(pid) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!crate::alive(pid), "止まらない子のプロセスが残った");
+}
+
+fn sse_def(key: &ServerKey, url: &str) -> ServerDef {
+    ServerDef {
+        transport: Transport::Sse,
+        fingerprint: fingerprint("sse", url, &["x-acme-key"]),
+        ..def(key, url)
+    }
+}
+
+fn events() -> ServerKey {
+    ServerKey::new("acme-bridge", "acme-events")
+}
+
+#[tokio::test]
+async fn sse_servers_are_relayed_with_notifications() {
+    let up = FakeServer::start(false).await;
+    let s = gateway("work", vec![sse_def(&events(), &up.sse_url())]).await;
+    let mut a = Agent::new(s.gw.port(), "work", &events(), "KEY-work");
+    let init = a.init().await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "fake-sse");
+    let list = a.rpc("tools/list", json!({})).await.json();
+    assert_eq!(list["result"]["tools"][0]["name"], "echo");
+    let r = call_tool(&mut a, "echo", json!({"text": "hi"})).await;
+    assert_eq!(text_of(&r), "sse:hi");
+    // 先からの知らせ（流れ）は claude の流れへ
+    let mut rx = a.open_stream().await;
+    up.push(json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
+    assert!(wait_for(&mut rx, "list_changed").await);
+    // 固定の見出しは先へ、claude の鍵は渡さない
+    {
+        let st = up.st.lock().unwrap();
+        assert_eq!(st.static_header.as_deref(), Some("STATIC-CANARY"));
+        assert!(st.seen.iter().all(|(.., auth, _)| auth.is_none()));
+    }
+    let st = s.gw.status();
+    let ss = st.server(&events()).unwrap();
+    assert_eq!(ss.kind, "sse");
+    assert_eq!(ss.host, up.origin());
+    assert!(matches!(ss.conn, Conn::Connected { .. }));
+    // 先のセッションが消えた（先が起動し直した）: 張り直して 1 回やり直す
+    up.st.lock().unwrap().sse.clear();
+    let r = call_tool(&mut a, "echo", json!({"text": "again"})).await;
+    assert_eq!(text_of(&r), "sse:again");
+    // 先が落ちた: 理由つきのエラーと状態。人間の「つなぎ直す」で戻る
+    up.st.lock().unwrap().sse.clear();
+    up.st.lock().unwrap().down = true;
+    let r = call_tool(&mut a, "echo", json!({"text": "x"})).await;
+    assert_eq!(r["result"]["isError"], true);
+    assert!(matches!(
+        s.gw.status().server(&events()).unwrap().conn,
+        Conn::Unreachable { .. }
+    ));
+    up.st.lock().unwrap().down = false;
+    let text = s.gw.reconnect(&events()).await.unwrap();
+    assert!(text.contains("つながっています"), "{text}");
+    assert!(wait_for(&mut rx, "list_changed").await);
+    let r = call_tool(&mut a, "echo", json!({"text": "back"})).await;
+    assert_eq!(text_of(&r), "sse:back");
+}
+
+#[tokio::test]
+async fn sse_consent_and_refresh_follow_the_http_rules() {
+    let up = FakeServer::start(true).await;
+    let s = gateway("work", vec![sse_def(&events(), &up.sse_url())]).await;
+    assert!(
+        eventually(|| matches!(
+            s.gw.status().server(&events()).unwrap().auth,
+            Auth::NeedsConsent { .. }
+        ))
+        .await
+    );
+    let mut a = Agent::new(s.gw.port(), "work", &events(), "KEY-work");
+    a.init().await;
+    let r = call_tool(&mut a, "echo", json!({})).await;
+    assert!(text_of(&r).contains("人間の同意を待っています"), "{r}");
+    let mut rx = a.open_stream().await;
+    let url = s.gw.start_consent(&events(), false).await.unwrap();
+    assert!(consent_in_browser(&url).await.contains("同意が済みました"));
+    assert!(
+        wait_for(&mut rx, "list_changed").await,
+        "同意が済んだら一覧の変化を知らせる"
+    );
+    let r = call_tool(&mut a, "echo", json!({"text": "ok"})).await;
+    assert_eq!(text_of(&r), "sse:ok");
+    // トークンが切れた（POST が 401）: refresh で取り直し、張り直して 1 回だけやり直す
+    up.st.lock().unwrap().valid.clear();
+    let r = call_tool(&mut a, "echo", json!({"text": "refreshed"})).await;
+    assert_eq!(text_of(&r), "sse:refreshed");
+    // refresh も断られた: 同意待ち
+    {
+        let mut st = up.st.lock().unwrap();
+        st.valid.clear();
+        st.reject_refresh = true;
+    }
+    let r = call_tool(&mut a, "echo", json!({})).await;
+    assert!(text_of(&r).contains("同意"), "{r}");
+    assert!(matches!(
+        s.gw.status().server(&events()).unwrap().auth,
+        Auth::NeedsConsent { .. }
+    ));
+    // トークンは Keychain の項目にだけ
+    let saved = std::fs::read_to_string(s.dir.join("status.json")).unwrap();
+    assert!(!saved.contains("AT-") && !saved.contains("RT-"));
+}

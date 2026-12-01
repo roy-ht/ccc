@@ -1,10 +1,11 @@
-//! MCP の gateway に載せるサーバー（段階 ②。docs/ccc2-mcp-gateway.md）。
+//! MCP の gateway に載せるサーバー（段階 ②・③。docs/ccc2-mcp-gateway.md）。
 //!
-//! - 載せるのは `type: "http"` のサーバーだけ: 束に入る plugin の同梱の MCP と、profile/mcp.json（plugin に属さないもの。D6）
-//! - 写しの `.mcp.json` の http のサーバーは、同じサーバー名で gateway の URL を指す（4.3 の形）。
-//!   `sse`・`stdio` は段階 ③ まで元の定義のまま（claude が直接つなぐ）
-//! - profile/mcp.json の http のサーバーは ccc2 のアカウントの plugin（`ccc2-<ID>`）の `.mcp.json` に並べ、
-//!   `--mcp-config` には http 以外だけを渡す（道具の名前は `mcp__plugin_ccc2-<ID>_<サーバー>__*` になる）
+//! - 載せるのは `http`・`sse`・`stdio` のサーバー: 束に入る plugin の同梱の MCP と、profile/mcp.json（plugin に属さないもの。D6）。
+//!   それ以外の種類（`ws` など）は元の定義のまま（claude が直接つなぐ）
+//! - 写しの `.mcp.json` の載せるサーバーは、同じサーバー名で gateway の URL（http）を指す（4.3 の形）。
+//!   stdio は gateway が子のプロセスとして起動し、sse は gateway が先へつなぐ
+//! - profile/mcp.json の載せるサーバーは ccc2 のアカウントの plugin（`ccc2-<ID>`）の `.mcp.json` に並べ、
+//!   `--mcp-config` には載せないものだけを渡す（道具の名前は `mcp__plugin_ccc2-<ID>_<サーバー>__*` になる）
 //! - URL・見出しの値（`${CCC2_GW_PORT}`・`${CCC2_GW_KEY}`・`${CCC2_AGENT}`）は `ccc2 exec` が起動の瞬間に環境変数で渡す
 
 use super::Agent;
@@ -25,12 +26,19 @@ pub struct GwServer {
     pub root: Option<PathBuf>,
 }
 
-/// gateway に載せる種類か（http だけ。`type` が無く `url` だけのものも http とみなす）。
-pub fn is_gateway_kind(def: &Value) -> bool {
+/// サーバーの種類（`http`・`sse`・`stdio`・その他）。`type` が無ければ `command` があれば stdio、`url` だけなら http とみなす。
+pub fn kind_of(def: &Value) -> &str {
     match def.get("type").and_then(Value::as_str) {
-        Some(t) => t == "http",
-        None => def.get("url").is_some() && def.get("command").is_none(),
+        Some(t) => t,
+        None if def.get("command").is_some() => "stdio",
+        None if def.get("url").is_some() => "http",
+        None => "",
     }
+}
+
+/// gateway に載せる種類か（http・sse・stdio）。
+pub fn is_gateway_kind(def: &Value) -> bool {
+    matches!(kind_of(def), "http" | "sse" | "stdio")
 }
 
 /// ccc2 のアカウントの plugin の名前（`ccc2-<ID>`。英小文字・数字・`-` だけにする）。
@@ -82,7 +90,7 @@ pub fn gateway_def(account_id: &str, plugin: &str, server: &str) -> Value {
     })
 }
 
-/// plugin の MCP の定義を gateway 向けにする（http だけ。ほかは元のまま）。
+/// plugin の MCP の定義を gateway 向けにする（http・sse・stdio。ほかは元のまま）。
 pub fn to_gateway(account_id: &str, plugin: &str, defs: &Map<String, Value>) -> Map<String, Value> {
     defs.iter()
         .map(|(name, d)| {
@@ -166,7 +174,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_http_servers_go_through_the_gateway() {
+    fn http_sse_and_stdio_servers_go_through_the_gateway() {
         let mut m = Map::new();
         m.insert("wiki".into(), json!({"type": "http", "url": "https://wiki.example.invalid/mcp", "headers": {"X-Key": "${ACME_KEY}"}}));
         m.insert(
@@ -180,6 +188,10 @@ mod tests {
         m.insert(
             "bare".into(),
             json!({"url": "https://bare.example.invalid/mcp"}),
+        );
+        m.insert(
+            "socket".into(),
+            json!({"type": "ws", "url": "wss://ws.example.invalid/mcp"}),
         );
         let g = to_gateway("work", "acme-bridge", &m);
         assert_eq!(
@@ -195,8 +207,17 @@ mod tests {
             "先の見出しは gateway が付ける（claude には渡さない）"
         );
         assert_eq!(g["bare"]["type"], "http");
-        assert_eq!(g["events"], m["events"], "sse は段階 ③ まで元のまま");
-        assert_eq!(g["local"], m["local"], "stdio は段階 ③ まで元のまま");
+        for n in ["events", "local"] {
+            assert_eq!(
+                g[n],
+                gateway_def("work", "acme-bridge", n),
+                "{n}: sse・stdio も gateway を指す"
+            );
+        }
+        assert!(!g["local"].to_string().contains("acme-local"));
+        assert_eq!(g["socket"], m["socket"], "知らない種類は元のまま");
+        assert_eq!(kind_of(&m["local"]), "stdio");
+        assert_eq!(kind_of(&json!({"type": "stdio", "command": "x"})), "stdio");
         assert_eq!(account_plugin("Max_Plan"), "ccc2-max-plan");
         assert_eq!(route("work", "p q", "s/1"), "/a/work/p/p%20q/s/s%2F1");
     }
