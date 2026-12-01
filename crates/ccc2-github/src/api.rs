@@ -32,6 +32,20 @@ pub trait Auth {
     fn needs_login(&self);
     /// 応答の見出しで期限が分かった
     fn learn_expiry(&self, _exp_ms: i64) {}
+    /// 取り直しても、トークンの取り消し・組織の SSO（SAML）の 403 が続いた（`sso_url` は
+    /// `X-GitHub-SSO` の見出しにあった認可の URL）。取り方を止めて、ログインし直しを促す
+    fn revoked(&self, _sso_url: Option<&str>) {}
+}
+
+/// `X-GitHub-SSO` の見出し（例: `required; url=https://github.com/orgs/example-org/sso?authorization_request=…`）
+/// から、組織の SSO の認可の URL を取り出す。https でないものは捨てる。
+pub fn sso_url(header: &str) -> Option<String> {
+    header
+        .split(';')
+        .map(str::trim)
+        .find_map(|p| p.strip_prefix("url="))
+        .map(|u| u.trim().trim_matches('"').to_string())
+        .filter(|u| u.starts_with("https://") && !u.contains(char::is_whitespace))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +91,9 @@ impl std::fmt::Display for ApiError {
                     write!(
                         f,
                         "。トークンが取り消されたか、組織の SSO（SAML）の認可が済んでいません。\
-                         組織の SSO の認可を済ませるか、トークンを取り直して（ghtkn なら ghtkn auth）から、\
+                         ghtkn の取り方なら、画面の「ログインし直す（revoke → auth）」で古いトークンを捨てて\
+                         取り直してください（出てくるコードを GitHub に入れ、組織の SSO も認可します）。\
+                         ほかの取り方なら、組織の SSO の認可を済ませるか、トークンを作り直してから\
                          画面の「トークンを取り直す」を押してください"
                     )?;
                 }
@@ -308,13 +324,17 @@ impl<'a> Api<'a> {
             let err = self.error(&res);
             // 取り消されたトークン（SAML の取り消しなど）を期限まで使い続けないよう、1 度だけ取り直す。
             // rate limit は `error` が先に見分けるので、ここに来るのは rate limit でない 403 だけ
-            if !retried
-                && let ApiError::Forbidden { message, .. } = &err
+            if let ApiError::Forbidden { message, .. } = &err
                 && (token_revoked(message) || res.header("x-github-sso").is_some())
             {
-                self.auth.invalidate();
-                retried = true;
-                continue;
+                if !retried {
+                    self.auth.invalidate();
+                    retried = true;
+                    continue;
+                }
+                // 取り直しても同じ: 取り方に知らせる（ghtkn なら revoke → auth でログインし直す）
+                self.auth
+                    .revoked(res.header("x-github-sso").and_then(sso_url).as_deref());
             }
             return Err(err);
         }

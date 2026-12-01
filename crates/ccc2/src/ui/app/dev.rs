@@ -241,6 +241,18 @@ impl BoardApp {
                 self.review_input.update(cx, |i, cx| i.set_text(&t, cx));
             }
             ("tui", _) => self.show_tui = !self.show_tui,
+            // ghtkn のログインし直し（revoke → auth）を始める。SSO の URL を渡すと、SAML の 403 の見出しで
+            // 分かったときと同じく窓に出す（画面確認用。ふだんは Hub が `HubCmd::Relogin` で始める）
+            ("gh-relogin", src) => {
+                let app = match self.account.github.source(src) {
+                    Some(ccc2_github::SourceDef::Ghtkn { app, .. }) => app,
+                    _ => None,
+                };
+                let sso = (!c.is_empty()).then(|| c.to_string());
+                crate::github::ghtkn::start_relogin(app, Some(src.to_string()), sso, |_| {});
+            }
+            ("gh-auth", "hide") => crate::github::ghtkn::hide_login(),
+            ("gh-auth", "show") => crate::github::ghtkn::show_login(),
             // pf <name|dir|instructions> <文>: Project の欄に書く（\n は改行）。pf-save: 保存（作る）を押す
             ("pf", _) => {
                 let t = c.replace("\\n", "\n");

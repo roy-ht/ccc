@@ -154,6 +154,85 @@ impl TokenSourcesEditor {
         cx.notify();
     }
 
+    /// ghtkn の取り方でログインし直す（`HubCmd::Relogin`: ghtkn revoke → ghtkn auth）。
+    fn relogin(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.note = Some(match crate::github::hub_of(&self.account) {
+            Some(h) => {
+                h.lock()
+                    .unwrap()
+                    .cmds
+                    .push(crate::github::HubCmd::Relogin(name.to_string()));
+                crate::github::ghtkn::show_login();
+                (
+                    true,
+                    format!("{name}: 古いトークンを取り消して（ghtkn revoke）、取り直します（ghtkn auth）。下とアカウントの画面に出るコードを GitHub に入れてください"),
+                )
+            }
+            None => (
+                false,
+                "このアカウントの GitHub 連携が動いていません（アカウントの画面を開いてから押してください）".into(),
+            ),
+        });
+        cx.notify();
+    }
+
+    /// ghtkn のログイン（し直し）の進み具合（コード・URL・SSO の URL）。動いていなければ None。
+    fn auth_status(&self) -> Option<AnyElement> {
+        let a = crate::github::ghtkn::view().lock().unwrap().auth.clone()?;
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::accent())
+            .text_xs()
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(if a.relogin {
+                "ghtkn のログインし直し（revoke → auth）"
+            } else {
+                "ghtkn のログイン（auth）"
+            }));
+        if a.relogin {
+            col = col.child(div().child(match a.revoked {
+                None => "古いトークンを取り消しています（ghtkn revoke）…",
+                Some(true) => "古いトークンを取り消しました（ghtkn revoke）。同じ App を使うほかの道具（コンソールの gh など）も取り直しになります",
+                Some(false) => "古いトークンを取り消せませんでした（ghtkn revoke）",
+            }));
+        }
+        col = match (&a.code, &a.done) {
+            (_, Some((true, _))) => col.child(div().text_color(theme::ok()).child("ログインできました。PR を読み直します")),
+            (_, Some((false, m))) => col.child(div().text_color(theme::danger()).child(format!("ログインできませんでした: {m}"))),
+            (Some(c), None) => {
+                let url = c.url.clone();
+                let code = c.code.clone();
+                col.child(div().child(format!("GitHub でこのコードを入れてください: {}", c.code)))
+                    .child(div().text_color(theme::dim()).child(c.url.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(button("tok-auth-copy", "コードをコピー", theme::accent(), move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()))
+                            }))
+                            .child(button("tok-auth-open", "ブラウザで開く", theme::accent(), move |_, _, cx| cx.open_url(&url))),
+                    )
+            }
+            (None, None) => col.child(div().text_color(theme::dim()).child("ghtkn auth を待っています…")),
+        };
+        if a.relogin
+            && a.done.is_none()
+            && let Some(u) = a.sso_url.clone()
+        {
+            let u2 = u.clone();
+            col = col
+                .child(div().child("組織の SSO の認可も要ります:"))
+                .child(div().text_color(theme::dim()).child(u))
+                .child(button("tok-auth-sso", "組織の SSO の認可を開く", theme::accent(), move |_, _, cx| cx.open_url(&u2)));
+        }
+        Some(col.into_any_element())
+    }
+
     fn set(&self, e: &Entity<TextInput>, s: &str, cx: &mut Context<Self>) {
         e.update(cx, |i, cx| i.set_text(s, cx));
     }
@@ -266,6 +345,7 @@ impl TokenSourcesEditor {
         match cmd {
             "new" => self.open(None, cx),
             "retry" => self.retry(rest, cx),
+            "relogin" => self.relogin(rest, cx),
             "edit" => self.open(Some(rest.to_string()), cx),
             "kind" => {
                 if let Some(k) = KINDS.iter().find(|k| **k == rest) {
@@ -387,6 +467,15 @@ impl TokenSourcesEditor {
                 cx.listener(move |this, _, _, cx| {
                     this.run(Op::Move(a.clone(), 1), cx);
                 }),
+            ));
+        }
+        if matches!(def, SourceDef::Ghtkn { .. }) {
+            let d = n.clone();
+            r = r.child(button(
+                &format!("tok-relogin-{i}"),
+                "ログインし直す（revoke → auth）",
+                theme::dim(),
+                cx.listener(move |this, _, _, cx| this.relogin(&d, cx)),
             ));
         }
         let a = n.clone();
@@ -683,6 +772,7 @@ impl Render for TokenSourcesEditor {
                 )
             })
             .child(rows)
+            .children(self.auth_status())
             .child(self.form(cx))
             .when(self.editing.is_none(), |d| {
                 d.child(div().flex().child(button(

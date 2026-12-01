@@ -359,6 +359,7 @@ struct FakeAuth {
     tokens: Mutex<Vec<&'static str>>,
     invalidated: Cell<u32>,
     login: Cell<bool>,
+    revoked: std::cell::RefCell<Option<Option<String>>>,
 }
 // 試験は 1 つのスレッドで使う
 unsafe impl Sync for FakeAuth {}
@@ -369,6 +370,7 @@ impl FakeAuth {
             tokens: Mutex::new(t.to_vec()),
             invalidated: Cell::new(0),
             login: Cell::new(false),
+            revoked: Default::default(),
         }
     }
 }
@@ -384,6 +386,9 @@ impl Auth for FakeAuth {
     }
     fn needs_login(&self) {
         self.login.set(true);
+    }
+    fn revoked(&self, sso_url: Option<&str>) {
+        *self.revoked.borrow_mut() = Some(sso_url.map(str::to_string));
     }
 }
 
@@ -886,6 +891,7 @@ fn revoked_token_403_is_retried_once_with_a_new_token() {
     assert!(api.pull(&repo(), 19).is_ok());
     assert_eq!(auth.invalidated.get(), 1);
     assert!(!auth.login.get());
+    assert!(auth.revoked.borrow().is_none());
     assert_eq!(t.sent().len(), 2);
 
     // 取り直しても 403 → Forbidden（同じ形で何度も試さない）。案内に取り直すことを書き、トークンは出さない
@@ -903,8 +909,13 @@ fn revoked_token_403_is_retried_once_with_a_new_token() {
     assert!(matches!(e, ApiError::Forbidden { .. }), "{e:?}");
     assert_eq!(auth.invalidated.get(), 1);
     assert_eq!(t.sent().len(), 2);
+    // 取り直しても同じなら、取り方に「取り消された」と知らせる（見出しが無ければ SSO の URL は無し）
+    assert_eq!(*auth.revoked.borrow(), Some(None));
     let text = e.to_string();
-    assert!(text.contains("SSO") && text.contains("取り直す"), "{text}");
+    assert!(
+        text.contains("SSO") && text.contains("ログインし直す（revoke → auth）"),
+        "{text}"
+    );
     assert!(!text.contains(TOKEN) && !text.contains(TOKEN2));
 
     // X-GitHub-SSO の見出しだけでも取り直す
@@ -984,4 +995,133 @@ fn token_revoked_matches_only_revocation_messages() {
     assert!(!crate::api::token_revoked(
         "Must have admin rights to Repository."
     ));
+}
+
+#[test]
+fn sso_url_is_read_from_the_header() {
+    use crate::api::sso_url;
+    assert_eq!(
+        sso_url("required; url=https://github.com/orgs/example-org/sso?authorization_request=X").as_deref(),
+        Some("https://github.com/orgs/example-org/sso?authorization_request=X")
+    );
+    assert_eq!(sso_url("partial-results; organizations=1,2"), None);
+    assert_eq!(sso_url("required; url=http://example.com/sso"), None);
+}
+
+#[test]
+fn second_saml_403_passes_the_sso_url_to_the_source() {
+    let url = "https://api.github.com/repos/example-org/example-repo/pulls/19";
+    let sso = "https://github.com/orgs/example-org/sso?authorization_request=X";
+    let t = Recorded::new();
+    for _ in 0..2 {
+        t.reply(
+            Method::Get,
+            url,
+            Response::json(403, SAML_403, &[("X-GitHub-SSO", &format!("required; url={sso}"))]),
+        );
+    }
+    let auth = FakeAuth::new(&[TOKEN, TOKEN2]);
+    let etags = Etags::new();
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
+    assert!(api.pull(&repo(), 19).is_err());
+    assert_eq!(*auth.revoked.borrow(), Some(Some(sso.to_string())));
+}
+
+#[test]
+fn revoked_state_stops_the_source_until_reset() {
+    let tokens = Tokens::new();
+    tokens.mark_revoked("work", Some("https://github.com/orgs/example-org/sso"), 5);
+    let st = tokens.state("work");
+    assert_eq!(st.class(), "revoked");
+    assert!(st.label().contains("SSO"));
+    // 印がある間は取りに行かない
+    let exec = FakeExec::new(&[("gh", 0, TOKEN, "")]);
+    let sec = Secrets(vec![]);
+    let def = SourceDef::Gh {
+        host: "github.com".into(),
+    };
+    assert!(tokens.get("work", &def, &ctx(&exec, &sec, &no_env)).is_err());
+    assert_eq!(exec.calls(), 0);
+    tokens.reset("work");
+    assert!(tokens.get("work", &def, &ctx(&exec, &sec, &no_env)).is_ok());
+}
+
+/// 偽物の ghtkn（シェルの script）: 呼ばれた引数を順に書き残し、auth では device flow の表示を出す。
+fn fake_ghtkn(dir: &std::path::Path, revoke_ok: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let log = dir.join("calls.log");
+    let script = dir.join("fake-ghtkn");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$1\" in\n revoke) {revoke} ;;\n auth) echo 'Copy your one-time code: WXYZ-5678' >&2; echo 'This code is valid until 2026-12-01T00:15:00Z' >&2; echo 'https://github.com/login/device?skip_account_picker=true' >&2; sleep 0.3; echo 'done' >&2; exit 0 ;;\nesac\n",
+            log = log.display(),
+            revoke = if revoke_ok {
+                "exit 0"
+            } else {
+                // 失敗の文にトークンの形が混じっても伏せる
+                "echo 'failed to revoke ghu_LEAKEDleaked1234567890abcdef: agent is locked' >&2; exit 1"
+            },
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (script, log)
+}
+
+fn collect(rx: std::sync::mpsc::Receiver<crate::ghtkn::AuthEvent>) -> Vec<crate::ghtkn::AuthEvent> {
+    let mut out = vec![];
+    while let Ok(ev) = rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        let end = matches!(ev, crate::ghtkn::AuthEvent::Done { .. });
+        out.push(ev);
+        if end {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn relogin_runs_revoke_then_auth_with_the_app_name() {
+    use crate::ghtkn::{AuthEvent, start_relogin};
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, log) = fake_ghtkn(dir.path(), true);
+    let (tx, rx) = std::sync::mpsc::channel();
+    start_relogin(&exe, Some("example-app"), None, tx);
+    let evs = collect(rx);
+    assert!(matches!(evs[0], AuthEvent::Revoked(Ok(()))), "{evs:?}");
+    let code = evs.iter().find_map(|e| match e {
+        AuthEvent::Code(c) => Some(c.clone()),
+        _ => None,
+    });
+    assert_eq!(code.unwrap().code, "WXYZ-5678");
+    assert!(matches!(evs.last(), Some(AuthEvent::Done { ok: true, .. })), "{evs:?}");
+    // 設定の App の名前で、revoke → auth の順に流した
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(calls, "revoke example-app\nauth example-app\n");
+}
+
+#[test]
+fn relogin_stops_when_revoke_fails_and_hides_tokens() {
+    use crate::ghtkn::{AuthEvent, start_relogin};
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, log) = fake_ghtkn(dir.path(), false);
+    let (tx, rx) = std::sync::mpsc::channel();
+    start_relogin(&exe, Some("example-app"), None, tx);
+    let evs = collect(rx);
+    assert!(matches!(evs[0], AuthEvent::Revoked(Err(_))), "{evs:?}");
+    match evs.last() {
+        Some(AuthEvent::Done { ok: false, message }) => {
+            assert!(message.contains("ghtkn revoke が失敗しました"), "{message}");
+            assert!(!message.contains("LEAKED"), "{message}");
+        }
+        e => panic!("{e:?}"),
+    }
+    // auth は流さない
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "revoke example-app\n");
 }

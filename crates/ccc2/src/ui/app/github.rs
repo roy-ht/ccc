@@ -284,6 +284,7 @@ impl BoardApp {
                     cx.notify();
                 }),
             ));
+            r = r.children(self.relogin_button(&format!("gh-relogin-{id}"), g.source(), cx));
             r = r.child(button(
                 &format!("gh-refresh-{id}"),
                 if waiting {
@@ -973,12 +974,48 @@ impl BoardApp {
                         }
                         cx.notify();
                     }),
-                )))
+                ))
+                .children(self.relogin_button("pf-gh-relogin", g.source(), cx)))
             .when_some(check, |d, c| d.child(div().text_xs().child(c)))
             .into_any_element()
     }
 
     // ---- ghtkn の agent ----------------------------------------------------
+
+    /// 「ログインし直す（revoke → auth）」のボタン（取り方が ghtkn のときだけ）。
+    pub(super) fn relogin_button(
+        &self,
+        id: &str,
+        source: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !matches!(
+            self.account.github.source(source),
+            Some(ccc2_github::SourceDef::Ghtkn { .. })
+        ) {
+            return None;
+        }
+        let name = source.to_string();
+        Some(
+            button(
+                id,
+                "ログインし直す（revoke → auth）",
+                theme::dim(),
+                cx.listener(move |this, _, _, cx| {
+                    match hub_of(&this.account.id) {
+                        Some(h) => {
+                            h.lock().unwrap().cmds.push(HubCmd::Relogin(name.clone()));
+                            gh_agent::show_login();
+                            this.flash("古いトークンを取り消して、ログインし直します（出てくるコードを GitHub に入れてください）");
+                        }
+                        None => this.flash("このアカウントの GitHub 連携が動いていません"),
+                    }
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        )
+    }
 
     /// ghtkn の agent の状態の帯（ghtkn の取り方を使う Project があるときだけ）。
     pub(super) fn ghtkn_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1044,14 +1081,9 @@ impl BoardApp {
             theme::dim(),
             cx.listener(|this, _, _, cx| {
                 let account = this.account.id.clone();
-                gh_agent::start_login(move || {
+                gh_agent::start_login(move |fin| {
                     // ログインできたら、止めていた読みを再開する
-                    if gh_agent::view()
-                        .lock()
-                        .unwrap()
-                        .auth
-                        .as_ref()
-                        .is_some_and(|a| a.done.as_ref().is_some_and(|d| d.0))
+                    if fin == Some(true)
                         && let Some(h) = hub_of(&account)
                     {
                         let mut s = h.lock().unwrap();
@@ -1068,6 +1100,17 @@ impl BoardApp {
                 cx.notify();
             }),
         ));
+        if v.auth.as_ref().is_some_and(|a| a.hidden && a.done.is_none()) {
+            r = r.child(button(
+                "gh-agent-auth-show",
+                "ログインの窓を開く（コードを待っています）",
+                theme::warn(),
+                cx.listener(|_, _, _, cx| {
+                    gh_agent::show_login();
+                    cx.notify();
+                }),
+            ));
+        }
         let mut col = div().flex().flex_col().child(r);
         if let Some(why) = v.gave_up {
             col = col.child(
@@ -1107,21 +1150,42 @@ impl BoardApp {
                         .child(title.to_string()),
                 )
         };
-        let body = if let Some(a) = &v.auth {
-            let mut p = panel(&format!(
-                "GitHub にログイン（ghtkn{}・device flow）",
-                a.app
-                    .as_deref()
-                    .map(|x| format!(" の {x}"))
-                    .unwrap_or_default()
-            ));
+        let body = if let Some(a) = v.auth.as_ref().filter(|a| !a.hidden) {
+            let app = a
+                .app
+                .as_deref()
+                .map(|x| format!(" の {x}"))
+                .unwrap_or_default();
+            let mut p = panel(&if a.relogin {
+                format!("GitHub にログインし直す（ghtkn{app}・revoke → auth）")
+            } else {
+                format!("GitHub にログイン（ghtkn{app}・device flow）")
+            });
+            if a.relogin {
+                p = p.child(note(&format!(
+                    "{}GitHub が組織の SSO（SAML）を理由にトークンを断り続けたため、古いトークンを ghtkn revoke で取り消して捨て、ghtkn auth で取り直します。revoke は GitHub の側でも取り消すので、同じ App のトークンを使うほかの道具（コンソールの gh など）も取り直しになります",
+                    a.source
+                        .as_deref()
+                        .map(|s| format!("取り方 {s}: "))
+                        .unwrap_or_default()
+                )));
+                p = p.child(div().text_color(match a.revoked {
+                    Some(true) => theme::ok(),
+                    Some(false) => theme::danger(),
+                    None => theme::dim(),
+                }).child(match a.revoked {
+                    None => "1. 古いトークンを取り消しています（ghtkn revoke）…",
+                    Some(true) => "1. 古いトークンを取り消しました（ghtkn revoke）",
+                    Some(false) => "1. 古いトークンを取り消せませんでした（ghtkn revoke）",
+                }));
+            }
             match (&a.code, &a.done) {
                 (_, Some((ok, msg))) => {
                     p = p.child(
                         div()
                             .text_color(if *ok { theme::ok() } else { theme::danger() })
                             .child(if *ok {
-                                "ログインできました。止まっていた読みを再開します".to_string()
+                                "ログインできました。止まっていた読みを再開し、PR を読み直します".to_string()
                             } else {
                                 format!("ログインできませんでした: {msg}")
                             }),
@@ -1132,7 +1196,11 @@ impl BoardApp {
                     let url = c.url.clone();
                     let left = c.expires_at.map(|e| ((e - now_ms()) / 1000).max(0));
                     p = p
-                        .child(note("ブラウザで GitHub を開き、次のコードを入れてください。ccc2 はブラウザを自動では開きません"))
+                        .child(note(if a.relogin {
+                            "2. ブラウザで GitHub を開き、次のコードを入れて認可してください。ccc2 はブラウザを自動では開きません。通ったら自動で読み直します"
+                        } else {
+                            "ブラウザで GitHub を開き、次のコードを入れてください。ccc2 はブラウザを自動では開きません"
+                        }))
                         .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(code.clone()))
                         .child(div().text_xs().text_color(theme::dim()).child(url.clone()))
                         .when_some(left, |d, s| d.child(note(&format!("残り {} 分 {} 秒", s / 60, s % 60))))
@@ -1144,21 +1212,57 @@ impl BoardApp {
                                 .child(button("gh-auth-open", "ブラウザで開く", theme::accent(), move |_, _, cx| cx.open_url(&url))),
                         );
                 }
-                (None, None) => p = p.child(note("ghtkn auth を始めています…")),
+                (None, None) => {
+                    p = p.child(note(if a.relogin && a.revoked.is_none() {
+                        "ghtkn revoke の後に ghtkn auth を始めます…"
+                    } else {
+                        "ghtkn auth を始めています…"
+                    }))
+                }
             }
-            p.child(row().child(div().flex_1()).child(button(
-                "gh-auth-close",
-                if a.done.is_some() {
-                    "閉じる"
-                } else {
-                    "やめる"
-                },
-                theme::dim(),
-                cx.listener(|_, _, _, cx| {
-                    gh_agent::cancel_login();
-                    cx.notify();
-                }),
-            )))
+            if a.relogin && a.done.as_ref().is_none_or(|d| !d.0) {
+                // 組織の SSO の認可（device flow の後に、組織の SSO の画面が出ることがある）
+                p = p.child(note(match &a.sso_url {
+                    Some(_) => "3. 組織の SSO の認可も要ります。コードを入れた後に、次の URL で組織の SSO を認可してください",
+                    None => "3. 認可の途中で組織の SSO（SAML）の画面が出たら、そこで認可してください",
+                }));
+                if let Some(u) = a.sso_url.clone() {
+                    let u2 = u.clone();
+                    p = p
+                        .child(div().text_xs().text_color(theme::dim()).child(u))
+                        .child(row().child(button(
+                            "gh-auth-sso",
+                            "組織の SSO の認可を開く",
+                            theme::accent(),
+                            move |_, _, cx| cx.open_url(&u2),
+                        )));
+                }
+            }
+            let running = a.done.is_none();
+            p.child(
+                row()
+                    .child(div().flex_1())
+                    .when(running, |r| {
+                        r.child(button(
+                            "gh-auth-hide",
+                            "隠す（続ける）",
+                            theme::dim(),
+                            cx.listener(|_, _, _, cx| {
+                                gh_agent::hide_login();
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(button(
+                        "gh-auth-close",
+                        if running { "やめる" } else { "閉じる" },
+                        theme::dim(),
+                        cx.listener(|_, _, _, cx| {
+                            gh_agent::cancel_login();
+                            cx.notify();
+                        }),
+                    )),
+            )
         } else if v.unlock_wanted {
             let first = v.agent == AgentState::Locked { initialized: false };
             let locked_out = v.unlock_fails >= gh_agent::UNLOCK_TRIES;

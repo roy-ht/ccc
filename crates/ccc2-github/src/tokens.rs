@@ -25,6 +25,14 @@ pub enum SourceState {
     },
     /// 再ログインが要る（401 が続いた・ログインしていない）。人間が「トークンを取り直す」を押すまで使わない
     NeedsLogin { message: String, at: i64 },
+    /// 取り直しても、トークンの取り消し・組織の SSO（SAML）の 403 が続いた。ログインし直す
+    /// （ghtkn なら revoke → auth）か、人間が「トークンを取り直す」を押すまで使わない。
+    /// `sso_url` は `X-GitHub-SSO` の見出しにあった組織の SSO の認可の URL
+    Revoked {
+        message: String,
+        sso_url: Option<String>,
+        at: i64,
+    },
     /// ghtkn の agent の状態のせいで取れない（agent の支えで直せる）
     Ghtkn {
         issue: String,
@@ -46,6 +54,7 @@ impl SourceState {
             SourceState::Unknown => "まだ使っていません".into(),
             SourceState::Ok { kind, .. } => format!("使えます（{kind}）"),
             SourceState::NeedsLogin { message, .. } => format!("再ログインが要ります（{message}）"),
+            SourceState::Revoked { message, .. } => message.clone(),
             SourceState::Ghtkn { message, .. } => message.clone(),
             SourceState::Failed { message, .. } => format!("トークンを取れません（{message}）"),
         }
@@ -57,6 +66,7 @@ impl SourceState {
             SourceState::Unknown => "unknown".into(),
             SourceState::Ok { .. } => "ok".into(),
             SourceState::NeedsLogin { .. } => "login".into(),
+            SourceState::Revoked { .. } => "revoked".into(),
             SourceState::Ghtkn { issue, .. } => format!("ghtkn:{issue}"),
             SourceState::Failed { .. } => "failed".into(),
         }
@@ -95,9 +105,11 @@ impl Tokens {
     /// トークンを返す（覚えていればそれ、無ければ取る）。再ログインが要る取り方は、人間が
     /// やり直すまで取りに行かない。
     pub fn get(&self, name: &str, def: &SourceDef, ctx: &Ctx) -> Result<Token, SourceError> {
-        if let Some(SourceState::NeedsLogin { message, .. }) = self.states.lock().unwrap().get(name)
-        {
-            return Err(SourceError::NeedsLogin(message.clone()));
+        match self.states.lock().unwrap().get(name) {
+            Some(SourceState::NeedsLogin { message, .. } | SourceState::Revoked { message, .. }) => {
+                return Err(SourceError::NeedsLogin(message.clone()));
+            }
+            _ => {}
         }
         let now = ctx.now_ms;
         if let Some(e) = self.entries.lock().unwrap().get(name)
@@ -167,6 +179,20 @@ impl Tokens {
             name,
             SourceState::NeedsLogin {
                 message: message.into(),
+                at: now,
+            },
+        );
+    }
+
+    /// 取り直しても SAML の取り消しの 403 が続いた: 取り消された印を付ける（ログインし直すまで使わない）。
+    pub fn mark_revoked(&self, name: &str, sso_url: Option<&str>, now: i64) {
+        self.invalidate(name);
+        self.set_state(
+            name,
+            SourceState::Revoked {
+                message: "トークンが取り消されたか、組織の SSO（SAML）の認可が済んでいません（取り直しても 403）"
+                    .into(),
+                sso_url: sso_url.map(str::to_string),
                 at: now,
             },
         );

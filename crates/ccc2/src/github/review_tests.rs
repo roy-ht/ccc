@@ -1,7 +1,7 @@
 //! 他の人の PR のレビュー用の Epic の試験（偽物の GitHub: 録画した応答と、手元のリポジトリを PR の元にした偽の fetch）。
 //! 実際の GitHub には触らない。
 
-use super::tests::{FakeGh, FakePush, NoSecrets, TOKEN};
+use super::tests::{FakeGh, FakePush, NoRelogin, NoSecrets, TOKEN};
 use super::*;
 use ccc2_board::pr_review::pr_ref;
 use ccc2_github::http::{Method, Recorded, Response};
@@ -163,6 +163,7 @@ fn setup() -> (Env2, String, String, String) {
         secrets: Arc::new(NoSecrets),
         var: Arc::new(|_: &str| None),
         pusher: push,
+        relogin: Arc::new(NoRelogin),
         gap_ms: 0,
     };
     let hub = Hub::new(board, GithubAccount::default(), env, Default::default());

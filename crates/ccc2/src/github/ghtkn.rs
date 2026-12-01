@@ -64,10 +64,22 @@ impl AgentState {
 #[derive(Debug, Clone, Default)]
 pub struct AuthView {
     pub app: Option<String>,
+    /// ログインし直す（revoke → auth）か
+    pub relogin: bool,
+    /// ログインし直すきっかけの取り方の名前（自動で始めたとき）
+    pub source: Option<String>,
+    /// 組織の SSO の認可の URL（`X-GitHub-SSO` の見出しから。分かれば）
+    pub sso_url: Option<String>,
+    /// `ghtkn revoke` が済んだ（Some(成功したか)）
+    pub revoked: Option<bool>,
     pub code: Option<DeviceCode>,
     /// 終わった（成功したか, 最後の文）
     pub done: Option<(bool, String)>,
     pub pid: Option<u32>,
+    /// 窓を隠した（帯の「ログインの窓を開く」で出し直す）
+    pub hidden: bool,
+    /// 何回目のログインか（やめた後に前のログインの知らせが来ても混ぜない）
+    pub serial: u64,
 }
 
 /// 画面と共有する状態。
@@ -513,57 +525,122 @@ pub fn dismiss(g: &mut GhtknView) {
 }
 
 /// 「GitHub にログイン（ghtkn）」: 人間が押したときだけ device flow を始める。
-pub fn start_login(on_done: impl Fn() + Send + 'static) {
+/// `on_event` は進むたびに呼ぶ（終わったら Some(成功したか)）。
+pub fn start_login(on_event: impl Fn(Option<bool>) + Send + 'static) {
+    let app = view().lock().unwrap().app.clone();
+    begin(app, None, None, false, on_event);
+}
+
+/// 「ログインし直す（revoke → auth）」: `ghtkn revoke <app>` で古いトークンを GitHub の側でも取り消して
+/// 消し、`ghtkn auth <app>` で取り直す（revoke で refresh token も消えるので、device flow になる）。
+/// SAML の取り消しの 403 が取り直しの後も続いたとき（自動）と、人間がボタンを押したときに呼ぶ。
+/// `source` は取り方の名前、`sso_url` は組織の SSO の認可の URL（分かれば）。すでに動いていれば何もせず false。
+pub fn start_relogin(
+    app: Option<String>,
+    source: Option<String>,
+    sso_url: Option<String>,
+    on_event: impl Fn(Option<bool>) + Send + 'static,
+) -> bool {
+    begin(app, source, sso_url, true, on_event)
+}
+
+fn begin(
+    app: Option<String>,
+    source: Option<String>,
+    sso_url: Option<String>,
+    relogin: bool,
+    on_event: impl Fn(Option<bool>) + Send + 'static,
+) -> bool {
     let v = view();
-    let (exe, app) = {
+    let serial;
+    let exe = {
         let mut g = v.lock().unwrap();
         if g.auth.as_ref().is_some_and(|a| a.done.is_none()) {
-            return;
+            return false;
         }
-        let app = g.app.clone();
+        static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        serial = GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         g.auth = Some(AuthView {
             app: app.clone(),
+            source,
+            sso_url,
+            relogin,
+            serial,
             ..Default::default()
         });
         bump(&mut g);
-        (g.exe.clone(), app)
+        g.exe.clone().or_else(which_ghtkn)
     };
     let Some(exe) = exe else {
         let mut g = v.lock().unwrap();
         if let Some(a) = g.auth.as_mut() {
             a.done = Some((false, "ghtkn が見つかりません".into()));
         }
-        return;
+        bump(&mut g);
+        drop(g);
+        on_event(Some(false));
+        return true;
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    match gk::start_auth(&exe, app.as_deref(), Some(&path_env()), tx) {
-        Ok(pid) => {
-            if let Some(a) = v.lock().unwrap().auth.as_mut() {
-                a.pid = Some(pid);
+    if relogin {
+        gk::start_relogin(&exe, app.as_deref(), Some(&path_env()), tx);
+    } else {
+        match gk::start_auth(&exe, app.as_deref(), Some(&path_env()), tx.clone()) {
+            Ok(pid) => {
+                let _ = tx.send(AuthEvent::Started(pid));
+            }
+            Err(e) => {
+                let _ = tx.send(AuthEvent::Done {
+                    ok: false,
+                    message: format!("ghtkn auth を起動できません: {e}"),
+                });
             }
         }
-        Err(e) => {
-            if let Some(a) = v.lock().unwrap().auth.as_mut() {
-                a.done = Some((false, format!("ghtkn auth を起動できません: {e}")));
-            }
-            return;
-        }
+        drop(tx);
     }
     std::thread::spawn(move || {
         for ev in rx {
             let v = view();
             let mut g = v.lock().unwrap();
-            if let Some(a) = g.auth.as_mut() {
-                match ev {
-                    AuthEvent::Code(c) => a.code = Some(c),
-                    AuthEvent::Done { ok, message } => a.done = Some((ok, message)),
+            // 窓を閉じた（やめた）後の知らせは捨てる。後から起動した auth は止める
+            let Some(a) = g.auth.as_mut().filter(|a| a.serial == serial) else {
+                if let AuthEvent::Started(pid) = ev {
+                    unsafe { libc::kill(pid as i32, libc::SIGTERM) };
                 }
-            }
+                continue;
+            };
+            let fin = apply_auth_event(a, ev);
             bump(&mut g);
             drop(g);
-            on_done();
+            on_event(fin);
         }
     });
+    true
+}
+
+/// device flow の進み具合を窓の中身にする（試験できるよう分ける）。終わったら Some(成功したか)。
+pub fn apply_auth_event(a: &mut AuthView, ev: AuthEvent) -> Option<bool> {
+    match ev {
+        AuthEvent::Revoked(r) => {
+            a.revoked = Some(r.is_ok());
+            None
+        }
+        AuthEvent::Started(pid) => {
+            if a.done.is_none() {
+                a.pid = Some(pid);
+            }
+            None
+        }
+        AuthEvent::Code(c) => {
+            a.code = Some(c);
+            None
+        }
+        AuthEvent::Done { ok, message } => {
+            a.done = Some((ok, message));
+            a.pid = None;
+            Some(ok)
+        }
+    }
 }
 
 /// device flow をやめる（窓を閉じたとき）。
@@ -575,6 +652,27 @@ pub fn cancel_login() {
         && let Some(pid) = a.pid
     {
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    }
+    bump(&mut g);
+}
+
+/// 窓を閉じずに隠す（自動で始めたログインし直しを、人間が後で開けるように）。動いていなければ閉じる。
+pub fn hide_login() {
+    let v = view();
+    let mut g = v.lock().unwrap();
+    match g.auth.as_mut() {
+        Some(a) if a.done.is_none() => a.hidden = true,
+        _ => g.auth = None,
+    }
+    bump(&mut g);
+}
+
+/// 隠した窓を出し直す。
+pub fn show_login() {
+    let v = view();
+    let mut g = v.lock().unwrap();
+    if let Some(a) = g.auth.as_mut() {
+        a.hidden = false;
     }
     bump(&mut g);
 }
@@ -690,5 +788,40 @@ mod tests {
         let mut off = GhtknView::default();
         apply_status(&mut off, gk::parse_status(LOCKED));
         assert!(!off.unlock_wanted);
+    }
+
+    #[test]
+    fn relogin_events_fill_the_window_and_finish_once() {
+        let mut a = AuthView {
+            relogin: true,
+            app: Some("example-app".into()),
+            sso_url: Some("https://github.com/orgs/example-org/sso".into()),
+            ..Default::default()
+        };
+        assert_eq!(apply_auth_event(&mut a, AuthEvent::Revoked(Ok(()))), None);
+        assert_eq!(a.revoked, Some(true));
+        assert_eq!(apply_auth_event(&mut a, AuthEvent::Started(42)), None);
+        assert_eq!(a.pid, Some(42));
+        let c = DeviceCode {
+            code: "WXYZ-5678".into(),
+            url: "https://github.com/login/device".into(),
+            expires_at: None,
+        };
+        assert_eq!(apply_auth_event(&mut a, AuthEvent::Code(c.clone())), None);
+        assert_eq!(a.code, Some(c));
+        assert_eq!(
+            apply_auth_event(
+                &mut a,
+                AuthEvent::Done {
+                    ok: true,
+                    message: "done".into()
+                }
+            ),
+            Some(true)
+        );
+        assert_eq!(a.pid, None);
+        // 終わった後に起動の知らせが遅れて来ても、pid を戻さない
+        apply_auth_event(&mut a, AuthEvent::Started(43));
+        assert_eq!(a.pid, None);
     }
 }

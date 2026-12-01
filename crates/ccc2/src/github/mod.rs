@@ -86,6 +86,49 @@ impl Pusher for GitPusher {
     }
 }
 
+/// ghtkn のログインし直し（revoke → auth）を始める口（試験では差し替える）。
+pub trait Relogin: Send + Sync {
+    /// 取り方 `source`（ghtkn の App `app`）のログインし直しを始める。終わって通ったら
+    /// `shared` に `HubCmd::Relogged(source)` を積む。すでに動いていれば false。
+    fn start(
+        &self,
+        source: &str,
+        app: Option<&str>,
+        sso_url: Option<&str>,
+        shared: HubRef,
+    ) -> bool;
+}
+
+/// 本物: ghtkn の支え（`ghtkn::start_relogin`）で、画面に device flow の窓を出す。
+pub struct GhtknRelogin;
+
+impl Relogin for GhtknRelogin {
+    fn start(
+        &self,
+        source: &str,
+        app: Option<&str>,
+        sso_url: Option<&str>,
+        shared: HubRef,
+    ) -> bool {
+        let name = source.to_string();
+        ghtkn::start_relogin(
+            app.map(str::to_string),
+            Some(name.clone()),
+            sso_url.map(str::to_string),
+            move |fin| {
+                let mut s = shared.lock().unwrap();
+                if fin == Some(true) {
+                    s.cmds.push(HubCmd::Relogged(name.clone()));
+                }
+                s.rev += 1;
+            },
+        )
+    }
+}
+
+/// 自動のログインし直しを、同じ取り方で続けて始めない間（人が窓を閉じた・コードの期限が切れたとき）。
+const AUTO_RELOGIN_EVERY_MS: i64 = 30 * 60 * 1000;
+
 /// 秘密の保管庫（Keychain の ccc2 の項目）。
 pub struct Vault;
 
@@ -108,6 +151,7 @@ pub struct Env {
     pub secrets: Arc<dyn SecretReader>,
     pub var: EnvVar,
     pub pusher: Arc<dyn Pusher>,
+    pub relogin: Arc<dyn Relogin>,
     /// 送る間の待ち（試験では 0）
     pub gap_ms: u64,
 }
@@ -122,8 +166,36 @@ impl Env {
             secrets: Arc::new(Vault),
             var: Arc::new(|k: &str| std::env::var(k).ok()),
             pusher: Arc::new(GitPusher),
+            relogin: Arc::new(GhtknRelogin),
             gap_ms: SEND_GAP_MS,
         }
+    }
+}
+
+/// SAML の取り消しの 403 が続いたときの「人間に頼むこと」。
+pub fn revoked_hint(def: &SourceDef, sso_url: Option<&str>, auto: bool) -> String {
+    let sso = match sso_url {
+        Some(u) => format!("組織の SSO の認可の URL: {u}"),
+        None => "組織の SSO の認可を求められたら、その画面で認可してください".into(),
+    };
+    match def {
+        SourceDef::Ghtkn { app, .. } => {
+            let app = app.as_deref().filter(|a| !a.is_empty()).unwrap_or("既定の App");
+            let start = if auto {
+                format!("ccc2 が古いトークンを捨てて取り直し始めました（ghtkn revoke {app} → ghtkn auth {app}）。")
+            } else {
+                format!("ccc2 の画面の「ログインし直す（revoke → auth）」を押してください（ghtkn revoke {app} → ghtkn auth {app}）。")
+            };
+            format!(
+                "{start}ccc2 の画面に出る device flow のコードを、出ている URL で GitHub に入れて認可してください。{sso}。\
+                 通ったら ccc2 が自動で読み直します。窓を閉じた・期限が切れたときは「ログインし直す（revoke → auth）」で始め直せます。\
+                 revoke は GitHub の側でもトークンを取り消すので、同じ App のトークンを使うほかの道具（コンソールの gh など）も取り直しになります"
+            )
+        }
+        _ => format!(
+            "トークンが取り消されたか、組織の SSO（SAML）の認可が済んでいません。{sso}。\
+             認可を済ませるかトークンを作り直してから、画面の「トークンを取り直す」を押してください"
+        ),
     }
 }
 
@@ -132,6 +204,10 @@ impl Env {
 pub enum HubCmd {
     /// 取り方の「再ログインが要る」を消してやり直す
     Retry(String),
+    /// ghtkn の取り方でログインし直す（`ghtkn revoke <app>` → `ghtkn auth <app>`。人間がボタンを押した）
+    Relogin(String),
+    /// ログインし直しが通った: 取り方の印を消し、その取り方を使う PR を読み直す
+    Relogged(String),
     /// Project の接続を確かめる（3.4 章）
     Check(i64),
 }
@@ -248,6 +324,9 @@ impl Auth for SourceAuth<'_> {
     fn learn_expiry(&self, exp_ms: i64) {
         self.tokens.learn_expiry(self.name, exp_ms);
     }
+    fn revoked(&self, sso_url: Option<&str>) {
+        self.tokens.mark_revoked(self.name, sso_url, self.now);
+    }
 }
 
 /// 読んだ結果（知らせを決めるのに使う）。
@@ -297,6 +376,8 @@ pub struct Hub {
     told: HashMap<String, String>,
     /// マージの片付けで分岐元を取ってこられなかったと知らせたフィーチャーブランチ（同じ失敗は 2 度知らせない）
     settle_failed: std::collections::HashSet<i64>,
+    /// 取り方ごとに、自動でログインし直しを始めた時刻
+    relogin_at: HashMap<String, i64>,
     pub shared: HubRef,
 }
 
@@ -312,6 +393,7 @@ impl Hub {
             wait_until: HashMap::new(),
             told: HashMap::new(),
             settle_failed: Default::default(),
+            relogin_at: HashMap::new(),
             shared,
         }
     }
@@ -437,6 +519,22 @@ impl Hub {
         if matches!(st, SourceState::Ghtkn { .. }) && !cfg!(test) {
             ghtkn::check_now();
         }
+        // SAML の取り消しの 403 が取り直しの後も続いた: ghtkn なら古いトークンを捨てて取り直す（revoke → auth）
+        let mut auto_relogin = false;
+        if let (SourceState::Revoked { sso_url, at, .. }, SourceDef::Ghtkn { app, .. }) = (&st, def)
+            && self
+                .relogin_at
+                .get(name)
+                .is_none_or(|t| at - t >= AUTO_RELOGIN_EVERY_MS)
+        {
+            self.relogin_at.insert(name.to_string(), *at);
+            auto_relogin = self.env.relogin.start(
+                name,
+                app.as_deref(),
+                sso_url.as_deref(),
+                self.shared.clone(),
+            );
+        }
         let class = st.class();
         let prev = self.told.insert(name.to_string(), class.clone());
         if prev.as_deref() != Some(class.as_str())
@@ -444,6 +542,7 @@ impl Hub {
         {
             let hint = match &st {
                 SourceState::NeedsLogin { .. } => def.login_hint(),
+                SourceState::Revoked { sso_url, .. } => revoked_hint(def, sso_url.as_deref(), auto_relogin),
                 SourceState::Ghtkn { .. } => {
                     "ccc2 の画面の設定の GitHub の欄で、ghtkn の agent の状態を確かめてください"
                         .into()
@@ -489,6 +588,28 @@ impl Hub {
                     self.wait_until.remove(&name);
                     let _ = self.board.delete_meta(&format!("{GH_SOURCE}{name}"));
                 }
+                HubCmd::Relogin(name) => {
+                    if let Some(SourceDef::Ghtkn { app, .. }) = self.sources.source(&name) {
+                        let sso = match self.tokens.state(&name) {
+                            SourceState::Revoked { sso_url, .. } => sso_url,
+                            _ => None,
+                        };
+                        self.relogin_at.insert(name.clone(), now);
+                        self.env.relogin.start(
+                            &name,
+                            app.as_deref(),
+                            sso.as_deref(),
+                            self.shared.clone(),
+                        );
+                    }
+                }
+                HubCmd::Relogged(name) => {
+                    self.tokens.reset(&name);
+                    self.told.remove(&name);
+                    self.wait_until.remove(&name);
+                    let _ = self.board.delete_meta(&format!("{GH_SOURCE}{name}"));
+                    self.reread_source(&name, now);
+                }
                 HubCmd::Check(pid) => {
                     let text = self.check(pid, now);
                     let mut s = self.shared.lock().unwrap();
@@ -532,6 +653,31 @@ impl Hub {
                 let _ = self.board.delete_meta(&key);
                 if let Ok(id) = key[GH_CREATE.len()..].parse::<i64>() {
                     self.create_pr(id, now);
+                }
+            }
+        }
+    }
+
+    /// 取り方 `source` を使う Project の、レビュー待ちで PR を記録したフィーチャーブランチに読み直しを頼む
+    /// （ログインし直しが通った後。次の tick で読み、結果を [ccc] で知らせる）。
+    fn reread_source(&mut self, source: &str, now: i64) {
+        let Ok(projects) = self.board.list_projects() else {
+            return;
+        };
+        for p in projects {
+            let Ok(g) = self.board.project_github(p.id) else {
+                continue;
+            };
+            if !g.enabled || g.source() != source {
+                continue;
+            }
+            for f in self.board.project_features(p.id).unwrap_or_default() {
+                if f.state == FeatureState::InReview
+                    && (f.pr_number.is_some() || f.pr_url.is_some())
+                {
+                    let _ = self
+                        .board
+                        .set_meta(&format!("{GH_REFRESH}{}", f.id), &now.to_string());
                 }
             }
         }
@@ -611,7 +757,7 @@ impl Hub {
         self.polled.insert(f.id, now);
         if matches!(
             self.tokens.state(g.source()),
-            SourceState::NeedsLogin { .. }
+            SourceState::NeedsLogin { .. } | SourceState::Revoked { .. }
         ) {
             return;
         }

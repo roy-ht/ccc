@@ -137,6 +137,8 @@ pub struct Settings {
     notify: Entity<super::notify_editor::NotifyEditor>,
     /// GitHub 連携のトークンの取り方（設定ファイルの `accounts[].github.token_sources`）
     tokens: Entity<super::token_sources_editor::TokenSourcesEditor>,
+    /// ghtkn の支えの状態の版（変わったら GitHub 連携の欄を描き直す）
+    gh_rev: u64,
     scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
@@ -210,6 +212,7 @@ impl Settings {
             path,
             notify,
             tokens,
+            gh_rev: 0,
             scroll: gpui::ScrollHandle::new(),
             _subs: subs,
         };
@@ -297,6 +300,12 @@ impl Settings {
             self.auth = auth;
             self.stalled = stalled;
             cx.notify();
+        }
+        // ghtkn のログイン（し直し）の進み具合を、GitHub 連携の欄に出し直す
+        let gh_rev = crate::github::ghtkn::view().lock().unwrap().rev;
+        if gh_rev != self.gh_rev {
+            self.gh_rev = gh_rev;
+            self.tokens.update(cx, |_, cx| cx.notify());
         }
         // 別のウィンドウ（別のアカウント）で割り当てを変えたときに追いつく
         let before: Vec<_> = self.accounts.iter().map(|a| a.secrets.clone()).collect();

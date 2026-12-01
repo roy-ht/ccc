@@ -79,6 +79,14 @@ impl Pusher for FakePush {
     }
 }
 
+/// ログインし直しの口（試験では何もしない）。
+pub(super) struct NoRelogin;
+impl Relogin for NoRelogin {
+    fn start(&self, _: &str, _: Option<&str>, _: Option<&str>, _: HubRef) -> bool {
+        panic!("ログインし直しを始めないはず")
+    }
+}
+
 pub(super) struct NoSecrets;
 impl SecretReader for NoSecrets {
     fn get(&self, _: &str) -> Result<Option<String>, String> {
@@ -147,6 +155,7 @@ fn setup(g: GithubSettings, state: FeatureState, fail_login: bool) -> T {
         secrets: Arc::new(NoSecrets),
         var: Arc::new(|_: &str| None),
         pusher: push.clone(),
+        relogin: Arc::new(NoRelogin),
         gap_ms: 0,
     };
     let hub = Hub::new(board, GithubAccount::default(), env, Default::default());
@@ -1155,4 +1164,197 @@ fn merged_pr_that_cannot_be_settled_is_left_to_main_and_shown_as_pending() {
         "{}",
         last.body
     );
+}
+
+// ---- SAML の取り消しの 403 が続いたら、ghtkn でログインし直す（revoke → auth） ----
+
+/// 偽物の ghtkn（`ghtkn get -f json` に JSON を返す）。
+struct FakeGhtknGet;
+impl Exec for FakeGhtknGet {
+    fn run(
+        &self,
+        argv: &[String],
+        _e: &[(String, String)],
+        _s: Option<&str>,
+        _t: Duration,
+    ) -> std::io::Result<Output> {
+        assert_eq!(argv[..2], ["ghtkn".to_string(), "get".to_string()]);
+        // ghtkn の取り方は get だけを流す（revoke・auth は Relogin の口だけが流す）
+        assert!(!argv.iter().any(|a| a == "revoke" || a == "auth"));
+        Ok(Output {
+            code: Some(0),
+            stdout: format!(
+                r#"{{"access_token":"{TOKEN}","expiration_date":"2099-01-01T00:00:00Z"}}"#
+            ),
+            stderr: String::new(),
+        })
+    }
+}
+
+/// 偽物のログインし直し: 頼まれた中身を覚え、すぐ「通った」にする。
+#[derive(Default)]
+struct FakeRelogin {
+    calls: Mutex<Vec<(String, Option<String>, Option<String>)>>,
+}
+impl Relogin for FakeRelogin {
+    fn start(&self, source: &str, app: Option<&str>, sso: Option<&str>, shared: HubRef) -> bool {
+        self.calls.lock().unwrap().push((
+            source.into(),
+            app.map(str::to_string),
+            sso.map(str::to_string),
+        ));
+        shared
+            .lock()
+            .unwrap()
+            .cmds
+            .push(HubCmd::Relogged(source.into()));
+        true
+    }
+}
+
+const SAML_403: &str = r#"{"message":"Resource protected by organization SAML enforcement. Your token's access was revoked by the organization."}"#;
+const SSO: &str = "https://github.com/orgs/example-org/sso?authorization_request=EXAMPLE";
+
+fn saml_403(rec: &Recorded) {
+    for _ in 0..2 {
+        rec.reply(
+            Method::Get,
+            &format!("{BASE}/pulls/19"),
+            Response::json(403, SAML_403, &[("X-GitHub-SSO", &format!("required; url={SSO}"))]),
+        );
+    }
+}
+
+fn ghtkn_setup(relogin: Arc<FakeRelogin>) -> T {
+    let mut t = setup(
+        on(|g| g.token_source = "work".into()),
+        FeatureState::InReview,
+        false,
+    );
+    t.hub.env.exec = Arc::new(FakeGhtknGet);
+    t.hub.env.relogin = relogin;
+    let mut a = GithubAccount::default();
+    a.token_sources.insert(
+        "work".into(),
+        SourceDef::Ghtkn {
+            app: Some("example-app".into()),
+            manage_agent: false,
+            min_expiration: "30m".into(),
+            stop_on_exit: false,
+            host: "github.com".into(),
+        },
+    );
+    t.hub.set_sources(a);
+    t
+}
+
+#[test]
+fn saml_403_after_retry_starts_relogin_and_rereads() {
+    let relogin = Arc::new(FakeRelogin::default());
+    let mut t = ghtkn_setup(relogin.clone());
+    saml_403(&t.rec);
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
+    t.hub.tick(1_000_000);
+    // 取り直して 1 回送り直し、それでも 403 → 取り消された印 → revoke → auth を 1 回始める
+    assert_eq!(t.rec.sent().len(), 2);
+    assert!(matches!(
+        t.hub.tokens.state("work"),
+        SourceState::Revoked { sso_url: Some(ref u), .. } if u == SSO
+    ));
+    assert_eq!(
+        *relogin.calls.lock().unwrap(),
+        vec![("work".to_string(), Some("example-app".to_string()), Some(SSO.to_string()))]
+    );
+    // 知らせ: 人間に頼むことが新しい流れ（revoke → auth・コード・SSO の URL・ほかの道具への響き）
+    let told: Vec<String> = messages(&t.hub).into_iter().map(|m| m.body).collect();
+    let hint = told
+        .iter()
+        .find(|b| b.contains("人間に頼むこと"))
+        .expect("知らせがある");
+    assert!(
+        hint.contains("ghtkn revoke example-app → ghtkn auth example-app")
+            && hint.contains("device flow のコード")
+            && hint.contains(SSO)
+            && hint.contains("ログインし直す（revoke → auth）")
+            && hint.contains("コンソールの gh"),
+        "{hint}"
+    );
+    assert!(!hint.contains("ghtkn auth して"), "{hint}");
+    // ログインし直しが通った（Relogged）→ 次の tick で印を消し、PR を読み直す
+    full_read(&t.rec, PR);
+    t.hub.tick(1_001_000);
+    assert!(t.hub.tokens.state("work").is_ok(), "{:?}", t.hub.tokens.state("work"));
+    let last = messages(&t.hub).pop().unwrap();
+    assert!(last.body.contains("読み直しました"), "{}", last.body);
+    assert_eq!(t.rec.sent().len(), 7);
+    assert_no_token(&t.hub);
+}
+
+#[test]
+fn relogin_is_not_repeated_automatically_within_thirty_minutes() {
+    struct Slow(Mutex<u32>);
+    impl Relogin for Slow {
+        fn start(&self, _: &str, _: Option<&str>, _: Option<&str>, _: HubRef) -> bool {
+            *self.0.lock().unwrap() += 1;
+            true
+        }
+    }
+    let slow = Arc::new(Slow(Mutex::new(0)));
+    let mut t = ghtkn_setup(Arc::new(FakeRelogin::default()));
+    t.hub.env.relogin = slow.clone();
+    for (i, now) in [1_000_000i64, 1_100_000].into_iter().enumerate() {
+        saml_403(&t.rec);
+        // 人間が「トークンを取り直す」を押して、また 403 になった
+        if i > 0 {
+            t.hub.shared.lock().unwrap().cmds.push(HubCmd::Retry("work".into()));
+        }
+        t.hub
+            .board
+            .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+            .unwrap();
+        t.hub.tick(now);
+    }
+    assert_eq!(*slow.0.lock().unwrap(), 1);
+    // 人間がボタンを押せば、間を置かずに始める
+    t.hub
+        .shared
+        .lock()
+        .unwrap()
+        .cmds
+        .push(HubCmd::Relogin("work".into()));
+    t.hub.tick(1_101_000);
+    assert_eq!(*slow.0.lock().unwrap(), 2);
+    // 最後に始めてから 30 分たてば、自動でもまた始める
+    t.hub.shared.lock().unwrap().cmds.push(HubCmd::Retry("work".into()));
+    saml_403(&t.rec);
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
+    t.hub.tick(1_101_000 + 31 * 60 * 1000);
+    assert_eq!(*slow.0.lock().unwrap(), 3);
+}
+
+#[test]
+fn saml_403_on_non_ghtkn_source_only_tells_human() {
+    // gh の取り方では revoke → auth を流さない（NoRelogin は呼ばれると panic）
+    let mut t = setup(on(|_| {}), FeatureState::InReview, false);
+    saml_403(&t.rec);
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
+    t.hub.tick(1_000_000);
+    assert!(matches!(
+        t.hub.tokens.state("default"),
+        SourceState::Revoked { .. }
+    ));
+    let told: Vec<String> = messages(&t.hub).into_iter().map(|m| m.body).collect();
+    let hint = told.iter().find(|b| b.contains("人間に頼むこと")).unwrap();
+    assert!(hint.contains(SSO) && hint.contains("トークンを取り直す"), "{hint}");
+    assert!(!hint.contains("revoke"), "{hint}");
+    assert_no_token(&t.hub);
 }

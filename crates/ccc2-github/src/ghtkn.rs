@@ -497,8 +497,89 @@ fn is_user_code(w: &str) -> bool {
 /// `ghtkn auth` の進み具合（画面に出す）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthEvent {
+    /// `ghtkn revoke` が終わった（ログインし直すときだけ。Err は伏せ字済みの文）
+    Revoked(Result<(), String>),
+    /// `ghtkn auth` を起動した（子の pid。やめるときに止める）
+    Started(u32),
     Code(DeviceCode),
     Done { ok: bool, message: String },
+}
+
+/// `ghtkn revoke [app]` を流す（GitHub の credential revocation API で取り消し、backend から消す。
+/// refresh token も消えるので、次の `ghtkn auth` は device flow になる）。人の操作は要らない。
+/// 出力にトークンは出ないはずだが、念のため伏せ字にした最後の行だけを返す。
+pub fn revoke(
+    exe: &Path,
+    app: Option<&str>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(exe);
+    c.arg("revoke");
+    if let Some(a) = app.filter(|a| !a.is_empty()) {
+        c.arg(a);
+    }
+    c.stdin(Stdio::null()).env("NO_COLOR", "1");
+    if let Some(p) = path_env {
+        c.env("PATH", p);
+    }
+    let o = c
+        .output()
+        .map_err(|e| format!("ghtkn revoke を起動できません: {e}"))?;
+    if o.status.success() {
+        return Ok(());
+    }
+    let all = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let last = strip_ansi(&all)
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_string();
+    Err(format!(
+        "ghtkn revoke が失敗しました: {}",
+        crate::secret::redact(&last)
+    ))
+}
+
+/// ログインし直す: `ghtkn revoke [app]` → `ghtkn auth [app]`（裏のスレッドで順に）。
+/// revoke が失敗したら auth は流さない（古いトークンが残ったまま refresh で取り直しても直らないため）。
+pub fn start_relogin(
+    exe: &Path,
+    app: Option<&str>,
+    path_env: Option<&std::ffi::OsStr>,
+    events: std::sync::mpsc::Sender<AuthEvent>,
+) {
+    let exe = exe.to_path_buf();
+    let app = app.map(str::to_string);
+    let path_env = path_env.map(|p| p.to_os_string());
+    std::thread::spawn(move || {
+        let r = revoke(&exe, app.as_deref(), path_env.as_deref());
+        let failed = r.as_ref().err().cloned();
+        let _ = events.send(AuthEvent::Revoked(r));
+        if let Some(m) = failed {
+            let _ = events.send(AuthEvent::Done {
+                ok: false,
+                message: m,
+            });
+            return;
+        }
+        match start_auth(&exe, app.as_deref(), path_env.as_deref(), events.clone()) {
+            Ok(pid) => {
+                let _ = events.send(AuthEvent::Started(pid));
+            }
+            Err(e) => {
+                let _ = events.send(AuthEvent::Done {
+                    ok: false,
+                    message: format!("ghtkn auth を起動できません: {e}"),
+                });
+            }
+        }
+    });
 }
 
 /// `ghtkn auth [app]` を `GHTKN_OPEN_BROWSER=false` で動かし、表示を読む。人間がボタンを押したときだけ呼ぶ。
