@@ -1,5 +1,6 @@
 //! 右の詳細の欄（Epic・Task・Change・Bundle）と、左のパネルの「最近の動き」「ccc2 の記録」
-//! 「アカウント連携」の文字を、マウスで選んでコピーできるようにする。
+//! 「アカウント連携」と、真ん中の欄（ボードの Epic の行・ブランチの画面）の文字を、
+//! マウスで選んでコピーできるようにする。
 //!
 //! gpui の文字（`div().child("…")`）や `InteractiveText` には選ぶ仕組みが無いので、
 //! 会話の欄と同じ `selectable::Selection` を使う。
@@ -27,6 +28,8 @@ pub(super) enum TextArea {
     Detail,
     /// 左のパネルの「最近の動き」「ccc2 の記録」「アカウント連携」
     Side,
+    /// 真ん中の欄（ボード・サマリー・履歴・ブランチの画面）
+    Main,
     /// 会話の欄（Main session・Epic Agent）。右クリックのメニューは、エージェントの応答の文を選んで
     /// その上を右クリックしたときだけ出し、「返答する」を加える（chat.rs の `chat_reply_menu`）
     Chat,
@@ -44,6 +47,7 @@ impl BoardApp {
         match area {
             TextArea::Detail => &self.detail_select,
             TextArea::Side => &self.side_select,
+            TextArea::Main => &self.main_select,
             TextArea::Chat => &self.chat_select,
         }
     }
@@ -60,6 +64,7 @@ impl BoardApp {
         match area {
             TextArea::Detail => &self.detail_focus,
             TextArea::Side => &self.side_focus,
+            TextArea::Main => &self.main_focus,
             TextArea::Chat => &self.chat_focus,
         }
     }
@@ -87,6 +92,26 @@ impl BoardApp {
             Rich::plain(s.as_ref())
         };
         self.side_select.auto(&rich, sep)
+    }
+
+    /// 真ん中の欄（ボード・サマリー・履歴・ブランチの画面）の、選べる文字。
+    pub(super) fn main_text(&self, s: impl AsRef<str>, sep: &'static str) -> SelText {
+        self.main_select.auto(&Rich::plain(s.as_ref()), sep)
+    }
+
+    /// 真ん中の欄の、選べる文字の札（`components::chip` と同じ見た目。前のまとまりと同じ行）。
+    pub(super) fn main_chip(&self, label: impl AsRef<str>, color: Rgba) -> Div {
+        let mut bg = color;
+        bg.a = 0.16;
+        div()
+            .flex_shrink_0()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded_md()
+            .text_xs()
+            .bg(bg)
+            .text_color(color)
+            .child(self.main_text(label, CELL))
     }
 
     /// 詳細の欄の見出し（`components::section_title` と同じ見た目で、選べる）。

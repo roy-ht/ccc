@@ -162,11 +162,13 @@ impl BoardApp {
             .when_some(epic.as_ref(), |d, e| {
                 d.child(
                     div()
+                        .id("agent-epic-title")
                         .px_3()
                         .pb_2()
                         .text_xs()
                         .text_color(theme::dim())
                         .truncate()
+                        .tooltip(text_tip(e.display_title()))
                         .child(e.display_title()),
                 )
             })

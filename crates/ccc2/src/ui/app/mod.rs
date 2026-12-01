@@ -39,7 +39,7 @@ mod tui;
 
 use super::components::{
     Flash, button, chip, menu_item, menu_panel, menu_title, notice_text, screen_box, section_title,
-    toast,
+    text_tip, toast,
 };
 use super::text_input::{Submitted, TextInput, input, multiline_input};
 use super::workspace;
@@ -304,6 +304,11 @@ pub struct BoardApp {
     side_select: crate::ui::selectable::Selection,
     side_focus: gpui::FocusHandle,
     side_select_for: Option<Side>,
+    /// 真ん中の欄（ボード・サマリー・履歴・ブランチの画面）で選んでいる文字と、
+    /// それを描いた画面と範囲（切り替えたら選択を消す）
+    main_select: crate::ui::selectable::Selection,
+    main_focus: gpui::FocusHandle,
+    main_select_for: Option<(View, Scope)>,
     /// 文字を選べる欄を押す前にフォーカスがあったもの（入力欄が押されたかを見分ける）
     focus_before_press: Option<gpui::FocusHandle>,
     /// 文字の右クリックのメニュー（どの欄か・位置）
@@ -636,6 +641,9 @@ impl BoardApp {
             side_select: Default::default(),
             side_focus: cx.focus_handle(),
             side_select_for: None,
+            main_select: Default::default(),
+            main_focus: cx.focus_handle(),
+            main_select_for: None,
             focus_before_press: None,
             text_menu: None,
             chat_open: Default::default(),
@@ -1296,6 +1304,11 @@ impl Render for BoardApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tui_focused = self.term.read(cx).focus.is_focused(window);
         self.win_h = f32::from(window.viewport_size().height);
+        if self.main_select_for != Some((self.view, self.scope)) {
+            self.main_select_for = Some((self.view, self.scope));
+            self.main_select.clear();
+        }
+        self.main_select.begin();
         let content: AnyElement = match (self.project_form_view(cx), self.view, self.scope) {
             (Some(f), _, _) => f,
             (None, View::Board, Scope::Summary) => self.summary_view(cx).into_any_element(),

@@ -1,6 +1,7 @@
 //! Task Board のボード（Project ごとに、状態の見出しで分けた 1 行 1 Epic のリスト）・
 //! サマリー（Project ごとの Epic を最大 5 件）・履歴。
 
+use super::text_select::{CELL, LINE, TextArea};
 use super::*;
 
 impl BoardApp {
@@ -105,16 +106,20 @@ impl BoardApp {
                 )
             })
             .child(
-                div()
-                    .id("board-list")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .p_2()
-                    .gap_4()
-                    .overflow_y_scroll()
-                    .children(sections),
+                self.selectable_frame(
+                    TextArea::Main,
+                    div()
+                        .id("board-list")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .p_2()
+                        .gap_4()
+                        .overflow_y_scroll(),
+                    cx,
+                )
+                .children(sections),
             )
             .when(pages > 1, |d| {
                 d.child(self.board_pager(page, pages, (from, to, total), cx))
@@ -343,7 +348,14 @@ impl BoardApp {
             .overflow_hidden()
             .whitespace_nowrap()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Epic(id), cx)))
+            // 見切れたタイトルも読めるよう、少し間を置いて全文を吹き出しで出す
+            .tooltip(text_tip(t.display_title()))
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                // なぞって文字を選んだときは、詳細を開かない
+                if !this.press_taken(TextArea::Main, e.position()) {
+                    this.select(Sel::Epic(id), cx)
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -384,7 +396,7 @@ impl BoardApp {
                     .w(px(36.))
                     .text_color(theme::dim())
                     .text_xs()
-                    .child(format!("#{id}")),
+                    .child(self.main_text(format!("#{id}"), LINE)),
             )
             // 状態の文字の幅をそろえ、タイトルの書き出しを縦に並べる
             .child(
@@ -405,7 +417,7 @@ impl BoardApp {
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .when(t.title.trim().is_empty(), |d| d.text_color(theme::dim()))
-                    .child(t.display_title()),
+                    .child(self.main_text(t.display_title(), CELL)),
             )
             // 今していること・印・場所。狭いときはここを右から切り詰め、タイトルと更新の時刻を残す
             .child(
@@ -431,7 +443,7 @@ impl BoardApp {
                     })
                     // 当て先（閉じたらマージするブランチ）と、確かめてからマージする印
                     .when_some(t.known_base_branch(), |d, b| {
-                        d.child(chip(&format!("→ {b}"), theme::dim()))
+                        d.child(self.main_chip(format!("→ {b}"), theme::dim()))
                     })
                     .when(t.hold, |d| d.child(chip("自動マージ OFF", theme::warn())))
                     .when(t.priority != Priority::Normal, |d| {
@@ -482,7 +494,7 @@ impl BoardApp {
                             .truncate()
                             .text_xs()
                             .text_color(theme::muted())
-                            .child(short_path(&t.cwd)),
+                            .child(self.main_text(short_path(&t.cwd), CELL)),
                     ),
             )
             .children(self.usage.get(&id).filter(|u| u.cost_usd > 0.0).map(|u| {
@@ -531,14 +543,18 @@ impl BoardApp {
 
     /// サマリー: Project ごとに、Epic を最大 5 件（人の手が要るもの・実行中・待機・終わったものの順）並べる。
     pub(super) fn summary_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div()
-            .id("summary")
-            .flex()
-            .flex_col()
-            .size_full()
-            .p_3()
-            .gap_4()
-            .overflow_y_scroll();
+        let mut root = self.selectable_frame(
+            TextArea::Main,
+            div()
+                .id("summary")
+                .flex()
+                .flex_col()
+                .size_full()
+                .p_3()
+                .gap_4()
+                .overflow_y_scroll(),
+            cx,
+        );
         if self.projects.is_empty() {
             root = root.child(
                 div()
@@ -707,7 +723,12 @@ impl BoardApp {
                     .cursor_pointer()
                     .when(selected, |d| d.bg(theme::card_selected()))
                     .hover(|d| d.bg(theme::card_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Epic(id), cx)))
+                    .tooltip(text_tip(t.display_title()))
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                        if !this.press_taken(TextArea::Main, e.position()) {
+                            this.select(Sel::Epic(id), cx)
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -718,7 +739,7 @@ impl BoardApp {
                         div()
                             .w(px(44.))
                             .text_color(theme::dim())
-                            .child(format!("#{id}")),
+                            .child(self.main_text(format!("#{id}"), LINE)),
                     )
                     // 全 Project の横断のときは、Epic の番号の隣にどの Project のものかを出す
                     .when(self.scope == Scope::Summary, |d| {
@@ -736,11 +757,14 @@ impl BoardApp {
                             .w(px(64.))
                             .child(chip(t.state.label(), state_color(t.state))),
                     )
-                    .child(div().w(px(260.)).truncate().child(if t.manual {
-                        format!("［手動］{}", t.display_title())
-                    } else {
-                        t.title.clone()
-                    }))
+                    .child(div().w(px(260.)).truncate().child(self.main_text(
+                        if t.manual {
+                            format!("［手動］{}", t.display_title())
+                        } else {
+                            t.title.clone()
+                        },
+                        CELL,
+                    )))
                     .child(
                         div()
                             .flex_1()
@@ -767,23 +791,27 @@ impl BoardApp {
                     .into_any_element()
             })
             .collect();
-        div()
-            .id("history")
-            .flex()
-            .flex_col()
-            .size_full()
-            .p_2()
-            .gap_1()
-            .overflow_y_scroll()
-            .when(rows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .p_4()
-                        .text_color(theme::dim())
-                        .child("履歴はまだありません"),
-                )
-            })
-            .children(rows)
+        self.selectable_frame(
+            TextArea::Main,
+            div()
+                .id("history")
+                .flex()
+                .flex_col()
+                .size_full()
+                .p_2()
+                .gap_1()
+                .overflow_y_scroll(),
+            cx,
+        )
+        .when(rows.is_empty(), |d| {
+            d.child(
+                div()
+                    .p_4()
+                    .text_color(theme::dim())
+                    .child("履歴はまだありません"),
+            )
+        })
+        .children(rows)
     }
 }
 

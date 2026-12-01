@@ -6,6 +6,7 @@
 //! - Project の編集の GitHub の欄（段階ごとの on/off・取り方・リポジトリ・接続を確かめる）
 //! - ghtkn の agent の状態の帯と、unlock（伏せ字）・device flow の窓
 
+use super::text_select::{CELL, LINE};
 use super::*;
 use crate::github::ghtkn::{self as gh_agent, AgentState};
 use crate::github::{HubCmd, hub_of};
@@ -222,14 +223,18 @@ impl BoardApp {
                 .and_then(|v| v["label"].as_str().map(str::to_string))
                 .unwrap_or_else(|| "まだ使っていません".into());
             let mut r = row()
-                .child(chip(
-                    &format!(
+                .child(self.main_chip(
+                    format!(
                         "PR #{}",
                         read.as_ref().map(|r| r.number).or(f.pr_number).unwrap_or(0)
                     ),
                     theme::accent(),
                 ))
-                .child(div().text_color(theme::dim()).child(state))
+                .child(
+                    div()
+                        .text_color(theme::dim())
+                        .child(self.main_text(state, CELL)),
+                )
                 .children(
                     // 人ごとの最新の判定（本文だけの承認・変更の求めも見えるように）
                     read.as_ref()
@@ -330,11 +335,19 @@ impl BoardApp {
                 col = col.child(
                     row()
                         .when(!conflict.is_empty(), |d| d.child(chip(&conflict, color)))
-                        .child(div().text_color(theme::dim()).child(head)),
+                        .child(
+                            div()
+                                .text_color(theme::dim())
+                                .child(self.main_text(head, CELL)),
+                        ),
                 );
             }
             if let Some(e) = read.as_ref().and_then(|r| r.error.clone()) {
-                col = col.child(div().text_color(theme::danger()).child(format!("⚠ {e}")));
+                col = col.child(
+                    div()
+                        .text_color(theme::danger())
+                        .child(self.main_text(format!("⚠ {e}"), LINE)),
+                );
             }
         }
         let pending = open.iter().filter(|d| d.state.is_open()).count();
@@ -384,11 +397,14 @@ impl BoardApp {
                     } else {
                         theme::dim()
                     })
-                    .child(format!(
-                        "下書き #{} [{}] {}",
-                        d.id,
-                        d.state.label(),
-                        d.result.clone().unwrap_or_default()
+                    .child(self.main_text(
+                        format!(
+                            "下書き #{} [{}] {}",
+                            d.id,
+                            d.state.label(),
+                            d.result.clone().unwrap_or_default()
+                        ),
+                        LINE,
                     )),
             );
         }

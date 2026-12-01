@@ -303,12 +303,13 @@ impl BoardApp {
                     }
                 }
             }
-            // text-sel detail|side|chat: 詳細の欄・左のパネル・会話の欄で選んでいる文字を標準エラーに出す
+            // text-sel detail|side|chat|main: 詳細の欄・左のパネル・会話の欄・真ん中の欄で選んでいる文字を標準エラーに出す
             // （⌘C・右クリックのコピーは、mouse-drag で選んでから tui-key cmd-c・mouse-right で試す）
             ("text-sel", _) => {
                 let area = match b {
                     "side" => text_select::TextArea::Side,
                     "chat" => text_select::TextArea::Chat,
+                    "main" => text_select::TextArea::Main,
                     _ => text_select::TextArea::Detail,
                 };
                 self.declare_hidden(area, cx);

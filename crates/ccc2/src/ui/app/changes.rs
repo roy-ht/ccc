@@ -1,6 +1,7 @@
 //! ブランチの画面（Project ごとの幹とフィーチャーブランチの木と、それぞれを当て先とする Change）と、
 //! Change の詳細（specs/ccc2/feature-branches.md 8 章）。
 
+use super::text_select::{CELL, LINE, TextArea};
 use super::*;
 use ccc2_mcp::features;
 
@@ -71,16 +72,21 @@ impl FeatureOp {
 impl BoardApp {
     pub(super) fn stack_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let groups = stack_groups(&self.stacks, &self.epics, &self.projects);
-        let mut root =
-            div()
-                .id("stack")
-                .flex()
-                .flex_col()
-                .size_full()
-                .p_3()
-                .gap_4()
-                .overflow_y_scroll()
-                .child(self.stack_filter_bar(cx))
+        // ブランチ名・コミット・PR の番号などを、マウスで選んで ⌘C でコピーできるようにする（text_select.rs）
+        let mut root = self
+            .selectable_frame(
+                TextArea::Main,
+                div()
+                    .id("stack")
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .p_3()
+                    .gap_4()
+                    .overflow_y_scroll(),
+                cx,
+            )
+            .child(self.stack_filter_bar(cx))
                 .children(self.ghtkn_bar(cx))
                 .child(
                     div()
@@ -159,14 +165,17 @@ impl BoardApp {
                     );
                 for (rs, shown) in repos {
                     list = list.child(div().mt_1().text_xs().text_color(theme::dim()).child(
-                        format!(
-                            "リポジトリ {}（対象ブランチ {}）",
-                            short_path(&rs.repo),
-                            if rs.bases.is_empty() {
-                                "?".to_string()
-                            } else {
-                                rs.bases.join("・")
-                            }
+                        self.main_text(
+                            format!(
+                                "リポジトリ {}（対象ブランチ {}）",
+                                short_path(&rs.repo),
+                                if rs.bases.is_empty() {
+                                    "?".to_string()
+                                } else {
+                                    rs.bases.join("・")
+                                }
+                            ),
+                            LINE,
                         ),
                     ));
                     for c in shown {
@@ -382,7 +391,7 @@ impl BoardApp {
                         .mt_1()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(format!("対象ブランチ {name}（{what}）"))
+                        .child(self.main_text(format!("対象ブランチ {name}（{what}）"), LINE))
                         .into_any_element(),
                 );
             }
@@ -439,10 +448,10 @@ impl BoardApp {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(15.))
-                    .child(p.name.clone()),
+                    .child(self.main_text(&p.name, LINE)),
             )
-            .child(chip(
-                &format!(
+            .child(self.main_chip(
+                format!(
                     "default {}",
                     p.trunk.as_deref().unwrap_or("（まだ決めていません）")
                 ),
@@ -586,11 +595,11 @@ impl BoardApp {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(f.state.is_finished(), |d| d.text_color(theme::dim()))
-                    .child(f.name.clone()),
+                    .child(self.main_text(&f.name, LINE)),
             )
             .child(state_chip)
             .when_some(f.pr_number, |d, n| {
-                d.child(chip(&format!("PR #{n}"), theme::dim()))
+                d.child(self.main_chip(format!("PR #{n}"), theme::dim()))
             })
             .when(f.pr_number.is_none() && f.pr_url.is_some(), |d| {
                 d.child(chip("PR", theme::dim()))
@@ -610,8 +619,13 @@ impl BoardApp {
                     .id(SharedString::from(format!("feature-{id}-epic-{e}")))
                     .cursor_pointer()
                     .hover(|d| d.opacity(0.75))
-                    .child(chip(&format!("Epic #{e}"), theme::accent()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Epic(e), cx))),
+                    .child(self.main_chip(format!("Epic #{e}"), theme::accent()))
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        // なぞって文字を選んだときは開かない
+                        if !this.press_taken(TextArea::Main, ev.position()) {
+                            this.select(Sel::Epic(e), cx)
+                        }
+                    })),
             );
         }
         if epics.len() > 5 {
@@ -1182,7 +1196,12 @@ impl BoardApp {
             .text_sm()
             .cursor_pointer()
             .hover(|d| d.bg(theme::card_hover()))
-            .on_click(cx.listener(move |this, _, _, cx| this.select(Sel::Change(id), cx)))
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                // なぞって文字を選んだときは、行を開かない
+                if !this.press_taken(TextArea::Main, e.position()) {
+                    this.select(Sel::Change(id), cx)
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -1192,7 +1211,7 @@ impl BoardApp {
             .child(
                 div()
                     .text_color(theme::dim())
-                    .child(format!("Change #{id}")),
+                    .child(self.main_text(format!("Change #{id}"), LINE)),
             )
             .child(chip(c.state.label(), change_color(c.state)))
             .child(
@@ -1200,14 +1219,14 @@ impl BoardApp {
                     .flex_1()
                     .min_w(px(80.))
                     .truncate()
-                    .child(c.title.clone()),
+                    .child(self.main_text(&c.title, CELL)),
             )
             .when(with_base && !c.base_branch.is_empty(), |d| {
                 d.child(
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(format!("→ {}", c.base_branch)),
+                        .child(self.main_text(format!("→ {}", c.base_branch), CELL)),
                 )
             })
             .when_some(c.epic_id, |d, t| {
@@ -1215,7 +1234,7 @@ impl BoardApp {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(format!("Epic #{t}")),
+                        .child(self.main_text(format!("Epic #{t}"), CELL)),
                 )
             })
             .when(c.conflict.is_some(), |d| {

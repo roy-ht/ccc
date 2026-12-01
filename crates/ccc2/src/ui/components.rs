@@ -200,6 +200,76 @@ pub(crate) fn notice_text(
         .into_any_element()
 }
 
+/// 吹き出し（ツールチップ）の文の幅の上限。これより長い文は折り返す。
+const TIP_MAX_WIDTH: f32 = 420.;
+/// 吹き出しの内側の余白（左右それぞれ）と枠の太さを足した幅。
+const TIP_CHROME: f32 = 2. * 8. + 2. * 1.;
+/// 窓の左右に残す余白（吹き出しが窓の端に張り付かないように）。
+const TIP_WINDOW_MARGIN: f32 = 8.;
+
+/// 吹き出しの文の幅。文の長さ（1 行に並べたときの幅）が上限より短ければそのまま、
+/// 長ければ上限で折り返す。窓が狭いときは窓の幅から枠と余白を引いた幅に縮め、端で切れないようにする。
+pub(crate) fn tip_text_width(text_width: f32, viewport_width: f32) -> f32 {
+    let room = (viewport_width - TIP_CHROME - 2. * TIP_WINDOW_MARGIN).max(40.);
+    // 文字の幅の丸めで最後の 1 文字だけが次の行へ落ちないよう、少し足す
+    (text_width + 1.).min(TIP_MAX_WIDTH).min(room)
+}
+
+/// 文を出すだけの吹き出し。`.tooltip(text_tip(..))` で付けると、gpui の決まりで
+/// マウスを置いてから 0.5 秒後に出て、外すと消え、窓の端では内側へ寄せて出る。
+pub(crate) struct TextTip(SharedString);
+
+impl Render for TextTip {
+    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let font_size = gpui::rems(0.875).to_pixels(window.rem_size());
+        let style = window.text_style();
+        let run = gpui::TextRun {
+            len: self.0.len(),
+            font: style.font(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        // 改行を含む文は行ごとに測り、いちばん長い行の幅にする
+        let measured = self
+            .0
+            .lines()
+            .map(|l| {
+                let run = gpui::TextRun {
+                    len: l.len(),
+                    ..run.clone()
+                };
+                f32::from(
+                    window
+                        .text_system()
+                        .shape_line(SharedString::from(l.to_string()), font_size, &[run], None)
+                        .width,
+                )
+            })
+            .fold(0., f32::max);
+        let width = tip_text_width(measured, f32::from(window.viewport_size().width));
+        div()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::panel())
+            .shadow_lg()
+            .text_sm()
+            .text_color(theme::text())
+            .child(div().w(px(width)).whitespace_normal().child(self.0.clone()))
+    }
+}
+
+/// `.tooltip(..)` に渡す、`text` を出す吹き出しを作る関数。
+pub(crate) fn text_tip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| TextTip(text.clone())).into()
+}
+
 /// メニュー（右クリック・☰）の枠。置く場所（`absolute()`・`left`・`top` など）は呼ぶ側で決める。
 pub(crate) fn menu_panel(width: Pixels) -> Div {
     div()
@@ -258,5 +328,22 @@ mod notice_tests {
         assert!(notice_is_long("一行目\n二行目"));
         assert!(!notice_is_long("末尾だけ改行\n"));
         assert!(notice_is_long(&"あ".repeat(61)));
+    }
+}
+
+#[cfg(test)]
+mod tip_tests {
+    use super::*;
+
+    #[test]
+    fn tip_width_fits_text_wraps_long_and_stays_in_window() {
+        // 短い文はそのままの幅（1 行）
+        assert_eq!(tip_text_width(100., 1400.), 101.);
+        // 長い文は上限で折り返す
+        assert_eq!(tip_text_width(2000., 1400.), TIP_MAX_WIDTH);
+        // 窓が狭いときは、枠と左右の余白を引いた幅に縮め、窓の端で切れない
+        let w = tip_text_width(2000., 300.);
+        assert_eq!(w, 300. - TIP_CHROME - 2. * TIP_WINDOW_MARGIN);
+        assert!(w + TIP_CHROME <= 300.);
     }
 }
