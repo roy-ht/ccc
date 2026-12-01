@@ -177,6 +177,9 @@ fn protect_rules(paths: &Paths, peers: &Peers) -> Vec<String> {
     targets.push(format!("{root}/config.json"));
     targets.push(format!("{root}/levels.json"));
     targets.push(format!("{root}/exchange.db*"));
+    // plugin の台帳・本体・束（人間の確認を通さずに plugin を足せないように。docs/ccc2-plugins.md）
+    targets.push(format!("{root}/plugins/**"));
+    targets.push(format!("{}/plugins/**", paths.dir.display()));
     let me = paths
         .dir
         .file_name()
@@ -470,6 +473,8 @@ mod tests {
         assert!(has("Write(//r/accounts/a/profile/**)"));
         assert!(has("Edit(//r/config.json)") && has("Write(//r/levels.json)"));
         assert!(has("Write(//r/exchange.db*)"));
+        // plugin の台帳・本体・束も書けない（人間の確認を通さずに足せない）
+        assert!(has("Write(//r/plugins/**)") && has("Edit(//r/accounts/a/plugins/**)"));
         // ほかのアカウントは書けない。読めないのは上のレベルだけ
         for other in ["b", "a2", "s"] {
             assert!(has(&format!("Write(//r/accounts/{other}/**)")), "{other}");

@@ -9,6 +9,7 @@ mod forms;
 pub mod github;
 mod memory;
 mod peers;
+mod plugins;
 pub mod pr_review;
 pub mod shared;
 mod tools;
@@ -66,6 +67,7 @@ impl Server {
                 t.extend(github::list(&self.board, &self.role));
                 if self.peers().is_some() {
                     t.extend(peers::list());
+                    t.extend(plugins::list());
                 }
                 Ok(json!({"tools": t}))
             }
@@ -95,6 +97,10 @@ impl Server {
                     .or_else(|| {
                         self.peers()
                             .and_then(|p| peers::call(&self.board, p, name, &args))
+                    })
+                    .or_else(|| {
+                        self.peers()
+                            .and_then(|p| plugins::call(&self.board, p, name, &args))
                     })
                     .unwrap_or_else(|| {
                         tools::call(&self.board, &self.seen, &self.role, name, &args)
@@ -138,6 +144,8 @@ mod forms_tests;
 mod github_tests;
 #[cfg(test)]
 mod golden;
+#[cfg(test)]
+mod plugins_tests;
 #[cfg(test)]
 mod shared_tests;
 #[cfg(test)]

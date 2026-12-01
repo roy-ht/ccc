@@ -20,6 +20,7 @@ mod levels;
 mod links;
 mod msg;
 mod orchestrator;
+mod plugins;
 mod profile;
 mod prompt;
 mod relay_exec;

@@ -8,6 +8,7 @@
 
 use crate::config::{Account, Paths};
 use ccc2_board::memory::{self, CommonRules, MemoryItem};
+use ccc2_board::plugins::Agent as PluginAgent;
 use ccc2_board::{Board, ChatMessage, ChatRole, ChatStore, Epic, Project};
 use ccc2_rt::{RunRequest, Size};
 use serde_json::json;
@@ -294,6 +295,28 @@ fn mcp_args(paths: &Paths, ccc2: PathBuf) -> Vec<String> {
     v
 }
 
+/// plugin の束を作り、`--plugin-dir` の引数にする（写しごとに 1 つ。docs/ccc2-plugins.md）。
+/// 束を作れなければ plugin なしで起動する（エージェントは止めない。理由は記録に出す）。
+fn plugin_args(account: &Account, paths: &Paths, agent: PluginAgent) -> Vec<String> {
+    let Some(root) = ccc2_board::plugins::root_of(&paths.dir) else {
+        return vec![];
+    };
+    // レベルは起動時に固定したもの（設定が書き換えられていても上げない）
+    let level = crate::levels::level_of(&account.id).unwrap_or(account.level);
+    match ccc2_board::plugins::bundle::build(&root, &paths.dir, level, agent) {
+        Ok(b) => {
+            for (id, why) in &b.skipped {
+                eprintln!("ccc2: plugin {id} を束に入れません: {why}");
+            }
+            ccc2_board::plugins::bundle::plugin_dir_args(&b)
+        }
+        Err(e) => {
+            eprintln!("ccc2: plugin の束を作れません（plugin なしで起動します）: {e}");
+            vec![]
+        }
+    }
+}
+
 /// エージェントに渡す PATH。設定（`~/.ccc2/config.json`。`~/.ccc2/accounts/<ID>` の 2 つ上）の
 /// `extra_path` を、アカウントの環境変数の PATH（無ければ ccc2 が取り込んだ PATH）の前に置く。
 pub fn agent_path(account: &Account, paths: &Paths) -> String {
@@ -493,6 +516,7 @@ pub fn main_session(
     let mut argv = claude_cmd();
     argv.extend(relay_settings(paths, MAIN));
     argv.extend(mcp_args(paths, cfg));
+    argv.extend(plugin_args(account, paths, PluginAgent::Main));
     argv.extend([
         "--allowedTools".into(),
         "mcp__ccc2".into(),
@@ -582,6 +606,7 @@ pub fn worker(
     let mut argv = claude_cmd();
     argv.extend(relay_settings(paths, &name));
     argv.extend(mcp_args(paths, cfg));
+    argv.extend(plugin_args(account, paths, PluginAgent::Worker));
     for d in project.map(shared_dirs).unwrap_or_default() {
         argv.extend(["--add-dir".into(), d]);
     }
@@ -1637,6 +1662,77 @@ mod tests {
             flag(&args, "--account").is_none(),
             "Epic Agent に連携の道具は渡さない"
         );
+    }
+
+    /// plugin の束は、Main session と Epic Agent の起動の引数に `--plugin-dir`（写しごと）で渡る
+    #[test]
+    fn plugin_bundles_reach_main_and_epic_agents_by_plugin_dir() {
+        use ccc2_board::plugins::{Catalog, CatalogEntry, Origin, Selection, Target};
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let p = Paths {
+            dir: root.join("accounts").join("acct"),
+        };
+        let mut a = Account::new("acct", 0);
+        a.level = ccc2_board::Level::A;
+        // 束が空なら引数を足さない（今までと同じ）
+        let req = main_session(&a, &p, &empty_memory()).unwrap();
+        assert!(!req.argv.contains(&"--plugin-dir".to_string()));
+
+        let mut cat = Catalog::default();
+        for (name, level) in [
+            ("acme-bridge", ccc2_board::Level::A),
+            ("acme-notes", ccc2_board::Level::B),
+        ] {
+            let body = root.join("plugins/store/cache/acme-market").join(name);
+            std::fs::create_dir_all(body.join(".claude-plugin")).unwrap();
+            std::fs::write(
+                body.join(".claude-plugin/plugin.json"),
+                format!(r#"{{"name":"{name}"}}"#),
+            )
+            .unwrap();
+            cat.plugins.insert(
+                format!("{name}@acme-market"),
+                CatalogEntry {
+                    name: name.into(),
+                    marketplace: "acme-market".into(),
+                    version: "1.0.0".into(),
+                    path: body,
+                    git_sha: None,
+                    level,
+                    first_account: "acct".into(),
+                    origin: Origin::Store,
+                    added_at: 0,
+                    mcp: vec![],
+                },
+            );
+        }
+        cat.save(root).unwrap();
+        let mut sel = Selection::default();
+        sel.upsert("acme-bridge@acme-market", Target::Main);
+        sel.upsert("acme-notes@acme-market", Target::Both);
+        sel.save(&p.dir).unwrap();
+
+        let dirs = |argv: &[String]| -> Vec<String> {
+            argv.windows(2)
+                .filter(|w| w[0] == "--plugin-dir")
+                .map(|w| w[1].rsplit('/').next().unwrap().to_string())
+                .collect()
+        };
+        let req = main_session(&a, &p, &empty_memory()).unwrap();
+        assert_eq!(dirs(&req.argv), ["acme-bridge", "acme-notes"]);
+        let w = worker(&a, &p, &epic(None), None, &[], None).unwrap();
+        assert_eq!(
+            dirs(&w.argv),
+            ["acme-notes"],
+            "出す先が Main だけのものは Epic Agent に渡さない"
+        );
+        // 最初の入力（最後の引数）は --plugin-dir に取り込まれない
+        assert!(!w.argv[w.argv.len() - 2].starts_with("--plugin-dir"));
+        // レベルの低いアカウントには上のレベルの plugin を渡さない
+        a.level = ccc2_board::Level::B;
+        let req = main_session(&a, &p, &empty_memory()).unwrap();
+        assert_eq!(dirs(&req.argv), ["acme-notes"]);
     }
 
     #[test]

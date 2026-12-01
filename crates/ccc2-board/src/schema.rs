@@ -244,6 +244,24 @@ pub(crate) const LAYOUT: Layout = Layout {
              updated_at  INTEGER NOT NULL,
              PRIMARY KEY (epic_id, seq)
          );",
+        // 27: plugin を入れる・外す依頼（plugins/request.rs・docs/ccc2-plugins.md）。
+        //     op: install / remove。state: open / approved / done / failed / rejected / withdrawn
+        //     restart: 済んだ後に Main session を起動し直すかの答え（'' / asked / now / later）
+        "CREATE TABLE plugin_requests (
+             id          INTEGER PRIMARY KEY,
+             op          TEXT NOT NULL,
+             plugin      TEXT NOT NULL,
+             target      TEXT NOT NULL DEFAULT '',
+             reason      TEXT NOT NULL DEFAULT '',
+             source      TEXT NOT NULL DEFAULT '',
+             detail      TEXT NOT NULL DEFAULT '',
+             state       TEXT NOT NULL,
+             result      TEXT NOT NULL DEFAULT '',
+             restart     TEXT NOT NULL DEFAULT '',
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );
+         CREATE INDEX plugin_requests_state ON plugin_requests(state);",
     ],
 };
 
