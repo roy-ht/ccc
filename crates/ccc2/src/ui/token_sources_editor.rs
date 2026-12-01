@@ -250,7 +250,7 @@ impl TokenSourcesEditor {
         };
         if a.relogin
             && a.done.is_none()
-            && let Some(u) = a.sso_url.clone()
+            && let Some(u) = a.sso_url
         {
             let u2 = u.clone();
             col = col

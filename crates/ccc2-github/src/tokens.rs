@@ -105,13 +105,11 @@ impl Tokens {
     /// トークンを返す（覚えていればそれ、無ければ取る）。再ログインが要る取り方は、人間が
     /// やり直すまで取りに行かない。
     pub fn get(&self, name: &str, def: &SourceDef, ctx: &Ctx) -> Result<Token, SourceError> {
-        match self.states.lock().unwrap().get(name) {
-            Some(
-                SourceState::NeedsLogin { message, .. } | SourceState::Revoked { message, .. },
-            ) => {
-                return Err(SourceError::NeedsLogin(message.clone()));
-            }
-            _ => {}
+        if let Some(
+            SourceState::NeedsLogin { message, .. } | SourceState::Revoked { message, .. },
+        ) = self.states.lock().unwrap().get(name)
+        {
+            return Err(SourceError::NeedsLogin(message.clone()));
         }
         let now = ctx.now_ms;
         if let Some(e) = self.entries.lock().unwrap().get(name)

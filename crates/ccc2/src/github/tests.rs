@@ -1191,10 +1191,13 @@ impl Exec for FakeGhtknGet {
     }
 }
 
+/// 頼まれたログインし直し（取り方・App・SSO の URL）。
+type ReloginCall = (String, Option<String>, Option<String>);
+
 /// 偽物のログインし直し: 頼まれた中身を覚え、すぐ「通った」にする。
 #[derive(Default)]
 struct FakeRelogin {
-    calls: Mutex<Vec<(String, Option<String>, Option<String>)>>,
+    calls: Mutex<Vec<ReloginCall>>,
 }
 impl Relogin for FakeRelogin {
     fn start(&self, source: &str, app: Option<&str>, sso: Option<&str>, shared: HubRef) -> bool {
