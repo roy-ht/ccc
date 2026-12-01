@@ -11,16 +11,20 @@
 //! │ acme-bridge@acme-market 0.6.0  [出す先: 両方] [MCP: 入] [レベル A] [中身] [外す]         │
 //! │ 入れる: [name@marketplace        ] [確認を作る]                                          │
 //! │ marketplace を足す（ネットワークを使う）: [owner/repo か URL     ] [足す]                │
+//! │ MCP（gateway）  [gateway を使う: 入]                                                     │
+//! │ acme-bridge/acme-bridge-wiki  https://wiki.acme.example  つながっています・同意待ち  道具 4 │
+//! │                                              [つなぎ直す] [ブラウザで同意する]           │
 //! └─────────────────────────────────────────────────────────────────────────┘
 //! ```
 //! - Main session の道具が作った依頼も、ここで「入れる」で作った依頼も、同じ確認（中身・hooks の全文）を通る
 //! - 承認すると裏のスレッドで入れ（plugins.rs）、済んだら起動し直すかを聞く（D9）
 //! - レベルは人間だけが変える（台帳は全アカウント共通。上げると下のアカウントの束から外れる）
+//! - MCP（gateway）: アカウントの mcp_gateway の入り切りと、サーバーごとの状態・つなぎ直し・同意（値は出さない）
 
 use super::components::{button, chip, section_title};
 use super::text_input::{TextInput, input};
 use super::theme;
-use crate::config::{Account, Paths};
+use crate::config::{Account, Config, Paths};
 use crate::orchestrator::Cmd;
 use ccc2_board::plugins::request::{NewPluginRequest, PluginRequest, RequestState};
 use ccc2_board::plugins::{
@@ -28,9 +32,14 @@ use ccc2_board::plugins::{
     usable,
 };
 use ccc2_board::{Board, Level};
+use ccc2_gateway::{Auth, ServerStatus, Status};
 use gpui::{AnyElement, Context, Entity, FontWeight, Window, div, prelude::*, px};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// gateway の状態を読み直す間（設定ウィンドウの読み直しは 0.8 秒ごとなので間引く）
+const GW_EVERY: Duration = Duration::from_secs(3);
 
 /// 使っている plugin の 1 行。
 #[derive(Clone)]
@@ -60,6 +69,12 @@ pub struct PluginsEditor {
     reject_reason: Entity<TextInput>,
     add_name: Entity<TextInput>,
     mkt_source: Entity<TextInput>,
+    /// gateway の状態（動いていなければ None）と、最後に読んだ時刻
+    gw: Option<Status>,
+    gw_read: Option<Instant>,
+    /// 最後に始めた同意の認可の URL（ブラウザが開けないときに貼り戻すため）
+    consent_url: Arc<Mutex<Option<String>>>,
+    finish_url: Entity<TextInput>,
 }
 
 fn level_of(a: &Account) -> Level {
@@ -86,6 +101,13 @@ impl PluginsEditor {
             reject_reason: input(cx, "拒否の理由（任意）"),
             add_name: input(cx, "name@marketplace（plugin の名前）"),
             mkt_source: input(cx, "owner/repo・git の URL・手元のパス"),
+            gw: None,
+            gw_read: None,
+            consent_url: Arc::default(),
+            finish_url: input(
+                cx,
+                "ブラウザが戻った先の URL（http://127.0.0.1:…/oauth/callback/…）",
+            ),
         }
     }
 
@@ -96,16 +118,30 @@ impl PluginsEditor {
             self.rejecting = None;
             self.confirm_remove = None;
             self.note = None;
+            self.gw_read = None;
+            *self.consent_url.lock().unwrap() = None;
         }
         self.paths = Some(Paths::for_account(&a.id));
         self.level = level_of(a);
         self.account = Some(a.clone());
         self.tx = tx;
-        if let Some(n) = self.bg.lock().unwrap().pop() {
+        let popped = self.bg.lock().unwrap().pop();
+        if let Some(n) = popped {
             self.note = Some(n);
+            // 裏の操作が済んだら状態をすぐ読み直す
+            self.gw_read = None;
         }
         self.reload();
+        if self.gw_read.is_none_or(|t| t.elapsed() >= GW_EVERY) {
+            self.reload_gw();
+        }
         cx.notify();
+    }
+
+    /// gateway の状態を読む（`gw/status.json`。小さいので重くない）。
+    fn reload_gw(&mut self) {
+        self.gw = self.paths.as_ref().and_then(crate::gateway::status);
+        self.gw_read = Some(Instant::now());
     }
 
     fn board(&self) -> Option<Board> {
@@ -353,6 +389,164 @@ impl PluginsEditor {
         cx.notify();
     }
 
+    /// 「gateway を使う」の入り切り: config.json に書き、束を作り直し、gateway を起動・停止する。
+    fn toggle_gateway(&mut self, cx: &mut Context<Self>) {
+        let (Some(a), Some(paths)) = (self.account.clone(), self.paths.clone()) else {
+            return;
+        };
+        let on = !a.mcp_gateway;
+        let a = match Config::update_account(&a.id, |x| x.mcp_gateway = on) {
+            Ok(a) => a,
+            Err(e) => return self.err(format!("設定を保存できません: {e}")),
+        };
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Cmd::AccountUpdated(Box::new(a.clone())));
+        }
+        self.account = Some(a.clone());
+        // 束（写しの .mcp.json）を gateway 向け・元の形に作り直す
+        if let Some(root) = root_of(&paths.dir)
+            && let Err(e) = bundle::rebuild(
+                &root,
+                &paths.dir,
+                self.level,
+                crate::gateway::enabled_id(&a),
+            )
+        {
+            self.err(format!("束を作り直せません: {e}"));
+        } else {
+            self.ok(if on {
+                "gateway を使うようにしました。起動しています…（Main session・Epic Agent は起動し直すと効きます）"
+            } else {
+                "gateway を切りました（claude が直接つなぐ形に戻します。Main session・Epic Agent は起動し直すと効きます）"
+            });
+        }
+        let bg = self.bg.clone();
+        std::thread::spawn(move || {
+            let r = if on {
+                crate::gateway::ensure_running(&paths, &a).map(|_| "gateway を起動しました")
+            } else if crate::gateway::status(&paths).is_none() {
+                return;
+            } else {
+                crate::gateway::stop(&paths).map(|_| "gateway を止めました")
+            };
+            bg.lock().unwrap().push(match r {
+                Ok(t) => (true, t.to_string()),
+                Err(e) if on => (false, format!("gateway を起動できません: {e}")),
+                Err(e) => (false, format!("gateway を止められません: {e}")),
+            });
+        });
+        self.gw_read = None;
+        cx.notify();
+    }
+
+    /// 「起動する」: gateway を起動する（裏のスレッド）。
+    fn start_gateway(&mut self, cx: &mut Context<Self>) {
+        let (Some(a), Some(paths)) = (self.account.clone(), self.paths.clone()) else {
+            return;
+        };
+        self.ok("gateway を起動しています…");
+        let bg = self.bg.clone();
+        std::thread::spawn(move || {
+            bg.lock()
+                .unwrap()
+                .push(match crate::gateway::ensure_running(&paths, &a) {
+                    Ok(_) => (true, "gateway を起動しました".into()),
+                    Err(e) => (false, format!("gateway を起動できません: {e}")),
+                });
+        });
+        cx.notify();
+    }
+
+    /// サーバー 1 つの操作（裏のスレッド）。`consent` は返った認可の URL を既定のブラウザで開く。
+    fn gw_op(&mut self, op: GwOp, server: String, cx: &mut Context<Self>) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        self.ok(format!("{server}: {}", op.doing()));
+        let bg = self.bg.clone();
+        let consent_url = self.consent_url.clone();
+        std::thread::spawn(move || {
+            let req = match op {
+                GwOp::Reconnect => serde_json::json!({"op": "reconnect", "server": server}),
+                GwOp::Consent | GwOp::Forget => serde_json::json!({
+                    "op": "consent",
+                    "server": server,
+                    "forget": op == GwOp::Forget,
+                }),
+            };
+            let note = match crate::gateway::call(&paths, req, Duration::from_secs(30)) {
+                Err(e) => (false, format!("{server}: {}: {e}", op.cannot())),
+                Ok(v) if op == GwOp::Reconnect => (
+                    true,
+                    format!(
+                        "{server}: {}",
+                        v["text"].as_str().unwrap_or("つなぎ直しました")
+                    ),
+                ),
+                Ok(v) => {
+                    let url = v["url"].as_str().unwrap_or("").to_string();
+                    if !(url.starts_with("https://") || url.starts_with("http://")) {
+                        (false, format!("{server}: 認可の URL を受け取れません"))
+                    } else {
+                        *consent_url.lock().unwrap() = Some(url.clone());
+                        match std::process::Command::new("open").arg(&url).spawn() {
+                            Ok(_) => (
+                                true,
+                                format!(
+                                    "{server}: ブラウザで同意の画面を開きました。済むと自動で使えるようになります"
+                                ),
+                            ),
+                            Err(e) => (
+                                false,
+                                format!(
+                                    "{server}: ブラウザを開けません（{e}）。下の URL を開き、戻った先の URL を貼り戻してください"
+                                ),
+                            ),
+                        }
+                    }
+                }
+            };
+            bg.lock().unwrap().push(note);
+        });
+        cx.notify();
+    }
+
+    /// ブラウザが開けないときの貼り戻し（戻り先の URL を gateway に渡す）。
+    fn finish_consent(&mut self, cx: &mut Context<Self>) {
+        let url = self.finish_url.read(cx).text().trim().to_string();
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        if url.is_empty() {
+            return;
+        }
+        self.finish_url.update(cx, |t, cx| t.clear(cx));
+        self.ok("同意の結果を gateway に渡しています…");
+        let bg = self.bg.clone();
+        let consent_url = self.consent_url.clone();
+        std::thread::spawn(move || {
+            let r = crate::gateway::call(
+                &paths,
+                serde_json::json!({"op": "finish", "url": url}),
+                Duration::from_secs(30),
+            );
+            bg.lock().unwrap().push(match r {
+                Ok(v) => {
+                    *consent_url.lock().unwrap() = None;
+                    (
+                        true,
+                        format!(
+                            "{}: 同意が済みました",
+                            v["server"].as_str().unwrap_or("サーバー")
+                        ),
+                    )
+                }
+                Err(e) => (false, format!("同意を終えられません: {e}")),
+            });
+        });
+        cx.notify();
+    }
+
     /// 開発・画面確認用の操作（`settings-plugins <cmd> <arg>`）。
     pub fn dev_command(&mut self, arg: &str, cx: &mut Context<Self>) {
         let (cmd, rest) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -362,6 +556,11 @@ impl PluginsEditor {
             "approve" => self.approve(id(), cx),
             "reject" => self.reject(id(), cx),
             "restart-later" => self.answer_restart(id(), false, cx),
+            "mcp-toggle" => self.toggle_gateway(cx),
+            "mcp-start" => self.start_gateway(cx),
+            "mcp-reconnect" => self.gw_op(GwOp::Reconnect, rest.trim().to_string(), cx),
+            "mcp-consent" => self.gw_op(GwOp::Consent, rest.trim().to_string(), cx),
+            "mcp-forget" => self.gw_op(GwOp::Forget, rest.trim().to_string(), cx),
             "add" => {
                 self.add_name
                     .update(cx, |t, cx| t.set_text(rest.trim(), cx));
@@ -370,6 +569,31 @@ impl PluginsEditor {
             _ => eprintln!("ccc2: unknown plugins command: {arg}"),
         }
         cx.notify();
+    }
+}
+
+/// gateway のサーバー 1 つへの操作。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GwOp {
+    Reconnect,
+    Consent,
+    Forget,
+}
+
+impl GwOp {
+    fn doing(self) -> &'static str {
+        match self {
+            GwOp::Reconnect => "つなぎ直しています…",
+            GwOp::Consent => "同意を始めています…",
+            GwOp::Forget => "認証をやり直しています…",
+        }
+    }
+    fn cannot(self) -> &'static str {
+        match self {
+            GwOp::Reconnect => "つなぎ直せません",
+            GwOp::Consent => "同意を始められません",
+            GwOp::Forget => "認証をやり直せません",
+        }
     }
 }
 
@@ -710,6 +934,161 @@ impl PluginsEditor {
     }
 }
 
+impl PluginsEditor {
+    /// 「MCP（gateway）」の小見出しの中身。
+    fn gateway_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let on = self.account.as_ref().is_some_and(|a| a.mcp_gateway);
+        let mut out = vec![
+            div()
+                .mt_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("MCP（gateway）")
+                .into_any_element(),
+            hint(
+                "使うと、plugin の同梱と profile/mcp.json の http の MCP を ccc2 の gateway 経由でつなぎます（トークンは ccc2 が Keychain に持ちます）。Main session・Epic Agent は起動し直すと効きます。切ると元の形（claude が直接つなぐ）に戻ります",
+            ),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(button(
+                    "pl-gw-toggle",
+                    if on {
+                        "gateway を使う: 入"
+                    } else {
+                        "gateway を使う: 切"
+                    },
+                    if on { theme::accent() } else { theme::dim() },
+                    cx.listener(|this, _, _, cx| this.toggle_gateway(cx)),
+                ))
+                .into_any_element(),
+        ];
+        match &self.gw {
+            None if on => out.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::danger())
+                            .child("gateway が動いていません"),
+                    )
+                    .child(button(
+                        "pl-gw-start",
+                        "起動する",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.start_gateway(cx)),
+                    ))
+                    .into_any_element(),
+            ),
+            None => {}
+            Some(st) => {
+                if !on {
+                    out.push(hint("（gateway はまだ動いています。少し後に止まります）"));
+                }
+                if st.servers.is_empty() {
+                    out.push(hint("（中継するサーバーはありません）"));
+                }
+                for (i, s) in st.servers.iter().enumerate() {
+                    out.push(self.gw_row(i, s, cx));
+                }
+            }
+        }
+        if let Some(url) = self.consent_url.lock().unwrap().clone() {
+            out.push(hint(
+                "ブラウザが開かないときは、次の URL を開いて同意し、戻った先の URL（つながらない画面になっても、アドレスの欄の URL）を貼り戻してください。",
+            ));
+            out.push(detail_box(&url));
+            out.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(360.)).child(self.finish_url.clone()))
+                    .child(button(
+                        "pl-gw-finish",
+                        "貼り戻す",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.finish_consent(cx)),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// gateway のサーバー 1 行（名前・先・状態・道具の数・操作）。
+    fn gw_row(&self, i: usize, s: &ServerStatus, cx: &mut Context<Self>) -> AnyElement {
+        use ccc2_gateway::Conn;
+        let label = s.key().label();
+        let color = match (&s.conn, &s.auth) {
+            (Conn::Unreachable { .. } | Conn::Unusable { .. }, _) => theme::danger(),
+            (_, Auth::RefreshFailed { .. }) => theme::danger(),
+            (_, a) if a.needs_human() => theme::warn(),
+            (Conn::Connected { .. }, _) => theme::ok(),
+            _ => theme::dim(),
+        };
+        // 1 行目: 名前・先・道具の数・操作。2 行目: 一言の状態
+        let mut r = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().font_family(theme::mono()).child(label.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child(s.host.clone()),
+            )
+            .when_some(s.tools, |d, n| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(format!("道具 {n}")),
+                )
+            });
+        let l = label.clone();
+        r = r.child(button(
+            &format!("pl-gw-reconnect-{i}"),
+            "つなぎ直す",
+            theme::dim(),
+            cx.listener(move |this, _, _, cx| this.gw_op(GwOp::Reconnect, l.clone(), cx)),
+        ));
+        let op = match s.auth {
+            Auth::NeedsConsent { .. } | Auth::Pending { .. } | Auth::RefreshFailed { .. } => {
+                Some((GwOp::Consent, "ブラウザで同意する", theme::accent()))
+            }
+            Auth::Ok { .. } => Some((GwOp::Forget, "認証をやり直す", theme::dim())),
+            _ => None,
+        };
+        if let Some((op, text, c)) = op {
+            let l = label;
+            r = r.child(button(
+                &format!("pl-gw-consent-{i}"),
+                text,
+                c,
+                cx.listener(move |this, _, _, cx| this.gw_op(op, l.clone(), cx)),
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme::card())
+            .child(r)
+            .child(div().text_xs().text_color(color).child(s.summary()))
+            .into_any_element()
+    }
+}
+
 impl Render for PluginsEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = self
@@ -729,7 +1108,7 @@ impl Render for PluginsEditor {
                 "Main session に「X の plugin を入れて・外して・一覧を見せて」と頼むと、ここに確認が出ます。承認すると ccc2 が入れ、束（写し）を作り直します。",
             ))
             .child(hint(
-                "いつ効くか: Epic Agent は次に起動するときから。動いている Main session は起動し直すと効きます（済んだ後に聞きます）。同梱の MCP は gateway ができるまで claude が直接つなぎます。",
+                "いつ効くか: Epic Agent は次に起動するときから。動いている Main session は起動し直すと効きます（済んだ後に聞きます）。同梱の MCP は、下の「MCP（gateway）」で gateway を使うと ccc2 が中継します。",
             ))
             .when_some(self.note.clone(), |d, (ok, s)| {
                 d.child(
@@ -822,5 +1201,6 @@ impl Render for PluginsEditor {
                         cx.listener(|this, _, _, cx| this.add_marketplace(cx)),
                     )),
             )
+            .children(self.gateway_section(cx))
     }
 }
