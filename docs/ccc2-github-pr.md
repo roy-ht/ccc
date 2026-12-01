@@ -62,7 +62,14 @@ ccc2 の設定の画面の「GitHub 連携」（アカウントのタブで選�
 - コマンドはシェルを通さず起動し、標準入力は閉じる。標準エラーを残すときはトークンの形を伏せる
 - トークンはメモリにだけ覚える。期限が分かるものは残り 10 分で取り直し、分からないものは 5 分（`command` は `cache_secs`）で捨てる
 - 401 は 1 度だけ取り直して送り直す。続けて 401 なら「再ログインが要る」にして、その取り方を使う読みを止め、Main session に 1 度知らせる。
-  直したら Project の編集の「取り方をやり直す」を押す
+  直したら「トークンを取り直す」を押す
+- 403 のうち、トークンの取り消し・組織の SSO（SAML）で止められたと分かるもの（文に `SAML`・`revoked`・`single sign-on` がある、
+  または `X-GitHub-SSO` の見出しがある）も、1 度だけ覚えたトークンを捨てて取り直して送り直す。取り直しても同じなら
+  「権限が足りません」に、組織の SSO の認可を済ませるか、トークンを取り直してから「トークンを取り直す」を押す案内を添える。
+  rate limit の 403 と、ふつうの権限の不足の 403（`Resource not accessible by integration` など）では取り直さない
+  （SAML の取り消しは 401 でなく 403 で返るので、401 だけを見ていると取り消されたトークンを期限まで使い続ける）
+- 「トークンを取り直す」は取り方の状態が「使えます」のままでも押せる。ブランチの画面の PR の欄・設定の GitHub 連携の取り方の行・
+  Project の編集にある。覚えたトークンを捨て、再ログインが要る印を消し、次に GitHub を読むときに取り直す（`HubCmd::Retry`）
 - 要る権限の目安: 読み = Pull requests: read（会話欄は Issues: read も）。返信 = Pull requests: write。解決 = Pull requests: write ＋ Contents: write（と言われている）。push = Contents: write
 
 ## 3. ghtkn の支え
@@ -153,7 +160,7 @@ Slack・macOS の通知には中身（ブランチ・PR・取り方の名前）�
 
 | 場所 | 中身 |
 |---|---|
-| `crates/ccc2-github/` | トークンの取り方（`source.rs`）・メモリの覚え（`tokens.rs`）・REST/GraphQL（`api.rs`。ETag・401 の取り直し・rate limit と権限の見分け）・ghtkn（`ghtkn.rs`。STATUS・pty の unlock・device flow の読み取り）・push（`push.rs`）。通信は `http::Transport` を通す（試験は `Recorded`） |
+| `crates/ccc2-github/` | トークンの取り方（`source.rs`）・メモリの覚え（`tokens.rs`）・REST/GraphQL（`api.rs`。ETag・401 とトークンの取り消しの 403 の取り直し・rate limit と権限の見分け）・ghtkn（`ghtkn.rs`。STATUS・pty の unlock・device flow の読み取り）・push（`push.rs`）。通信は `http::Transport` を通す（試験は `Recorded`） |
 | `crates/ccc2-relay/src/fetch.rs` | HTTPS の要求を 1 回送る（hyper ＋ rustls。https だけ・リダイレクトを追わない・本文の上限） |
 | `crates/ccc2-board/src/pr_verdict.rs` | レビューの判定のまとめ（人ごとの最新の判定・前に読んだときから増えた・変わったレビュー） |
 | `crates/ccc2-board/src/github.rs` | 移行の手順 23 の表: `projects.github`（設定の JSON）・`pr_reads`（読んだ PR）・`pr_threads`（ccc2 の中の番号・`notified`）・`pr_drafts`（下書き。`approved` は `approve_pr_drafts` だけ）。meta の頼み `github.refresh:`・`github.send:`・`github.create:` と取り方の状態 `github.source:` |

@@ -459,7 +459,7 @@ fn unauthorized_twice_marks_login_needed() {
             .unwrap()
             .contains("認証")
     );
-    // 人間が「やり直す」を押すと印が消える
+    // 人間が「トークンを取り直す」を押すと印が消える
     t.hub
         .shared
         .lock()

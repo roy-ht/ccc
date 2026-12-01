@@ -133,6 +133,27 @@ impl TokenSourcesEditor {
         ok
     }
 
+    /// 覚えたトークンを捨てて、次に要るときに取り直す（`HubCmd::Retry`。再ログインが要る印も消す）。
+    fn retry(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.note = Some(match crate::github::hub_of(&self.account) {
+            Some(h) => {
+                h.lock()
+                    .unwrap()
+                    .cmds
+                    .push(crate::github::HubCmd::Retry(name.to_string()));
+                (
+                    true,
+                    format!("{name}: 覚えたトークンを捨てました。次に GitHub を読むときに取り直します"),
+                )
+            }
+            None => (
+                false,
+                "このアカウントの GitHub 連携が動いていません（アカウントの画面を開いてから押してください）".into(),
+            ),
+        });
+        cx.notify();
+    }
+
     fn set(&self, e: &Entity<TextInput>, s: &str, cx: &mut Context<Self>) {
         e.update(cx, |i, cx| i.set_text(s, cx));
     }
@@ -244,6 +265,7 @@ impl TokenSourcesEditor {
         let rest = rest.trim();
         match cmd {
             "new" => self.open(None, cx),
+            "retry" => self.retry(rest, cx),
             "edit" => self.open(Some(rest.to_string()), cx),
             "kind" => {
                 if let Some(k) = KINDS.iter().find(|k| **k == rest) {
@@ -368,8 +390,17 @@ impl TokenSourcesEditor {
             ));
         }
         let a = n.clone();
-        let b = n;
+        let b = n.clone();
+        let c = n;
+        // 取り方が「使えます」のままでも、覚えたトークンを捨てて次に要るときに取り直す
+        // （外でトークンを取り消した・取り直したとき。SAML で取り消されたトークンは 403 になる）
         r.child(button(
+            &format!("tok-retry-{i}"),
+            "トークンを取り直す",
+            theme::dim(),
+            cx.listener(move |this, _, _, cx| this.retry(&c, cx)),
+        ))
+        .child(button(
             &format!("tok-edit-{i}"),
             "直す",
             theme::dim(),

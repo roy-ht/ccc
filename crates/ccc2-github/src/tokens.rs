@@ -23,7 +23,7 @@ pub enum SourceState {
         expires_at: Option<i64>,
         at: i64,
     },
-    /// 再ログインが要る（401 が続いた・ログインしていない）。人間が「やり直す」まで使わない
+    /// 再ログインが要る（401 が続いた・ログインしていない）。人間が「トークンを取り直す」を押すまで使わない
     NeedsLogin { message: String, at: i64 },
     /// ghtkn の agent の状態のせいで取れない（agent の支えで直せる）
     Ghtkn {
@@ -172,7 +172,7 @@ impl Tokens {
         );
     }
 
-    /// 人間が「やり直す」を押した: 印を消して、次に要るときに取り直す。
+    /// 人間が「トークンを取り直す」を押した: 印を消して、次に要るときに取り直す。
     pub fn reset(&self, name: &str) {
         self.invalidate(name);
         self.states.lock().unwrap().remove(name);

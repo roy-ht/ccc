@@ -865,3 +865,123 @@ fn app_jwt_rejects_bad_keys() {
         .is_err()
     );
 }
+
+const SAML_403: &str = r#"{"message":"Resource protected by organization SAML enforcement. Your token's access was revoked by the organization."}"#;
+
+#[test]
+fn revoked_token_403_is_retried_once_with_a_new_token() {
+    let url = "https://api.github.com/repos/example-org/example-repo/pulls/19";
+    // 403（SAML の取り消し）→ 捨てて取り直す → 通る
+    let t = Recorded::new();
+    t.reply(Method::Get, url, Response::json(403, SAML_403, &[]));
+    t.reply(Method::Get, url, Response::json(200, PR_JSON, &[]));
+    let auth = FakeAuth::new(&[TOKEN, TOKEN2]);
+    let etags = Etags::new();
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
+    assert!(api.pull(&repo(), 19).is_ok());
+    assert_eq!(auth.invalidated.get(), 1);
+    assert!(!auth.login.get());
+    assert_eq!(t.sent().len(), 2);
+
+    // 取り直しても 403 → Forbidden（同じ形で何度も試さない）。案内に取り直すことを書き、トークンは出さない
+    let t = Recorded::new();
+    t.reply(Method::Get, url, Response::json(403, SAML_403, &[]));
+    t.reply(Method::Get, url, Response::json(403, SAML_403, &[]));
+    let auth = FakeAuth::new(&[TOKEN, TOKEN2]);
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
+    let e = api.pull(&repo(), 19).unwrap_err();
+    assert!(matches!(e, ApiError::Forbidden { .. }), "{e:?}");
+    assert_eq!(auth.invalidated.get(), 1);
+    assert_eq!(t.sent().len(), 2);
+    let text = e.to_string();
+    assert!(text.contains("SSO") && text.contains("取り直す"), "{text}");
+    assert!(!text.contains(TOKEN) && !text.contains(TOKEN2));
+
+    // X-GitHub-SSO の見出しだけでも取り直す
+    let t = Recorded::new();
+    t.reply(
+        Method::Get,
+        url,
+        Response::json(
+            403,
+            r#"{"message":"Forbidden"}"#,
+            &[(
+                "X-GitHub-SSO",
+                "required; url=https://github.com/orgs/example-org/sso",
+            )],
+        ),
+    );
+    t.reply(Method::Get, url, Response::json(200, PR_JSON, &[]));
+    let auth = FakeAuth::new(&[TOKEN, TOKEN2]);
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
+    assert!(api.pull(&repo(), 19).is_ok());
+    assert_eq!(auth.invalidated.get(), 1);
+}
+
+#[test]
+fn plain_forbidden_and_rate_limit_403_are_not_retried() {
+    let url = "https://api.github.com/repos/example-org/example-repo/pulls/19";
+    for res in [
+        // ふつうの権限の不足
+        Response::json(
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#,
+            &[],
+        ),
+        // rate limit（文に revoked などが無くても、見出しで rate limit と分かる）
+        Response::json(
+            403,
+            r#"{"message":"API rate limit exceeded"}"#,
+            &[
+                ("x-ratelimit-remaining", "0"),
+                ("x-ratelimit-reset", "2000"),
+            ],
+        ),
+    ] {
+        let t = Recorded::new();
+        t.reply(Method::Get, url, res);
+        t.reply(Method::Get, url, Response::json(200, PR_JSON, &[]));
+        let auth = FakeAuth::new(&[TOKEN, TOKEN2]);
+        let etags = Etags::new();
+        let api = Api {
+            transport: &t,
+            auth: &auth,
+            etags: &etags,
+            now_ms: 0,
+        };
+        let e = api.pull(&repo(), 19).unwrap_err();
+        assert!(
+            matches!(e, ApiError::Forbidden { .. } | ApiError::RateLimited { .. }),
+            "{e:?}"
+        );
+        assert_eq!(auth.invalidated.get(), 0);
+        assert_eq!(t.sent().len(), 1);
+        assert!(!e.to_string().contains("SSO"));
+    }
+}
+
+#[test]
+fn token_revoked_matches_only_revocation_messages() {
+    assert!(crate::api::token_revoked(SAML_403));
+    assert!(!crate::api::token_revoked(
+        "Resource not accessible by integration"
+    ));
+    assert!(!crate::api::token_revoked(
+        "Must have admin rights to Repository."
+    ));
+}

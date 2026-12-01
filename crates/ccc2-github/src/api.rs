@@ -3,6 +3,8 @@
 //! - 読みは ETag を覚えて `If-None-Match` を付ける（304 は rate limit に数えない）
 //! - 401 は 1 度だけトークンを取り直して送り直す。それでも 401 なら再ログインが要る印を付ける（3.3 章）
 //! - 403・429 は rate limit か権限の不足かを見分ける（3.4・3.6 章）
+//! - 403 のうち、トークンが取り消された・組織の SSO（SAML）で止められたと分かるものは、401 と同じく
+//!   1 度だけトークンを捨てて取り直して送り直す（ふつうの権限の不足では取り直さない）
 //! - エラーの文にトークン・Authorization を入れない
 
 use crate::http::{Method, Request, Response, Transport};
@@ -13,10 +15,18 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+/// 403 の文が、トークンの取り消し・組織の SSO（SAML）で止められたことを示すか
+/// （例: "Resource protected by organization SAML enforcement. Your token's access was revoked…"）。
+/// ふつうの権限の不足（"Resource not accessible by integration" など）は当たらない。
+pub fn token_revoked(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    m.contains("saml") || m.contains("revoked") || m.contains("single sign-on")
+}
+
 /// トークンの出し入れ（取り方の名前ごと。試験では差し替える）。
 pub trait Auth {
     fn token(&self) -> Result<Token, ApiError>;
-    /// 401 を受けた: 覚えたトークンを捨てる
+    /// 401（またはトークンの取り消しの 403）を受けた: 覚えたトークンを捨てる
     fn invalidate(&self);
     /// 取り直しても 401: 再ログインが要る
     fn needs_login(&self);
@@ -62,6 +72,14 @@ impl std::fmt::Display for ApiError {
                 write!(f, "権限が足りません（{message}）")?;
                 if let Some(n) = needed {
                     write!(f, "。要る権限: {n}")?;
+                }
+                if token_revoked(message) {
+                    write!(
+                        f,
+                        "。トークンが取り消されたか、組織の SSO（SAML）の認可が済んでいません。\
+                         組織の SSO の認可を済ませるか、トークンを取り直して（ghtkn なら ghtkn auth）から、\
+                         画面の「トークンを取り直す」を押してください"
+                    )?;
                 }
                 Ok(())
             }
@@ -253,7 +271,7 @@ impl<'a> Api<'a> {
         }
     }
 
-    /// 送る（401 なら 1 度だけ取り直して送り直す）。2xx・304 以外はエラーにする。
+    /// 送る（401 と、トークンの取り消しの 403 なら 1 度だけ取り直して送り直す）。2xx・304 以外はエラーにする。
     fn send(
         &self,
         method: Method,
@@ -287,7 +305,18 @@ impl<'a> Api<'a> {
             if (200..300).contains(&res.status) || res.status == 304 {
                 return Ok((res, token));
             }
-            return Err(self.error(&res));
+            let err = self.error(&res);
+            // 取り消されたトークン（SAML の取り消しなど）を期限まで使い続けないよう、1 度だけ取り直す。
+            // rate limit は `error` が先に見分けるので、ここに来るのは rate limit でない 403 だけ
+            if !retried
+                && let ApiError::Forbidden { message, .. } = &err
+                && (token_revoked(message) || res.header("x-github-sso").is_some())
+            {
+                self.auth.invalidate();
+                retried = true;
+                continue;
+            }
+            return Err(err);
         }
     }
 

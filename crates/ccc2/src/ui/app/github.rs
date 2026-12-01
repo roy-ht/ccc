@@ -270,7 +270,21 @@ impl BoardApp {
                     ccc2_mcp::github::ago(read.as_ref().and_then(|r| r.read_at)),
                     g.source()
                 )));
+            let src = g.source().to_string();
             r = r.child(div().flex_1()).child(button(
+                &format!("gh-token-retry-{id}"),
+                "トークンを取り直す",
+                theme::dim(),
+                // 取り方が「使えます」のままでも押せる（外でトークンを取り消した・SSO の認可を済ませたとき）
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(h) = hub_of(&this.account.id) {
+                        h.lock().unwrap().cmds.push(HubCmd::Retry(src.clone()));
+                    }
+                    this.flash("覚えたトークンを捨てました。次に読むときに取り直します");
+                    cx.notify();
+                }),
+            ));
+            r = r.child(button(
                 &format!("gh-refresh-{id}"),
                 if waiting {
                     "読み直しを待っています"
@@ -951,7 +965,7 @@ impl BoardApp {
                 })
                 .child(button(
                     "pf-gh-retry",
-                    "取り方をやり直す",
+                    "トークンを取り直す",
                     theme::dim(),
                     cx.listener(move |this, _, _, cx| {
                         if let Some(h) = hub_of(&this.account.id) {

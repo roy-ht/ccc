@@ -448,7 +448,7 @@ impl Hub {
                     "ccc2 の画面の設定の GitHub の欄で、ghtkn の agent の状態を確かめてください"
                         .into()
                 }
-                _ => "画面の設定の GitHub の欄で「やり直す」を押してください".into(),
+                _ => "画面の設定の GitHub の欄で「トークンを取り直す」を押してください".into(),
             };
             self.post(
                 ccc_msg(
