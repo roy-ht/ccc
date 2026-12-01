@@ -22,7 +22,7 @@ pub mod webhook;
 pub use hub::{Event, Hub, socket_path};
 pub use proxy::{
     Relay, Roots, SYSTEM_CERT_FILE, Sink, UNTRUSTED_UPSTREAM, Upstream, count_certs, start,
-    system_root_files,
+    system_root_files, tls_config,
 };
 pub use sse::Delta;
 pub use tool::{Choice, Question, ToolDetail};

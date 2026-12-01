@@ -230,7 +230,7 @@ fn server_config(certs: &Certs) -> std::io::Result<rustls::ServerConfig> {
 }
 
 /// 上流へつなぐ TLS の設定（`roots` の CA で証明書を確かめる。webhook.rs と共有する）。
-pub(crate) fn tls_config(roots: Roots) -> std::io::Result<rustls::ClientConfig> {
+pub fn tls_config(roots: Roots) -> std::io::Result<rustls::ClientConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

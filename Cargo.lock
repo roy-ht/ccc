@@ -830,6 +830,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccc2-gateway"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "ccc2-relay",
+ "ccc2-secrets",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "ccc2-github"
 version = "0.1.0"
 dependencies = [
