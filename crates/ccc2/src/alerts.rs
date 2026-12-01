@@ -89,6 +89,7 @@ pub fn sentence(account: &str, ev: NotifyEvent, s: &Subject) -> String {
             E::AuthExpired => "認証が切れて停止中（ログインが要る）".to_string(),
             E::GithubAuth => "GitHub の認証が要ります".to_string(),
             E::GithubApproval => "PR の送信の承認待ち".to_string(),
+            E::McpAuth => "MCP の同意が要ります（設定 → plugin の MCP の欄）".to_string(),
             _ => ev.label().to_string(),
         },
     };

@@ -28,6 +28,7 @@ text_enum!(NotifyEvent {
     AuthExpired => "auth_expired", "認証切れ";
     GithubAuth => "github_auth", "GitHub の認証";
     GithubApproval => "github_approval", "PR の送信の承認待ち";
+    McpAuth => "mcp_auth", "MCP の同意";
 });
 
 impl NotifyEvent {

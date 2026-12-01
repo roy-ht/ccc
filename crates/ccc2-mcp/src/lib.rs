@@ -6,6 +6,7 @@
 
 pub mod features;
 mod forms;
+mod gateway;
 pub mod github;
 mod memory;
 mod peers;
@@ -68,6 +69,7 @@ impl Server {
                 if self.peers().is_some() {
                     t.extend(peers::list());
                     t.extend(plugins::list());
+                    t.extend(gateway::list());
                 }
                 Ok(json!({"tools": t}))
             }
@@ -101,6 +103,10 @@ impl Server {
                     .or_else(|| {
                         self.peers()
                             .and_then(|p| plugins::call(&self.board, p, name, &args))
+                    })
+                    .or_else(|| {
+                        self.peers()
+                            .and_then(|p| gateway::call(&self.board, p, name, &args))
                     })
                     .unwrap_or_else(|| {
                         tools::call(&self.board, &self.seen, &self.role, name, &args)

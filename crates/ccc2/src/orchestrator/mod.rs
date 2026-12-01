@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 mod alerts;
 mod epics;
+mod gateway_watch;
 mod login;
 mod merges;
 mod notify;
@@ -200,6 +201,8 @@ pub struct Orchestrator {
     last_stray_patrol: Option<Instant>,
     /// 次の機会に ccc2 の外の worktree を見回る（Epic の worktree を片付けたときなど）
     stray_wanted: bool,
+    /// MCP の gateway の見張り（gateway_watch.rs）
+    gw: gateway_watch::GwWatch,
     /// 見回りのスレッドが動いている
     stray_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 中に別の worktree があって、片付けを待っている Epic
@@ -477,6 +480,7 @@ impl Orchestrator {
             last_tidy: None,
             // 起動して 1 分ほど経ってから最初に見回る（動いているエージェントを読み終えてから）
             last_stray_patrol: Instant::now().checked_sub(Duration::from_secs(3600 - 60)),
+            gw: Default::default(),
             stray_wanted: false,
             stray_busy: Default::default(),
             base_tried: HashSet::new(),
@@ -636,6 +640,8 @@ impl Orchestrator {
         self.settle_base_branches();
         // マージの順番待ち・載せ替えは実行基盤を使わないので、つながっていなくても行う
         self.process_merges();
+        // MCP の gateway（動いていなければ起動し直す・同意が要るサーバーを知らせる）
+        self.watch_gateway();
         // 人間への通知は Task Board だけを使うので、実行基盤につながっていなくても行う
         self.alerts();
         let Some(c) = self.connect() else { return };

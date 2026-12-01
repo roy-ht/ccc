@@ -64,7 +64,7 @@ pub(super) fn is_resolved(board: &Board, n: &Notification, now: i64) -> bool {
                     .is_none_or(|w| !std::path::Path::new(w).exists())
         }),
         // このスレッドが直接片付ける（Main の状態・認証）。結果のお知らせはすぐ片付ける
-        E::MainBlocked | E::AuthExpired | E::GithubAuth | E::GithubApproval => false,
+        E::MainBlocked | E::AuthExpired | E::GithubAuth | E::GithubApproval | E::McpAuth => false,
         E::BundleDone | E::BundleFailed => true,
     }
 }

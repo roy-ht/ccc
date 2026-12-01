@@ -1007,6 +1007,11 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
   - 要らなくなった確認は plugin_request_withdraw で取り下げます。
 - plugin にはレベルがあり、アカウントのレベルより高い plugin は一覧にも検索にも出ません。
 
+## MCP の gateway（同意・つなぎ直し）
+- アカウントの設定で gateway を使うと、plugin の同梱と profile/mcp.json の http の MCP は ccc2 が中継し、トークンは ccc2 だけが持ちます（道具の名前は mcp__plugin_<plugin>_<サーバー>__* のまま）。claude の authenticate の道具は出ません。
+- 状態は mcp_status で読みます。[ccc] で「同意が要ります」と届いたら、人間に「設定 → plugin の MCP の欄で『ブラウザで同意する』を押してください」と伝えます。自分から頼むときは mcp_auth_request(server, reason) で知らせを出します。同意・URL・トークンをあなたが扱うことはありません。
+- 同意が済んだ知らせが届いたら、その MCP を待っていたエージェントに続きを促します。つながらない先は ccc2 が間を空けてつなぎ直します。
+
 ## 記憶
 - あなたは起動し直すたびに新しい会話で始まります（前の会話は続きません）。続きに要ることは ccc2 の記憶に置きます。起動のときに、決まりごと・短期の記憶・直近の会話が、この指示の後の「記憶」に渡されます。
 - 決まりごと（長く守る約束）は必ず守ります。アカウント共通（c<番号>）とこのアカウント（a<番号>）があり、rules で一覧を見られます。人間が画面で変えると [ccc] の知らせで変わったもの（直した・足した・消した番号と本文）が届くので、それに従います（知らせを取り逃がしたときなどは全部の一覧が届きます）。
@@ -1567,6 +1572,9 @@ mod tests {
             "plugin_install_request(plugin, to, reason)",
             "plugin_remove_request(plugin, reason)",
             "あなたは起動し直しを決めず",
+            // MCP の gateway（同意は人間が画面のボタンで行う）
+            "mcp_auth_request(server, reason)",
+            "mcp_status",
         ] {
             assert!(MAIN_PROMPT.contains(w), "Main の役割の説明に「{w}」が無い");
         }
