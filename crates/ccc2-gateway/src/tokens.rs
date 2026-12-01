@@ -40,6 +40,9 @@ pub struct Entry {
     /// access token の期限（ミリ秒）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// 取ったときの寿命（ミリ秒。寿命の短いトークンを取り直す間合いに使う）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// 認可サーバー（issuer）と token の口
@@ -81,6 +84,8 @@ pub struct Tokens {
     backend: Arc<dyn Backend>,
     item: String,
     cache: Arc<Mutex<Option<File>>>,
+    /// 読む・書き換える・Keychain に書くの間を 1 つにする（同時に書いて片方を消さない）
+    write: Arc<Mutex<()>>,
 }
 
 impl fmt::Debug for Tokens {
@@ -107,6 +112,7 @@ impl Tokens {
             backend,
             item: item_name(account),
             cache: Arc::new(Mutex::new(None)),
+            write: Arc::new(Mutex::new(())),
         }
     }
 
@@ -142,6 +148,7 @@ impl Tokens {
 
     /// 書き換える（Keychain にも書く）。
     pub fn update(&self, key: &str, f: impl FnOnce(&mut Entry)) -> Result<(), StoreError> {
+        let _w = self.write.lock().unwrap();
         let mut file = self.load()?;
         f(file.servers.entry(key.to_string()).or_default());
         self.store(file)
@@ -149,6 +156,7 @@ impl Tokens {
 
     /// トークンだけを消す（client の登録は残す）。認証のやり直しで使う。
     pub fn forget(&self, key: &str) -> Result<(), StoreError> {
+        let _w = self.write.lock().unwrap();
         let mut file = self.load()?;
         if let Some(e) = file.servers.get_mut(key) {
             e.access_token = None;

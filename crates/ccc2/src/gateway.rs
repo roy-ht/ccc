@@ -350,9 +350,11 @@ fn serve(id: &str) -> i32 {
         );
         let reload: control::Reload = {
             let id = id_s.clone();
-            Arc::new(move || match load_account(&id) {
-                Ok((a, p)) => defs(&p, &a, fixed_level(&id)),
-                Err(_) => vec![],
+            // 設定・保存場所を読めなければ None（全部を「外した」にしない）
+            Arc::new(move || {
+                let (a, p) = load_account(&id).ok()?;
+                ccc2_board::plugins::root_of(&p.dir)?;
+                Some(defs(&p, &a, fixed_level(&id)))
             })
         };
         let sock = ccc2_gateway::socket_path(&paths.dir);
@@ -380,13 +382,15 @@ fn serve(id: &str) -> i32 {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                let still = load_account(&id).is_ok_and(|(a, _)| a.mcp_gateway);
-                if !still {
+                // 止めるのは、設定を読めて、切られた（かアカウントが消えた）ときだけ（書き換えの途中で読めないときは続ける）
+                let off = Config::load()
+                    .is_ok_and(|c| !c.accounts.iter().any(|a| a.id == id && a.mcp_gateway));
+                if off {
                     eprintln!("ccc2 gateway: 設定で切られたので止めます");
                     std::process::exit(0);
                 }
                 let r = reload.clone();
-                if let Ok(d) = tokio::task::spawn_blocking(move || r()).await {
+                if let Ok(Some(d)) = tokio::task::spawn_blocking(move || r()).await {
                     gw.set_servers(d).await;
                 }
             }
@@ -523,9 +527,17 @@ pub fn command(args: &[String]) -> i32 {
 /// `ccc2 exec --gateway <アカウントの保存場所>`: claude に渡す gateway の環境変数（ポート・鍵・エージェント）。
 /// 動いていなければ、つながらないポートを入れる（`${…}` の文字のまま送らない。claude は「つながらない」と出す）。
 pub fn exec_env(account_dir: &Path, agent: &str) -> Vec<(String, String)> {
+    // ポートと鍵は起動し直しても保つので、落ちている間でも前のものを渡す（見張りが起動し直せば、claude が自分でつなぎ直す）
     let (port, key) = match State::read(account_dir) {
-        Some(s) if ccc2_gateway::alive(s.pid) => (s.port.to_string(), s.key),
-        _ => {
+        Some(s) => {
+            if !ccc2_gateway::alive(s.pid) {
+                eprintln!(
+                    "[ccc2] MCP の gateway が止まっています（ccc2 が起動し直すとつながります）"
+                );
+            }
+            (s.port.to_string(), s.key)
+        }
+        None => {
             eprintln!("[ccc2] MCP の gateway が動いていません（gateway の MCP はつながりません）");
             ("9".to_string(), "none".to_string())
         }

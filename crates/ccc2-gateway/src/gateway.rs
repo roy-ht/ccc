@@ -38,6 +38,8 @@ pub const MAX_RESPONSE: usize = 50 * 1024 * 1024;
 const MAX_REQUEST: usize = 16 * 1024 * 1024;
 /// 期限の何ミリ秒前に取り直すか。
 const REFRESH_BEFORE_MS: i64 = 10 * 60 * 1000;
+/// 中継する要求の応答の見出しを待つ上限（長い道具の呼び出しのため長め。claude の側の上限が先に効く）。
+const CALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// つながらないときの待ち（回数ごと。最後の値を繰り返す）。
 const BACKOFF_SECS: &[i64] = &[5, 15, 30, 60, 120, 300];
 /// 使われていないセッションを片付けるまで。
@@ -78,6 +80,8 @@ struct Server {
     def: ServerDef,
     rt: Mutex<Runtime>,
     refresh_lock: tokio::sync::Mutex<()>,
+    /// 見回りの試しが動いている
+    probing: AtomicBool,
 }
 
 impl Server {
@@ -100,7 +104,8 @@ struct Session {
     agent: String,
     attached: tokio::sync::Mutex<Option<Attached>>,
     streams: Mutex<Vec<mpsc::Sender<Bytes>>>,
-    pump: AtomicBool,
+    /// 先の GET の流れを claude へつなぐ処理（動いていれば Some）
+    pump: Mutex<Option<tokio::task::JoinHandle<()>>>,
     last_used: Mutex<i64>,
 }
 
@@ -150,6 +155,26 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub struct Gateway {
     inner: Arc<Inner>,
+}
+
+/// refresh の結果。
+enum Refreshed {
+    Done,
+    /// 認可サーバーが断った（トークンは捨てた。人間の同意が要る）
+    Rejected,
+    /// refresh token・client が無い
+    NoToken,
+    /// つながらない・保管に書けない（トークンは残す。間を空けて試し直す）
+    Unavailable(String),
+}
+
+/// 期限が近いか（10 分前か、寿命の短いトークンは寿命の半分を過ぎたら）。
+fn refresh_due(e: &crate::tokens::Entry, now: i64) -> bool {
+    let before = e
+        .lifetime_ms
+        .map(|l| (l / 2).min(REFRESH_BEFORE_MS))
+        .unwrap_or(REFRESH_BEFORE_MS);
+    e.refresh_token.is_some() && e.expires_at.is_some_and(|x| x - now < before)
 }
 
 /// 先へつなげない理由。
@@ -481,7 +506,29 @@ impl Gateway {
             .cloned()
             .collect();
         for s in list {
-            *s.attached.lock().await = None;
+            self.detach(&s).await;
+        }
+    }
+
+    /// 先のセッションを外す: 先からの知らせの流れを止め、先へ DELETE を送る（待たない）。
+    async fn detach(&self, s: &Arc<Session>) {
+        let old = s.attached.lock().await.take();
+        if let Some(h) = s.pump.lock().unwrap().take() {
+            h.abort();
+        }
+        if let (Some(att), Some(srv)) = (old, self.server(&s.key))
+            && att.sid.is_some()
+            && att.fingerprint == srv.def.fingerprint
+        {
+            let g = self.clone();
+            tokio::spawn(async move {
+                let h = g.up_headers(&srv, None, att.sid.as_deref());
+                let _ = g
+                    .inner
+                    .up
+                    .fetch(Method::DELETE, &srv.def.url, h, Bytes::new(), 64 * 1024)
+                    .await;
+            });
         }
     }
 
@@ -552,19 +599,10 @@ impl Gateway {
         let client = match client {
             Some(c) => c,
             None => {
-                let c = oauth::register(&self.inner.up, &d, &redirect)
+                // 保管には同意が済んだときに書く（今の refresh token は前の client のものなので、途中で書き換えない）
+                oauth::register(&self.inner.up, &d, &redirect)
                     .await
-                    .map_err(|e| e.to_string())?;
-                let (c2, iss, tep) = (c.clone(), d.issuer.clone(), d.token_endpoint.clone());
-                self.inner
-                    .tokens
-                    .update(&tk, move |e| {
-                        e.client = Some(c2);
-                        e.issuer = iss;
-                        e.token_endpoint = tep;
-                    })
-                    .map_err(|e| e.to_string())?;
-                c
+                    .map_err(|e| e.to_string())?
             }
         };
         let (verifier, challenge) = oauth::pkce();
@@ -663,6 +701,7 @@ impl Gateway {
         pending: Option<&PendingAuth>,
     ) -> Result<(), String> {
         let expires_at = t.expires_in.map(|s| now_ms() + s * 1000);
+        let lifetime = t.expires_in.map(|s| s * 1000);
         let t = t.clone();
         let p = pending.map(|p| {
             (
@@ -679,6 +718,7 @@ impl Gateway {
                     e.refresh_token = t.refresh_token;
                 }
                 e.expires_at = expires_at;
+                e.lifetime_ms = lifetime;
                 if t.scope.is_some() {
                     e.scope = t.scope;
                 }
@@ -700,17 +740,17 @@ impl Gateway {
         self.inner.tokens.get(&srv.token_key())?.access_token
     }
 
-    /// refresh token で取り直す。済めば true。
-    async fn refresh(&self, srv: &Arc<Server>) -> bool {
+    /// refresh token で取り直す。
+    async fn refresh(&self, srv: &Arc<Server>) -> Refreshed {
         let _g = srv.refresh_lock.lock().await;
         let Some(e) = self.inner.tokens.get(&srv.token_key()) else {
-            return false;
+            return Refreshed::NoToken;
         };
         let (Some(rt), Some(client)) = (e.refresh_token.clone(), e.client.clone()) else {
-            return false;
+            return Refreshed::NoToken;
         };
         if e.token_endpoint.is_empty() {
-            return false;
+            return Refreshed::NoToken;
         }
         match oauth::refresh(
             &self.inner.up,
@@ -723,28 +763,30 @@ impl Gateway {
         {
             Ok(t) => {
                 srv.rt.lock().unwrap().refresh_fails = 0;
-                let ok = self.store_tokens(srv, &t, None).is_ok();
-                if ok {
-                    eprintln!("ccc2 gateway: {} のトークンを取り直しました", srv.def.key);
+                match self.store_tokens(srv, &t, None) {
+                    Ok(()) => {
+                        eprintln!("ccc2 gateway: {} のトークンを取り直しました", srv.def.key);
+                        Refreshed::Done
+                    }
+                    Err(e) => Refreshed::Unavailable(e),
                 }
-                ok
             }
             Err(OAuthError::Rejected(r)) => {
                 let _ = self.inner.tokens.forget(&srv.token_key());
                 srv.rt.lock().unwrap().auth = Auth::NeedsConsent { reason: r };
                 self.save_status();
-                false
+                Refreshed::Rejected
             }
             Err(OAuthError::Unavailable(r)) => {
                 let mut rt = srv.rt.lock().unwrap();
                 rt.refresh_fails += 1;
                 rt.auth = Auth::RefreshFailed {
-                    reason: r,
+                    reason: r.clone(),
                     retry_at: now_ms() + backoff_ms(rt.refresh_fails),
                 };
                 drop(rt);
                 self.save_status();
-                false
+                Refreshed::Unavailable(r)
             }
         }
     }
@@ -867,9 +909,7 @@ impl Gateway {
         }
         // 期限が近ければ先に取り直す
         if let Some(e) = self.inner.tokens.get(&srv.token_key())
-            && e.refresh_token.is_some()
-            && e.expires_at
-                .is_some_and(|x| x - now_ms() < REFRESH_BEFORE_MS)
+            && refresh_due(&e, now_ms())
         {
             self.refresh(srv).await;
         }
@@ -899,8 +939,17 @@ impl Gateway {
                     .get(header::WWW_AUTHENTICATE)
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_string);
-                if attempt == 0 && self.refresh(srv).await {
-                    continue;
+                if attempt == 0 {
+                    match self.refresh(srv).await {
+                        Refreshed::Done => continue,
+                        // つながらないだけならトークンは残し、同意は頼まない
+                        Refreshed::Unavailable(r) => {
+                            return Err(Why::Unreachable(format!(
+                                "トークンを取り直せません（{r}）"
+                            )));
+                        }
+                        Refreshed::Rejected | Refreshed::NoToken => {}
+                    }
                 }
                 return Err(self.mark_consent(srv, www));
             }
@@ -1041,8 +1090,7 @@ impl Gateway {
         for srv in self.servers() {
             // 期限の近いトークンを取り直す
             if let Some(e) = self.inner.tokens.get(&srv.token_key())
-                && e.refresh_token.is_some()
-                && e.expires_at.is_some_and(|x| x - now < REFRESH_BEFORE_MS)
+                && refresh_due(&e, now)
             {
                 let wait = matches!(&srv.rt.lock().unwrap().auth, Auth::RefreshFailed { retry_at, .. } if now < *retry_at);
                 if !wait {
@@ -1056,8 +1104,13 @@ impl Gateway {
                 matches!(&rt.conn, Conn::Unreachable { retry_at, .. } if now >= *retry_at)
                     || matches!(&rt.auth, Auth::RefreshFailed { retry_at, .. } if now >= *retry_at)
             };
-            if retry {
-                self.probe(&srv.def.key).await;
+            // 試しは別に走らせる（応答の無い先が他のサーバーの取り直しを止めないように。同じサーバーは二重に試さない）
+            if retry && !srv.probing.swap(true, Ordering::SeqCst) {
+                let (g, srv) = (self.clone(), srv.clone());
+                tokio::spawn(async move {
+                    g.probe(&srv.def.key).await;
+                    srv.probing.store(false, Ordering::SeqCst);
+                });
             }
         }
         // GET の流れの生存確認と、使われていないセッションの片付け
@@ -1161,12 +1214,14 @@ impl Gateway {
 
     /// 先の GET の流れ（先からの知らせ）を claude の流れへつなぐ。
     fn start_pump(&self, s: &Arc<Session>, from: HeaderMap) {
-        if s.pump.swap(true, Ordering::SeqCst) {
+        let mut slot = s.pump.lock().unwrap();
+        if slot.as_ref().is_some_and(|h| !h.is_finished()) {
             return;
         }
         let g = self.clone();
-        let s = s.clone();
-        tokio::spawn(async move {
+        let s2 = s.clone();
+        *slot = Some(tokio::spawn(async move {
+            let s = s2;
             let att = s.attached.lock().await.clone();
             let srv = g.server(&s.key);
             if let (Some(att), Some(srv)) = (att, srv)
@@ -1199,8 +1254,7 @@ impl Gateway {
                     }
                 }
             }
-            s.pump.store(false, Ordering::SeqCst);
-        });
+        }));
     }
 
     async fn delete(&self, req: Request<Incoming>) -> Response<GwBody> {
@@ -1303,7 +1357,7 @@ impl Gateway {
             agent,
             attached: tokio::sync::Mutex::new(None),
             streams: Mutex::new(vec![]),
-            pump: AtomicBool::new(false),
+            pump: Mutex::new(None),
             last_used: Mutex::new(now_ms()),
         });
         let Some(srv) = self.server(&key) else {
@@ -1425,15 +1479,20 @@ impl Gateway {
             let r = match self
                 .inner
                 .up
-                .send(Method::POST, &srv.def.url, h, body.clone())
+                .send_within(Method::POST, &srv.def.url, h, body.clone(), CALL_TIMEOUT)
                 .await
             {
                 Ok(r) => r,
+                // 1 つの呼び出しの時間切れは、その呼び出しのエラーだけにする（サーバー全体を「つながらない」にしない）
+                Err(UpError::Timeout) => {
+                    let w = Why::Unreachable("応答がありません（時間切れ）".into());
+                    return self.local(s, Some(srv), method, id, &w);
+                }
                 Err(e) => {
                     let w = self.mark_unreachable(srv, e.to_string());
                     if e == UpError::Connect {
                         // 先が起動し直したかもしれない: 次は張り直す
-                        *s.attached.lock().await = None;
+                        self.detach(s).await;
                     }
                     return self.local(s, Some(srv), method, id, &w);
                 }
@@ -1445,17 +1504,25 @@ impl Gateway {
                     .get(header::WWW_AUTHENTICATE)
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_string);
-                if attempt == 0 && self.refresh(srv).await {
-                    continue;
+                if attempt == 0 {
+                    match self.refresh(srv).await {
+                        Refreshed::Done => continue,
+                        // つながらないだけならトークンは残し、同意は頼まない
+                        Refreshed::Unavailable(r) => {
+                            let w = Why::Unreachable(format!("トークンを取り直せません（{r}）"));
+                            return self.local(s, Some(srv), method, id, &w);
+                        }
+                        Refreshed::Rejected | Refreshed::NoToken => {}
+                    }
                 }
                 let _ = self.inner.tokens.forget(&srv.token_key());
                 let w = self.mark_consent(srv, www);
-                *s.attached.lock().await = None;
+                self.detach(s).await;
                 return self.local(s, Some(srv), method, id, &w);
             }
             if status == StatusCode::NOT_FOUND && att.sid.is_some() && attempt == 0 {
                 // 先のセッションが切れた: 張り直してやり直す
-                *s.attached.lock().await = None;
+                self.detach(s).await;
                 continue;
             }
             if status.is_server_error() {
@@ -1513,6 +1580,7 @@ impl Server {
         let s = Server {
             rt: Mutex::new(Runtime::default()),
             refresh_lock: tokio::sync::Mutex::new(()),
+            probing: AtomicBool::new(false),
             def,
         };
         if let Some(r) = &s.def.unusable {

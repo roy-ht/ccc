@@ -19,8 +19,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// 台帳・選びから定義を作り直す関数（ccc2 が渡す）。
-pub type Reload = Arc<dyn Fn() -> Vec<ServerDef> + Send + Sync>;
+/// 台帳・選びから定義を作り直す関数（ccc2 が渡す）。設定を読めなければ None（サーバーはそのまま）。
+pub type Reload = Arc<dyn Fn() -> Option<Vec<ServerDef>> + Send + Sync>;
 
 /// 待ち受ける（このタスクは gateway と同じだけ生きる）。`on_stop` は `stop` を受けたときに呼ぶ。
 pub async fn serve(
@@ -91,7 +91,8 @@ async fn answer(gw: &Gateway, reload: &Reload, req: &Value) -> Value {
                 let r = reload.clone();
                 let defs = tokio::task::spawn_blocking(move || r())
                     .await
-                    .map_err(|_| "読み直せません".to_string())?;
+                    .map_err(|_| "読み直せません".to_string())?
+                    .ok_or("設定を読めません（サーバーはそのままにしました）")?;
                 gw.set_servers(defs).await;
                 Ok(serde_json::to_value(gw.status()).unwrap_or_default())
             }

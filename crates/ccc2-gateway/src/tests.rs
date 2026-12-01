@@ -36,6 +36,8 @@ struct Fake {
     valid: Vec<String>,
     refresh: Vec<String>,
     reject_refresh: bool,
+    /// トークンの口が 503 を返す（認可サーバーが一時的に落ちた）
+    token_down: bool,
     codes: HashMap<String, String>,
     clients: Vec<String>,
     expires_in: i64,
@@ -180,6 +182,9 @@ impl FakeServer {
                 let q: HashMap<String, String> =
                     url::form_urlencoded::parse(&body).into_owned().collect();
                 let mut st = self.st.lock().unwrap();
+                if st.token_down {
+                    return fjson(StatusCode::SERVICE_UNAVAILABLE, json!({}));
+                }
                 let ok = match q["grant_type"].as_str() {
                     "authorization_code" => {
                         let ch = st.codes.remove(&q["code"]);
@@ -853,6 +858,37 @@ async fn oauth_consent_refresh_and_relogin() {
         "取り直した新しいトークンで呼んだ"
     );
 
+    // 認可サーバーが一時的に落ちた: トークンは捨てず、同意も頼まない（つながったら取り直す）
+    {
+        let mut st = up.st.lock().unwrap();
+        st.valid.clear();
+        st.token_down = true;
+    }
+    let r = a
+        .rpc("tools/call", json!({"name": "echo", "arguments": {}}))
+        .await
+        .json();
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("トークンを取り直せません"),
+        "{r}"
+    );
+    assert!(s.mem.raw("ccc2", "mcp:work").unwrap().contains("RT-"));
+    assert!(matches!(
+        s.gw.status().server(&wiki()).unwrap().auth,
+        Auth::RefreshFailed { .. }
+    ));
+    up.st.lock().unwrap().token_down = false;
+    let r = a
+        .rpc(
+            "tools/call",
+            json!({"name": "echo", "arguments": {"text": "up"}}),
+        )
+        .await;
+    assert_eq!(r.json()["result"]["content"][0]["text"], "echo:up");
+
     // refresh も断られた: 同意待ちに戻り、呼び出しは理由つきのエラー
     {
         let mut st = up.st.lock().unwrap();
@@ -891,11 +927,20 @@ async fn oauth_consent_refresh_and_relogin() {
 #[tokio::test]
 async fn expiring_tokens_are_refreshed_before_use() {
     let up = FakeServer::start(true).await;
-    up.st.lock().unwrap().expires_in = 60; // 10 分より短い → 使う前に取り直す
+    // 寿命の短いトークン: 寿命の半分を過ぎたら使う前に取り直す（取った直後は取り直さない）
+    up.st.lock().unwrap().expires_in = 1;
     let s = gateway("work", vec![def(&wiki(), &up.url())]).await;
     let url = s.gw.start_consent(&wiki(), false).await.unwrap();
     consent_in_browser(&url).await;
     let before = up.st.lock().unwrap().valid.clone();
+    let mut fresh = Agent::new(s.gw.port(), "work", &wiki(), "KEY-work");
+    fresh.init().await;
+    assert_eq!(
+        before,
+        up.st.lock().unwrap().valid.clone(),
+        "取った直後は取り直さない"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
     let mut a = Agent::new(s.gw.port(), "work", &wiki(), "KEY-work");
     a.init().await;
     let after = up.st.lock().unwrap().valid.clone();
@@ -909,7 +954,7 @@ async fn control_socket_reports_and_operates_without_values() {
     // unix socket のパスは短く（104 文字まで）
     let sock = std::env::temp_dir().join(format!("ccc2-gw-{}.sock", std::process::id()));
     let up2 = up.clone();
-    let reload: control::Reload = Arc::new(move || vec![def(&wiki(), &up2.url())]);
+    let reload: control::Reload = Arc::new(move || Some(vec![def(&wiki(), &up2.url())]));
     let stopped = Arc::new(Mutex::new(false));
     let st2 = stopped.clone();
     let gw = s.gw.clone();

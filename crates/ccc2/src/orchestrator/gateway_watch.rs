@@ -25,6 +25,10 @@ pub(super) struct GwWatch {
     consent: HashSet<String>,
     /// 設定で切られたので止めた（何度も止めない）
     stopped_for_off: bool,
+    /// 一度は起動した（次からは起動し直しとして数える）
+    started: bool,
+    /// 起動し直しの上限に達したと記録した
+    gave_up: bool,
 }
 
 /// 同意が要るサーバー（`<plugin>/<server>`）。
@@ -87,11 +91,20 @@ impl Orchestrator {
             return;
         }
         self.gw.restarts.retain(|t| t.elapsed() < RESTART_WINDOW);
-        if self.gw.restarts.len() >= RESTART_LIMIT {
-            return;
+        // 最初の起動は数えない（起動し直しを 10 分に 3 回まで）
+        let restarting = self.gw.started;
+        if restarting {
+            if self.gw.restarts.len() >= RESTART_LIMIT {
+                if !self.gw.gave_up {
+                    self.gw.gave_up = true;
+                    self.log("MCP の gateway が続けて止まるので、起動し直すのをやめました（記録: gw/gateway.log。設定の MCP の欄の「起動する」でやり直せます）");
+                }
+                return;
+            }
+            self.gw.restarts.push(Instant::now());
         }
-        self.gw.restarts.push(Instant::now());
-        let restarting = self.gw.restarts.len() > 1;
+        self.gw.started = true;
+        self.gw.gave_up = false;
         self.gw.starting.store(true, Ordering::SeqCst);
         let (paths, account, flag) = (
             self.paths.clone(),

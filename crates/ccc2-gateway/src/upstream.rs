@@ -102,6 +102,19 @@ impl Upstream {
         headers: HeaderMap,
         body: Bytes,
     ) -> Result<Response<Incoming>, UpError> {
+        self.send_within(method, url, headers, body, self.timeout)
+            .await
+    }
+
+    /// `send` の待ちの上限を変えたもの。
+    pub async fn send_within(
+        &self,
+        method: Method,
+        url: &str,
+        headers: HeaderMap,
+        body: Bytes,
+        timeout: Duration,
+    ) -> Result<Response<Incoming>, UpError> {
         let uri = check_url(url)?;
         let mut req = Request::builder()
             .method(method)
@@ -112,7 +125,7 @@ impl Upstream {
         for v in req.headers_mut().values_mut() {
             v.set_sensitive(true);
         }
-        match tokio::time::timeout(self.timeout, self.client.request(req)).await {
+        match tokio::time::timeout(timeout, self.client.request(req)).await {
             Err(_) => Err(UpError::Timeout),
             Ok(Err(_)) => Err(UpError::Connect),
             Ok(Ok(r)) => Ok(r),
