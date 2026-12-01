@@ -267,7 +267,7 @@ pub fn install_detail(
             .into(),
     };
     format!(
-        "### {}を入れる\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {lv}\n\
+        "### {} を入れる\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {lv}\n\
          - 起動し直し: Main session に効かせるには起動し直しが要ります（済んだ後に聞きます）。Epic Agent は次に起動するときから\n\
          - 同梱の MCP: gateway ができるまでは、今と同じく claude が直接つなぎます（認証は claude がこのアカウントで持つ）\n\n{contents}",
         c.key(),

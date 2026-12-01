@@ -155,7 +155,7 @@ fn plugin_list(board: &Board, p: &Peers) -> Result<String, String> {
         out.push_str("\n## 依頼\n");
         for r in reqs {
             out.push_str(&format!(
-                "- {} {}を{}（{}）\n",
+                "- {} {} を{}（{}）\n",
                 r.label(),
                 r.plugin,
                 r.op.label(),
@@ -292,7 +292,7 @@ fn remove_request(board: &Board, p: &Peers, args: &Value) -> Result<String, Stri
             reason: reason.into(),
             source: String::new(),
             detail: format!(
-                "### {}を外す\n\n- 理由: {}\n- 今の出す先: {}\n- 起動し直し: 動いている Main session からは起動し直すまで消えません（済んだ後に聞きます）。Epic Agent は次に起動するときから\n- 本体と台帳は残します（ほかのアカウントが使うことがあるため）\n",
+                "### {} を外す\n\n- 理由: {}\n- 今の出す先: {}\n- 起動し直し: 動いている Main session からは起動し直すまで消えません（済んだ後に聞きます）。Epic Agent は次に起動するときから\n- 本体と台帳は残します（ほかのアカウントが使うことがあるため）\n",
                 u.id,
                 if reason.is_empty() { "（書かれていません）" } else { reason },
                 u.to.label()
@@ -323,7 +323,7 @@ pub fn call(
             let id = parse_request_ref(raw).ok_or_else(|| format!("番号「{raw}」を読めません"))?;
             let r = board.withdraw_plugin_request(id).map_err(e)?;
             Ok(format!(
-                "依頼 {}（{}を{}）を取り下げました。",
+                "依頼 {}（{} を{}）を取り下げました。",
                 r.label(),
                 r.plugin,
                 r.op.label()

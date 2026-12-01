@@ -281,7 +281,7 @@ impl Board {
             self.enqueue(
                 notify,
                 &format!(
-                    "[ccc] plugin の依頼 {}（{}を{}）を人間が拒否しました。{why}",
+                    "[ccc] plugin の依頼 {}（{} を{}）を人間が拒否しました。{why}",
                     r.label(),
                     r.plugin,
                     r.op.label()
@@ -315,7 +315,7 @@ impl Board {
             }
             let text = if ok {
                 format!(
-                    "[ccc] plugin の依頼 {}（{}を{}）を人間が承認し、ccc2 が済ませました。{} \
+                    "[ccc] plugin の依頼 {}（{} を{}）を人間が承認し、ccc2 が済ませました。{} \
                      動いている Main session に効かせるには起動し直しが要ります。起動し直すかは画面で人間に聞いています（Epic Agent は次に起動するときから効きます）。",
                     r.label(),
                     r.plugin,
@@ -324,7 +324,7 @@ impl Board {
                 )
             } else {
                 format!(
-                    "[ccc] plugin の依頼 {}（{}を{}）は人間が承認しましたが、失敗しました: {result}",
+                    "[ccc] plugin の依頼 {}（{} を{}）は人間が承認しましたが、失敗しました: {result}",
                     r.label(),
                     r.plugin,
                     r.op.label()
