@@ -268,8 +268,11 @@ mod tests {
         assert!(v["enabledPlugins"].get("acme-bridge@acme-market").is_none());
         assert_eq!(v["enabledPlugins"]["acme-notes@acme-market"], true);
         assert_eq!(v["enabledPlugins"]["acme-off@acme-market"], false);
+        // 並びは serde_json の機能（preserve_order）で変わるので並べ替えて比べる
+        let mut left = bundle::enabled_by_claude(&acc);
+        left.sort();
         assert_eq!(
-            bundle::enabled_by_claude(&acc),
+            left,
             vec!["acme-gone@acme-market", "acme-notes@acme-market"]
         );
     }

@@ -1902,10 +1902,9 @@ impl Gateway {
                 if a.as_ref()
                     .and_then(|x| x.link.as_ref())
                     .is_some_and(|l| !l.alive())
+                    && let Some(l) = a.take().and_then(|x| x.link)
                 {
-                    if let Some(l) = a.take().and_then(|x| x.link) {
-                        l.close();
-                    }
+                    l.close();
                 }
                 if a.is_none() {
                     match self.attach(srv, &s.init_params, Some(s)).await {

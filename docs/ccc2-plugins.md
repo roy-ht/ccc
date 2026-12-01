@@ -57,24 +57,25 @@ ccc2 がアカウントごとに Claude Code の plugin を入れ・外し、Mai
 - 中身（写しの作り方・本体・MCP の定義と入り切り）が変わると新しい世代のディレクトリを作る。動いているセッションが使う古い世代は、
   新しいものから 4 つまで残す
 - 同じ名前（plugin.json の name）の plugin が 2 つあれば、後のものは入れない（道具の名前がぶつかるため）
-- profile の settings.json の `enabledPlugins` で有効な plugin（人間が `/plugin` で入れたもの）は、二重に読ませないよう束に入れない（確認の中身にも注意を出す）。`enabledPlugins` から外すと束に入る
+- profile の settings.json の `enabledPlugins` で有効な plugin（人間が `/plugin` で入れたもの）は、二重に読ませないよう束に入れない（確認の中身にも注意を出す）。`enabledPlugins` から外すと束に入る。
+  設定 → plugin の欄の「/plugin で入れた plugin を ccc2 の管理に移す」で、選んだものを台帳・選びに入れて `enabledPlugins` から外せる（`docs/ccc2-mcp-gateway.md` 7.3）
 - 束を作れないときは plugin なしで起動する（エージェントは止めない。理由は ccc2 の記録に出る）
 
 ## MCP
 
 - アカウントの設定 `mcp_gateway` が**切**（既定）なら段階 ① の形: 写しの `.mcp.json` は元の定義のままで、claude が直接つなぐ（ccc2 の管理の前と同じ）。
   認証は claude がアカウントごとに持つ。profile/mcp.json は `--mcp-config`
-- **入**なら段階 ② の形: http のサーバーは gateway を指し、profile/mcp.json の http は ccc2 のアカウントの plugin `ccc2-<ID>` に入る（`docs/ccc2-mcp-gateway.md`）
+- **入**なら段階 ②・③ の形: http・sse・stdio のサーバーは gateway を指し（stdio は gateway が子のプロセスとして起動する）、profile/mcp.json のものは ccc2 のアカウントの plugin `ccc2-<ID>` に入る（`docs/ccc2-mcp-gateway.md`）
 - どちらでも、plugin ごとに画面で同梱の MCP を切れる（切ると写しに `.mcp.json` を作らない）
 
 ## 確かめ方
 
 - 単体の試験: `cargo test -p ccc2-board plugins`・`cargo test -p ccc2-mcp plugins`・`cargo test -p ccc2 --bin ccc2 plugin`
 - 本物の claude で写しを確かめる: `docs/ccc2-plugin-claude-trial.md` の 9 章（偽の API・偽の MCP。127.0.0.1 だけ）
-- 画面: `CCC2_DEV_CMD` の `settings` → `settings-section plugins` → `settings-plugins detail P1` / `approve P1` / `restart-later P1` / `add <name@marketplace>`
+- 画面: `CCC2_DEV_CMD` の `settings` → `settings-section plugins` → `settings-plugins detail P1` / `approve P1` / `restart-later P1` / `add <name@marketplace>`、
+  段階 ③ の `move-pick <name@marketplace>` / `move`（移す）/ `mcp-share <plugin>/<サーバー>`（stdio の共有）/ `connectors-toggle`（claude.ai のコネクタ）
 
 ## まだ無いもの
 
 - 依存する plugin（plugin.json の `dependencies`）を一緒に入れること（確認には出す。今は人間が別に入れる）
 - 更新（`plugin_update_request`）と、更新の差分の確認
-- `/plugin` で入れた plugin を ccc2 の管理に移す画面（10 章。今は「入れる」で取り込み、`enabledPlugins` から外すのは人間）

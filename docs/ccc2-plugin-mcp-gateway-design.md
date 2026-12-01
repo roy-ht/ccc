@@ -3,7 +3,8 @@
 Epic #157 の成果（設計の提案）。12 章の「決めること」は人間が決めた（F68。12 章の「答え」の列）。
 段階 ①（導入の管理）は Epic #158 で実装した（`docs/ccc2-plugins.md`）。その前に D11 の試しを行い、結果で前提を直した
 （`docs/ccc2-plugin-claude-trial.md`。直したところは本文に「試しの結果」と書いた）。段階 ②（gateway）は Epic #162 で実装した
-（`docs/ccc2-mcp-gateway.md`。13 章）。③ stdio と移行の画面はまだ。
+（`docs/ccc2-mcp-gateway.md`。13 章）。段階 ③（stdio・sse の先・移行の画面・claude.ai のコネクタの入り切り）は Epic #164 で実装した
+（`docs/ccc2-mcp-gateway.md` の 7 章）。
 
 - 第一の案は「**ccc2 がアカウントごとに plugin を作り、Main session と Epic Agent には plugin として見せる**」形（3 章）。
   MCP は ccc2 の中継（gateway）を通し、トークンは ccc2 だけが持つ
@@ -484,12 +485,13 @@ gateway を切ったアカウントの形として残す。
 
 - **アカウントの設定 `mcp_gateway`（既定は切）で入り切りする**。切っていれば段階 ① の形のまま（写しの `.mcp.json` は元の定義の写し、
   profile/mcp.json は `--mcp-config`）。入れると次のようになる（Main session・Epic Agent は起動し直すと効く）
-- **gateway に載せるのは `type: "http"` の先だけ**（`type` が無く `url` だけのものも http とみなす）
+- **gateway に載せるのは `type: "http"` の先だけ**（`type` が無く `url` だけのものも http とみなす。段階 ③ で sse・stdio も足した。下の注）
   - plugin の写しの `.mcp.json`: http のサーバーを同じサーバー名で gateway の URL（4.3 の形）に替える。道具の名前・hooks の matcher は変わらない
   - profile/mcp.json（D6）: http のサーバーを ccc2 のアカウントの plugin `ccc2-<ID>`（束の `<世代>/ccc2/account`）の `.mcp.json` に並べる。
     道具の名前は `mcp__<サーバー>__*` から `mcp__plugin_ccc2-<ID>_<サーバー>__*` に変わる（人間が書いた権限ルールは書き直しが要る）
-  - **`stdio`・`sse` は段階 ③ まで claude が直接つなぐ**（写しの `.mcp.json` には元の定義のまま、profile/mcp.json のものは http を除いたファイルを
-    `--mcp-config` で渡す）。認証は今までどおり claude が持つ。トークンを claude に持たせたくない stdio の plugin は、① と同じく同梱の MCP を切って使う
+  - **段階 ③ で `stdio`・`sse` も載せた**（Epic #164）。stdio は gateway が子のプロセスとして起動し（既定はエージェントのセッションごとに 1 つ。
+    人間が選んだものだけ共有）、sse は gateway が先へつなぐ（認証・つなぎ直し・list_changed は http と同じ）。gateway が知らない種類（`ws` など）だけ
+    claude が直接つなぐ。決まりは `docs/ccc2-mcp-gateway.md` の 7 章
   - `headersHelper`・固定の OAuth client（`oauth.clientId`）・`.mcpb` は gateway では未対応（状態に「使えません」と出し、先へつながない）
 - 認証は gateway が行い、トークンは Keychain のアカウントごとの項目（`mcp:<ID>`）に置く（D8。7.4・8 章）。claude の `authenticate` の道具は出ない。
   同意が要ると、ccc2 が Main session に知らせ（`[ccc]`）、macOS の通知・Slack に出し、人間が設定 → plugin の MCP の欄で「ブラウザで同意する」を押す

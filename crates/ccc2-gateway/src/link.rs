@@ -34,6 +34,9 @@ const MAX_LINE: usize = crate::gateway::MAX_RESPONSE;
 /// 先からの知らせ・問い合わせを受け取る口。受け取れなければ false（問い合わせなら線が「知りません」と答える）。
 pub type Sink = Arc<dyn Fn(Value) -> bool + Send + Sync>;
 
+/// 子のプロセスが思いがけず終わったときに呼ぶ口（理由の文を受け取る）。
+pub type LostHook = Arc<dyn Fn(String) + Send + Sync>;
+
 /// 先へ送るときの見出しを作る口（sse。トークンが取り直されても新しいものを使う）。
 pub type HeadersFn = Arc<dyn Fn() -> HeaderMap + Send + Sync>;
 
@@ -82,7 +85,7 @@ pub struct Link {
     closing: AtomicBool,
     on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// 子のプロセスが思いがけず終わったときに呼ぶ（状態を「つながりません」にする）
-    on_lost: Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>,
+    on_lost: Mutex<Option<LostHook>>,
     /// stdio の子のプロセス（プロセスグループの頭）
     pid: Option<u32>,
     exited: Option<watch::Receiver<bool>>,
@@ -139,7 +142,7 @@ impl Link {
         self.exited.as_ref().is_some_and(|e| !*e.borrow())
     }
 
-    pub fn set_on_lost(&self, f: Arc<dyn Fn(String) + Send + Sync>) {
+    pub fn set_on_lost(&self, f: LostHook) {
         *self.on_lost.lock().unwrap() = Some(f);
     }
 
@@ -378,7 +381,7 @@ pub fn spawn_stdio(label: &str, spec: &StdioSpec) -> Result<Arc<Link>, String> {
             let ok = stdin.write_all(line.as_bytes()).await.is_ok() && stdin.flush().await.is_ok();
             if !ok {
                 let why = Down::NotDelivered("子のプロセスに書けません".into());
-                l.not_delivered(&v["id"], why.clone());
+                l.not_delivered(&v["id"], why);
                 l.fail(Down::Lost("子のプロセスに書けません".into()));
                 break;
             }
@@ -425,7 +428,7 @@ pub fn spawn_stdio(label: &str, spec: &StdioSpec) -> Result<Arc<Link>, String> {
 
     // 終わりを見張る
     let l = link.clone();
-    let end = end_text.clone();
+    let end = end_text;
     let label2 = label.to_string();
     tokio::spawn(async move {
         let st = child.wait().await;
@@ -607,10 +610,10 @@ pub async fn connect_sse(
             let Ok(d) = f.into_data() else { continue };
             for ev in split.push(&d) {
                 let (name, data) = parse_event(&ev);
-                if name.is_empty() || name == "message" {
-                    if let Ok(v) = serde_json::from_str::<Value>(&data) {
-                        l.deliver(v);
-                    }
+                if (name.is_empty() || name == "message")
+                    && let Ok(v) = serde_json::from_str::<Value>(&data)
+                {
+                    l.deliver(v);
                 }
             }
         }
