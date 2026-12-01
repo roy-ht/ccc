@@ -217,6 +217,8 @@ pub struct Orchestrator {
     auth_stalled: HashSet<String>,
     /// 画面に認証エラーが出ていないか確かめるエージェント
     auth_scan: HashSet<String>,
+    /// 403 で止まって、促し直しを待っているエージェント（auth_retry.rs）
+    auth_retry: crate::auth_retry::Book,
     last_profile_check: Option<Instant>,
     /// 設定ファイルの更新時刻（ほかのウィンドウでの変更を読み直すため）
     config_mtime: Option<std::time::SystemTime>,
@@ -486,6 +488,7 @@ impl Orchestrator {
             awaiting_work: HashSet::new(),
             auth_stalled: HashSet::new(),
             auth_scan: HashSet::new(),
+            auth_retry: Default::default(),
             last_profile_check: None,
             config_mtime: std::fs::metadata(crate::config::Config::path())
                 .and_then(|m| m.modified())
@@ -639,6 +642,7 @@ impl Orchestrator {
         self.check_profile();
         self.ensure_auth(&c);
         self.scan_auth(&c);
+        self.retry_auth();
         // 認証が切れている間は、新しく起動しても送っても失敗するだけなので待つ（送信待ちに溜めておく）
         let blocked = self.auth.blocks() || self.profile_error().is_some();
         if !blocked {

@@ -67,6 +67,12 @@ pub struct Account {
     /// 同時に動かす Epic Agent の上限。
     #[serde(default = "default_max_workers")]
     pub max_workers: usize,
+    /// 403（Please run /login）で止まったエージェントを促し直すまでの待ち時間（秒。n 回目に n 番目を使い、足りなければ最後の値）。
+    #[serde(default = "default_auth_retry_delays")]
+    pub auth_retry_delays_secs: Vec<u64>,
+    /// 403 で止まったエージェントを促し直す回数。これだけ促しても直らないときだけ認証切れの扱いにする（0 なら促さない）。
+    #[serde(default = "default_auth_retry_max")]
+    pub auth_retry_max: u32,
     /// エージェントに渡す環境変数（secret ではないもの）。
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -134,6 +140,12 @@ fn default_linger() -> u64 {
 fn default_max_workers() -> usize {
     4
 }
+fn default_auth_retry_delays() -> Vec<u64> {
+    vec![60, 180, 600]
+}
+fn default_auth_retry_max() -> u32 {
+    3
+}
 
 impl Account {
     /// 試験用: 既定値のアカウント。
@@ -151,6 +163,8 @@ impl Account {
             worker_permission_mode: None,
             finished_agent_grace_secs: default_linger(),
             max_workers: default_max_workers(),
+            auth_retry_delays_secs: default_auth_retry_delays(),
+            auth_retry_max: default_auth_retry_max(),
             env: BTreeMap::new(),
             secrets: BTreeMap::new(),
             auth: AuthMode::Auto,

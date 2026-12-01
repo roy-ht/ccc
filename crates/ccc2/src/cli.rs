@@ -252,6 +252,8 @@ Claude のアカウント設定ごとに、ccc2 のアカウントを 1 つ作�
 | worker_permission_mode | Epic Agent の権限モード |
 | max_workers | 同時に動かす Epic Agent の上限（既定 4） |
 | finished_agent_grace_secs | 終わった Epic Agent を片付けるまでの秒数（既定 120） |
+| auth_retry_delays_secs | 403（Please run /login）で止まったエージェントに続きを促すまでの待ち時間（秒の一覧。既定 [60, 180, 600]） |
+| auth_retry_max | 403 で止まったエージェントに続きを促す回数（既定 3。超えたら認証切れの扱い） |
 | auth | auto（既定）/ login / external（token や proxy で、ログインしない） |
 | login_args | claude auth login に足す引数（例: ["--sso"]） |
 | env | エージェントに渡す環境変数（secret ではないもの） |

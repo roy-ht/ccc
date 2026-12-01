@@ -1,6 +1,7 @@
 //! 認証の確かめ・ログイン・認証切れで止まったエージェントの再開。
 
 use super::*;
+use crate::auth_retry;
 
 impl Orchestrator {
     pub(super) fn set_auth(&mut self, st: AuthState) {
@@ -119,18 +120,48 @@ impl Orchestrator {
                 continue;
             };
             let Some(err) = auth::find_error(&screen) else {
+                // エラーなしで応答を終えた（ネットワークにつながっている目安）
+                if self.auth_retry.cleared(&name, Instant::now()) {
+                    self.log(format!("{name}: 403 から戻りました"));
+                }
                 continue;
             };
+            let mut gave_up = None;
+            if auth_retry::is_transient(&err.line)
+                && !self.auth_stalled.contains(&name)
+                && !self.auth.blocks()
+            {
+                match self
+                    .auth_retry
+                    .found(&name, Instant::now(), &self.retry_policy())
+                {
+                    auth_retry::Found::AlreadyWaiting => continue,
+                    auth_retry::Found::Wait { next, delay } => {
+                        // 途中の促しは記録だけにする（Main にも人間にも知らせない）
+                        self.log(format!(
+                            "{name}: 「{}」で止まりました。{} 後に続きを促します（{next} 回目）",
+                            err.line,
+                            auth_retry::human(delay)
+                        ));
+                        continue;
+                    }
+                    auth_retry::Found::GiveUp { tried } => gave_up = Some(tried),
+                }
+            }
             if !self.auth_stalled.insert(name.clone()) {
                 continue; // 既に止まっている扱い
             }
             self.log(format!("{name}: 認証エラー「{}」", err.line));
             if let Some(epic_id) = launch::epic_id_of_agent(&name) {
+                let tried = gave_up
+                    .filter(|n| *n > 0)
+                    .map(|n| format!("{n} 回続きを促しても直りません。"))
+                    .unwrap_or_default();
                 self.post(ccc_msg(
                     Some(epic_id),
                     MessageKind::System,
                     format!(
-                        "認証エラーで止まっています（{}）。認証をやり直した後に続きを促します。",
+                        "認証エラーで止まっています（{}）。{tried}認証をやり直した後に続きを促します。",
                         err.line
                     ),
                 ));
@@ -159,6 +190,39 @@ impl Orchestrator {
                 });
             } else if can_login {
                 self.start_login(c, "認証切れを見つけたので、ログインを始めます");
+            }
+        }
+    }
+
+    pub(super) fn retry_policy(&self) -> auth_retry::Policy {
+        auth_retry::Policy {
+            delays_secs: self.account.auth_retry_delays_secs.clone(),
+            max: self.account.auth_retry_max,
+        }
+    }
+
+    /// 403 で止まったエージェントに、待ち時間が過ぎたら続きを促す（送信待ちに入れる）。
+    /// 促したことは Epic のやり取りに記録として残す（Main には知らせない）。
+    pub(super) fn retry_auth(&mut self) {
+        let policy = self.retry_policy();
+        for due in self.auth_retry.take_due(Instant::now(), &policy) {
+            let name = due.name;
+            if !self.agent(&name).is_some_and(|a| a.live) {
+                self.auth_retry.forget(&name);
+                continue;
+            }
+            self.check(self.board.enqueue(&name, auth_retry::PROMPT));
+            self.awaiting_work.insert(name.clone());
+            self.auth_scan.remove(&name);
+            let text = format!(
+                "API のエラー（403 · Please run /login）で止まっていたので、続きを促しました（{}/{} 回目。止まってから {}）。",
+                due.nth,
+                policy.max,
+                auth_retry::human(due.waited)
+            );
+            self.log(format!("{name}: {text}"));
+            if let Some(epic_id) = launch::epic_id_of_agent(&name) {
+                self.post(ccc_msg(Some(epic_id), MessageKind::System, text));
             }
         }
     }
