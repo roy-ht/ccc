@@ -14,6 +14,7 @@ mod branch_cleanup;
 mod cli;
 mod config;
 mod dev;
+mod gateway;
 mod github;
 mod launch;
 mod levels;

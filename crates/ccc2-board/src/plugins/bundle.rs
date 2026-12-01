@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 /// 写しの作り方のバージョン（変えたら世代が変わり、作り直す）。
 const FORMAT: &str = "shadow-2";
+/// ccc2 のアカウントの plugin の束の中の場所（`<世代>/ccc2/account`）。
+const ACCOUNT_DIR: &str = "account";
 /// 残す世代の数（今のものを含む）。
 const KEEP: usize = 4;
 
@@ -46,7 +48,13 @@ fn fnv(b: &[u8]) -> u64 {
 /// - `.claude-plugin/` は、plugin.json に `mcpServers` があるか plugin.json が無いときだけ本当のディレクトリにし、
 ///   plugin.json を作る（`mcpServers` を外す・名前を足す）。それ以外はディレクトリごとリンク
 /// - `.mcp.json` だけは ccc2 が作る（リンクにしない）
-fn shadow(src: &Path, dst: &Path, name: &str, with_mcp: bool) -> std::io::Result<()> {
+fn shadow(
+    src: &Path,
+    dst: &Path,
+    name: &str,
+    with_mcp: bool,
+    gw: Option<&str>,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     let m = manifest(src);
     let has_manifest = src.join(".claude-plugin").join("plugin.json").is_file();
@@ -86,7 +94,11 @@ fn shadow(src: &Path, dst: &Path, name: &str, with_mcp: bool) -> std::io::Result
         )?;
     }
     if with_mcp {
-        let defs = mcp_definitions(src);
+        let mut defs = mcp_definitions(src);
+        // gateway を使うアカウントでは、http のサーバーを同じ名前で gateway へ向ける（段階 ②）
+        if let Some(account) = gw {
+            defs = super::gateway::to_gateway(account, name, &defs);
+        }
         if !defs.is_empty() {
             std::fs::write(
                 dst.join(".mcp.json"),
@@ -129,16 +141,37 @@ pub fn enabled_by_claude(account_dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// エージェントの種類 `agent` の束を作る（同じ中身の世代があればそれを使う）。
-pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Result<Built, String> {
+/// 束に入れなかったもの（`name@marketplace`, 理由）。
+pub type Skipped = Vec<(String, String)>;
+
+/// 束に入れる plugin 1 つ。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picked {
+    /// plugin.json の name（道具の名前に使われる）
+    pub name: String,
+    /// 元の本体
+    pub path: PathBuf,
+    /// 同梱の MCP を使うか
+    pub mcp: bool,
+    /// 束の中の並び（`<marketplace>/<plugin>/<バージョン>`）
+    pub rel: PathBuf,
+}
+
+/// エージェントの種類 `agent` の束に入れる plugin と、入れないもの（`name@marketplace`, 理由）。
+pub fn pick(
+    root: &Path,
+    account_dir: &Path,
+    level: Level,
+    agent: Agent,
+) -> Result<(Vec<Picked>, Skipped), String> {
     let catalog = Catalog::load(root)?;
     let sel = Selection::load(account_dir)?;
-    let mut out = Built::default();
-    let mut picked = vec![];
+    let mut skipped = vec![];
+    let mut picked: Vec<Picked> = vec![];
     let enabled = enabled_by_claude(account_dir);
     for u in sel.plugins.iter().filter(|u| u.to.includes(agent)) {
         if enabled.contains(&u.id) {
-            out.skipped.push((
+            skipped.push((
                 u.id.clone(),
                 "claude の /plugin でも有効になっているので、二重に読ませないよう束に入れません（profile の settings.json の enabledPlugins から外すと入ります）".into(),
             ));
@@ -151,8 +184,8 @@ pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Res
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .unwrap_or_else(|| e.name.clone());
-                if picked.iter().any(|(n, ..): &(String, _, _, _)| *n == name) {
-                    out.skipped.push((
+                if picked.iter().any(|p| p.name == name) {
+                    skipped.push((
                         u.id.clone(),
                         format!("同じ名前「{name}」の plugin が先に入っています"),
                     ));
@@ -167,19 +200,90 @@ pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Res
                         } else {
                             &e.version
                         });
-                picked.push((name, e.path.clone(), u.mcp, rel));
+                picked.push(Picked {
+                    name,
+                    path: e.path.clone(),
+                    mcp: u.mcp,
+                    rel,
+                });
             }
-            other => out
-                .skipped
-                .push((u.id.clone(), other.reason().unwrap_or_default())),
+            other => skipped.push((u.id.clone(), other.reason().unwrap_or_default())),
         }
     }
-    if picked.is_empty() {
+    Ok((picked, skipped))
+}
+
+/// ccc2 のアカウントの plugin（`ccc2-<ID>`）を作る: profile/mcp.json の http のサーバーを gateway 向けに並べる。
+fn account_plugin(
+    dst: &Path,
+    name: &str,
+    mcp: &serde_json::Map<String, Value>,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst.join(".claude-plugin"))?;
+    std::fs::write(
+        dst.join(".claude-plugin").join("plugin.json"),
+        serde_json::to_string_pretty(&json!({
+            "name": name,
+            "version": "0.0.0",
+            "description": "ccc2 のアカウントの MCP（profile/mcp.json の http のサーバーを ccc2 の gateway 経由で出す）",
+        }))
+        .unwrap(),
+    )?;
+    std::fs::write(
+        dst.join(".mcp.json"),
+        serde_json::to_string_pretty(&json!({ "mcpServers": mcp })).unwrap(),
+    )
+}
+
+/// エージェントの種類 `agent` の束を作る（同じ中身の世代があればそれを使う）。
+/// `gw` はアカウントの ID（gateway を使うときだけ。同梱の http の MCP と profile/mcp.json の http を gateway へ向ける）。
+pub fn build(
+    root: &Path,
+    account_dir: &Path,
+    level: Level,
+    agent: Agent,
+    gw: Option<&str>,
+) -> Result<Built, String> {
+    let (picked, skipped) = pick(root, account_dir, level, agent)?;
+    let mut out = Built {
+        skipped,
+        ..Default::default()
+    };
+    // gateway に載せる profile/mcp.json の http のサーバー（ccc2-<ID> の plugin に並べる）
+    let account = gw.map(|id| {
+        let name = super::gateway::account_plugin(id);
+        let defs: serde_json::Map<String, Value> = super::gateway::profile_servers(account_dir)
+            .into_iter()
+            .filter(|(_, d)| super::gateway::is_gateway_kind(d))
+            .map(|(k, _)| {
+                let d = super::gateway::gateway_def(id, &name, &k);
+                (k, d)
+            })
+            .collect();
+        (name, defs)
+    });
+    let account = account.filter(|(_, d)| !d.is_empty());
+    if picked.is_empty() && account.is_none() {
         return Ok(out);
     }
-    // 世代の名前は中身（写しの作り方・名前・本体の場所・MCP の入り切りと定義）から決める
+    // 世代の名前は中身（写しの作り方・名前・本体の場所・MCP の入り切りと定義・gateway）から決める
     let mut key = String::from(FORMAT);
-    for (name, path, mcp, rel) in &picked {
+    if let Some(id) = gw {
+        key.push_str(&format!("\ngateway\t{id}"));
+    }
+    if let Some((name, defs)) = &account {
+        key.push_str(&format!(
+            "\naccount\t{name}\t{}",
+            serde_json::to_string(defs).unwrap_or_default()
+        ));
+    }
+    for Picked {
+        name,
+        path,
+        mcp,
+        rel,
+    } in &picked
+    {
         let defs = if *mcp {
             serde_json::to_string(&mcp_definitions(path)).unwrap_or_default()
         } else {
@@ -194,12 +298,17 @@ pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Res
     }
     let base = bundles_root(account_dir).join(agent.dir_name());
     let gen_dir = base.join(format!("{:016x}", fnv(key.as_bytes())));
+    let account_rel = PathBuf::from("ccc2").join(ACCOUNT_DIR);
     if !gen_dir.is_dir() {
         let tmp = base.join(format!(".building-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let made = picked
             .iter()
-            .try_for_each(|(name, path, mcp, rel)| shadow(path, &tmp.join(rel), name, *mcp))
+            .try_for_each(|p| shadow(&p.path, &tmp.join(&p.rel), &p.name, p.mcp, gw))
+            .and_then(|_| match &account {
+                Some((name, defs)) => account_plugin(&tmp.join(&account_rel), name, defs),
+                None => Ok(()),
+            })
             .and_then(|_| std::fs::rename(&tmp, &gen_dir));
         if let Err(e) = made {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -212,15 +321,23 @@ pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Res
     }
     prune(&base, &gen_dir);
     // `--plugin-dir` には写しを 1 つずつ渡す（親を渡しても子 1 段しか読まないため）
-    out.plugins = picked.iter().map(|(.., rel)| gen_dir.join(rel)).collect();
+    out.plugins = picked.iter().map(|p| gen_dir.join(&p.rel)).collect();
+    if account.is_some() {
+        out.plugins.push(gen_dir.join(&account_rel));
+    }
     out.dir = Some(gen_dir);
     Ok(out)
 }
 
 /// Main session と Epic Agent の両方の束を作り直す（選びを変えたとき）。
-pub fn rebuild(root: &Path, account_dir: &Path, level: Level) -> Result<(), String> {
-    build(root, account_dir, level, Agent::Main)?;
-    build(root, account_dir, level, Agent::Worker)?;
+pub fn rebuild(
+    root: &Path,
+    account_dir: &Path,
+    level: Level,
+    gw: Option<&str>,
+) -> Result<(), String> {
+    build(root, account_dir, level, Agent::Main, gw)?;
+    build(root, account_dir, level, Agent::Worker, gw)?;
     Ok(())
 }
 
@@ -272,7 +389,7 @@ mod tests {
         let (_t, root, acc) = setup(Level::A);
         let body = root.join("plugins/store/cache/acme-market/acme-bridge/0.6.0");
         let before = std::fs::read_to_string(body.join(".mcp.json")).unwrap();
-        let b = build(&root, &acc, Level::A, Agent::Main).unwrap();
+        let b = build(&root, &acc, Level::A, Agent::Main, None).unwrap();
         assert_eq!(b.plugins.len(), 1);
         let sh = &b.plugins[0];
         assert!(
@@ -321,7 +438,7 @@ mod tests {
             vec!["--plugin-dir".to_string(), sh.display().to_string()]
         );
         // 同じ中身なら同じ世代を使う
-        let again = build(&root, &acc, Level::A, Agent::Main).unwrap();
+        let again = build(&root, &acc, Level::A, Agent::Main, None).unwrap();
         assert_eq!(again.dir, b.dir);
 
         // plugin.json に mcpServers があれば、.claude-plugin を本当のディレクトリにして外し、MCP は .mcp.json にまとめる
@@ -332,7 +449,7 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let b2 = build(&root, &acc, Level::A, Agent::Main).unwrap();
+        let b2 = build(&root, &acc, Level::A, Agent::Main, None).unwrap();
         let sh2 = &b2.plugins[0];
         assert_ne!(b2.dir, b.dir);
         assert!(
@@ -354,12 +471,79 @@ mod tests {
     }
 
     #[test]
+    fn gateway_accounts_point_http_servers_to_the_gateway() {
+        let (_t, root, acc) = setup(Level::A);
+        std::fs::write(
+            acc.join("profile/mcp.json"),
+            json!({"mcpServers": {
+                "notes": {"type": "http", "url": "https://notes.example.invalid/mcp"},
+                "local": {"command": "acme-local"}}})
+            .to_string(),
+        )
+        .unwrap();
+        let off = build(&root, &acc, Level::A, Agent::Main, None).unwrap();
+        assert_eq!(off.plugins.len(), 1, "gateway を切ると ① の形のまま");
+        let on = build(&root, &acc, Level::A, Agent::Main, Some("work")).unwrap();
+        assert_ne!(on.dir, off.dir, "gateway の入り切りで世代が変わる");
+        assert_eq!(on.plugins.len(), 2);
+        let mcp: Value = serde_json::from_str(
+            &std::fs::read_to_string(on.plugins[0].join(".mcp.json")).unwrap(),
+        )
+        .unwrap();
+        let wiki = &mcp["mcpServers"]["acme-bridge-wiki"];
+        assert_eq!(
+            wiki["url"],
+            "http://127.0.0.1:${CCC2_GW_PORT}/a/work/p/acme-bridge/s/acme-bridge-wiki"
+        );
+        assert_eq!(wiki["headers"]["X-Ccc2-Agent"], "${CCC2_AGENT}");
+        // ccc2 のアカウントの plugin（profile/mcp.json の http だけ。stdio は --mcp-config のまま）
+        let acct = &on.plugins[1];
+        assert!(acct.ends_with("ccc2/account"));
+        let m: Value = serde_json::from_str(
+            &std::fs::read_to_string(acct.join(".claude-plugin/plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(m["name"], "ccc2-work");
+        let a: Value =
+            serde_json::from_str(&std::fs::read_to_string(acct.join(".mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            a["mcpServers"]["notes"]["url"],
+            "http://127.0.0.1:${CCC2_GW_PORT}/a/work/p/ccc2-work/s/notes"
+        );
+        assert!(a["mcpServers"].get("local").is_none());
+        assert_eq!(
+            super::super::gateway::profile_direct(&acc).unwrap()["mcpServers"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["local"]
+        );
+        // gateway に載せるサーバー（plugin の同梱と profile/mcp.json の http）
+        let gw = super::super::gateway::servers_for(&root, &acc, Level::A, "work");
+        let names: Vec<(String, String)> = gw
+            .iter()
+            .map(|s| (s.plugin.clone(), s.server.clone()))
+            .collect();
+        assert!(names.contains(&("acme-bridge".into(), "acme-bridge-wiki".into())));
+        assert!(names.contains(&("ccc2-work".into(), "notes".into())));
+        // レベルの低いアカウントの gateway には、上のレベルの plugin のサーバーは載らない
+        let low = super::super::gateway::servers_for(&root, &acc, Level::B, "work");
+        assert!(low.iter().all(|s| s.plugin != "acme-bridge"), "{low:?}");
+        // plugin が無くても、profile/mcp.json の http があれば ccc2 のアカウントの plugin だけの束を作る
+        let w = build(&root, &acc, Level::A, Agent::Worker, Some("work")).unwrap();
+        assert_eq!(w.plugins.len(), 1);
+        assert!(w.plugins[0].ends_with("ccc2/account"));
+    }
+
+    #[test]
     fn plugins_without_a_manifest_get_their_name() {
         let t = tempfile::tempdir().unwrap();
         let src = t.path().join("bare-tool");
         std::fs::create_dir_all(src.join("commands")).unwrap();
         let dst = t.path().join("out/m/bare-tool/1.0.0");
-        shadow(&src, &dst, "bare-tool", true).unwrap();
+        shadow(&src, &dst, "bare-tool", true, None).unwrap();
         let m: Value = serde_json::from_str(
             &std::fs::read_to_string(dst.join(".claude-plugin/plugin.json")).unwrap(),
         )
@@ -376,19 +560,19 @@ mod tests {
         let (_t, root, acc) = setup(Level::A);
         // 出す先が Main だけなら Epic Agent の束は空
         assert_eq!(
-            build(&root, &acc, Level::A, Agent::Worker).unwrap(),
+            build(&root, &acc, Level::A, Agent::Worker, None).unwrap(),
             Built::default()
         );
         // レベルの低いアカウントには入れない（理由を返す）
-        let low = build(&root, &acc, Level::B, Agent::Main).unwrap();
+        let low = build(&root, &acc, Level::B, Agent::Main, None).unwrap();
         assert!(low.plugins.is_empty());
         assert!(low.skipped[0].1.contains("レベル A"), "{:?}", low.skipped);
         // 同梱の MCP を切ると .mcp.json を作らない。世代も変わる
-        let on = build(&root, &acc, Level::S, Agent::Main).unwrap();
+        let on = build(&root, &acc, Level::S, Agent::Main, None).unwrap();
         let mut s = Selection::load(&acc).unwrap();
         s.plugins[0].mcp = false;
         s.save(&acc).unwrap();
-        let off = build(&root, &acc, Level::S, Agent::Main).unwrap();
+        let off = build(&root, &acc, Level::S, Agent::Main, None).unwrap();
         assert_ne!(on.dir, off.dir);
         assert!(!off.plugins[0].join(".mcp.json").exists());
         assert!(
@@ -407,7 +591,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(enabled_by_claude(&acc), vec!["acme-bridge@acme-market"]);
-        let b = build(&root, &acc, Level::A, Agent::Main).unwrap();
+        let b = build(&root, &acc, Level::A, Agent::Main, None).unwrap();
         assert!(b.plugins.is_empty());
         assert!(b.skipped[0].1.contains("二重"), "{:?}", b.skipped);
     }
@@ -428,7 +612,7 @@ mod tests {
             .unwrap();
             s.save(&acc).unwrap();
             dirs.push(
-                build(&root, &acc, Level::B, Agent::Main)
+                build(&root, &acc, Level::B, Agent::Main, None)
                     .unwrap()
                     .dir
                     .unwrap(),
@@ -479,7 +663,7 @@ mod selftest {
         let mut s = Selection::default();
         s.upsert(&key, Target::Both);
         s.save(&acc).unwrap();
-        let b = build(&out, &acc, Level::B, Agent::Main).unwrap();
+        let b = build(&out, &acc, Level::B, Agent::Main, None).unwrap();
         std::fs::write(out.join("args.txt"), plugin_dir_args(&b).join(" ")).unwrap();
     }
 }

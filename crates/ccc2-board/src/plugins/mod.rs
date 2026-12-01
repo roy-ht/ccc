@@ -10,6 +10,7 @@
 //! 出さない（束に入れない・Main session の道具の一覧と検索に名前も出さない）。
 
 pub mod bundle;
+pub mod gateway;
 pub mod inspect;
 pub mod request;
 pub mod source;

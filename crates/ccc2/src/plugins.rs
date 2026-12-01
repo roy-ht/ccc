@@ -23,6 +23,8 @@ pub struct Account<'a> {
     pub id: &'a str,
     pub paths: &'a Paths,
     pub level: Level,
+    /// MCP の gateway を使うか（束の .mcp.json を gateway へ向ける）
+    pub gateway: bool,
 }
 
 impl Account<'_> {
@@ -208,7 +210,7 @@ pub fn apply(a: &Account, r: &PluginRequest) -> Result<String, String> {
         }
     };
     // 束をすぐ作り直す（次に起動するエージェントから効く。起動のときにも作り直す）
-    bundle::rebuild(&root, &a.paths.dir, a.level)
+    bundle::rebuild(&root, &a.paths.dir, a.level, a.gateway.then_some(a.id))
         .map_err(|e| format!("{text}ただし束を作れません: {e}"))?;
     Ok(text)
 }
@@ -262,6 +264,7 @@ mod tests {
             id: "work",
             paths: &paths,
             level: Level::A,
+            gateway: false,
         };
         let text = apply(&a, &r).unwrap();
         assert!(text.contains("レベル A"), "{text}");
@@ -283,6 +286,7 @@ mod tests {
             id: "home",
             paths: &low_paths,
             level: Level::B,
+            gateway: false,
         };
         let err = apply(&low, &r).unwrap_err();
         assert!(err.contains("レベル A"), "{err}");

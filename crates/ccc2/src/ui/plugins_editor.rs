@@ -172,6 +172,7 @@ impl PluginsEditor {
                 id: &a.id,
                 paths: &paths,
                 level,
+                gateway: a.mcp_gateway,
             };
             let res = crate::plugins::apply(&acc, &r);
             let Ok(b) = Board::open(&paths.board_db()) else {
@@ -255,7 +256,13 @@ impl PluginsEditor {
             if cat != before {
                 cat.save(&root)?;
             }
-            bundle::rebuild(&root, &paths.dir, self.level)?;
+            let gw = self
+                .account
+                .as_ref()
+                .filter(|a| a.mcp_gateway)
+                .map(|a| a.id.clone());
+            bundle::rebuild(&root, &paths.dir, self.level, gw.as_deref())?;
+            crate::gateway::reload(&paths);
             Ok::<_, String>(text)
         })();
         match res {

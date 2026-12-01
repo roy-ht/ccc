@@ -184,6 +184,10 @@ fn wrap(account: &Account, relay: Option<RelayFor>, argv: Vec<String>) -> Vec<St
         if let Some(e) = r.epic {
             v.extend(["--epic".into(), e.to_string()]);
         }
+        // MCP の gateway のポート・鍵を、起動の瞬間に環境変数で渡す
+        if account.mcp_gateway {
+            v.extend(["--gateway".into(), r.paths.dir.display().to_string()]);
+        }
     }
     for (env, name) in &account.secrets {
         v.push("--secret".into());
@@ -287,10 +291,27 @@ pub fn trusted_dirs(project: Option<&Project>) -> Vec<String> {
 }
 
 /// `--mcp-config` に渡すファイル（ccc2 の Task Board と、profile のユーザー単位の MCP サーバー）。
-fn mcp_args(paths: &Paths, ccc2: PathBuf) -> Vec<String> {
+/// gateway を使うアカウントでは、profile/mcp.json の http のサーバーは ccc2 のアカウントの plugin（gateway 向け）に移すので、
+/// それ以外（stdio・sse。段階 ③ まで claude が直接つなぐ）だけを書いたファイルを渡す。
+fn mcp_args(account: &Account, paths: &Paths, ccc2: PathBuf) -> Vec<String> {
     let mut v = vec!["--mcp-config".into(), ccc2.display().to_string()];
-    if let Some(user) = crate::profile::mcp_config(paths) {
+    let Some(user) = crate::profile::mcp_config(paths) else {
+        return v;
+    };
+    if !account.mcp_gateway {
         v.push(user.display().to_string());
+        return v;
+    }
+    let direct = paths.mcp_dir().join("profile-direct.json");
+    match ccc2_board::plugins::gateway::profile_direct(&paths.dir) {
+        Some(d) => {
+            if std::fs::write(&direct, serde_json::to_string_pretty(&d).unwrap()).is_ok() {
+                v.push(direct.display().to_string());
+            }
+        }
+        None => {
+            let _ = std::fs::remove_file(&direct);
+        }
     }
     v
 }
@@ -303,7 +324,14 @@ fn plugin_args(account: &Account, paths: &Paths, agent: PluginAgent) -> Vec<Stri
     };
     // レベルは起動時に固定したもの（設定が書き換えられていても上げない）
     let level = crate::levels::level_of(&account.id).unwrap_or(account.level);
-    match ccc2_board::plugins::bundle::build(&root, &paths.dir, level, agent) {
+    let gw = crate::gateway::enabled_id(account);
+    if gw.is_some()
+        && let Err(e) = crate::gateway::ensure_running(paths, account)
+    {
+        // エージェントは止めない（gateway の MCP はつながらないと出る）
+        eprintln!("ccc2: MCP の gateway を起動できません: {e}");
+    }
+    match ccc2_board::plugins::bundle::build(&root, &paths.dir, level, agent, gw) {
         Ok(b) => {
             for (id, why) in &b.skipped {
                 eprintln!("ccc2: plugin {id} を束に入れません: {why}");
@@ -515,7 +543,7 @@ pub fn main_session(
     )?;
     let mut argv = claude_cmd();
     argv.extend(relay_settings(paths, MAIN));
-    argv.extend(mcp_args(paths, cfg));
+    argv.extend(mcp_args(account, paths, cfg));
     argv.extend(plugin_args(account, paths, PluginAgent::Main));
     argv.extend([
         "--allowedTools".into(),
@@ -605,7 +633,7 @@ pub fn worker(
     )?;
     let mut argv = claude_cmd();
     argv.extend(relay_settings(paths, &name));
-    argv.extend(mcp_args(paths, cfg));
+    argv.extend(mcp_args(account, paths, cfg));
     argv.extend(plugin_args(account, paths, PluginAgent::Worker));
     for d in project.map(shared_dirs).unwrap_or_default() {
         argv.extend(["--add-dir".into(), d]);
@@ -1747,6 +1775,59 @@ mod tests {
         a.level = ccc2_board::Level::B;
         let req = main_session(&a, &p, &empty_memory()).unwrap();
         assert_eq!(dirs(&req.argv), ["acme-notes"]);
+    }
+
+    /// gateway を使うアカウント: profile/mcp.json の http は ccc2 のアカウントの plugin（gateway 向け）に移り、
+    /// `--mcp-config` には残り（stdio）だけ。`ccc2 exec --gateway` でポート・鍵を渡す。切れば今までどおり
+    #[test]
+    fn gateway_accounts_move_http_mcp_to_the_gateway() {
+        let t = tempfile::tempdir().unwrap();
+        let p = Paths {
+            dir: t.path().join("accounts").join("acct"),
+        };
+        std::fs::create_dir_all(p.profile()).unwrap();
+        std::fs::write(
+            p.profile().join("mcp.json"),
+            r#"{"mcpServers": {"notes": {"type": "http", "url": "https://notes.example.invalid/mcp"},
+                "local": {"command": "acme-local"}}}"#,
+        )
+        .unwrap();
+        let mut a = Account::new("acct", 0);
+        let off = main_session(&a, &p, &empty_memory()).unwrap();
+        assert!(
+            off.argv
+                .contains(&p.profile().join("mcp.json").display().to_string())
+        );
+        assert!(!off.argv.contains(&"--gateway".to_string()));
+        assert!(!off.argv.contains(&"--plugin-dir".to_string()));
+
+        a.mcp_gateway = true;
+        let on = main_session(&a, &p, &empty_memory()).unwrap();
+        let i = on.argv.iter().position(|x| x == "--gateway").unwrap();
+        assert_eq!(on.argv[i + 1], p.dir.display().to_string());
+        assert!(
+            i < on.argv.iter().position(|x| x == "--").unwrap(),
+            "ccc2 exec の指定"
+        );
+        let direct = p.mcp_dir().join("profile-direct.json");
+        assert!(on.argv.contains(&direct.display().to_string()));
+        assert!(
+            !on.argv
+                .contains(&p.profile().join("mcp.json").display().to_string())
+        );
+        let d: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&direct).unwrap()).unwrap();
+        assert!(d["mcpServers"]["local"].is_object() && d["mcpServers"].get("notes").is_none());
+        let dirs: Vec<&String> = on
+            .argv
+            .windows(2)
+            .filter(|w| w[0] == "--plugin-dir")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(dirs.len(), 1);
+        assert!(dirs[0].ends_with("ccc2/account"));
+        let w = worker(&a, &p, &epic(None), None, &[], None).unwrap();
+        assert!(w.argv.contains(&"--gateway".to_string()));
     }
 
     #[test]

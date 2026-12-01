@@ -88,6 +88,10 @@ pub struct Account {
     /// GitHub の PR 連携（トークンの取り方の定義。値は書かない。specs/ccc2/github-pr-review.md 3.2）
     #[serde(default, skip_serializing_if = "GithubAccount::is_empty")]
     pub github: GithubAccount,
+    /// MCP の gateway を使う（plugin の同梱と profile/mcp.json の http の MCP を ccc2 の中継に載せる。docs/ccc2-mcp-gateway.md）。
+    /// 既定は使わない（段階 ① の形: claude が先へ直接つなぐ）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_gateway: bool,
 }
 
 /// アカウントの GitHub の設定。取り方は ccc2 が実行するコマンドを含むので、エージェントが書き換えられない
@@ -170,6 +174,7 @@ impl Account {
             auth: AuthMode::Auto,
             login_args: vec![],
             github: GithubAccount::default(),
+            mcp_gateway: false,
         }
     }
 

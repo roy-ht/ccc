@@ -2,7 +2,9 @@
 //!
 //! - `ccc2 exec [--relay <アカウントの保存場所> --agent <名前> [--epic <番号>]] --secret 環境変数=名前 … -- コマンド …`:
 //!   Keychain から secret を読んで環境変数に入れ、コマンドを動かす（エージェントの起動に使う）。
-//!   `--relay` が無ければコマンドに置き換わる。あれば API の中継を動かしながら子として動かす（relay_exec）
+//!   `--relay` が無ければコマンドに置き換わる。あれば API の中継を動かしながら子として動かす（relay_exec）。
+//!   `--gateway <アカウントの保存場所>` があれば MCP の gateway のポート・鍵を環境変数（`CCC2_GW_*`）で渡す
+//! - `ccc2 gateway <serve|start|stop|status|reload|reconnect|consent> --account <ID>`: MCP の gateway（gateway.rs）
 //! - `ccc2 secret list` / `ccc2 secret set <名前>`（値は標準入力から）/ `ccc2 secret rm <名前>`（割り当ても外す）
 //! - `ccc2 statusline`: claude の statusLine から呼ばれ、状態を ccc2 に渡す
 //! - `ccc2 --help-migration`: 初めて使うときの設定の用意の手順（エージェントに読ませる）
@@ -16,6 +18,8 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
         Some("exec") => Some(exec(&args[2..])),
         Some("secret") => Some(secret(&args[2..])),
         Some("statusline") => Some(crate::statusline::command()),
+        // MCP の gateway（アカウントごとの常駐の中継。docs/ccc2-mcp-gateway.md）
+        Some("gateway") => Some(crate::gateway::command(&args[2..])),
         // ccc2 が push するときに git が起こす credential helper（親の ccc2 が渡した pipe から読む。github/mod.rs）
         Some("github-credential") => Some(ccc2_github::push::credential_helper_main(
             args.get(2).map(String::as_str).unwrap_or(""),
@@ -40,12 +44,13 @@ fn exec(args: &[String]) -> i32 {
         return 2;
     }
     let mut pairs = vec![];
-    let (mut relay_dir, mut agent, mut epic) = (None, None, None);
+    let (mut relay_dir, mut agent, mut epic, mut gateway) = (None, None, None, None);
     let mut it = opts.iter();
     while let Some(o) = it.next() {
         match (o.as_str(), it.next()) {
             ("--relay", Some(v)) => relay_dir = Some(std::path::PathBuf::from(v)),
             ("--agent", Some(v)) => agent = Some(v.clone()),
+            ("--gateway", Some(v)) => gateway = Some(std::path::PathBuf::from(v)),
             ("--epic", Some(v)) => match v.parse::<i64>() {
                 Ok(n) => epic = Some(n),
                 Err(_) => {
@@ -71,6 +76,12 @@ fn exec(args: &[String]) -> i32 {
     let store = Store::default();
     let mut command = std::process::Command::new(&cmd[0]);
     command.args(&cmd[1..]);
+    // MCP の gateway のポート・鍵（起動の瞬間に gw/state.json から読み、環境変数で渡す。コマンドラインに載せない）
+    if let Some(dir) = &gateway {
+        for (k, v) in crate::gateway::exec_env(dir, agent.as_deref().unwrap_or("?")) {
+            command.env(k, v);
+        }
+    }
     for (env, name) in pairs {
         match store.get(name) {
             Ok(Some(v)) => {

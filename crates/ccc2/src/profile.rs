@@ -180,6 +180,8 @@ fn protect_rules(paths: &Paths, peers: &Peers) -> Vec<String> {
     // plugin の台帳・本体・束（人間の確認を通さずに plugin を足せないように。docs/ccc2-plugins.md）
     targets.push(format!("{root}/plugins/**"));
     targets.push(format!("{}/plugins/**", paths.dir.display()));
+    // MCP の gateway の状態・鍵・制御の socket（docs/ccc2-mcp-gateway.md）
+    targets.push(format!("{}/gw/**", paths.dir.display()));
     let me = paths
         .dir
         .file_name()
@@ -475,6 +477,7 @@ mod tests {
         assert!(has("Write(//r/exchange.db*)"));
         // plugin の台帳・本体・束も書けない（人間の確認を通さずに足せない）
         assert!(has("Write(//r/plugins/**)") && has("Edit(//r/accounts/a/plugins/**)"));
+        assert!(has("Write(//r/accounts/a/gw/**)") && has("Edit(//r/accounts/a/gw/**)"));
         // ほかのアカウントは書けない。読めないのは上のレベルだけ
         for other in ["b", "a2", "s"] {
             assert!(has(&format!("Write(//r/accounts/{other}/**)")), "{other}");
