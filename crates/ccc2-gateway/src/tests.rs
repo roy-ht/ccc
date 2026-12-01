@@ -591,6 +591,10 @@ async fn relays_list_call_and_streaming_and_keeps_names() {
     assert_eq!(ss.auth, Auth::NotRequired);
     assert_eq!(ss.tools, Some(2));
     assert_eq!(ss.calls, 2);
+    // 見回り（つながっている先では何もしない。止まらない）
+    tokio::time::timeout(Duration::from_secs(5), s.gw.tick())
+        .await
+        .expect("見回りが止まった");
     let saved = std::fs::read_to_string(s.dir.join("status.json")).unwrap();
     assert!(!saved.contains("STATIC-CANARY") && !saved.contains("KEY-work"));
     assert!(!saved.contains("/mcp"), "URL のパスは状態に出さない");

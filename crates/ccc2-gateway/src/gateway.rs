@@ -1036,7 +1036,7 @@ impl Gateway {
     }
 
     /// 見回り。
-    async fn tick(&self) {
+    pub(crate) async fn tick(&self) {
         let now = now_ms();
         for srv in self.servers() {
             // 期限の近いトークンを取り直す
@@ -1050,8 +1050,12 @@ impl Gateway {
                 }
             }
             // つながらない先を試し直す（待ちが過ぎたら）
-            let retry = matches!(&srv.rt.lock().unwrap().conn, Conn::Unreachable { retry_at, .. } if now >= *retry_at)
-                || matches!(&srv.rt.lock().unwrap().auth, Auth::RefreshFailed { retry_at, .. } if now >= *retry_at);
+            let retry = {
+                // 1 つの文で 2 回 lock すると、前の一時の guard が残ったまま待ち続ける（同じ Mutex）。1 回だけ取る
+                let rt = srv.rt.lock().unwrap();
+                matches!(&rt.conn, Conn::Unreachable { retry_at, .. } if now >= *retry_at)
+                    || matches!(&rt.auth, Auth::RefreshFailed { retry_at, .. } if now >= *retry_at)
+            };
             if retry {
                 self.probe(&srv.def.key).await;
             }
