@@ -1400,10 +1400,11 @@ impl Gateway {
                 {
                     *a = None;
                 }
+                // 初期化の済んだ知らせは gateway が先のセッションを張るときに自分で送る（二重に送らない）
+                if method == "notifications/initialized" {
+                    return accepted();
+                }
                 if a.is_none() {
-                    if method == "notifications/initialized" {
-                        return accepted();
-                    }
                     match self.attach(srv, &s.init_params).await {
                         Ok((x, _)) => {
                             *a = Some(x);

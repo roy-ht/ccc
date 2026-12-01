@@ -58,9 +58,19 @@ pub fn read_status(account_dir: &Path) -> Option<Status> {
         .ok()
 }
 
-/// 制御の socket の場所。
+/// 制御の socket の場所（`gw/control.sock`）。unix socket のパスの上限（104 バイト）を超えるときは、
+/// 利用者の一時ディレクトリ（macOS は `/var/folders/…`）にアカウントの場所から決めた名前で置く（試しの深い場所など）。
 pub fn socket_path(account_dir: &Path) -> PathBuf {
-    dir_of(account_dir).join("control.sock")
+    let p = dir_of(account_dir).join("control.sock");
+    if p.as_os_str().len() < 100 {
+        return p;
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in account_dir.as_os_str().as_encoded_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    std::env::temp_dir().join(format!("ccc2-gw-{h:016x}.sock"))
 }
 
 /// プロセスが生きているか。

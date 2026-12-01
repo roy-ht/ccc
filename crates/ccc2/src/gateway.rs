@@ -413,7 +413,7 @@ fn print_status(s: &Status) {
     }
 }
 
-/// `ccc2 gateway <serve|start|stop|status|reload|reconnect|consent> --account <ID> [<plugin>/<server>]`。
+/// `ccc2 gateway <serve|start|stop|status|reload|reconnect|consent|args> --account <ID> [<plugin>/<server>]`。
 pub fn command(args: &[String]) -> i32 {
     let sub = args.first().map(String::as_str).unwrap_or("");
     let id = args
@@ -423,7 +423,7 @@ pub fn command(args: &[String]) -> i32 {
         .cloned();
     let Some(id) = id else {
         eprintln!(
-            "使い方: ccc2 gateway <serve|start|stop|status|reload|reconnect|consent> --account <ID> [<plugin>/<server>]"
+            "使い方: ccc2 gateway <serve|start|stop|status|reload|reconnect|consent|args> --account <ID> [<plugin>/<server>]"
         );
         return 2;
     };
@@ -460,6 +460,33 @@ pub fn command(args: &[String]) -> i32 {
             Ok(())
         }),
         "reload" => call(&paths, json!({"op": "reload"}), Duration::from_secs(30)).map(|_| ()),
+        // 束を作り、claude に渡す `--plugin-dir` の引数を出す（確かめ・試しの手順用。docs/ccc2-mcp-gateway.md）
+        "args" => {
+            let agent = if args.iter().any(|a| a == "worker") {
+                ccc2_board::plugins::Agent::Worker
+            } else {
+                ccc2_board::plugins::Agent::Main
+            };
+            match ccc2_board::plugins::root_of(&paths.dir) {
+                None => Err("ccc2 の保存場所が分かりません".into()),
+                Some(root) => ccc2_board::plugins::bundle::build(
+                    &root,
+                    &paths.dir,
+                    fixed_level(&id),
+                    agent,
+                    enabled_id(&account),
+                )
+                .map(|b| {
+                    for (k, why) in &b.skipped {
+                        eprintln!("束に入れません: {k}: {why}");
+                    }
+                    println!(
+                        "{}",
+                        ccc2_board::plugins::bundle::plugin_dir_args(&b).join(" ")
+                    );
+                }),
+            }
+        }
         "reconnect" | "consent" => match server {
             None => Err("<plugin>/<server> を書いてください".into()),
             Some(s) => {
