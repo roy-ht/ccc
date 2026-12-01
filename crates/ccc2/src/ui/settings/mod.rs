@@ -11,6 +11,7 @@
 //! │   PATH・証明書     │ secret: Keychain の名前の一覧・追加・削除 / エージェントへの割り当て       │
 //! │                   │ 通知: 通知の先・出来事ごとの on/off / Slack の Webhook（ui/notify_editor.rs）│
 //! │   GitHub 連携      │ GitHub 連携: トークンの取り方の一覧・足す・直す・消す・並べ替え（ui/token_sources_editor.rs）│
+//! │   plugin          │ plugin: 確認待ちの依頼・使っている plugin・入れる・marketplace（ui/plugins_editor.rs）│
 //! │ [設定ファイルを開く]│ PATH・証明書: PATH に足すディレクトリ（ui/path_editor.rs）/ 中継の追加の CA │
 //! └───────────────────┴──────────────────────────────────────────────────────────────┘
 //! ```
@@ -48,16 +49,19 @@ pub enum Section {
     Environment,
     /// GitHub 連携のトークンの取り方（アカウントごと）
     Github,
+    /// plugin の導入の管理（アカウントごと。確認待ちの依頼・使っている plugin）
+    Plugins,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::Accounts,
         Section::Rules,
         Section::Secrets,
         Section::Notify,
         Section::Environment,
         Section::Github,
+        Section::Plugins,
     ];
 
     pub fn label(self) -> &'static str {
@@ -68,6 +72,7 @@ impl Section {
             Section::Notify => "通知",
             Section::Environment => "PATH・証明書",
             Section::Github => "GitHub 連携",
+            Section::Plugins => "plugin",
         }
     }
 
@@ -80,6 +85,7 @@ impl Section {
             Section::Notify => "macOS・Slack",
             Section::Environment => "PATH・追加の CA",
             Section::Github => "トークンの取り方",
+            Section::Plugins => "入れる・外す・確認",
         }
     }
 
@@ -92,6 +98,7 @@ impl Section {
             Section::Notify => "notify",
             Section::Environment => "environment",
             Section::Github => "github",
+            Section::Plugins => "plugins",
         }
     }
 
@@ -137,6 +144,8 @@ pub struct Settings {
     notify: Entity<super::notify_editor::NotifyEditor>,
     /// GitHub 連携のトークンの取り方（設定ファイルの `accounts[].github.token_sources`）
     tokens: Entity<super::token_sources_editor::TokenSourcesEditor>,
+    /// plugin の導入の管理（アカウントごと。ui/plugins_editor.rs）
+    plugins: Entity<super::plugins_editor::PluginsEditor>,
     /// ghtkn の支えの状態の版（変わったら GitHub 連携の欄を描き直す）
     gh_rev: u64,
     scroll: gpui::ScrollHandle,
@@ -187,6 +196,7 @@ impl Settings {
         let path = cx.new(super::path_editor::PathEditor::new);
         let notify = cx.new(super::notify_editor::NotifyEditor::new);
         let tokens = cx.new(super::token_sources_editor::TokenSourcesEditor::new);
+        let plugins = cx.new(super::plugins_editor::PluginsEditor::new);
         let mut s = Settings {
             section: Section::Accounts,
             txs: HashMap::new(),
@@ -212,6 +222,7 @@ impl Settings {
             path,
             notify,
             tokens,
+            plugins,
             gh_rev: 0,
             scroll: gpui::ScrollHandle::new(),
             _subs: subs,
@@ -321,6 +332,11 @@ impl Settings {
         });
         self.tokens
             .update(cx, |t, cx| t.set_account(&sel.id, &label, cx));
+        // plugin の欄は出しているときだけ読み直す（Task Board を開くため）
+        if self.section == Section::Plugins {
+            let tx = self.txs.get(&sel.id).cloned();
+            self.plugins.update(cx, |p, cx| p.set_account(&sel, tx, cx));
+        }
     }
 
     fn reload_names(&mut self) {
@@ -609,6 +625,7 @@ impl Settings {
             "path" => self.path.update(cx, |p, cx| p.dev_command(arg, cx)),
             "notify" => self.notify.update(cx, |p, cx| p.dev_command(arg, cx)),
             "tokens" => self.tokens.update(cx, |p, cx| p.dev_command(arg, cx)),
+            "plugins" => self.plugins.update(cx, |p, cx| p.dev_command(arg, cx)),
             _ => eprintln!("ccc2: unknown settings command: {cmd}"),
         }
         self.reload_names();
@@ -722,6 +739,13 @@ impl Settings {
                     cx,
                 ),
                 self.tokens.clone().into_any_element(),
+            ],
+            Section::Plugins => vec![
+                self.account_picker(
+                    "plugin はアカウントごとです。ここで選んだアカウントのものを出します",
+                    cx,
+                ),
+                self.plugins.clone().into_any_element(),
             ],
         }
     }

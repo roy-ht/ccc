@@ -8,10 +8,8 @@ use crate::Peers;
 use crate::tools::tool;
 use ccc2_board::files::read_levels;
 use ccc2_board::plugins::request::{NewPluginRequest, parse_request_ref};
-use ccc2_board::plugins::source::{self, Candidate, From};
-use ccc2_board::plugins::{
-    Catalog, PluginOp, Selection, Target, Usable, inspect, split_key, usable,
-};
+use ccc2_board::plugins::source::{self, Candidate};
+use ccc2_board::plugins::{Catalog, PluginOp, Selection, Target, Usable, split_key, usable};
 use ccc2_board::{Board, Level};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -82,19 +80,9 @@ impl Ctx {
         })
     }
 
-    /// このアカウントに出してよい候補（台帳でレベルの高いものは、同じ名前の marketplace のものも含めて除く）。
+    /// このアカウントに出してよい候補。
     fn candidates(&self) -> Vec<Candidate> {
-        let hidden: Vec<String> = self
-            .catalog
-            .plugins
-            .values()
-            .filter(|e| !self.level.can_read(e.level))
-            .map(|e| e.key())
-            .collect();
-        source::candidates(&self.root, &self.account_dir, &self.catalog)
-            .into_iter()
-            .filter(|c| !hidden.contains(&c.key()))
-            .collect()
+        source::visible_candidates(&self.root, &self.account_dir, &self.catalog, self.level)
     }
 }
 
@@ -222,39 +210,6 @@ fn plugin_search(p: &Peers, args: &Value) -> Result<String, String> {
     Ok(out)
 }
 
-/// 人間の確認に出す中身。
-fn install_detail(ctx: &Ctx, c: &Candidate, to: Target, reason: &str) -> String {
-    let level = match c.from {
-        From::Catalog => ctx
-            .catalog
-            .plugins
-            .get(&c.key())
-            .map(|e| format!("{}（台帳のレベル）", e.level.label()))
-            .unwrap_or_default(),
-        _ => format!(
-            "{}（初めて入れる plugin なので、このアカウントのレベル。画面で変えられます）",
-            ctx.level.label()
-        ),
-    };
-    let contents = match &c.dir {
-        Some(d) => match inspect(d) {
-            Ok(x) => x.markdown(),
-            Err(err) => format!("- 中身を読めません: {err}\n"),
-        },
-        None => "- 中身: 取得する前なので確かめられません（承認すると store に取得し、hooks と MCP を画面に出してから束に入れます）\n"
-            .into(),
-    };
-    format!(
-        "### {}を入れる\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {level}\n\
-         - 起動し直し: Main session に効かせるには起動し直しが要ります（済んだ後に聞きます）。Epic Agent は次に起動するときから\n\
-         - 同梱の MCP: gateway ができるまでは、今と同じく claude が直接つなぎます（認証は claude がこのアカウントで持つ）\n\n{contents}",
-        c.key(),
-        c.marketplace,
-        c.from.label(),
-        to.label(),
-    )
-}
-
 fn install_request(board: &Board, p: &Peers, args: &Value) -> Result<String, String> {
     let ctx = Ctx::load(p)?;
     let key = args["plugin"].as_str().unwrap_or("").trim();
@@ -284,7 +239,7 @@ fn install_request(board: &Board, p: &Peers, args: &Value) -> Result<String, Str
             target: to.as_str().into(),
             reason: reason.into(),
             source: c.from.as_str().into(),
-            detail: install_detail(&ctx, &c, to, reason),
+            detail: source::install_detail(&ctx.catalog, ctx.level, &c, to, reason),
         })
         .map_err(e)?;
     Ok(format!(

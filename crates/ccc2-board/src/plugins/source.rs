@@ -218,3 +218,61 @@ pub fn search<'a>(cands: &'a [Candidate], query: &str) -> Vec<&'a Candidate> {
         })
         .collect()
 }
+
+/// レベル `level` のアカウントに出してよい候補（台帳でレベルの高いものは、同じ名前の marketplace のものも含めて除く。
+/// 名前も出さないため）。
+pub fn visible_candidates(
+    root: &Path,
+    account_dir: &Path,
+    catalog: &Catalog,
+    level: crate::Level,
+) -> Vec<Candidate> {
+    let hidden: Vec<String> = catalog
+        .plugins
+        .values()
+        .filter(|e| !level.can_read(e.level))
+        .map(|e| e.key())
+        .collect();
+    candidates(root, account_dir, catalog)
+        .into_iter()
+        .filter(|c| !hidden.contains(&c.key()))
+        .collect()
+}
+
+/// 入れる依頼の、人間の確認に出す中身（Markdown）。
+pub fn install_detail(
+    catalog: &Catalog,
+    level: crate::Level,
+    c: &Candidate,
+    to: super::Target,
+    reason: &str,
+) -> String {
+    let lv = match c.from {
+        From::Catalog => catalog
+            .plugins
+            .get(&c.key())
+            .map(|e| format!("{}（台帳のレベル）", e.level.label()))
+            .unwrap_or_default(),
+        _ => format!(
+            "{}（初めて入れる plugin なので、このアカウントのレベル。画面で変えられます）",
+            level.label()
+        ),
+    };
+    let contents = match &c.dir {
+        Some(d) => match super::inspect(d) {
+            Ok(x) => x.markdown(),
+            Err(err) => format!("- 中身を読めません: {err}\n"),
+        },
+        None => "- 中身: 取得する前なので確かめられません（承認すると store に取得します。取得した中身は plugin の一覧の「中身」で見られます）\n"
+            .into(),
+    };
+    format!(
+        "### {}を入れる\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {lv}\n\
+         - 起動し直し: Main session に効かせるには起動し直しが要ります（済んだ後に聞きます）。Epic Agent は次に起動するときから\n\
+         - 同梱の MCP: gateway ができるまでは、今と同じく claude が直接つなぎます（認証は claude がこのアカウントで持つ）\n\n{contents}",
+        c.key(),
+        c.marketplace,
+        c.from.label(),
+        to.label(),
+    )
+}

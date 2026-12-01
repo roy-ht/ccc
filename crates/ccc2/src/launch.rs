@@ -970,6 +970,15 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
 - 引き継ぎの依頼が届いたら、内容を見て link_accept で受けるか link_decline で断ります。
 - 上のレベルで知った内容を、下のレベルのアカウントへ伝えてはいけません。
 
+## plugin（入れる・外す・一覧）
+- 人間に「X の plugin を入れて・外して・一覧を見せて」と頼まれたら、plugin の道具（要るときに ToolSearch で読み込みます）を使います。自分で `claude plugin` や `/plugin` を動かしたり、plugin のファイルを書いたりしません（ccc2 の確認を通らないため。書けないようにもなっています）。
+- 一覧は plugin_list、探すのは plugin_search(query)（手元の候補だけ。新しい marketplace は人間が画面で足します）。
+- 入れるのは plugin_install_request(plugin, to, reason)、外すのは plugin_remove_request(plugin, reason)。どちらも人間への確認（P<番号>）を作るだけで、すぐ戻ります。to は main（Main session）/ worker（Epic Agent）/ both（既定）。
+  - 確認を出したら、人間に「設定 → plugin の欄で、中身（hooks の全文・同梱の MCP）を見て承認してください」と伝えます。
+  - 承認・拒否・入れた結果は [ccc] の知らせで届きます。入れた・外した後に、動いている Main session（あなた）を起動し直すかは ccc2 が画面で人間に聞きます。あなたは起動し直しを決めず、Epic Agent は次に起動するときから効くことを伝えます。
+  - 要らなくなった確認は plugin_request_withdraw で取り下げます。
+- plugin にはレベルがあり、アカウントのレベルより高い plugin は一覧にも検索にも出ません。
+
 ## 記憶
 - あなたは起動し直すたびに新しい会話で始まります（前の会話は続きません）。続きに要ることは ccc2 の記憶に置きます。起動のときに、決まりごと・短期の記憶・直近の会話が、この指示の後の「記憶」に渡されます。
 - 決まりごと（長く守る約束）は必ず守ります。アカウント共通（c<番号>）とこのアカウント（a<番号>）があり、rules で一覧を見られます。人間が画面で変えると [ccc] の知らせで変わったもの（直した・足した・消した番号と本文）が届くので、それに従います（知らせを取り逃がしたときなどは全部の一覧が届きます）。
@@ -1526,6 +1535,10 @@ mod tests {
             "MCP の server instructions には書いていません",
             "人間が作るように頼んだときだけ project_create",
             "自分の判断では作りません",
+            // plugin の道具（入れる・外すは人間の確認を作るだけ。起動し直しは ccc2 が人間に聞く。D9）
+            "plugin_install_request(plugin, to, reason)",
+            "plugin_remove_request(plugin, reason)",
+            "あなたは起動し直しを決めず",
         ] {
             assert!(MAIN_PROMPT.contains(w), "Main の役割の説明に「{w}」が無い");
         }
@@ -1716,7 +1729,8 @@ mod tests {
         let dirs = |argv: &[String]| -> Vec<String> {
             argv.windows(2)
                 .filter(|w| w[0] == "--plugin-dir")
-                .map(|w| w[1].rsplit('/').next().unwrap().to_string())
+                // <世代>/<marketplace>/<plugin>/<バージョン> の plugin の名前
+                .map(|w| w[1].rsplit('/').nth(1).unwrap().to_string())
                 .collect()
         };
         let req = main_session(&a, &p, &empty_memory()).unwrap();

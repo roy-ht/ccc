@@ -1,8 +1,8 @@
-//! plugin の束（`accounts/<ID>/plugins/<main|worker>/<世代>/<plugin>/`）を作る。claude には `--plugin-dir` で渡す。
+//! plugin の束（`accounts/<ID>/plugins/<main|worker>/<世代>/<marketplace>/<plugin>/<バージョン>/`）を作る。claude には `--plugin-dir` で渡す。
 //!
 //! - 束の中の plugin は、元の本体の「写し」（D1）。写しは本当のディレクトリで、中の項目は元へのシンボリックリンク
-//!   （トップの項目ごと）。ccc2 が作るのは次の 2 つだけで、**元の本体は書き換えない**
-//!   - `.claude-plugin/plugin.json`: 元から `mcpServers` を外したもの（MCP は `.mcp.json` にまとめる）
+//!   （子のディレクトリ・ファイルごと）。ccc2 が作るのは次の 2 つだけで、**元の本体は書き換えない**
+//!   - `.claude-plugin/plugin.json`: 元に `mcpServers` があるか plugin.json が無いときだけ、`mcpServers` を外し名前を足して作る
 //!   - `.mcp.json`: ccc2 が作る。gateway ができるまでは、元の定義をそのまま写す（claude が直接つなぐ。今と同じ）。
 //!     アカウントで同梱の MCP を切った plugin には作らない
 //! - 名前（plugin.json の name）と中の並びは元と同じなので、道具の名前（`mcp__plugin_<plugin>_<server>__*`）と
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// 写しの作り方のバージョン（変えたら世代が変わり、作り直す）。
-const FORMAT: &str = "shadow-1";
+const FORMAT: &str = "shadow-2";
 /// 残す世代の数（今のものを含む）。
 const KEEP: usize = 4;
 
@@ -41,43 +41,50 @@ fn fnv(b: &[u8]) -> u64 {
     h
 }
 
-/// 写しを 1 つ作る。
-fn shadow(src: &Path, dst: &Path, with_mcp: bool) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst.join(".claude-plugin"))?;
+/// 写しを 1 つ作る（D11 の試しで確かめた形。docs/ccc2-plugin-claude-trial.md）。
+/// - 写しの根は本当のディレクトリ。子（`skills/`・`hooks/` など）はディレクトリごと元へのリンク
+/// - `.claude-plugin/` は、plugin.json に `mcpServers` があるか plugin.json が無いときだけ本当のディレクトリにし、
+///   plugin.json を作る（`mcpServers` を外す・名前を足す）。それ以外はディレクトリごとリンク
+/// - `.mcp.json` だけは ccc2 が作る（リンクにしない）
+fn shadow(src: &Path, dst: &Path, name: &str, with_mcp: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    let m = manifest(src);
+    let has_manifest = src.join(".claude-plugin").join("plugin.json").is_file();
+    let rewrite = !has_manifest || m.get("mcpServers").is_some();
     for e in std::fs::read_dir(src)? {
         let e = e?;
-        let name = e.file_name();
-        if name == ".mcp.json" || name == ".claude-plugin" {
+        let n = e.file_name();
+        if n == ".mcp.json" || (rewrite && n == ".claude-plugin") {
             continue;
         }
-        std::os::unix::fs::symlink(e.path(), dst.join(&name))?;
+        std::os::unix::fs::symlink(e.path(), dst.join(&n))?;
     }
-    let meta = src.join(".claude-plugin");
-    if let Ok(rd) = std::fs::read_dir(&meta) {
-        for e in rd.flatten() {
-            if e.file_name() == "plugin.json" {
-                continue;
+    if rewrite {
+        std::fs::create_dir_all(dst.join(".claude-plugin"))?;
+        if let Ok(rd) = std::fs::read_dir(src.join(".claude-plugin")) {
+            for e in rd.flatten() {
+                if e.file_name() != "plugin.json" {
+                    std::os::unix::fs::symlink(
+                        e.path(),
+                        dst.join(".claude-plugin").join(e.file_name()),
+                    )?;
+                }
             }
-            std::os::unix::fs::symlink(e.path(), dst.join(".claude-plugin").join(e.file_name()))?;
         }
-    }
-    // plugin.json は MCP を外して作る（MCP は .mcp.json だけにまとめる）
-    let mut m = manifest(src);
-    if let Some(o) = m.as_object_mut() {
+        let mut m = m;
+        if !m.is_object() {
+            m = json!({});
+        }
+        let o = m.as_object_mut().unwrap();
         o.remove("mcpServers");
-        if !o.contains_key("name")
-            && let Some(n) = src.file_name()
-        {
-            o.insert(
-                "name".into(),
-                Value::String(n.to_string_lossy().to_string()),
-            );
-        }
+        // 写しのディレクトリの名前はバージョンなので、名前を書いておく（plugin.json が無い plugin は元のディレクトリの名前）
+        o.entry("name")
+            .or_insert_with(|| Value::String(name.to_string()));
+        std::fs::write(
+            dst.join(".claude-plugin").join("plugin.json"),
+            serde_json::to_string_pretty(&m).unwrap(),
+        )?;
     }
-    std::fs::write(
-        dst.join(".claude-plugin").join("plugin.json"),
-        serde_json::to_string_pretty(&m).unwrap(),
-    )?;
     if with_mcp {
         let defs = mcp_definitions(src);
         if !defs.is_empty() {
@@ -121,14 +128,23 @@ pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Res
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .unwrap_or_else(|| e.name.clone());
-                if picked.iter().any(|(n, ..): &(String, _, _)| *n == name) {
+                if picked.iter().any(|(n, ..): &(String, _, _, _)| *n == name) {
                     out.skipped.push((
                         u.id.clone(),
                         format!("同じ名前「{name}」の plugin が先に入っています"),
                     ));
                     continue;
                 }
-                picked.push((name, e.path.clone(), u.mcp));
+                // 写しの並びは元と同じ <marketplace>/<plugin>/<バージョン>（隣の plugin を探すスクリプトのため）
+                let rel =
+                    PathBuf::from(&e.marketplace)
+                        .join(&e.name)
+                        .join(if e.version.is_empty() {
+                            "unknown"
+                        } else {
+                            &e.version
+                        });
+                picked.push((name, e.path.clone(), u.mcp, rel));
             }
             other => out
                 .skipped
@@ -140,14 +156,18 @@ pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Res
     }
     // 世代の名前は中身（写しの作り方・名前・本体の場所・MCP の入り切りと定義）から決める
     let mut key = String::from(FORMAT);
-    for (name, path, mcp) in &picked {
+    for (name, path, mcp, rel) in &picked {
         let defs = if *mcp {
             serde_json::to_string(&mcp_definitions(path)).unwrap_or_default()
         } else {
             String::new()
         };
         let m = serde_json::to_string(&manifest(path)).unwrap_or_default();
-        key.push_str(&format!("\n{name}\t{}\t{mcp}\t{defs}\t{m}", path.display()));
+        key.push_str(&format!(
+            "\n{name}\t{}\t{}\t{mcp}\t{defs}\t{m}",
+            rel.display(),
+            path.display()
+        ));
     }
     let base = bundles_root(account_dir).join(agent.dir_name());
     let gen_dir = base.join(format!("{:016x}", fnv(key.as_bytes())));
@@ -156,7 +176,7 @@ pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Res
         let _ = std::fs::remove_dir_all(&tmp);
         let made = picked
             .iter()
-            .try_for_each(|(name, path, mcp)| shadow(path, &tmp.join(name), *mcp))
+            .try_for_each(|(name, path, mcp, rel)| shadow(path, &tmp.join(rel), name, *mcp))
             .and_then(|_| std::fs::rename(&tmp, &gen_dir));
         if let Err(e) = made {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -168,7 +188,8 @@ pub fn build(root: &Path, account_dir: &Path, level: Level, agent: Agent) -> Res
             .and_then(|f| f.set_modified(std::time::SystemTime::now()));
     }
     prune(&base, &gen_dir);
-    out.plugins = picked.iter().map(|(n, ..)| gen_dir.join(n)).collect();
+    // `--plugin-dir` には写しを 1 つずつ渡す（親を渡しても子 1 段しか読まないため）
+    out.plugins = picked.iter().map(|(.., rel)| gen_dir.join(rel)).collect();
     out.dir = Some(gen_dir);
     Ok(out)
 }
@@ -231,8 +252,12 @@ mod tests {
         let b = build(&root, &acc, Level::A, Agent::Main).unwrap();
         assert_eq!(b.plugins.len(), 1);
         let sh = &b.plugins[0];
-        assert_eq!(sh.file_name().unwrap(), "acme-bridge", "名前は元と同じ");
-        for linked in ["skills", "commands", "hooks"] {
+        assert!(
+            sh.ends_with("acme-market/acme-bridge/0.6.0"),
+            "並びは元と同じ: {}",
+            sh.display()
+        );
+        for linked in ["skills", "commands", "hooks", ".claude-plugin"] {
             let p = sh.join(linked);
             assert!(
                 std::fs::symlink_metadata(&p)
@@ -275,6 +300,52 @@ mod tests {
         // 同じ中身なら同じ世代を使う
         let again = build(&root, &acc, Level::A, Agent::Main).unwrap();
         assert_eq!(again.dir, b.dir);
+
+        // plugin.json に mcpServers があれば、.claude-plugin を本当のディレクトリにして外し、MCP は .mcp.json にまとめる
+        std::fs::write(
+            body.join(".claude-plugin/plugin.json"),
+            json!({"name": "acme-bridge", "version": "0.6.0",
+                   "mcpServers": {"extra": {"type": "http", "url": "https://x.example.invalid"}}})
+            .to_string(),
+        )
+        .unwrap();
+        let b2 = build(&root, &acc, Level::A, Agent::Main).unwrap();
+        let sh2 = &b2.plugins[0];
+        assert_ne!(b2.dir, b.dir);
+        assert!(
+            !std::fs::symlink_metadata(sh2.join(".claude-plugin"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let m: Value = serde_json::from_str(
+            &std::fs::read_to_string(sh2.join(".claude-plugin/plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(m["name"], "acme-bridge");
+        assert!(m.get("mcpServers").is_none());
+        let mcp2: Value =
+            serde_json::from_str(&std::fs::read_to_string(sh2.join(".mcp.json")).unwrap()).unwrap();
+        assert!(mcp2["mcpServers"]["extra"].is_object());
+        assert!(mcp2["mcpServers"]["acme-bridge-wiki"].is_object());
+    }
+
+    #[test]
+    fn plugins_without_a_manifest_get_their_name() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("bare-tool");
+        std::fs::create_dir_all(src.join("commands")).unwrap();
+        let dst = t.path().join("out/m/bare-tool/1.0.0");
+        shadow(&src, &dst, "bare-tool", true).unwrap();
+        let m: Value = serde_json::from_str(
+            &std::fs::read_to_string(dst.join(".claude-plugin/plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            m["name"], "bare-tool",
+            "写しの名前はバージョンなので書いておく"
+        );
+        assert!(!dst.join(".mcp.json").exists());
     }
 
     #[test]
@@ -332,5 +403,45 @@ mod tests {
         assert_eq!(left, KEEP);
         assert!(dirs.last().unwrap().is_dir());
         assert!(!dirs[0].exists());
+    }
+}
+
+/// 本物の claude で写しを確かめるための準備（手で動かす。docs/ccc2-plugin-claude-trial.md の 9 章）。
+/// `CCC2_PLUGIN_SELFTEST=<出す先>` と `CCC2_PLUGIN_SELFTEST_SRC=<plugin の本体>` で、台帳・選び・束を
+/// `<出す先>` の下に作り、`--plugin-dir` の引数を `<出す先>/args.txt` に書く。
+#[cfg(test)]
+mod selftest {
+    use super::*;
+    use crate::plugins::{CatalogEntry, Origin, Target, inspect};
+
+    #[test]
+    #[ignore]
+    fn plugin_selftest_prepare() {
+        let out = PathBuf::from(std::env::var("CCC2_PLUGIN_SELFTEST").unwrap());
+        let src = PathBuf::from(std::env::var("CCC2_PLUGIN_SELFTEST_SRC").unwrap());
+        let _ = std::fs::remove_dir_all(&out);
+        let c = inspect(&src).unwrap();
+        let mut cat = Catalog::default();
+        let e = CatalogEntry {
+            name: c.name.clone(),
+            marketplace: "acme-market".into(),
+            version: c.version.clone(),
+            path: src.clone(),
+            git_sha: None,
+            level: Level::B,
+            first_account: "work".into(),
+            origin: Origin::Store,
+            added_at: 0,
+            mcp: c.mcp,
+        };
+        let key = e.key();
+        cat.plugins.insert(key.clone(), e);
+        cat.save(&out).unwrap();
+        let acc = out.join("accounts/work");
+        let mut s = Selection::default();
+        s.upsert(&key, Target::Both);
+        s.save(&acc).unwrap();
+        let b = build(&out, &acc, Level::B, Agent::Main).unwrap();
+        std::fs::write(out.join("args.txt"), plugin_dir_args(&b).join(" ")).unwrap();
     }
 }
