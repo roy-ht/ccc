@@ -68,9 +68,13 @@ ccc2 の設定の画面の「GitHub 連携」（アカウントのタブで選�
   「権限が足りません」に、組織の SSO の認可を済ませるか、トークンを取り直してから「トークンを取り直す」を押す案内を添える。
   rate limit の 403 と、ふつうの権限の不足の 403（`Resource not accessible by integration` など）では取り直さない
   （SAML の取り消しは 401 でなく 403 で返るので、401 だけを見ていると取り消されたトークンを期限まで使い続ける）
+- 取り直しても同じ 403 なら、取り方を「取り消された」（`SourceState::Revoked`。`X-GitHub-SSO` の見出しにあった組織の SSO の認可の URL を持つ）にして、
+  ログインし直すまでその取り方を使う読みを止める。ghtkn の取り方なら、3 章の「ログインし直す（revoke → auth）」を ccc2 が自動で始める。
+  ほかの取り方なら、Main session への知らせで、SSO の URL での認可かトークンの作り直しの後に「トークンを取り直す」を押すよう頼む
 - 「トークンを取り直す」は取り方の状態が「使えます」のままでも押せる。ブランチの画面の PR の欄・設定の GitHub 連携の取り方の行・
   Project の編集にある。覚えたトークンを捨て、再ログインが要る印を消し、次に GitHub を読むときに取り直す（`HubCmd::Retry`）
-- 要る権限の目安: 読み = Pull requests: read（会話欄は Issues: read も）。返信 = Pull requests: write。解決 = Pull requests: write ＋ Contents: write（と言われている）。push = Contents: write
+- 要る権限の目安: 読み = Pull requests: read（会話欄の普通のコメントの読みは、GitHub の説明では Issues: read か Pull requests: read のどちらかでよい。
+  ccc2 は 1 回の読みで会話欄も読むので、読みが通っていれば足りている）。会話欄へのコメント = Issues: write か Pull requests: write。返信 = Pull requests: write。解決 = Pull requests: write ＋ Contents: write（と言われている）。push = Contents: write
 
 ## 3. ghtkn の支え
 
@@ -88,6 +92,18 @@ ghtkn の取り方を使う Project があると、ブランチの画面の上�
   ccc2 が起動し直した後に locked と分かれば、また出す。STATUS の答えの bool は Go の omitempty で false のとき省かれるので、
   `locked` が無い答えは unlock 済みと読む
 - **ログイン**: 帯の「GitHub にログイン（ghtkn）」を押したときだけ `GHTKN_OPEN_BROWSER=false ghtkn auth [app]` を動かし、コード・URL・残り時間を窓に出す
+- **ログインし直す（revoke → auth）**: 組織の SSO（SAML）を理由にした 403 が、覚えたトークンを捨てて取り直した後も続いたとき（2 章）に、
+  ccc2 が設定の App の名前で `ghtkn revoke <app>` → `ghtkn auth <app>` を流す（同じ取り方では 30 分に 1 回まで。revoke が失敗したら auth は流さない）。
+  ブランチの画面の PR の欄・Project の編集・設定の GitHub 連携の ghtkn の取り方の行の「ログインし直す（revoke → auth）」でも始められる（こちらは間を置かない）。
+  窓に、revoke の結果・device flow のコードと URL・残り時間・組織の SSO の認可の URL（分かれば。「組織の SSO の認可を開く」）を出す。
+  窓は「隠す（続ける）」で隠せ、帯の「ログインの窓を開く（コードを待っています）」で出し直せる。設定の GitHub 連携の欄にも同じ進み具合を出す。
+  auth が通ったら、取り方の印を消し、その取り方を使うレビュー待ちの PR を読み直す（`HubCmd::Relogged` → 読み直しの頼み）
+  - なぜ revoke が要るか: `ghtkn auth` だけでは、agent の backend で refresh が有効なとき、保存した refresh token で人の操作なしに取り直すので、
+    SSO の認可の無いまま同じ系列のトークンが出てくる。revoke は GitHub の credential revocation API で取り消し、backend からトークンと
+    refresh token を消すので、次の auth は device flow になり、そこで組織の SSO を認可し直せる
+  - revoke は GitHub の側でも取り消す。同じ App のトークンを使うほかの道具（人のコンソールの gh・git の credential helper など）も取り直しになり、
+    GitHub から取り消しの知らせのメールが届く。窓と知らせにこのことを書く
+  - トークンの値は窓・知らせ・記録に出さない（revoke・auth の出力は最後の行だけを、トークンの形を伏せて使う）
 - CLI と agent の版が違えば「起動し直す」が出る（stop → start → unlock。人間が押したときだけ）
 - ghtkn が refresh の失敗の警告（漏れたかもしれない）を出したら、Main session に目立つ知らせを出す
 - エージェントには agent の socket を渡さない（ccc2 はエージェントの sandbox で socket を許す設定をしない）
@@ -107,7 +123,13 @@ ghtkn の取り方を使う Project があると、ブランチの画面の上�
 - **レビューの判定**: ccc2 は `GET /pulls/{n}/reviews` から人ごとの最新の判定を出す（承認・変更を求める・取り下げのうち最後のもの。どれも無い人はコメント。書きかけ〔PENDING〕は数えない）。
   `pr_status`・`feature_list`・読み直しの知らせ・ブランチの画面の PR の欄（承認は緑・変更を求めるは赤の chip）に出るので、本文だけの承認（LGTM）も「未解決 0 件」に埋もれない
 - **新しいレビューの知らせ**: 前に読んだときから増えた・判定が変わった（取り下げなど）レビューを、判定と本文の要点で知らせる（本文の無いコメントは行のスレッドとして知らせるので除く）。
-  polling では、新しいスレッドか新しいレビューがあれば知らせる。今も変更を求めたままの新しい変更の求めは、行のスレッドが無くても「直す指摘があります」として review_fix を勧める（`pr_threads` は省く。Epic Agent は `pr_reviews` で本文を読む）。承認だけなら「承認されました」
+  polling では、新しいスレッドか新しいレビューか会話欄の新しいコメントがあれば知らせる。今も変更を求めたままの新しい変更の求めは、行のスレッドが無くても「直す指摘があります」として review_fix を勧める（`pr_threads` は省く。Epic Agent は `pr_reviews` で本文を読む）。承認だけなら「承認されました」
+- **会話欄の普通のコメント**（issue comments。`GET /issues/{n}/comments`）: 読むたびに記録し、Main session に知らせた位置（`PrRead::comments_seen`）より新しいものを
+  「新しい」とする。ccc2 が送ったコメント（承認して送った会話欄の下書きと本文が同じもの）は数えない。知らせには、作者・本文の要点・直す指摘かの目安
+  （言葉で見る目安: 直す指摘らしい・質問らしい・bot・感想や連絡など）を入れる。`pr_status`・読み直しの知らせ・ブランチの画面の PR の欄に
+  「会話欄のコメント N 件（新しい M 件）」を出す。review_fix の Epic Agent は `pr_reviews` で本文と目安・新しいかの印を読み、返事は `pr_comment_draft` で置く
+  - 自動で review_fix を起こす判断には入れない（目安は言葉で見るだけなので外れうる）。直す指摘らしいコメントがあれば、知らせで
+    「review_fix の Epic を起こすか、人間に確かめてください」と勧める（`auto_review_fix` でも自動では起こさない）
 - **GitHub 上の先頭と衝突**: `GET /pulls/{n}` の `head.sha`・`base.sha`・`mergeable`・`mergeable_state` を記録する。
   `pr_status`・`feature_list`・ブランチの画面の PR の欄に、GitHub 上の先頭・手元のブランチとの関係（同じ・手元が先・GitHub が先・食い違い。
   GitHub の先頭のコミットが手元に無ければ「GitHub が先か食い違い」）・衝突の有無（衝突あり・衝突なし・GitHub が計算中）を出す。
