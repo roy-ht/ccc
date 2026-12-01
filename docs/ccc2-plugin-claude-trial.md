@@ -197,3 +197,29 @@ python3 scripts/plugin-trial/summarize_logs.py
 | plugin.json に `mcpServers` がある（`.claude-plugin/` を本当のディレクトリにし、`mcpServers` を外した plugin.json を作る。MCP は `.mcp.json` にまとめる） | 同じく道具・hooks が効いた（7 章で「試していない」とした形を確かめた） |
 
 - `CLAUDE_PLUGIN_DATA` は `<CLAUDE_CONFIG_DIR>/plugins/data/acme-bridge-inline`（アカウントごとの claude の設定のディレクトリの下）だった
+
+## 10. gateway（段階 ②）を本物の claude で確かめた（Epic #162）
+
+ccc2 の gateway（`ccc2 gateway serve`）を試し用の ccc2 の保存場所（`<TRIAL_DIR>/ccc2home`。`CCC2_HOME` で向ける）で動かし、
+ccc2 が作った束（`ccc2 gateway args`）を claude 2.1.333 に渡した。偽の API・偽の MCP は 8 章と同じ（127.0.0.1 だけ）。
+
+```sh
+python3 scripts/plugin-trial/setup_trial.py
+python3 scripts/plugin-trial/fake_api.py 18431 tmp/plugin-trial/logs &
+python3 scripts/plugin-trial/fake_mcp.py 18432 tmp/plugin-trial/logs &
+cargo build -p ccc2
+python3 scripts/plugin-trial/gateway_trial.py   # -p で 1 回
+python3 scripts/plugin-trial/gateway_tui.py     # TUI で外す・戻す・gateway の起動し直し
+```
+
+| 試したこと | 結果 |
+|---|---|
+| 写し（`.mcp.json` が gateway を指す）と `ccc2-trial`（profile/mcp.json の http）を `--plugin-dir` で渡す（`-p`） | 道具 `mcp__plugin_acme-bridge_acme-bridge-wiki__ping`・`mcp__plugin_ccc2-trial_notes__ping` が出て呼べた。`mcp_servers` は `plugin:acme-bridge:acme-bridge-wiki`・`plugin:ccc2-trial:notes` が connected。PreToolUse の hook（matcher は道具の名前）と SessionStart が動き、`CLAUDE_PLUGIN_ROOT` は写しの場所 |
+| 偽の MCP に届いた要求 | 元の URL（`/ORIGIN/acme-bridge/acme-bridge-wiki`・`/PROFILE/notes`）で届き、`Authorization`（gateway の鍵）・`X-Ccc2-Agent` は先へ渡らない |
+| claude の GET（SSE の流れ） | claude は初期化の後に GET を開いた（gateway は先の GET を中継し、先が 405 なら gateway の知らせだけを流す） |
+| TUI で選びから外して `ccc2 gateway reload` | claude が `Received tools/list_changed notification, refreshing tools` と記録し、道具を呼ぶと `not found` になった（起動し直しなし） |
+| 選びを戻して reload | 同じく list_changed を受け、起動し直しなしで呼べた |
+| `ccc2 gateway stop` → `start`（同じポートと鍵） | claude は `HTTP transport closed/disconnected, attempting automatic reconnection` → 1 秒ほどで再接続し、呼べた（gateway のセッションは消えるが、claude が初期化し直す） |
+
+- 設計への意味: gateway の list_changed で「外す」「戻す」「つなぎ直し」は起動し直しも `/reload-plugins --force` も要らない（D3 の案 A の根拠。`docs/ccc2-mcp-gateway.md` 6 章）
+- 試していない: 本物の OAuth の先（偽の OAuth は `cargo test -p ccc2-gateway` の試験で確かめた）、同意待ちから使えるようになったときの TUI の動き（list_changed の流れは上と同じ）

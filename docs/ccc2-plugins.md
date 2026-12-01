@@ -2,7 +2,7 @@
 
 ccc2 がアカウントごとに Claude Code の plugin を入れ・外し、Main session と Epic Agent に `--plugin-dir` で渡す仕組み。
 設計は `docs/ccc2-plugin-mcp-gateway-design.md`（決まったこと F68・D1〜D11）、Claude Code の振る舞いの試しは
-`docs/ccc2-plugin-claude-trial.md`。MCP の中継（gateway）は段階 ② で作る（まだ無い。13 章の扱い）。
+`docs/ccc2-plugin-claude-trial.md`。MCP の中継（gateway。段階 ②）は `docs/ccc2-mcp-gateway.md`。
 
 ## 使い方
 
@@ -60,10 +60,12 @@ ccc2 がアカウントごとに Claude Code の plugin を入れ・外し、Mai
 - profile の settings.json の `enabledPlugins` で有効な plugin（人間が `/plugin` で入れたもの）は、二重に読ませないよう束に入れない（確認の中身にも注意を出す）。`enabledPlugins` から外すと束に入る
 - 束を作れないときは plugin なしで起動する（エージェントは止めない。理由は ccc2 の記録に出る）
 
-## MCP（gateway ができるまで）
+## MCP
 
-設計 13 章のとおり。写しの `.mcp.json` は元の定義のままで、claude が直接つなぐ（ccc2 の管理の前と同じ）。認証は claude がアカウントごとに持つ。
-plugin ごとに画面で同梱の MCP を切れる。profile/mcp.json は ① では今のまま `--mcp-config`（② で全部 gateway に載せる。D6）。
+- アカウントの設定 `mcp_gateway` が**切**（既定）なら段階 ① の形: 写しの `.mcp.json` は元の定義のままで、claude が直接つなぐ（ccc2 の管理の前と同じ）。
+  認証は claude がアカウントごとに持つ。profile/mcp.json は `--mcp-config`
+- **入**なら段階 ② の形: http のサーバーは gateway を指し、profile/mcp.json の http は ccc2 のアカウントの plugin `ccc2-<ID>` に入る（`docs/ccc2-mcp-gateway.md`）
+- どちらでも、plugin ごとに画面で同梱の MCP を切れる（切ると写しに `.mcp.json` を作らない）
 
 ## 確かめ方
 
@@ -73,7 +75,6 @@ plugin ごとに画面で同梱の MCP を切れる。profile/mcp.json は ① �
 
 ## まだ無いもの
 
-- gateway（② ）と、写しの `.mcp.json` の gateway 向けの形・認証の状態の表示
 - 依存する plugin（plugin.json の `dependencies`）を一緒に入れること（確認には出す。今は人間が別に入れる）
 - 更新（`plugin_update_request`）と、更新の差分の確認
 - `/plugin` で入れた plugin を ccc2 の管理に移す画面（10 章。今は「入れる」で取り込み、`enabledPlugins` から外すのは人間）

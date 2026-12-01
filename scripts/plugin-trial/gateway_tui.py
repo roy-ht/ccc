@@ -7,6 +7,7 @@
   2. アカウントの選びから acme-bridge を外し、`ccc2 gateway reload`（gateway が acme-bridge-wiki を外し、list_changed を送る）
   3. もう一度 ping を全部呼ばせる（claude が一覧を取り直していれば acme-bridge の ping は道具に無い）
   4. 選びを戻して reload（gateway がつなぎ直して list_changed）→ もう一度呼ばせる
+  5. gateway を止めて起動し直す（同じポートと鍵。セッションは消える）→ もう一度呼ばせる（claude がつなぎ直すか）
 偽の API が受けた道具の一覧は logs/api.jsonl（mark の間）。画面は logs/gateway_tui_screen.txt。
 
 使い方: gateway_tui.py [ccc2 の実行ファイル]
@@ -89,6 +90,11 @@ SEL.write_text(saved)
 print("reload:", g.ccc2("reload", check=False) or "ok")
 pump(4)
 call_all("3-after-restore")
+g.ccc2("stop", check=False)
+time.sleep(1)
+print("restart:", g.ccc2("start"))
+pump(3)
+call_all("4-after-gateway-restart")
 mark("exit")
 os.write(fd, b"\x03")
 pump(1)
@@ -111,4 +117,14 @@ for line in (T / "logs" / "api.jsonl").read_text().splitlines():
         last[label] = sorted(t for t in r["tools"] if t.startswith("mcp__"))
 for k, v in last.items():
     print(k, v)
+# 段ごとに、偽の MCP に届いた tools/call（gateway が中継したもの）の数
+calls, label = {}, None
+marks = [json.loads(x) for x in (T / "logs" / "api.jsonl").read_text().splitlines()]
+for line in (T / "logs" / "mcp.jsonl").read_text().splitlines():
+    r = json.loads(line)
+    if r.get("rpc") == "tools/call":
+        calls[r["t"]] = calls.get(r["t"], 0) + 1
+print("偽の MCP の tools/call（時刻ごと）:", calls)
+screen = SCREEN.read_text()
+print("画面の 4-after-gateway-restart:", screen[screen.find("4-after-gateway-restart"):][:600])
 print(SCREEN)

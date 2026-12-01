@@ -2,7 +2,8 @@
 
 Epic #157 の成果（設計の提案）。12 章の「決めること」は人間が決めた（F68。12 章の「答え」の列）。
 段階 ①（導入の管理）は Epic #158 で実装した（`docs/ccc2-plugins.md`）。その前に D11 の試しを行い、結果で前提を直した
-（`docs/ccc2-plugin-claude-trial.md`。直したところは本文に「試しの結果」と書いた）。② gateway・③ stdio と移行の画面はまだ。
+（`docs/ccc2-plugin-claude-trial.md`。直したところは本文に「試しの結果」と書いた）。段階 ②（gateway）は Epic #162 で実装した
+（`docs/ccc2-mcp-gateway.md`。13 章）。③ stdio と移行の画面はまだ。
 
 - 第一の案は「**ccc2 がアカウントごとに plugin を作り、Main session と Epic Agent には plugin として見せる**」形（3 章）。
   MCP は ccc2 の中継（gateway）を通し、トークンは ccc2 だけが持つ
@@ -476,16 +477,24 @@ F68 で人間が答えた。D6 だけが推しと違う（**すべて gateway �
 
 ---
 
-## 13. gateway ができるまでの MCP の扱い（段階 ① の決まり）
+## 13. gateway の MCP の扱い（段階 ② の決まり）
 
-段階 ① では gateway が無い。それまでの MCP の扱いを次のように決めた（Epic #158）。
+段階 ② で gateway を作った（Epic #162。使い方と試しの手順は `docs/ccc2-mcp-gateway.md`）。段階 ① の「claude が先へ直接つなぐ」形は、
+gateway を切ったアカウントの形として残す。
 
-- **写しの `.mcp.json` は ccc2 が作るが、中身は元の plugin の定義をそのまま写す**（`.mcp.json` と plugin.json の `mcpServers` をまとめたもの）。
-  claude が先へ直接つなぐ。これは ccc2 の管理の前（`/plugin` で入れた形）と同じつなぎ方で、使える機能を落とさない
-  - 認証（OAuth のトークン）は今と同じく claude がアカウントごとの claude の設定のディレクトリで持つ（D8: アカウントの間で共有しない、は満たす）
-  - ② で gateway ができたら、写しの `.mcp.json` を作る所だけを gateway 向け（4.3 の形）に替える。写し・束・`--plugin-dir` の作りは変えない
-- アカウントの画面で、plugin ごとに**同梱の MCP を切れる**（切ると写しに `.mcp.json` を作らない。skill・hooks は残る）。
-  gateway の前にトークンを claude に持たせたくない plugin は、切って使う
-- **profile/mcp.json（plugin に属さない MCP）は、① では今のまま `--mcp-config` で渡す**。D6 のとおり、② で gateway ができたら全部 gateway に載せる
-- ccc2 自身の MCP（`mcp__ccc2__*`）は D4 のとおり `--mcp-config` のまま
-- `--strict-mcp-config` は付けない（付けると plugin の MCP も外れる。試しの結果）
+- **アカウントの設定 `mcp_gateway`（既定は切）で入り切りする**。切っていれば段階 ① の形のまま（写しの `.mcp.json` は元の定義の写し、
+  profile/mcp.json は `--mcp-config`）。入れると次のようになる（Main session・Epic Agent は起動し直すと効く）
+- **gateway に載せるのは `type: "http"` の先だけ**（`type` が無く `url` だけのものも http とみなす）
+  - plugin の写しの `.mcp.json`: http のサーバーを同じサーバー名で gateway の URL（4.3 の形）に替える。道具の名前・hooks の matcher は変わらない
+  - profile/mcp.json（D6）: http のサーバーを ccc2 のアカウントの plugin `ccc2-<ID>`（束の `<世代>/ccc2/account`）の `.mcp.json` に並べる。
+    道具の名前は `mcp__<サーバー>__*` から `mcp__plugin_ccc2-<ID>_<サーバー>__*` に変わる（人間が書いた権限ルールは書き直しが要る）
+  - **`stdio`・`sse` は段階 ③ まで claude が直接つなぐ**（写しの `.mcp.json` には元の定義のまま、profile/mcp.json のものは http を除いたファイルを
+    `--mcp-config` で渡す）。認証は今までどおり claude が持つ。トークンを claude に持たせたくない stdio の plugin は、① と同じく同梱の MCP を切って使う
+  - `headersHelper`・固定の OAuth client（`oauth.clientId`）・`.mcpb` は gateway では未対応（状態に「使えません」と出し、先へつながない）
+- 認証は gateway が行い、トークンは Keychain のアカウントごとの項目（`mcp:<ID>`）に置く（D8。7.4・8 章）。claude の `authenticate` の道具は出ない。
+  同意が要ると、ccc2 が Main session に知らせ（`[ccc]`）、macOS の通知・Slack に出し、人間が設定 → plugin の MCP の欄で「ブラウザで同意する」を押す
+- ccc2 自身の MCP（`mcp__ccc2__*`）は D4 のとおり `--mcp-config` のまま。`--strict-mcp-config` は付けない（付けると plugin の MCP も外れる）
+- **D3（`/reload-plugins --force` を使うか。F70）の答えの案**: 使わない（推し）。gateway は「外す」「先の URL の付け替え」「先の道具の変化」
+  「同意が済んだ」を `notifications/tools/list_changed` で起動し直しなしに伝えられる（本物の claude で確かめた。`docs/ccc2-plugin-claude-trial.md` 10 章）。
+  サーバーが増える・plugin が増える・更新は、写しの世代（パス）が変わるので `--force` でも読めず、起動し直しが要る（6 章の問いのまま）。
+  別案は `docs/ccc2-mcp-gateway.md` の 6 章
