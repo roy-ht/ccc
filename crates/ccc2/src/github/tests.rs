@@ -1220,7 +1220,11 @@ fn saml_403(rec: &Recorded) {
         rec.reply(
             Method::Get,
             &format!("{BASE}/pulls/19"),
-            Response::json(403, SAML_403, &[("X-GitHub-SSO", &format!("required; url={SSO}"))]),
+            Response::json(
+                403,
+                SAML_403,
+                &[("X-GitHub-SSO", &format!("required; url={SSO}"))],
+            ),
         );
     }
 }
@@ -1266,7 +1270,11 @@ fn saml_403_after_retry_starts_relogin_and_rereads() {
     ));
     assert_eq!(
         *relogin.calls.lock().unwrap(),
-        vec![("work".to_string(), Some("example-app".to_string()), Some(SSO.to_string()))]
+        vec![(
+            "work".to_string(),
+            Some("example-app".to_string()),
+            Some(SSO.to_string())
+        )]
     );
     // 知らせ: 人間に頼むことが新しい流れ（revoke → auth・コード・SSO の URL・ほかの道具への響き）
     let told: Vec<String> = messages(&t.hub).into_iter().map(|m| m.body).collect();
@@ -1286,7 +1294,11 @@ fn saml_403_after_retry_starts_relogin_and_rereads() {
     // ログインし直しが通った（Relogged）→ 次の tick で印を消し、PR を読み直す
     full_read(&t.rec, PR);
     t.hub.tick(1_001_000);
-    assert!(t.hub.tokens.state("work").is_ok(), "{:?}", t.hub.tokens.state("work"));
+    assert!(
+        t.hub.tokens.state("work").is_ok(),
+        "{:?}",
+        t.hub.tokens.state("work")
+    );
     let last = messages(&t.hub).pop().unwrap();
     assert!(last.body.contains("読み直しました"), "{}", last.body);
     assert_eq!(t.rec.sent().len(), 7);
@@ -1309,7 +1321,12 @@ fn relogin_is_not_repeated_automatically_within_thirty_minutes() {
         saml_403(&t.rec);
         // 人間が「トークンを取り直す」を押して、また 403 になった
         if i > 0 {
-            t.hub.shared.lock().unwrap().cmds.push(HubCmd::Retry("work".into()));
+            t.hub
+                .shared
+                .lock()
+                .unwrap()
+                .cmds
+                .push(HubCmd::Retry("work".into()));
         }
         t.hub
             .board
@@ -1328,7 +1345,12 @@ fn relogin_is_not_repeated_automatically_within_thirty_minutes() {
     t.hub.tick(1_101_000);
     assert_eq!(*slow.0.lock().unwrap(), 2);
     // 最後に始めてから 30 分たてば、自動でもまた始める
-    t.hub.shared.lock().unwrap().cmds.push(HubCmd::Retry("work".into()));
+    t.hub
+        .shared
+        .lock()
+        .unwrap()
+        .cmds
+        .push(HubCmd::Retry("work".into()));
     saml_403(&t.rec);
     t.hub
         .board
@@ -1354,7 +1376,128 @@ fn saml_403_on_non_ghtkn_source_only_tells_human() {
     ));
     let told: Vec<String> = messages(&t.hub).into_iter().map(|m| m.body).collect();
     let hint = told.iter().find(|b| b.contains("人間に頼むこと")).unwrap();
-    assert!(hint.contains(SSO) && hint.contains("トークンを取り直す"), "{hint}");
+    assert!(
+        hint.contains(SSO) && hint.contains("トークンを取り直す"),
+        "{hint}"
+    );
     assert!(!hint.contains("revoke"), "{hint}");
     assert_no_token(&t.hub);
+}
+
+// ---- 会話欄の普通のコメント（issue comments） ----
+
+/// 1 回の読みの応答（会話欄のコメントを選ぶ。レビュー・スレッドは無し）。
+fn read_with_comments(rec: &Recorded, comments: &str, etag: &str) {
+    rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19"),
+        Response::json(200, PR, &[("ETag", "\"p\"")]),
+    );
+    rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19/reviews?per_page=100"),
+        Response::json(200, "[]", &[("ETag", "\"r\"")]),
+    );
+    rec.reply(
+        Method::Get,
+        &format!("{BASE}/pulls/19/comments?per_page=100"),
+        Response::json(200, "[]", &[("ETag", "\"c\"")]),
+    );
+    rec.reply(
+        Method::Get,
+        &format!("{BASE}/issues/19/comments?per_page=100"),
+        Response::json(200, comments, &[("ETag", etag)]),
+    );
+    rec.reply(
+        Method::Post,
+        "https://api.github.com/graphql",
+        Response::json(200, NO_THREADS, &[]),
+    );
+}
+
+// 架空のコメント
+const ISSUE_COMMENTS_1: &str = r#"[{"id":501,"user":{"login":"alice"},"body":"この関数名を変えてください","created_at":"2026-12-01T00:00:00Z","html_url":"https://github.com/example-org/example-repo/pull/19#issuecomment-501"}]"#;
+const ISSUE_COMMENTS_2: &str = r#"[{"id":501,"user":{"login":"alice"},"body":"この関数名を変えてください","created_at":"2026-12-01T00:00:00Z"},
+ {"id":502,"user":{"login":"me"},"body":"直しました（abc1234）","created_at":"2026-12-01T01:00:00Z"},
+ {"id":503,"user":{"login":"bob"},"body":"ありがとう、良さそうです","created_at":"2026-12-01T02:00:00Z"}]"#;
+
+#[test]
+fn polling_tells_new_issue_comments_once_and_skips_own() {
+    let mut t = setup(
+        on(|g| {
+            g.polling = true;
+            g.auto_review_fix = true;
+        }),
+        FeatureState::InReview,
+        false,
+    );
+    read_with_comments(&t.rec, ISSUE_COMMENTS_1, "\"i1\"");
+    t.hub.tick(1_000_000);
+    let last = messages(&t.hub).pop().unwrap();
+    assert!(
+        last.body.contains("会話欄の新しいコメント 1 件: alice「この関数名を変えてください」（直す指摘らしい）")
+            && last.body.contains("会話欄のコメント 1 件（新しい 1 件）")
+            && last.body.contains("review_fix の Epic を起こすか")
+            // 言葉の目安だけでは自動で起こさない
+            && !last.body.contains("自動でレビュー対応を起こす設定です"),
+        "{}",
+        last.body
+    );
+    assert_eq!(
+        t.hub.board.pr_read(t.fid).unwrap().unwrap().comments_seen,
+        501
+    );
+    // ccc2 が送ったコメント（承認して送った下書きと本文が同じ）は新しいコメントに数えない
+    let d = t
+        .hub
+        .board
+        .add_pr_draft(&ccc2_board::github::NewPrDraft {
+            feature_id: t.fid,
+            kind: Some(ccc2_board::github::DraftKind::Comment),
+            body: "直しました（abc1234）".into(),
+            author: "epic-1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    t.hub
+        .board
+        .set_pr_draft_state(d.id, DraftState::Sent, Some("送った"))
+        .unwrap();
+    let n = messages(&t.hub).len();
+    read_with_comments(&t.rec, ISSUE_COMMENTS_2, "\"i2\"");
+    t.hub.tick(1_061_000);
+    let all = messages(&t.hub);
+    assert_eq!(all.len(), n + 1);
+    let last = all.last().unwrap();
+    assert!(
+        last.body.contains("会話欄の新しいコメント 1 件: bob「ありがとう、良さそうです」（感想・連絡など（直す指摘ではなさそう））")
+            && last.body.contains("会話欄のコメント 2 件（新しい 1 件）")
+            && !last.body.contains("me「"),
+        "{}",
+        last.body
+    );
+    // 変わらなければ（304）知らせない
+    not_modified(&t.rec);
+    t.hub.tick(1_122_000);
+    assert_eq!(messages(&t.hub).len(), n + 1);
+    assert_no_token(&t.hub);
+}
+
+#[test]
+fn refresh_tells_issue_comment_counts() {
+    let mut t = setup(on(|_| {}), FeatureState::InReview, false);
+    read_with_comments(&t.rec, ISSUE_COMMENTS_1, "\"i1\"");
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
+    t.hub.tick(1_000_000);
+    let last = messages(&t.hub).pop().unwrap();
+    assert!(
+        last.body.contains("読み直しました")
+            && last.body.contains("会話欄のコメント 1 件（新しい 1 件）")
+            && last.body.contains("alice「この関数名を変えてください」"),
+        "{}",
+        last.body
+    );
 }

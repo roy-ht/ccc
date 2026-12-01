@@ -502,7 +502,10 @@ pub enum AuthEvent {
     /// `ghtkn auth` を起動した（子の pid。やめるときに止める）
     Started(u32),
     Code(DeviceCode),
-    Done { ok: bool, message: String },
+    Done {
+        ok: bool,
+        message: String,
+    },
 }
 
 /// `ghtkn revoke [app]` を流す（GitHub の credential revocation API で取り消し、backend から消す。

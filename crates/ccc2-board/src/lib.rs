@@ -25,6 +25,7 @@ mod migrate;
 mod model;
 pub mod form;
 mod notification;
+pub mod pr_comments;
 pub mod pr_review;
 pub mod pr_verdict;
 mod project;

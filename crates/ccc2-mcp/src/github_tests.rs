@@ -487,3 +487,52 @@ fn head_relation_tells_same_ahead_behind_and_diverged() {
     );
     assert_eq!(head_relation(d, "feat/none", &b).1, HeadRelation::NoLocal);
 }
+
+#[test]
+fn pr_status_and_pr_reviews_show_issue_comments() {
+    let s = setup();
+    let b = Board::open(&s.path).unwrap();
+    enable(&b, s.pid, |_| {});
+    b.set_feature_pr(s.feat, None, Some(19)).unwrap();
+    b.set_feature_state(s.feat, FeatureState::InReview, Some("abc"))
+        .unwrap();
+    // 例は架空のもの: 行のスレッドもレビューも無く、会話欄の普通のコメントだけがある
+    b.save_pr_read(&PrRead {
+        feature_id: s.feat,
+        repo: "example-org/example-repo".into(),
+        number: 19,
+        state: "open".into(),
+        read_at: Some(now_ms()),
+        comments: json!([
+            {"id": 501, "author": "alice", "body": "この関数名を変えてください", "created_at": "2026-12-01T00:00:00Z"},
+            {"id": 502, "author": "bob", "body": "これは意図した動きですか？", "created_at": "2026-12-01T01:00:00Z"}
+        ]),
+        comments_seen: 501,
+        ..Default::default()
+    })
+    .unwrap();
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    let (err, t) = call(&main, "pr_status", json!({"project": "p"}));
+    assert!(!err, "{t}");
+    assert!(t.contains("会話欄のコメント 2 件（新しい 1 件）"), "{t}");
+    let epic = b
+        .create_epic(&NewEpic {
+            project_id: Some(s.pid),
+            base_branch: Some("feat/a".into()),
+            review_fix: true,
+            ..NewEpic::new("直す", "PR の指摘を直す")
+        })
+        .unwrap();
+    let w = server(
+        Board::open(&s.path).unwrap(),
+        Role::Worker { epic_id: epic.id },
+    );
+    let (err, t) = call(&w, "pr_reviews", json!({}));
+    assert!(!err, "{t}");
+    assert!(
+        t.contains("- alice（2026-12-01T00:00:00Z）[直す指摘らしい]: この関数名を変えてください")
+            && t.contains("- bob（2026-12-01T01:00:00Z）[質問らしい（返事が要りそう）・新しい]: これは意図した動きですか？")
+            && t.contains("pr_comment_draft"),
+        "{t}"
+    );
+}

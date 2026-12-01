@@ -1001,7 +1001,8 @@ fn token_revoked_matches_only_revocation_messages() {
 fn sso_url_is_read_from_the_header() {
     use crate::api::sso_url;
     assert_eq!(
-        sso_url("required; url=https://github.com/orgs/example-org/sso?authorization_request=X").as_deref(),
+        sso_url("required; url=https://github.com/orgs/example-org/sso?authorization_request=X")
+            .as_deref(),
         Some("https://github.com/orgs/example-org/sso?authorization_request=X")
     );
     assert_eq!(sso_url("partial-results; organizations=1,2"), None);
@@ -1017,7 +1018,11 @@ fn second_saml_403_passes_the_sso_url_to_the_source() {
         t.reply(
             Method::Get,
             url,
-            Response::json(403, SAML_403, &[("X-GitHub-SSO", &format!("required; url={sso}"))]),
+            Response::json(
+                403,
+                SAML_403,
+                &[("X-GitHub-SSO", &format!("required; url={sso}"))],
+            ),
         );
     }
     let auth = FakeAuth::new(&[TOKEN, TOKEN2]);
@@ -1045,7 +1050,11 @@ fn revoked_state_stops_the_source_until_reset() {
     let def = SourceDef::Gh {
         host: "github.com".into(),
     };
-    assert!(tokens.get("work", &def, &ctx(&exec, &sec, &no_env)).is_err());
+    assert!(
+        tokens
+            .get("work", &def, &ctx(&exec, &sec, &no_env))
+            .is_err()
+    );
     assert_eq!(exec.calls(), 0);
     tokens.reset("work");
     assert!(tokens.get("work", &def, &ctx(&exec, &sec, &no_env)).is_ok());
@@ -1100,7 +1109,10 @@ fn relogin_runs_revoke_then_auth_with_the_app_name() {
         _ => None,
     });
     assert_eq!(code.unwrap().code, "WXYZ-5678");
-    assert!(matches!(evs.last(), Some(AuthEvent::Done { ok: true, .. })), "{evs:?}");
+    assert!(
+        matches!(evs.last(), Some(AuthEvent::Done { ok: true, .. })),
+        "{evs:?}"
+    );
     // 設定の App の名前で、revoke → auth の順に流した
     let calls = std::fs::read_to_string(&log).unwrap();
     assert_eq!(calls, "revoke example-app\nauth example-app\n");
@@ -1123,5 +1135,8 @@ fn relogin_stops_when_revoke_fails_and_hides_tokens() {
         e => panic!("{e:?}"),
     }
     // auth は流さない
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "revoke example-app\n");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "revoke example-app\n"
+    );
 }

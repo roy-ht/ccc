@@ -188,11 +188,15 @@ impl TokenSourcesEditor {
             .border_1()
             .border_color(theme::accent())
             .text_xs()
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(if a.relogin {
-                "ghtkn のログインし直し（revoke → auth）"
-            } else {
-                "ghtkn のログイン（auth）"
-            }));
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(if a.relogin {
+                        "ghtkn のログインし直し（revoke → auth）"
+                    } else {
+                        "ghtkn のログイン（auth）"
+                    }),
+            );
         if a.relogin {
             col = col.child(div().child(match a.revoked {
                 None => "古いトークンを取り消しています（ghtkn revoke）…",
@@ -201,8 +205,16 @@ impl TokenSourcesEditor {
             }));
         }
         col = match (&a.code, &a.done) {
-            (_, Some((true, _))) => col.child(div().text_color(theme::ok()).child("ログインできました。PR を読み直します")),
-            (_, Some((false, m))) => col.child(div().text_color(theme::danger()).child(format!("ログインできませんでした: {m}"))),
+            (_, Some((true, _))) => col.child(
+                div()
+                    .text_color(theme::ok())
+                    .child("ログインできました。PR を読み直します"),
+            ),
+            (_, Some((false, m))) => col.child(
+                div()
+                    .text_color(theme::danger())
+                    .child(format!("ログインできませんでした: {m}")),
+            ),
             (Some(c), None) => {
                 let url = c.url.clone();
                 let code = c.code.clone();
@@ -212,13 +224,29 @@ impl TokenSourcesEditor {
                         div()
                             .flex()
                             .gap_2()
-                            .child(button("tok-auth-copy", "コードをコピー", theme::accent(), move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()))
-                            }))
-                            .child(button("tok-auth-open", "ブラウザで開く", theme::accent(), move |_, _, cx| cx.open_url(&url))),
+                            .child(button(
+                                "tok-auth-copy",
+                                "コードをコピー",
+                                theme::accent(),
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        code.clone(),
+                                    ))
+                                },
+                            ))
+                            .child(button(
+                                "tok-auth-open",
+                                "ブラウザで開く",
+                                theme::accent(),
+                                move |_, _, cx| cx.open_url(&url),
+                            )),
                     )
             }
-            (None, None) => col.child(div().text_color(theme::dim()).child("ghtkn auth を待っています…")),
+            (None, None) => col.child(
+                div()
+                    .text_color(theme::dim())
+                    .child("ghtkn auth を待っています…"),
+            ),
         };
         if a.relogin
             && a.done.is_none()
@@ -228,7 +256,12 @@ impl TokenSourcesEditor {
             col = col
                 .child(div().child("組織の SSO の認可も要ります:"))
                 .child(div().text_color(theme::dim()).child(u))
-                .child(button("tok-auth-sso", "組織の SSO の認可を開く", theme::accent(), move |_, _, cx| cx.open_url(&u2)));
+                .child(button(
+                    "tok-auth-sso",
+                    "組織の SSO の認可を開く",
+                    theme::accent(),
+                    move |_, _, cx| cx.open_url(&u2),
+                ));
         }
         Some(col.into_any_element())
     }

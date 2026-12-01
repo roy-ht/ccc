@@ -265,6 +265,23 @@ impl BoardApp {
                 .when(new > 0, |d| {
                     d.child(chip(&format!("新しい {new}"), theme::danger()))
                 })
+                .children(read.as_ref().filter(|r| r.read_at.is_some()).map(|r| {
+                    // 会話欄の普通のコメント（ccc2 が送ったものを除く）
+                    let (total, new_c) = ccc2_board::pr_comments::summary(r, &drafts);
+                    chip(
+                        &if new_c.is_empty() {
+                            format!("コメント {total}")
+                        } else {
+                            format!("コメント {total}（新しい {}）", new_c.len())
+                        },
+                        if new_c.is_empty() {
+                            theme::dim()
+                        } else {
+                            theme::danger()
+                        },
+                    )
+                    .into_any_element()
+                }))
                 .child(div().text_color(theme::dim()).child(format!(
                     "最後に読んだ {}・取り方 {}（{src}）",
                     ccc2_mcp::github::ago(read.as_ref().and_then(|r| r.read_at)),
@@ -1100,7 +1117,10 @@ impl BoardApp {
                 cx.notify();
             }),
         ));
-        if v.auth.as_ref().is_some_and(|a| a.hidden && a.done.is_none()) {
+        if v.auth
+            .as_ref()
+            .is_some_and(|a| a.hidden && a.done.is_none())
+        {
             r = r.child(button(
                 "gh-agent-auth-show",
                 "ログインの窓を開く（コードを待っています）",
@@ -1169,15 +1189,19 @@ impl BoardApp {
                         .map(|s| format!("取り方 {s}: "))
                         .unwrap_or_default()
                 )));
-                p = p.child(div().text_color(match a.revoked {
-                    Some(true) => theme::ok(),
-                    Some(false) => theme::danger(),
-                    None => theme::dim(),
-                }).child(match a.revoked {
-                    None => "1. 古いトークンを取り消しています（ghtkn revoke）…",
-                    Some(true) => "1. 古いトークンを取り消しました（ghtkn revoke）",
-                    Some(false) => "1. 古いトークンを取り消せませんでした（ghtkn revoke）",
-                }));
+                p = p.child(
+                    div()
+                        .text_color(match a.revoked {
+                            Some(true) => theme::ok(),
+                            Some(false) => theme::danger(),
+                            None => theme::dim(),
+                        })
+                        .child(match a.revoked {
+                            None => "1. 古いトークンを取り消しています（ghtkn revoke）…",
+                            Some(true) => "1. 古いトークンを取り消しました（ghtkn revoke）",
+                            Some(false) => "1. 古いトークンを取り消せませんでした（ghtkn revoke）",
+                        }),
+                );
             }
             match (&a.code, &a.done) {
                 (_, Some((ok, msg))) => {
@@ -1185,7 +1209,8 @@ impl BoardApp {
                         div()
                             .text_color(if *ok { theme::ok() } else { theme::danger() })
                             .child(if *ok {
-                                "ログインできました。止まっていた読みを再開し、PR を読み直します".to_string()
+                                "ログインできました。止まっていた読みを再開し、PR を読み直します"
+                                    .to_string()
                             } else {
                                 format!("ログインできませんでした: {msg}")
                             }),

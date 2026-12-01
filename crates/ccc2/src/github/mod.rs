@@ -90,13 +90,8 @@ impl Pusher for GitPusher {
 pub trait Relogin: Send + Sync {
     /// 取り方 `source`（ghtkn の App `app`）のログインし直しを始める。終わって通ったら
     /// `shared` に `HubCmd::Relogged(source)` を積む。すでに動いていれば false。
-    fn start(
-        &self,
-        source: &str,
-        app: Option<&str>,
-        sso_url: Option<&str>,
-        shared: HubRef,
-    ) -> bool;
+    fn start(&self, source: &str, app: Option<&str>, sso_url: Option<&str>, shared: HubRef)
+    -> bool;
 }
 
 /// 本物: ghtkn の支え（`ghtkn::start_relogin`）で、画面に device flow の窓を出す。
@@ -180,11 +175,18 @@ pub fn revoked_hint(def: &SourceDef, sso_url: Option<&str>, auto: bool) -> Strin
     };
     match def {
         SourceDef::Ghtkn { app, .. } => {
-            let app = app.as_deref().filter(|a| !a.is_empty()).unwrap_or("既定の App");
+            let app = app
+                .as_deref()
+                .filter(|a| !a.is_empty())
+                .unwrap_or("既定の App");
             let start = if auto {
-                format!("ccc2 が古いトークンを捨てて取り直し始めました（ghtkn revoke {app} → ghtkn auth {app}）。")
+                format!(
+                    "ccc2 が古いトークンを捨てて取り直し始めました（ghtkn revoke {app} → ghtkn auth {app}）。"
+                )
             } else {
-                format!("ccc2 の画面の「ログインし直す（revoke → auth）」を押してください（ghtkn revoke {app} → ghtkn auth {app}）。")
+                format!(
+                    "ccc2 の画面の「ログインし直す（revoke → auth）」を押してください（ghtkn revoke {app} → ghtkn auth {app}）。"
+                )
             };
             format!(
                 "{start}ccc2 の画面に出る device flow のコードを、出ている URL で GitHub に入れて認可してください。{sso}。\
@@ -349,6 +351,10 @@ pub struct ReadResult {
     pub conflict_change: Option<bool>,
     /// 今回取り下げられた承認（APPROVED → DISMISSED）
     pub dismissed: Vec<PrReview>,
+    /// 会話欄の新しいコメント（ccc2 が送ったものを除く・まだ知らせていないもの）
+    pub new_comments: Vec<ccc2_board::pr_comments::PrComment>,
+    /// 会話欄のコメントの数（ccc2 が送ったものを除く）
+    pub comments_total: usize,
     /// 読んだ PR（知らせの文に使う）
     pub rec: PrRead,
 }
@@ -542,7 +548,9 @@ impl Hub {
         {
             let hint = match &st {
                 SourceState::NeedsLogin { .. } => def.login_hint(),
-                SourceState::Revoked { sso_url, .. } => revoked_hint(def, sso_url.as_deref(), auto_relogin),
+                SourceState::Revoked { sso_url, .. } => {
+                    revoked_hint(def, sso_url.as_deref(), auto_relogin)
+                }
                 SourceState::Ghtkn { .. } => {
                     "ccc2 の画面の設定の GitHub の欄で、ghtkn の agent の状態を確かめてください"
                         .into()
@@ -701,17 +709,19 @@ impl Hub {
             match self.read(p, g, f, true, now) {
                 Ok(r) => {
                     let _ = self.board.mark_pr_threads_notified(f.id);
+                    let _ = self.board.mark_pr_comments_seen(f.id);
                     self.post(
                         ccc_msg(
                             None,
                             MessageKind::System,
                             format!(
-                                "GitHub: {} の PR #{} を読み直しました（{}）。{}{}{}pr_status で詳しく読めます",
+                                "GitHub: {} の PR #{} を読み直しました（{}）。{}{}{}{}pr_status で詳しく読めます",
                                 f.name,
                                 r.number,
                                 counts_text(&self.board, &r),
                                 head_state_text(f, &r),
                                 new_reviews_text(&r),
+                                ccc2_board::pr_comments::new_text(&r.new_comments),
                                 joined(&changes_list(f, &r)),
                             ),
                         )
@@ -764,19 +774,24 @@ impl Hub {
         match self.read(p, g, f, false, now) {
             Ok(r) => {
                 let changes = changes_list(f, &r);
-                if !r.new_threads.is_empty() || !r.new_reviews.is_empty() {
+                if !r.new_threads.is_empty()
+                    || !r.new_reviews.is_empty()
+                    || !r.new_comments.is_empty()
+                {
                     let _ = self.board.mark_pr_threads_notified(f.id);
+                    let _ = self.board.mark_pr_comments_seen(f.id);
                     let todo = poll_todo(f, g, &r);
                     self.post(
                         ccc_msg(
                             None,
                             MessageKind::System,
                             format!(
-                                "GitHub: {} の PR #{} に新しいレビュー（{}）。{}{}{todo}",
+                                "GitHub: {} の PR #{} に新しいレビュー・コメント（{}）。{}{}{}{todo}",
                                 f.name,
                                 r.number,
                                 counts_text(&self.board, &r),
                                 new_reviews_text(&r),
+                                ccc2_board::pr_comments::new_text(&r.new_comments),
                                 joined(&changes),
                             ),
                         )
@@ -1093,6 +1108,7 @@ impl Hub {
             )
             .1
             .label(),
+            comments_seen: prev.as_ref().map(|r| r.comments_seen).unwrap_or(0),
         };
         self.board.save_pr_read(&rec).map_err(|e| e.to_string())?;
         // feature_list の「PR の時点」を GitHub 上の先頭に合わせる
@@ -1126,9 +1142,15 @@ impl Hub {
         let verdicts = pr_verdict::latest_verdicts(&rec.reviews);
         let dismissed =
             pr_verdict::dismissed_approvals(prev.as_ref().map(|r| &r.reviews), &rec.reviews);
+        let (comments_total, new_comments) = ccc2_board::pr_comments::summary(
+            &rec,
+            &self.board.list_pr_drafts(f.id).unwrap_or_default(),
+        );
         Ok(ReadResult {
             number: n,
             new_threads,
+            new_comments,
+            comments_total,
             unresolved,
             new_reviews,
             verdicts,
@@ -1259,6 +1281,7 @@ impl Hub {
         // 返信・解決を反映して読み直す
         let _ = self.read(p, g, f, true, now);
         let _ = self.board.mark_pr_threads_notified(f.id);
+        let _ = self.board.mark_pr_comments_seen(f.id);
         self.report_send(f, &drafts, &log, failed.as_deref());
     }
 
@@ -1561,7 +1584,7 @@ fn threads_list(board: &Board, ids: &[i64]) -> String {
 fn counts_text(board: &Board, r: &ReadResult) -> String {
     let v = pr_verdict::verdicts_line(&r.verdicts);
     format!(
-        "判定: {}・未解決 {} 件・新しい {} 件{}",
+        "判定: {}・未解決 {} 件・新しい {} 件{}・会話欄のコメント {} 件（新しい {} 件）",
         if v.is_empty() {
             "まだ無し".into()
         } else {
@@ -1569,7 +1592,9 @@ fn counts_text(board: &Board, r: &ReadResult) -> String {
         },
         r.unresolved,
         r.new_threads.len(),
-        threads_list(board, &r.new_threads)
+        threads_list(board, &r.new_threads),
+        r.comments_total,
+        r.new_comments.len()
     )
 }
 
@@ -1593,6 +1618,20 @@ fn new_change_requests(r: &ReadResult) -> Vec<&PrReview> {
 /// polling の知らせの「次にすること」。
 fn poll_todo(f: &Feature, g: &GithubSettings, r: &ReadResult) -> String {
     let changes = new_change_requests(r);
+    // 会話欄のコメントは言葉で見た目安しかないので、自動では review_fix を起こさない（人間に確かめる）
+    let comment_fix = r
+        .new_comments
+        .iter()
+        .any(|c| c.hint() == ccc2_board::pr_comments::Hint::Fix);
+    if r.new_threads.is_empty() && changes.is_empty() && comment_fix {
+        return format!(
+            "会話欄のコメントに直す指摘らしいものがあります（目安。Epic Agent は pr_reviews で本文を読めます）。review_fix の Epic を起こすか（epic_create の feature={}・review_fix=true）、人間に確かめてください",
+            f.name
+        );
+    }
+    if r.new_threads.is_empty() && changes.is_empty() && !r.new_comments.is_empty() {
+        return "会話欄のコメントです。返事が要りそうなら人間に伝えてください（返事の下書きは review_fix の Epic Agent が pr_comment_draft で置けます）".into();
+    }
     if r.new_threads.is_empty() && changes.is_empty() {
         if !r.dismissed.is_empty() {
             return "マージの前に再承認が要ることを人間に伝えてください".into();

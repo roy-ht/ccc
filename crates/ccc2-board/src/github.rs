@@ -143,6 +143,9 @@ pub struct PrRead {
     /// 読んだ時点の、手元のブランチと GitHub 上の先頭の関係（画面に出す文。道具は読むたびに確かめ直す）
     #[serde(default)]
     pub relation: String,
+    /// 会話欄のコメントを Main に知らせた位置（知らせた中で最大のコメントの id。これより後が「新しい」）
+    #[serde(default)]
+    pub comments_seen: i64,
 }
 
 impl PrRead {
@@ -457,6 +460,25 @@ impl Board {
              ON CONFLICT(feature_id) DO UPDATE SET data = ?2, updated_at = ?3",
             params![r.feature_id, v, now_ms()],
         )?;
+        Ok(())
+    }
+
+    /// 会話欄のコメントを知らせた: 知らせた位置を今のコメントの最後に進める。
+    pub fn mark_pr_comments_seen(&self, feature_id: i64) -> Result<()> {
+        if let Some(mut r) = self.pr_read(feature_id)? {
+            let max = r
+                .comments
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["id"].as_i64())
+                .max()
+                .unwrap_or(0);
+            if max > r.comments_seen {
+                r.comments_seen = max;
+                self.save_pr_read(&r)?;
+            }
+        }
         Ok(())
     }
 

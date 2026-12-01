@@ -656,6 +656,42 @@ pub fn cancel_login() {
     bump(&mut g);
 }
 
+/// 画面確認用（`CCC2_DEV_CMD` の `gh-auth demo`）: ghtkn を流さずに、ログインし直しの窓の中身を置く（架空の値）。
+pub fn demo_relogin(stage: &str, sso_url: Option<String>) {
+    let mut a = AuthView {
+        app: Some("example-app".into()),
+        relogin: true,
+        source: Some("work".into()),
+        sso_url,
+        ..Default::default()
+    };
+    let code = DeviceCode {
+        code: "WXYZ-5678".into(),
+        url: "https://github.com/login/device?skip_account_picker=true".into(),
+        expires_at: Some(ccc2_board::now_ms() + 14 * 60 * 1000),
+    };
+    match stage {
+        "revoking" => {}
+        "code" => {
+            a.revoked = Some(true);
+            a.code = Some(code);
+        }
+        "done" => {
+            a.revoked = Some(true);
+            a.code = Some(code);
+            a.done = Some((true, "authenticated".into()));
+        }
+        _ => {
+            a.revoked = Some(false);
+            a.done = Some((false, "ghtkn revoke が失敗しました: agent is locked".into()));
+        }
+    }
+    let v = view();
+    let mut g = v.lock().unwrap();
+    g.auth = Some(a);
+    bump(&mut g);
+}
+
 /// 窓を閉じずに隠す（自動で始めたログインし直しを、人間が後で開けるように）。動いていなければ閉じる。
 pub fn hide_login() {
     let v = view();

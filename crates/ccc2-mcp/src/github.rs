@@ -79,7 +79,7 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
                 ),
                 tool(
                     "pr_reviews",
-                    "当て先の PR のレビュー（人ごとの最新の判定と、送った順のレビューの判定・本文。行のスレッドの無い本文だけの変更の求めも直す対象）と、会話欄のコメント。",
+                    "当て先の PR のレビュー（人ごとの最新の判定と、送った順のレビューの判定・本文。行のスレッドの無い本文だけの変更の求めも直す対象）と、会話欄の普通のコメント（作者・時刻・本文・直す指摘かの目安・新しいか・ccc2 が送ったものの印）。会話欄への返事は pr_comment_draft で置く。",
                     json!({}),
                     &[],
                 ),
@@ -372,8 +372,16 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
     {
         s.push_str(&head_text(f, r));
     }
+    s.push_str(&format!("・未解決 {unresolved} 件（新しい {new} 件）"));
+    if let Some(r) = r.as_ref().filter(|r| r.read_at.is_some()) {
+        let (total, new_c) = ccc2_board::pr_comments::summary(r, &drafts);
+        s.push_str(&format!(
+            "・会話欄のコメント {total} 件（新しい {} 件）",
+            new_c.len()
+        ));
+    }
     s.push_str(&format!(
-        "・未解決 {unresolved} 件（新しい {new} 件）・最後に読んだ {}・取り方 {}",
+        "・最後に読んだ {}・取り方 {}",
         ago(r.as_ref().and_then(|r| r.read_at)),
         source_label(board, g.source())
     ));
@@ -634,13 +642,32 @@ fn reviews_text(board: &Board, f: &Feature) -> Result<String, String> {
             }
         ));
     }
-    out.push_str("\n## 会話欄のコメント\n");
-    for c in r.comments.as_array().into_iter().flatten() {
+    out.push_str("\n## 会話欄のコメント（普通のコメント。返事は pr_comment_draft で置く）\n");
+    let drafts = board.list_pr_drafts(f.id).map_err(e)?;
+    let comments =
+        ccc2_board::pr_comments::parse(&r.comments, &ccc2_board::pr_comments::sent_bodies(&drafts));
+    if comments.is_empty() {
+        out.push_str("- まだ無し\n");
+    }
+    for c in &comments {
+        let mark = if c.own {
+            "ccc2 が送った".to_string()
+        } else {
+            format!(
+                "{}{}",
+                c.hint().label(),
+                if c.id > r.comments_seen {
+                    "・新しい"
+                } else {
+                    ""
+                }
+            )
+        };
         out.push_str(&format!(
-            "- {}（{}）: {}\n",
-            c["author"].as_str().unwrap_or(""),
-            c["created_at"].as_str().unwrap_or(""),
-            c["body"].as_str().unwrap_or("").replace('\n', "\n  ")
+            "- {}（{}）[{mark}]: {}\n",
+            c.author,
+            c.created_at,
+            c.body.replace('\n', "\n  ")
         ));
     }
     Ok(out)

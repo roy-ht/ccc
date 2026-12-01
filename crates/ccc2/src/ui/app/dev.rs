@@ -251,6 +251,14 @@ impl BoardApp {
                 let sso = (!c.is_empty()).then(|| c.to_string());
                 crate::github::ghtkn::start_relogin(app, Some(src.to_string()), sso, |_| {});
             }
+            // ログインし直しの窓の見た目だけを確かめる（ghtkn を流さない）: `gh-auth demo revoking|code|done|failed [SSO の URL]`
+            ("gh-auth", "demo") => {
+                let (stage, sso) = c.split_once(' ').unwrap_or((c, ""));
+                crate::github::ghtkn::demo_relogin(
+                    stage,
+                    (!sso.is_empty()).then(|| sso.to_string()),
+                );
+            }
             ("gh-auth", "hide") => crate::github::ghtkn::hide_login(),
             ("gh-auth", "show") => crate::github::ghtkn::show_login(),
             // pf <name|dir|instructions> <文>: Project の欄に書く（\n は改行）。pf-save: 保存（作る）を押す

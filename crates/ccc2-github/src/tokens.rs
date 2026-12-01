@@ -106,7 +106,9 @@ impl Tokens {
     /// やり直すまで取りに行かない。
     pub fn get(&self, name: &str, def: &SourceDef, ctx: &Ctx) -> Result<Token, SourceError> {
         match self.states.lock().unwrap().get(name) {
-            Some(SourceState::NeedsLogin { message, .. } | SourceState::Revoked { message, .. }) => {
+            Some(
+                SourceState::NeedsLogin { message, .. } | SourceState::Revoked { message, .. },
+            ) => {
                 return Err(SourceError::NeedsLogin(message.clone()));
             }
             _ => {}
