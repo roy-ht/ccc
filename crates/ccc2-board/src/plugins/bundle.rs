@@ -3,7 +3,7 @@
 //! - 束の中の plugin は、元の本体の「写し」（D1）。写しは本当のディレクトリで、中の項目は元へのシンボリックリンク
 //!   （子のディレクトリ・ファイルごと）。ccc2 が作るのは次の 2 つだけで、**元の本体は書き換えない**
 //!   - `.claude-plugin/plugin.json`: 元に `mcpServers` があるか plugin.json が無いときだけ、`mcpServers` を外し名前を足して作る
-//!   - `.mcp.json`: ccc2 が作る。gateway ができるまでは、元の定義をそのまま写す（claude が直接つなぐ。今と同じ）。
+//!   - `.mcp.json`: ccc2 が作る。gateway を使わないアカウントでは元の定義をそのまま写す（claude が直接つなぐ）。使うアカウントでは http・sse・stdio を gateway の URL にする。
 //!     アカウントで同梱の MCP を切った plugin には作らない
 //! - 名前（plugin.json の name）と中の並びは元と同じなので、道具の名前（`mcp__plugin_<plugin>_<server>__*`）と
 //!   hooks の matcher はそのまま効く
@@ -419,7 +419,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(sh.join(".mcp.json")).unwrap()).unwrap();
         assert!(
             mcp["mcpServers"]["acme-bridge-wiki"]["url"].is_string(),
-            "gateway ができるまでは元の定義のまま"
+            "gateway を使わなければ元の定義のまま"
         );
         let m: Value = serde_json::from_str(
             &std::fs::read_to_string(sh.join(".claude-plugin/plugin.json")).unwrap(),

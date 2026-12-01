@@ -275,7 +275,7 @@ pub fn install_detail(
     format!(
         "### {} を入れる\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {lv}\n\
          - 起動し直し: Main session に効かせるには起動し直しが要ります（済んだ後に聞きます）。Epic Agent は次に起動するときから\n\
-         - 同梱の MCP: gateway ができるまでは、今と同じく claude が直接つなぎます（認証は claude がこのアカウントで持つ）\n{twice}\n{contents}",
+         - 同梱の MCP: gateway を使うアカウントでは ccc2 が中継します（認証は ccc2 が持ち、同意は設定 → plugin の MCP の欄で行う）。使わないアカウントでは claude が直接つなぎます（認証は claude がこのアカウントで持つ）\n{twice}\n{contents}",
         c.key(),
         c.marketplace,
         c.from.label(),

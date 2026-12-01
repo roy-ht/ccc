@@ -215,6 +215,90 @@ pub fn apply(a: &Account, r: &PluginRequest) -> Result<String, String> {
     Ok(text)
 }
 
+/// `/plugin` で claude 自身に入れていた plugin を ccc2 の管理に移す（人間が画面で選んだもの。docs/ccc2-plugins.md）。
+/// 1 つずつ台帳に載せて（このアカウントの claude の本体を写す。ネットワークを使わない）選びに足し、
+/// 移せたものを profile の settings.json の `enabledPlugins` から外し、束を作り直す。結果の文（移せなかったものと理由・案内）を返す。
+pub fn migrate(a: &Account, keys: &[String], to: Target) -> Result<String, String> {
+    use ccc2_board::plugins::migrate as mg;
+    let root = a.root()?;
+    let all = mg::candidates(&root, &a.paths.dir, a.level);
+    let mut sel = Selection::load(&a.paths.dir)?;
+    let mut moved: Vec<mg::Candidate> = vec![];
+    let mut failed: Vec<String> = vec![];
+    for key in keys {
+        let Some(c) = all.iter().find(|c| c.key == *key) else {
+            failed.push(format!("{key}: claude の /plugin で有効になっていません"));
+            continue;
+        };
+        if let Some(why) = &c.blocked {
+            failed.push(format!("{key}: {why}"));
+            continue;
+        }
+        let r = (|| {
+            let cat = Catalog::load(&root)?;
+            let cands = source::candidates(&root, &a.paths.dir, &cat);
+            let found = source::resolve(&cands, key)?;
+            let e = register(&root, a, &found)?;
+            if !a.level.can_read(e.level) {
+                return Err(format!(
+                    "plugin のレベル {} がこのアカウントのレベル {} より高いので移せません",
+                    e.level.label(),
+                    a.level.label()
+                ));
+            }
+            // 写しの CLAUDE_PLUGIN_DATA は <plugin>-inline になる（設計 10 章 5）。/plugin のときのデータがあれば写す
+            let data = a.paths.claude_dir().join("plugins").join("data");
+            let old = data.join(format!("{}-{}", c.name, c.marketplace));
+            let new = data.join(format!("{}-inline", c.name));
+            if old.is_dir() && !new.exists() {
+                copy_tree(&old, &new).map_err(|e| format!("plugin のデータを写せません: {e}"))?;
+            }
+            Ok(e)
+        })();
+        match r {
+            Ok(e) => {
+                if sel.get(&e.key()).is_none() {
+                    sel.upsert(&e.key(), to);
+                }
+                moved.push(c.clone());
+            }
+            Err(e) => failed.push(format!("{key}: {e}")),
+        }
+    }
+    if !moved.is_empty() {
+        sel.save(&a.paths.dir)?;
+        let keys: Vec<String> = moved.iter().map(|c| c.key.clone()).collect();
+        mg::disable_in_profile(&a.paths.dir, &keys)?;
+        bundle::rebuild(&root, &a.paths.dir, a.level, a.gateway.then_some(a.id))?;
+    }
+    let mut text = String::new();
+    if !moved.is_empty() {
+        text.push_str(&format!(
+            "ccc2 の管理に移しました: {}（claude の /plugin の有効から外しました）。\n",
+            moved
+                .iter()
+                .map(|c| c.key.as_str())
+                .collect::<Vec<_>>()
+                .join("・")
+        ));
+        text.push_str(&mg::after_note(&moved, a.id, a.gateway));
+    }
+    if !failed.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("移せなかったもの: {}", failed.join(" / ")));
+    }
+    if moved.is_empty() {
+        return Err(if text.is_empty() {
+            "移すものがありません".into()
+        } else {
+            text
+        });
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +391,126 @@ mod tests {
                 .plugins
                 .contains_key("acme-bridge@acme-market")
         );
+    }
+
+    /// /plugin で入れた plugin を移す: 台帳・選びに入り、enabledPlugins から外れ、束に入る（gateway 向け）。データも写す
+    #[test]
+    fn plugins_installed_with_slash_plugin_are_migrated() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let paths = Paths {
+            dir: root.join("accounts/work"),
+        };
+        let inst = paths
+            .dir
+            .join("claude/plugins/cache/acme-market/acme-bridge/0.6.0");
+        fake_plugin(&inst, "acme-bridge");
+        std::fs::write(
+            inst.join(".mcp.json"),
+            json!({"mcpServers": {"wiki": {"type": "http", "url": "https://wiki.example.invalid/mcp"},
+                "local": {"command": "acme-local"}}})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            paths.dir.join("claude/plugins/installed_plugins.json"),
+            json!({"version": 2, "plugins": {"acme-bridge@acme-market": [
+                {"installPath": inst, "version": "0.6.0"}]}})
+            .to_string(),
+        )
+        .unwrap();
+        let data = paths
+            .dir
+            .join("claude/plugins/data/acme-bridge-acme-market");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("state.txt"), "kept").unwrap();
+        std::fs::create_dir_all(paths.dir.join("profile")).unwrap();
+        std::fs::write(
+            paths.dir.join("profile/settings.json"),
+            json!({"model": "opus", "enabledPlugins": {"acme-bridge@acme-market": true}})
+                .to_string(),
+        )
+        .unwrap();
+        let a = Account {
+            id: "work",
+            paths: &paths,
+            level: Level::A,
+            gateway: true,
+        };
+        let text = migrate(
+            &a,
+            &[
+                "acme-bridge@acme-market".into(),
+                "acme-x@acme-market".into(),
+            ],
+            Target::Both,
+        )
+        .unwrap();
+        assert!(
+            text.contains("移しました: acme-bridge@acme-market"),
+            "{text}"
+        );
+        assert!(
+            text.contains("同意し直しが要ります") && text.contains("acme-bridge/wiki"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("acme-bridge/local"),
+            "stdio は同意が要らない: {text}"
+        );
+        assert!(
+            text.contains("移せなかったもの: acme-x@acme-market"),
+            "{text}"
+        );
+        let cat = Catalog::load(root).unwrap();
+        assert!(
+            cat.plugins["acme-bridge@acme-market"]
+                .path
+                .starts_with(imported_dir(root))
+        );
+        assert_eq!(
+            Selection::load(&paths.dir).unwrap().plugins[0].to,
+            Target::Both
+        );
+        let s: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(paths.dir.join("profile/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(s["model"], "opus");
+        assert!(
+            s["enabledPlugins"].get("acme-bridge@acme-market").is_none(),
+            "重複を残さない"
+        );
+        assert_eq!(
+            std::fs::read_to_string(
+                paths
+                    .dir
+                    .join("claude/plugins/data/acme-bridge-inline/state.txt")
+            )
+            .unwrap(),
+            "kept"
+        );
+        // 束に入り、同梱の MCP は gateway を指す
+        let b = bundle::build(
+            root,
+            &paths.dir,
+            Level::A,
+            ccc2_board::plugins::Agent::Main,
+            Some("work"),
+        )
+        .unwrap();
+        assert!(b.skipped.is_empty(), "{:?}", b.skipped);
+        let mcp: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(b.plugins[0].join(".mcp.json")).unwrap())
+                .unwrap();
+        assert!(
+            mcp["mcpServers"]["local"]["url"]
+                .as_str()
+                .unwrap()
+                .contains("/s/local")
+        );
+        // もう候補に無い（2 回目は移すものが無い）
+        assert!(migrate(&a, &["acme-bridge@acme-market".into()], Target::Both).is_err());
     }
 
     #[test]

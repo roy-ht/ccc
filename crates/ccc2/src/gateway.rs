@@ -533,12 +533,17 @@ fn print_status(s: &Status) {
     );
     for x in &s.servers {
         println!(
-            "  {}/{}  {}  {}{}",
+            "  {}/{}  {}  {}  {}{}{}{}",
             x.plugin,
             x.server,
+            x.kind,
             x.host,
             x.summary(),
-            x.tools.map(|n| format!("・道具 {n}")).unwrap_or_default()
+            x.tools.map(|n| format!("・道具 {n}")).unwrap_or_default(),
+            x.processes
+                .map(|n| format!("・プロセス {n}"))
+                .unwrap_or_default(),
+            if x.shared { "・共有" } else { "" }
         );
     }
 }

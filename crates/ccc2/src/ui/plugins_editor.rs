@@ -11,21 +11,31 @@
 //! │ acme-bridge@acme-market 0.6.0  [出す先: 両方] [MCP: 入] [レベル A] [中身] [外す]         │
 //! │ 入れる: [name@marketplace        ] [確認を作る]                                          │
 //! │ marketplace を足す（ネットワークを使う）: [owner/repo か URL     ] [足す]                │
+//! │ /plugin で入れた plugin を ccc2 の管理に移す                                             │
+//! │ [✓] acme-notes@acme-market 1.0.0  MCP: http 1（同意し直し）・stdio 1                    │
+//! │ 移した後の出す先: [両方]  [選んだものを移す]                                              │
 //! │ MCP（gateway）  [gateway を使う: 入]                                                     │
-//! │ acme-bridge/acme-bridge-wiki  https://wiki.acme.example  つながっています・同意待ち  道具 4 │
-//! │                                              [つなぎ直す] [ブラウザで同意する]           │
+//! │ acme-bridge/acme-bridge-wiki  http  https://wiki.acme.example  道具 4                    │
+//! │   つながっています・同意待ち                     [つなぎ直す] [ブラウザで同意する]       │
+//! │ acme-tools/acme-local  stdio  node  プロセス 2  [共有: 切]  [つなぎ直す]                 │
+//! │ claude.ai のコネクタ  [読み込む: 入]                                                     │
 //! └─────────────────────────────────────────────────────────────────────────┘
 //! ```
 //! - Main session の道具が作った依頼も、ここで「入れる」で作った依頼も、同じ確認（中身・hooks の全文）を通る
 //! - 承認すると裏のスレッドで入れ（plugins.rs）、済んだら起動し直すかを聞く（D9）
 //! - レベルは人間だけが変える（台帳は全アカウント共通。上げると下のアカウントの束から外れる）
-//! - MCP（gateway）: アカウントの mcp_gateway の入り切りと、サーバーごとの状態・つなぎ直し・同意（値は出さない）
+//! - MCP（gateway）: アカウントの mcp_gateway の入り切りと、サーバーごとの状態・つなぎ直し・同意（値は出さない）。
+//!   stdio はプロセスの数と「共有」（セッションの間で 1 つのプロセスを使う。既定は切）の入り切り
+//! - 移す: profile の settings.json の enabledPlugins（/plugin で入れたもの）を並べ、人間が選んだものを ccc2 の管理に移す
+//!   （台帳・選びに足し、enabledPlugins から外す）。claude が持っていたトークンは移せないので、同意し直しが要ることを出す
+//! - claude.ai のコネクタ: アカウントごとの入り切り（既定は入。切ると ENABLE_CLAUDEAI_MCP_SERVERS=false で起動する）
 
 use super::components::{button, chip, section_title};
 use super::text_input::{TextInput, input};
 use super::theme;
 use crate::config::{Account, Config, Paths};
 use crate::orchestrator::Cmd;
+use ccc2_board::plugins::migrate::{self as mg, Candidate as MoveCandidate};
 use ccc2_board::plugins::request::{NewPluginRequest, PluginRequest, RequestState};
 use ccc2_board::plugins::{
     Catalog, CatalogEntry, PluginOp, Selection, Target, Use, bundle, inspect, root_of, source,
@@ -75,6 +85,11 @@ pub struct PluginsEditor {
     /// 最後に始めた同意の認可の URL（ブラウザが開けないときに貼り戻すため）
     consent_url: Arc<Mutex<Option<String>>>,
     finish_url: Entity<TextInput>,
+    /// /plugin で入れた plugin（移す候補）と、人間が選んだもの・移した後の出す先・移した結果の文
+    moves: Vec<MoveCandidate>,
+    move_pick: std::collections::BTreeSet<String>,
+    move_to: Target,
+    move_note: Option<String>,
 }
 
 fn level_of(a: &Account) -> Level {
@@ -108,6 +123,10 @@ impl PluginsEditor {
                 cx,
                 "ブラウザが戻った先の URL（http://127.0.0.1:…/oauth/callback/…）",
             ),
+            moves: vec![],
+            move_pick: Default::default(),
+            move_to: Target::Both,
+            move_note: None,
         }
     }
 
@@ -120,13 +139,22 @@ impl PluginsEditor {
             self.note = None;
             self.gw_read = None;
             *self.consent_url.lock().unwrap() = None;
+            self.move_pick.clear();
+            self.move_note = None;
         }
         self.paths = Some(Paths::for_account(&a.id));
         self.level = level_of(a);
         self.account = Some(a.clone());
         self.tx = tx;
         let popped = self.bg.lock().unwrap().pop();
-        if let Some(n) = popped {
+        if let Some((ok, text)) = popped {
+            let n = match text.strip_prefix("MOVED\n") {
+                Some(t) => {
+                    self.move_note = Some(t.to_string());
+                    (ok, "ccc2 の管理に移しました（下の「/plugin で入れた plugin を移す」に案内があります）".to_string())
+                }
+                None => (ok, text),
+            };
             self.note = Some(n);
             // 裏の操作が済んだら状態をすぐ読み直す
             self.gw_read = None;
@@ -138,10 +166,17 @@ impl PluginsEditor {
         cx.notify();
     }
 
-    /// gateway の状態を読む（`gw/status.json`。小さいので重くない）。
+    /// gateway の状態（`gw/status.json`。小さいので重くない）と、移す候補（/plugin で入れたもの）を読む。
     fn reload_gw(&mut self) {
         self.gw = self.paths.as_ref().and_then(crate::gateway::status);
         self.gw_read = Some(Instant::now());
+        if let Some(p) = &self.paths
+            && let Some(root) = root_of(&p.dir)
+        {
+            self.moves = mg::candidates(&root, &p.dir, self.level);
+            let keys: Vec<String> = self.moves.iter().map(|c| c.key.clone()).collect();
+            self.move_pick.retain(|k| keys.contains(k));
+        }
     }
 
     fn board(&self) -> Option<Board> {
@@ -547,6 +582,94 @@ impl PluginsEditor {
         cx.notify();
     }
 
+    /// 選んだ plugin を ccc2 の管理に移す（裏のスレッド。本体を写す・束を作り直す）。
+    fn migrate(&mut self, cx: &mut Context<Self>) {
+        let (Some(a), Some(paths)) = (self.account.clone(), self.paths.clone()) else {
+            return;
+        };
+        let keys: Vec<String> = self.move_pick.iter().cloned().collect();
+        if keys.is_empty() {
+            return self.err("移す plugin を選んでください");
+        }
+        let to = self.move_to;
+        let level = self.level;
+        self.ok(format!("{} を ccc2 の管理に移しています…", keys.join("・")));
+        self.move_pick.clear();
+        let bg = self.bg.clone();
+        std::thread::spawn(move || {
+            let acc = crate::plugins::Account {
+                id: &a.id,
+                paths: &paths,
+                level,
+                gateway: a.mcp_gateway,
+            };
+            let r = crate::plugins::migrate(&acc, &keys, to);
+            // gateway に移した plugin のサーバーを読み直させる（動いていなければ何もしない）
+            if r.is_ok() && a.mcp_gateway {
+                crate::gateway::reload(&paths);
+            }
+            // 移した後の案内は長いので、欄の下に全文を出す（知らせには一言）
+            bg.lock().unwrap().push(match r {
+                Ok(t) => (true, format!("MOVED\n{t}")),
+                Err(e) => (false, format!("移せません: {e}")),
+            });
+        });
+        self.gw_read = None;
+        cx.notify();
+    }
+
+    /// stdio のサーバーの「共有」の入り切り（config.json の mcp_shared。gateway に読み直させる）。
+    fn toggle_shared(&mut self, server: String, cx: &mut Context<Self>) {
+        let (Some(a), Some(paths)) = (self.account.clone(), self.paths.clone()) else {
+            return;
+        };
+        let on = !a.mcp_shared.contains(&server);
+        let s2 = server.clone();
+        let a = match Config::update_account(&a.id, |x| {
+            x.mcp_shared.retain(|k| *k != s2);
+            if on {
+                x.mcp_shared.push(s2.clone());
+            }
+        }) {
+            Ok(a) => a,
+            Err(e) => return self.err(format!("設定を保存できません: {e}")),
+        };
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Cmd::AccountUpdated(Box::new(a.clone())));
+        }
+        self.account = Some(a);
+        self.ok(if on {
+            format!("{server}: セッションの間で 1 つのプロセスを共有します（状態を持たないサーバーだけにしてください。動いているセッションは次の呼び出しから）")
+        } else {
+            format!("{server}: セッションごとに 1 つのプロセスを起動します")
+        });
+        std::thread::spawn(move || crate::gateway::reload(&paths));
+        self.gw_read = None;
+        cx.notify();
+    }
+
+    /// claude.ai のコネクタの入り切り（config.json。Main session・Epic Agent は起動し直すと効く）。
+    fn toggle_connectors(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.account.clone() else {
+            return;
+        };
+        let on = !a.claude_ai_connectors;
+        let a = match Config::update_account(&a.id, |x| x.claude_ai_connectors = on) {
+            Ok(a) => a,
+            Err(e) => return self.err(format!("設定を保存できません: {e}")),
+        };
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Cmd::AccountUpdated(Box::new(a.clone())));
+        }
+        self.account = Some(a);
+        self.ok(if on {
+            "claude.ai のコネクタを読み込みます（Main session・Epic Agent は起動し直すと効きます）"
+        } else {
+            "claude.ai のコネクタを読み込まないようにしました（Main session・Epic Agent は起動し直すと効きます）"
+        });
+        cx.notify();
+    }
+
     /// 開発・画面確認用の操作（`settings-plugins <cmd> <arg>`）。
     pub fn dev_command(&mut self, arg: &str, cx: &mut Context<Self>) {
         let (cmd, rest) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -561,6 +684,15 @@ impl PluginsEditor {
             "mcp-reconnect" => self.gw_op(GwOp::Reconnect, rest.trim().to_string(), cx),
             "mcp-consent" => self.gw_op(GwOp::Consent, rest.trim().to_string(), cx),
             "mcp-forget" => self.gw_op(GwOp::Forget, rest.trim().to_string(), cx),
+            "mcp-share" => self.toggle_shared(rest.trim().to_string(), cx),
+            "connectors-toggle" => self.toggle_connectors(cx),
+            "move-pick" => {
+                let k = rest.trim().to_string();
+                if !self.move_pick.remove(&k) {
+                    self.move_pick.insert(k);
+                }
+            }
+            "move" => self.migrate(cx),
             "add" => {
                 self.add_name
                     .update(cx, |t, cx| t.set_text(rest.trim(), cx));
@@ -945,7 +1077,7 @@ impl PluginsEditor {
                 .child("MCP（gateway）")
                 .into_any_element(),
             hint(
-                "使うと、plugin の同梱と profile/mcp.json の http の MCP を ccc2 の gateway 経由でつなぎます（トークンは ccc2 が Keychain に持ちます）。Main session・Epic Agent は起動し直すと効きます。切ると元の形（claude が直接つなぐ）に戻ります",
+                "使うと、plugin の同梱と profile/mcp.json の MCP（http・sse・stdio）を ccc2 の gateway 経由でつなぎます（トークンは ccc2 が Keychain に持ち、stdio は gateway が子のプロセスとして起動します）。Main session・Epic Agent は起動し直すと効きます。切ると元の形（claude が直接つなぐ）に戻ります",
             ),
             div()
                 .flex()
@@ -994,6 +1126,11 @@ impl PluginsEditor {
                 for (i, s) in st.servers.iter().enumerate() {
                     out.push(self.gw_row(i, s, cx));
                 }
+                if st.servers.iter().any(|s| s.kind == "stdio") {
+                    out.push(hint(
+                        "stdio: 既定はエージェントのセッションごとに 1 つのプロセスを起動します（状態が混ざらないように）。状態を持たない軽いものだけ「共有」を入れると 1 つのプロセスを使い回します",
+                    ));
+                }
             }
         }
         if let Some(url) = self.consent_url.lock().unwrap().clone() {
@@ -1019,6 +1156,171 @@ impl PluginsEditor {
         out
     }
 
+    /// 「claude.ai のコネクタ」の小見出しの中身（F68 の D7）。
+    fn connectors_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let on = self.account.as_ref().is_none_or(|a| a.claude_ai_connectors);
+        vec![
+            div()
+                .mt_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("claude.ai のコネクタ")
+                .into_any_element(),
+            hint(
+                "claude.ai で接続したコネクタ（claude.ai のログインに付く MCP）を、このアカウントの Main session・Epic Agent に読み込むか。既定は入（今までどおり）。切ると読み込みません（トークンを ccc2 だけが持つ方針を徹底するとき）。起動し直すと効きます",
+            ),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(button(
+                    "pl-connectors-toggle",
+                    if on {
+                        "読み込む: 入"
+                    } else {
+                        "読み込む: 切"
+                    },
+                    if on { theme::accent() } else { theme::dim() },
+                    cx.listener(|this, _, _, cx| this.toggle_connectors(cx)),
+                ))
+                .into_any_element(),
+        ]
+    }
+
+    /// 「/plugin で入れた plugin を移す」の小見出しの中身（候補が無く、結果も無ければ出さない）。
+    fn migrate_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.moves.is_empty() && self.move_note.is_none() {
+            return vec![];
+        }
+        let gw_on = self.account.as_ref().is_some_and(|a| a.mcp_gateway);
+        let mut out = vec![
+            div()
+                .mt_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("/plugin で入れた plugin を ccc2 の管理に移す")
+                .into_any_element(),
+            hint(
+                "claude の /plugin で入れて有効になっている plugin です。移すと ccc2 の台帳に載せ（このアカウントの claude の本体を写す。ネットワークを使わない）、このアカウントの選びに足し、profile の settings.json の enabledPlugins から外します（二重に読ませない）。レベルでの出し分けと gateway が効くようになります",
+            ),
+            hint(if gw_on {
+                "注意: claude が持っていた MCP のトークンは移せません（ccc2 は読みません）。移した後、http・sse の MCP は下の「MCP（gateway）」で同意し直しが要ります"
+            } else {
+                "注意: 同梱の MCP は、gateway を使わない間は今までどおり claude が直接つなぎます。gateway を使うようにすると、claude が持っていたトークンは移せないので同意し直しが要ります"
+            }),
+        ];
+        for (i, c) in self.moves.iter().enumerate() {
+            let picked = self.move_pick.contains(&c.key);
+            let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
+            for m in &c.mcp {
+                *kinds.entry(m.kind.as_str()).or_default() += 1;
+            }
+            let consent = c.needs_consent().len();
+            let mcp = if kinds.is_empty() {
+                "MCP なし".to_string()
+            } else {
+                format!(
+                    "MCP: {}{}",
+                    kinds
+                        .iter()
+                        .map(|(k, n)| format!("{k} {n}"))
+                        .collect::<Vec<_>>()
+                        .join("・"),
+                    if consent > 0 && gw_on {
+                        format!("（同意し直し {consent}）")
+                    } else {
+                        String::new()
+                    }
+                )
+            };
+            let key = c.key.clone();
+            let mut row = div().flex().items_center().gap_2();
+            if c.blocked.is_none() {
+                row = row.child(button(
+                    &format!("pl-move-pick-{i}"),
+                    if picked { "[✓]" } else { "[  ]" },
+                    if picked {
+                        theme::accent()
+                    } else {
+                        theme::dim()
+                    },
+                    cx.listener(move |this, _, _, cx| {
+                        if !this.move_pick.remove(&key) {
+                            this.move_pick.insert(key.clone());
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+            row = row
+                .child(div().font_family(theme::mono()).child(c.key.clone()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(format!("{}  {mcp}", c.version)),
+                );
+            if c.selected {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child("（ccc2 の選びにもあります）"),
+                );
+            }
+            let mut col = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme::card())
+                .child(row);
+            if let Some(b) = &c.blocked {
+                col = col.child(div().text_xs().text_color(theme::danger()).child(b.clone()));
+            }
+            out.push(col.into_any_element());
+        }
+        if !self.moves.is_empty() {
+            let to = self.move_to;
+            out.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().child("移した後の出す先:"))
+                    .child(button(
+                        "pl-move-to",
+                        to.label(),
+                        theme::dim(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.move_to = match to {
+                                Target::Both => Target::Main,
+                                Target::Main => Target::Worker,
+                                Target::Worker => Target::Both,
+                            };
+                            cx.notify();
+                        }),
+                    ))
+                    .child(button(
+                        "pl-move",
+                        &format!("選んだものを移す（{}）", self.move_pick.len()),
+                        if self.move_pick.is_empty() {
+                            theme::dim()
+                        } else {
+                            theme::accent()
+                        },
+                        cx.listener(|this, _, _, cx| this.migrate(cx)),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(n) = &self.move_note {
+            out.push(hint("移した結果と、この後にすること:"));
+            out.push(detail_box(n));
+        }
+        out
+    }
+
     /// gateway のサーバー 1 行（名前・先・状態・道具の数・操作）。
     fn gw_row(&self, i: usize, s: &ServerStatus, cx: &mut Context<Self>) -> AnyElement {
         use ccc2_gateway::Conn;
@@ -1036,6 +1338,7 @@ impl PluginsEditor {
             .items_center()
             .gap_2()
             .child(div().font_family(theme::mono()).child(label.clone()))
+            .when(!s.kind.is_empty(), |d| d.child(chip(&s.kind, theme::dim())))
             .child(
                 div()
                     .flex_1()
@@ -1051,7 +1354,32 @@ impl PluginsEditor {
                         .text_color(theme::dim())
                         .child(format!("道具 {n}")),
                 )
+            })
+            .when_some(s.processes, |d, n| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(format!("プロセス {n}")),
+                )
             });
+        if s.kind == "stdio" {
+            let l = label.clone();
+            r = r.child(button(
+                &format!("pl-gw-share-{i}"),
+                if s.shared {
+                    "共有: 入"
+                } else {
+                    "共有: 切"
+                },
+                if s.shared {
+                    theme::accent()
+                } else {
+                    theme::dim()
+                },
+                cx.listener(move |this, _, _, cx| this.toggle_shared(l.clone(), cx)),
+            ));
+        }
         let l = label.clone();
         r = r.child(button(
             &format!("pl-gw-reconnect-{i}"),
@@ -1201,6 +1529,8 @@ impl Render for PluginsEditor {
                         cx.listener(|this, _, _, cx| this.add_marketplace(cx)),
                     )),
             )
+            .children(self.migrate_section(cx))
             .children(self.gateway_section(cx))
+            .children(self.connectors_section(cx))
     }
 }

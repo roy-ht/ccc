@@ -12,6 +12,7 @@
 pub mod bundle;
 pub mod gateway;
 pub mod inspect;
+pub mod migrate;
 pub mod request;
 pub mod source;
 
@@ -215,7 +216,7 @@ pub struct Use {
     pub id: String,
     #[serde(default)]
     pub to: Target,
-    /// 同梱の MCP を束に入れるか（gateway ができるまでは claude が直接つなぐ。docs/ccc2-plugins.md）
+    /// 同梱の MCP を束に入れるか（docs/ccc2-plugins.md。切るとその plugin の MCP は claude にも gateway にも載らない）
     #[serde(default = "yes")]
     pub mcp: bool,
     #[serde(default)]

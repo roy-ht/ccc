@@ -90,7 +90,21 @@ fn summary(s: &Value) -> String {
         .as_u64()
         .map(|n| format!("・道具 {n}"))
         .unwrap_or_default();
-    format!("{conn}{auth}{tools}")
+    // stdio: 動いている子のプロセスの数と共有
+    let procs = s["processes"]
+        .as_u64()
+        .map(|n| {
+            format!(
+                "・プロセス {n}{}",
+                if s["shared"] == true {
+                    "（共有）"
+                } else {
+                    ""
+                }
+            )
+        })
+        .unwrap_or_default();
+    format!("{conn}{auth}{tools}{procs}")
 }
 
 fn label(s: &Value) -> String {
@@ -116,8 +130,9 @@ fn mcp_status(p: &Peers) -> Result<String, String> {
     }
     for s in &servers {
         out.push_str(&format!(
-            "- {}（{}）: {}\n",
+            "- {}（{} {}）: {}\n",
             label(s),
+            s["kind"].as_str().unwrap_or("http"),
             s["host"].as_str().unwrap_or(""),
             summary(s)
         ));
@@ -217,7 +232,10 @@ mod tests {
                  "tools": 3, "sessions": 0, "calls": 0, "errors": 0},
                 {"plugin": "ccc2-work", "server": "notes", "host": "https://notes.example.invalid",
                  "conn": {"state": "connected", "at": 1}, "auth": {"state": "ok", "expires_at": null},
-                 "tools": 1, "sessions": 1, "calls": 2, "errors": 0}]
+                 "tools": 1, "sessions": 1, "calls": 2, "errors": 0},
+                {"plugin": "acme-tools", "server": "acme-local", "kind": "stdio", "host": "node",
+                 "conn": {"state": "connected", "at": 1}, "auth": {"state": "not_required"},
+                 "tools": 2, "processes": 1, "shared": true, "sessions": 1, "calls": 0, "errors": 0}]
         });
         std::fs::create_dir_all(t.path().join("accounts/work/gw")).unwrap();
         std::fs::write(
@@ -228,11 +246,16 @@ mod tests {
         let s = mcp_status(&p).unwrap();
         assert!(
             s.contains(
-                "acme-bridge/wiki（https://wiki.example.invalid）: まだつないでいません・同意待ち"
+                "acme-bridge/wiki（http https://wiki.example.invalid）: まだつないでいません・同意待ち"
             ),
             "{s}"
         );
         assert!(s.contains("ccc2-work/notes"), "{s}");
+        assert!(
+            s.contains("acme-tools/acme-local（stdio node）: つながっています")
+                && s.contains("プロセス 1（共有）"),
+            "{s}"
+        );
         let r = auth_request(
             &b,
             &p,
