@@ -10,7 +10,9 @@
 //! - 記録（標準エラー）には道具の名前・エージェント・成否だけ。引数・結果・トークンは出さない
 
 use crate::link::{self, Down, Link, LinkError, SseError};
-use crate::model::{Auth, Conn, ServerDef, ServerKey, ServerStatus, Status, Transport, now_ms};
+use crate::model::{
+    Auth, Conn, ServerDef, ServerKey, ServerStatus, Status, StdioSpec, Transport, now_ms,
+};
 use crate::oauth::{self, Discovered, OAuthError};
 use crate::rpc;
 use crate::tokens::{Client, Tokens, token_key};
@@ -22,7 +24,7 @@ use http_body_util::{BodyExt, Full, Limited, combinators::BoxBody};
 use hyper::body::Incoming;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -143,6 +145,8 @@ struct Session {
     key: ServerKey,
     init_params: Value,
     agent: String,
+    /// エージェントの作業ディレクトリ（確かめた後。分からない・範囲の外なら None）。セッションごとの stdio の子をここで起動する
+    cwd: Option<PathBuf>,
     attached: tokio::sync::Mutex<Option<Attached>>,
     streams: Mutex<Vec<mpsc::Sender<Bytes>>>,
     /// 先の GET の流れを claude へつなぐ処理（動いていれば Some）
@@ -189,6 +193,8 @@ pub(crate) struct Inner {
     removed: Mutex<BTreeMap<ServerKey, ()>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     pending: Mutex<HashMap<String, PendingAuth>>,
+    /// エージェントの作業ディレクトリとして受け付ける範囲（実体のパス。`set_cwd_roots`）
+    cwd_roots: RwLock<Vec<PathBuf>>,
     started_at: i64,
 }
 
@@ -382,6 +388,7 @@ impl Gateway {
             removed: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            cwd_roots: RwLock::new(vec![]),
             started_at: now_ms(),
         });
         let gw = Gateway { inner };
@@ -497,6 +504,32 @@ impl Gateway {
     // ---- 台帳の変化 ----
 
     /// サーバーの定義を入れ替える（台帳・選びが変わったとき）。外れたもの・先が変わったものには一覧の変化を知らせる。
+    /// エージェントの作業ディレクトリとして受け付ける範囲（アカウントの worktree・Main session の作業ディレクトリ・Project のディレクトリ）。
+    /// 実体のパスにして持つ（無いもの・`/` は捨てる）。何も無ければ、どの作業ディレクトリも受け付けない
+    pub fn set_cwd_roots(&self, roots: Vec<PathBuf>) {
+        let mut v: Vec<PathBuf> = roots
+            .iter()
+            .filter_map(|r| std::fs::canonicalize(r).ok())
+            .filter(|r| r.parent().is_some())
+            .collect();
+        v.sort();
+        v.dedup();
+        *self.inner.cwd_roots.write().unwrap() = v;
+    }
+
+    /// claude → gateway の見出し `X-Ccc2-Cwd` から、エージェントの作業ディレクトリを読む。
+    /// Ok(None): 見出しが無い・展開されていない（既定の場所を使う）。Err: 受け付けない理由（既定の場所を使い、記録に残す）
+    fn agent_cwd(&self, h: &HeaderMap) -> Result<Option<PathBuf>, &'static str> {
+        let Some(raw) = h.get("x-ccc2-cwd") else {
+            return Ok(None);
+        };
+        let raw = raw.to_str().map_err(|_| "見出しを読めません")?;
+        if raw.is_empty() || raw.contains("${") {
+            return Ok(None);
+        }
+        check_cwd(raw, &self.inner.cwd_roots.read().unwrap()).map(Some)
+    }
+
     pub async fn set_servers(&self, defs: Vec<ServerDef>) {
         let mut changed = vec![];
         let mut added = vec![];
@@ -1133,7 +1166,9 @@ impl Gateway {
             });
             f
         });
-        let (l, init) = self.open_link(srv, init_params, sink).await?;
+        // セッションごとの子はエージェントの作業ディレクトリで起動する（定義に cwd があればそちら）
+        let cwd = s.and_then(|s| s.cwd.as_deref());
+        let (l, init) = self.open_link_in(srv, init_params, sink, cwd).await?;
         Ok((attached(l, false), init))
     }
 
@@ -1178,10 +1213,32 @@ impl Gateway {
         init_params: &Value,
         sink: Option<link::Sink>,
     ) -> Result<(Arc<Link>, Value), Why> {
+        self.open_link_in(srv, init_params, sink, None).await
+    }
+
+    /// `open_link` の本体。`cwd` はエージェントの作業ディレクトリ（stdio で、定義に cwd が無いときだけ使う）。
+    async fn open_link_in(
+        &self,
+        srv: &Arc<Server>,
+        init_params: &Value,
+        sink: Option<link::Sink>,
+        cwd: Option<&Path>,
+    ) -> Result<(Arc<Link>, Value), Why> {
         let label = srv.def.key.label();
         for attempt in 0..2 {
             let l = match &srv.def.transport {
                 Transport::Stdio(spec) => {
+                    let here;
+                    let spec = match cwd {
+                        Some(c) if !spec.cwd_fixed => {
+                            here = StdioSpec {
+                                cwd: c.to_path_buf(),
+                                ..spec.clone()
+                            };
+                            &here
+                        }
+                        _ => spec,
+                    };
                     link::spawn_stdio(&label, spec).map_err(|e| self.mark_unreachable(srv, e))?
                 }
                 Transport::Sse => {
@@ -1601,7 +1658,7 @@ impl Gateway {
         let method = msg["method"].as_str().unwrap_or("").to_string();
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         if method == "initialize" {
-            return self.initialize(key, agent, &msg, &id).await;
+            return self.initialize(key, agent, &parts.headers, &msg, &id).await;
         }
         let Some(s) = self.session_of(&parts.headers, &key) else {
             if method == "server/discover" {
@@ -1648,14 +1705,26 @@ impl Gateway {
         &self,
         key: ServerKey,
         agent: String,
+        from: &HeaderMap,
         msg: &Value,
         id: &Value,
     ) -> Response<GwBody> {
+        let cwd = match self.agent_cwd(from) {
+            Ok(c) => c,
+            Err(why) => {
+                // パスは出さない（理由だけ）
+                eprintln!(
+                    "ccc2 gateway: session {key} agent={agent}: エージェントの作業ディレクトリを使いません（{why}）。既定の場所で起動します"
+                );
+                None
+            }
+        };
         let s = Arc::new(Session {
             id: oauth::random_token(18),
             key: key.clone(),
             init_params: msg["params"].clone(),
             agent,
+            cwd,
             attached: tokio::sync::Mutex::new(None),
             streams: Mutex::new(vec![]),
             pump: Mutex::new(None),
@@ -1681,7 +1750,11 @@ impl Gateway {
             .lock()
             .unwrap()
             .insert(s.id.clone(), s.clone());
-        eprintln!("ccc2 gateway: session {key} agent={}", s.agent);
+        eprintln!(
+            "ccc2 gateway: session {key} agent={} cwd={}",
+            s.agent,
+            if s.cwd.is_some() { "agent" } else { "default" }
+        );
         let mut att = s.attached.lock().await;
         let r = match self.attach(&srv, &s.init_params, Some(&s)).await {
             Ok((a, mut result)) => {
@@ -2047,6 +2120,46 @@ fn html(text: &str) -> Response<GwBody> {
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
     r
+}
+
+/// `X-Ccc2-Cwd` の値（パーセント符号化した絶対パス）を確かめる: 読める・絶対パス・ある・ディレクトリ・
+/// 実体（シンボリックリンクと `..` を解いた後）が `roots` のどれかの中。返すのは実体のパス。
+pub(crate) fn check_cwd(raw: &str, roots: &[PathBuf]) -> Result<PathBuf, &'static str> {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = percent_decode(raw).ok_or("符号化が正しくありません")?;
+    if bytes.contains(&0) {
+        return Err("符号化が正しくありません");
+    }
+    let p = PathBuf::from(std::ffi::OsString::from_vec(bytes));
+    if !p.is_absolute() {
+        return Err("絶対パスではありません");
+    }
+    let real = std::fs::canonicalize(&p).map_err(|_| "ありません")?;
+    if !real.is_dir() {
+        return Err("ディレクトリではありません");
+    }
+    if !roots.iter().any(|r| real.starts_with(r)) {
+        return Err("アカウントの範囲の外です");
+    }
+    Ok(real)
+}
+
+/// `%XX` を戻す（ほかの文字はそのまま。壊れた `%` は None）。
+fn percent_decode(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]

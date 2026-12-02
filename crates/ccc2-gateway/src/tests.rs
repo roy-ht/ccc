@@ -454,6 +454,8 @@ struct Agent {
     base: String,
     key: String,
     session: Option<String>,
+    /// `X-Ccc2-Cwd`（エージェントの作業ディレクトリ。符号化した後）
+    cwd: Option<String>,
 }
 
 struct Got {
@@ -479,6 +481,7 @@ impl Agent {
             base: format!("http://127.0.0.1:{gw_port}{}", route(account, key)),
             key: secret.into(),
             session: None,
+            cwd: None,
         }
     }
 
@@ -492,6 +495,9 @@ impl Agent {
             .header("x-ccc2-agent", "main");
         if let Some(s) = &self.session {
             b = b.header("mcp-session-id", s);
+        }
+        if let Some(c) = &self.cwd {
+            b = b.header("x-ccc2-cwd", c);
         }
         let req = b
             .body(Full::new(Bytes::from(
@@ -1185,7 +1191,10 @@ fn stdio_def(key: &ServerKey, dir: &std::path::Path, mode: &str, shared: bool) -
         "CLAUDE_PLUGIN_ROOT".to_string(),
         "/plugins/acme-tools".to_string(),
     );
-    let args = vec!["server.sh".to_string(), mode.to_string()];
+    let args = vec![
+        dir.join("server.sh").display().to_string(),
+        mode.to_string(),
+    ];
     ServerDef {
         key: key.clone(),
         transport: Transport::Stdio(StdioSpec {
@@ -1193,6 +1202,7 @@ fn stdio_def(key: &ServerKey, dir: &std::path::Path, mode: &str, shared: bool) -
             args: args.clone(),
             env,
             cwd: dir.to_path_buf(),
+            cwd_fixed: false,
             shared,
         }),
         url: String::new(),
@@ -1543,4 +1553,143 @@ async fn sse_consent_and_refresh_follow_the_http_rules() {
     // トークンは Keychain の項目にだけ
     let saved = std::fs::read_to_string(s.dir.join("status.json")).unwrap();
     assert!(!saved.contains("AT-") && !saved.contains("RT-"));
+}
+
+/// 作業ディレクトリの見出しの形（`ccc2 exec` と同じ: パーセント符号化）。
+fn enc_cwd(p: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut o = String::new();
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+
+#[test]
+fn agent_cwd_must_be_an_existing_directory_inside_the_account() {
+    use crate::gateway::check_cwd;
+    let t = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(t.path())
+        .unwrap()
+        .join("acme-project");
+    let inner = root.join("作業");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(root.join("file.txt"), "x").unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let outside = std::fs::canonicalize(out.path()).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+    let roots = vec![root.clone()];
+
+    assert_eq!(check_cwd(&enc_cwd(&root), &roots).unwrap(), root);
+    assert_eq!(
+        check_cwd(&enc_cwd(&inner), &roots).unwrap(),
+        inner,
+        "日本語の名前も符号化して渡せる"
+    );
+    let why = |raw: &str| check_cwd(raw, &roots).unwrap_err();
+    assert_eq!(why(&enc_cwd(&outside)), "アカウントの範囲の外です");
+    assert_eq!(
+        why(&enc_cwd(&root.join("escape"))),
+        "アカウントの範囲の外です",
+        "リンクで外へ出られない"
+    );
+    assert_eq!(
+        why(&format!(
+            "{}{}{}",
+            enc_cwd(&root),
+            "/..".repeat(root.components().count()),
+            enc_cwd(&outside)
+        )),
+        "アカウントの範囲の外です",
+        ".. で外へ出られない"
+    );
+    assert_eq!(why("acme-project"), "絶対パスではありません");
+    assert_eq!(why(&enc_cwd(&root.join("no-such"))), "ありません");
+    assert_eq!(
+        why(&enc_cwd(&root.join("file.txt"))),
+        "ディレクトリではありません"
+    );
+    assert_eq!(why("/a%zz"), "符号化が正しくありません");
+    assert_eq!(why("/a%00b"), "符号化が正しくありません");
+    assert_eq!(
+        check_cwd(&enc_cwd(&root), &[]).unwrap_err(),
+        "アカウントの範囲の外です",
+        "範囲が無ければ受け付けない"
+    );
+}
+
+#[tokio::test]
+async fn per_session_stdio_children_start_in_the_agents_working_directory() {
+    let t = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(t.path()).unwrap();
+    let work = base.join("acme-local");
+    let project = base.join("projects/acme-app");
+    std::fs::create_dir_all(&project).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let outside = std::fs::canonicalize(out.path()).unwrap();
+    let shared_key = ServerKey::new("acme-tools", "acme-shared");
+    let fixed_key = ServerKey::new("acme-tools", "acme-fixed");
+    let mut fixed = stdio_def(&fixed_key, &base.join("acme-fixed"), "", false);
+    if let Transport::Stdio(sp) = &mut fixed.transport {
+        sp.cwd_fixed = true;
+    }
+    let s = gateway(
+        "work",
+        vec![
+            stdio_def(&local_key(), &work, "", false),
+            stdio_def(&shared_key, &base.join("acme-shared"), "", true),
+            fixed,
+        ],
+    )
+    .await;
+    s.gw.set_cwd_roots(vec![base.join("projects"), base.join("no-such-root")]);
+    let pwd = |key: &ServerKey, cwd: Option<String>| {
+        let mut a = Agent::new(s.gw.port(), "work", key, "KEY-work");
+        a.cwd = cwd;
+        async move {
+            a.init().await;
+            let env = text_of(&call_tool(&mut a, "env", json!({})).await);
+            env.split(' ')
+                .next()
+                .unwrap()
+                .trim_start_matches("pwd=")
+                .to_string()
+        }
+    };
+    let show = |p: &std::path::Path| p.display().to_string();
+    // セッションごと: エージェントの作業ディレクトリ
+    assert_eq!(
+        pwd(&local_key(), Some(enc_cwd(&project))).await,
+        show(&project)
+    );
+    // 見出しが無い・展開されていない・範囲の外・無い: 既定の場所（定義の cwd か plugin のデータ）
+    assert_eq!(pwd(&local_key(), None).await, show(&work));
+    assert_eq!(
+        pwd(&local_key(), Some("${CCC2_AGENT_CWD}".into())).await,
+        show(&work)
+    );
+    assert_eq!(
+        pwd(&local_key(), Some(enc_cwd(&outside))).await,
+        show(&work),
+        "範囲の外は使わない"
+    );
+    assert_eq!(
+        pwd(&local_key(), Some(enc_cwd(&project.join("gone")))).await,
+        show(&work)
+    );
+    // 共有の子・定義に cwd があるもの: 既定の場所のまま
+    assert_eq!(
+        pwd(&shared_key, Some(enc_cwd(&project))).await,
+        show(&base.join("acme-shared"))
+    );
+    assert_eq!(
+        pwd(&fixed_key, Some(enc_cwd(&project))).await,
+        show(&base.join("acme-fixed"))
+    );
+    // 範囲の外を指しても、外のディレクトリには何も書かれない（子を起動していない）
+    assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
 }

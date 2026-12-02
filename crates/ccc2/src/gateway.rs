@@ -167,7 +167,9 @@ fn defs_with(
         .collect()
 }
 
-/// stdio のサーバーの定義（command・args・env・cwd を展開する）。作業ディレクトリは定義に `cwd` が無ければ plugin のデータの場所。
+/// stdio のサーバーの定義（command・args・env・cwd を展開する）。
+/// 作業ディレクトリ: 定義に `cwd` があればそれ（相対パスは plugin のデータの場所から）。無ければ、セッションごとの子は
+/// エージェントの作業ディレクトリ（gateway が `X-Ccc2-Cwd` から確かめる）、共有の子とそれが分からないときは plugin のデータの場所。
 fn stdio_def(
     key: ServerKey,
     def: &Value,
@@ -206,9 +208,9 @@ fn stdio_def(
             env.insert(k.clone(), v);
         }
     }
-    let cwd = match def["cwd"].as_str() {
-        Some(c) => std::path::PathBuf::from(ex("cwd", c)),
-        None => data,
+    let (cwd, cwd_fixed) = match def["cwd"].as_str() {
+        Some(c) => (data.join(ex("cwd", c)), true),
+        None => (data, false),
     };
     if command.is_empty() {
         unusable.get_or_insert("command がありません".into());
@@ -231,6 +233,7 @@ fn stdio_def(
             args,
             env,
             cwd,
+            cwd_fixed,
             shared,
         }),
         url: String::new(),
@@ -238,6 +241,45 @@ fn stdio_def(
         fingerprint: fp,
         unusable,
     }
+}
+
+/// エージェントの作業ディレクトリとして gateway が受け付ける範囲: このアカウントの worktree・Main session の作業ディレクトリ・
+/// board.db の Project のディレクトリ（その中のサブディレクトリも）。ほかの場所（鍵を持つ者が見出しを偽っても）では子を起動しない。
+pub fn cwd_roots(paths: &Paths, account: &Account) -> Vec<std::path::PathBuf> {
+    let mut v = vec![
+        paths.worktrees(),
+        account
+            .main_cwd
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| paths.main_dir()),
+    ];
+    let db = paths.board_db();
+    if db.exists()
+        && let Ok(b) = ccc2_board::Board::open_read_only(&db)
+        && let Ok(ps) = b.list_projects()
+    {
+        v.extend(
+            ps.into_iter()
+                .filter(|p| p.host.is_none())
+                .map(|p| p.dir.into()),
+        );
+    }
+    v
+}
+
+/// `X-Ccc2-Cwd` の値の形（パーセント符号化。見出しに ASCII でない文字を載せないため）。
+fn enc_path(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut o = String::new();
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
 }
 
 fn load_account(id: &str) -> Result<(Account, Paths), String> {
@@ -470,11 +512,15 @@ fn serve(id: &str) -> i32 {
             "ccc2 gateway: {id_s} を始めました（サーバー {n} 個・ポート {}）",
             gw.port()
         );
+        gw.set_cwd_roots(cwd_roots(&paths, &account));
         let reload: control::Reload = {
             let id = id_s.clone();
+            let gw = gw.clone();
             // 設定・保存場所を読めなければ None（全部を「外した」にしない）
             Arc::new(move || {
                 let (a, p) = load_account(&id).ok()?;
+                // 作業ディレクトリの範囲も読み直す（Project が増えたとき）
+                gw.set_cwd_roots(cwd_roots(&p, &a));
                 ccc2_board::plugins::root_of(&p.dir)?;
                 Some(defs(&p, &a, fixed_level(&id)))
             })
@@ -677,6 +723,13 @@ pub fn exec_env(account_dir: &Path, agent: &str) -> Vec<(String, String)> {
         ("CCC2_GW_PORT".into(), port),
         ("CCC2_GW_KEY".into(), key),
         ("CCC2_AGENT".into(), agent.to_string()),
+        // エージェントの作業ディレクトリ（claude はここで起動する。分からなければ空: gateway は既定の場所を使う）
+        (
+            "CCC2_AGENT_CWD".into(),
+            std::env::current_dir()
+                .map(|d| enc_path(&d))
+                .unwrap_or_default(),
+        ),
     ]
 }
 
@@ -697,6 +750,39 @@ mod tests {
     }
 
     /// 束の .mcp.json の URL と gateway が読むパスは同じ形（ccc2-board と ccc2-gateway で別に書いているため）。
+    #[test]
+    fn agent_cwd_is_encoded_and_roots_cover_worktrees_main_and_projects() {
+        assert_eq!(
+            enc_path(Path::new("/Users/acme/作業 1/x")),
+            "/Users/acme/%E4%BD%9C%E6%A5%AD%201/x"
+        );
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            dir: t.path().join("accounts/work"),
+        };
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        let b = ccc2_board::Board::open(&paths.board_db()).unwrap();
+        b.create_project(&ccc2_board::NewProject {
+            name: "acme-app".into(),
+            dir: "/src/acme-app".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        drop(b);
+        let mut account: Account = serde_json::from_value(json!({"id": "work"})).unwrap();
+        let r = cwd_roots(&paths, &account);
+        assert_eq!(
+            r,
+            vec![
+                paths.worktrees(),
+                paths.main_dir(),
+                std::path::PathBuf::from("/src/acme-app")
+            ]
+        );
+        account.main_cwd = Some("/src/main".into());
+        assert_eq!(cwd_roots(&paths, &account)[1], Path::new("/src/main"));
+    }
+
     #[test]
     fn bundle_routes_match_the_gateway() {
         for (a, p, s) in [
@@ -731,6 +817,7 @@ mod tests {
                 "plain": {"type": "http", "url": "http://mcp.example.invalid/mcp"},
                 "local": {"command": "${CLAUDE_PLUGIN_ROOT}/bin/acme-local", "args": ["--key", "${ACME_KEY}"], "env": {"ACME_MODE": "test"}},
                 "local-missing": {"command": "acme-local", "env": {"X": "${NOPE}"}},
+                "pinned": {"command": "acme-local", "cwd": "work"},
                 "events": {"type": "sse", "url": "https://events.example.invalid/sse"}}})
             .to_string(),
         )
@@ -768,7 +855,7 @@ mod tests {
         let secret_of = |n: &str| (n == "acme-secret").then(|| "SECRET-VALUE".to_string());
         let d = defs_with(&paths, &account, Level::A, &secret_of);
         let get = |n: &str| d.iter().find(|x| x.key.server == n).unwrap();
-        assert_eq!(d.len(), 7, "http・sse・stdio を載せる: {d:?}");
+        assert_eq!(d.len(), 8, "http・sse・stdio を載せる: {d:?}");
         assert!(matches!(get("events").transport, Transport::Sse));
         // stdio: command・args・env を展開し、子の環境変数はアカウントの env と secret・定義の env・基本のものだけ
         let Transport::Stdio(local) = &get("local").transport else {
@@ -790,6 +877,17 @@ mod tests {
                 .ends_with("claude/plugins/data/acme-bridge-inline")
         );
         assert!(!local.shared, "既定はセッションごと");
+        assert!(
+            !local.cwd_fixed,
+            "定義に cwd が無ければ、セッションごとの子はエージェントの作業ディレクトリ"
+        );
+        let Transport::Stdio(pinned) = &get("pinned").transport else {
+            panic!("stdio ではない")
+        };
+        assert!(
+            pinned.cwd_fixed && pinned.cwd.ends_with("acme-bridge-inline/work"),
+            "相対の cwd はデータの場所から"
+        );
         assert!(get("local").unusable.is_none());
         assert!(!format!("{:?}", get("local")).contains("VALUE"));
         let missing = get("local-missing");

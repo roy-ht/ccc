@@ -497,6 +497,7 @@ mod tests {
             "http://127.0.0.1:${CCC2_GW_PORT}/a/work/p/acme-bridge/s/acme-bridge-wiki"
         );
         assert_eq!(wiki["headers"]["X-Ccc2-Agent"], "${CCC2_AGENT}");
+        assert_eq!(wiki["headers"]["X-Ccc2-Cwd"], "${CCC2_AGENT_CWD:-}");
         // stdio も gateway を指す（gateway が子のプロセスとして起動する）
         assert_eq!(
             mcp["mcpServers"]["acme-bridge-local"]["url"],

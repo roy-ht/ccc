@@ -41,9 +41,10 @@ ccc2 がアカウントごとに常駐の中継（gateway）を動かし、plugi
 
 ## 3. 中継の決まり（`crates/ccc2-gateway`）
 
-- claude → gateway: `http://127.0.0.1:<ポート>/a/<ID>/p/<plugin>/s/<サーバー>`（MCP の Streamable HTTP）。見出し `Authorization: Bearer <鍵>`・`X-Ccc2-Agent`
+- claude → gateway: `http://127.0.0.1:<ポート>/a/<ID>/p/<plugin>/s/<サーバー>`（MCP の Streamable HTTP）。見出し `Authorization: Bearer <鍵>`・`X-Ccc2-Agent`・`X-Ccc2-Cwd`（エージェントの作業ディレクトリ。7.1）
   - 鍵とパスのアカウントが合わなければ 403（401 にしない。claude が gateway に OAuth を始めないように）。`${` が残った要求は 400
-  - ポート・鍵・エージェント名は `ccc2 exec --gateway` が起動の瞬間に `CCC2_GW_PORT`・`CCC2_GW_KEY`・`CCC2_AGENT` で渡す（コマンドラインに載せない）
+  - ポート・鍵・エージェント名は `ccc2 exec --gateway` が起動の瞬間に `CCC2_GW_PORT`・`CCC2_GW_KEY`・`CCC2_AGENT`・`CCC2_AGENT_CWD` で渡す（コマンドラインに載せない）
+  - `X-Ccc2-*` の見出しは先へ渡さない
 - gateway に載るのは、**このアカウントの**束に入る plugin（レベルで出せないものは入らない）と profile/mcp.json の http のサーバーだけ
 - セッション: claude のセッション 1 つに先のセッション 1 つ。gateway が自分のセッション ID を出し、先のセッションは後から張り直せる
   （先が起動し直した・トークンが切れた・同意が済んだ）。先の `initialize` の応答は `capabilities.tools.listChanged` を true にして返す
@@ -106,8 +107,21 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
   - 環境変数: ccc2 の環境変数を丸ごとは渡さない。渡すのは、基本のもの（`HOME`・`USER`・`LOGNAME`・`SHELL`・`LANG`・`LC_ALL`・`LC_CTYPE`・`TMPDIR`）・
     `PATH`（設定 → PATH で足したものを前に置いたもの。エージェントと同じ）・**アカウントの env と secret**（claude が起動していたときと同じ）・
     定義の `env`・`CLAUDE_PLUGIN_ROOT`（plugin の本体）・`CLAUDE_PLUGIN_DATA`
-  - 作業ディレクトリ: 定義に `cwd` があればそこ。無ければ `CLAUDE_PLUGIN_DATA`（`accounts/<ID>/claude/plugins/data/<plugin>-inline`。無ければ作る）。
-    **claude が起動していたときはエージェントの作業ディレクトリだった**ので、相対パスで作業ディレクトリのファイルを読むサーバーは動きが変わる（14 章 D1）
+  - 作業ディレクトリ（14 章 D1 = B）:
+    1. 定義に `cwd` があればそこ（相対パスは `CLAUDE_PLUGIN_DATA` から）。セッションごとでも共有でも同じ
+    2. 無ければ、**セッションごとの子はエージェントの作業ディレクトリ**（claude が起動していたときと同じ。Main session は Main の作業ディレクトリ、
+       Epic Agent は worktree）。`ccc2 exec` が起動した場所を `CCC2_AGENT_CWD`（パーセント符号化した絶対パス。見出しに ASCII でない文字を載せないため）に入れ、
+       claude が `X-Ccc2-Cwd: ${CCC2_AGENT_CWD:-}` で gateway に渡す。gateway は MCP のセッションを始めるとき（`initialize`）に 1 回だけ読む
+    3. **共有の子**と、エージェントの作業ディレクトリを使えないときは `CLAUDE_PLUGIN_DATA`（`accounts/<ID>/claude/plugins/data/<plugin>-inline`。無ければ作る）。
+       共有の子は複数のエージェントが使うので、どれか 1 つの作業ディレクトリにはしない。起動の試し（道具の一覧を控える）もここ
+  - エージェントの作業ディレクトリを使えないとき（既定の場所で起動し、`gateway.log` に理由だけを残す。パスは出さない）:
+    見出しが無い・空・`${` が残っている（`ccc2 exec` を通さずに起動した）、符号化が壊れている、絶対パスでない、無い、ディレクトリでない、
+    **アカウントの範囲の外**。呼び出しは断らない（道具は使える。動きが今までと違うだけ）
+  - 範囲: このアカウントの `worktrees/`・Main session の作業ディレクトリ（設定の `main_cwd` か `accounts/<ID>/main`）・board.db の Project の
+    ディレクトリ（手元のもの）と、その中。シンボリックリンクと `..` を解いた実体で比べる（リンクで外へ出られない）。`/` は範囲にしない。
+    gateway の起動・読み直し（30 秒ごと）で読み直す（Project を足すと次の読み直しから効く）
+  - 偽り: 鍵（`CCC2_GW_KEY`）はエージェントの環境変数にあるので、エージェントは自分で `X-Ccc2-Cwd` を書いた要求を送れる。それでも範囲の外では子を起動しない。
+    範囲の中なら、ほかの Epic の worktree も指せる（同じアカウントのエージェントは今でも互いの worktree を読める。権限の境目はアカウント）
   - 子のプロセスは自分のプロセスグループで起動する（孫も一緒に止めるため）。子の標準エラーは読まない（中身が分からないので記録にも残さない）
 - **中継**: 1 行に 1 つの JSON-RPC。gateway は要求の id を付け替えて送り（共有のときに別のセッションの id がぶつからないように）、答えを元の id に戻して
   claude の POST の応答（JSON）で返す。先からの知らせ（`notifications/*`）・問い合わせ（roots・sampling・elicitation）は claude の GET の流れへ送り、
@@ -223,7 +237,6 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
 ## 12. まだ無いもの
 
 - `headersHelper`・固定の OAuth client（`oauth.clientId`）・`.mcpb` の先・`ws` の先（claude が直接つなぐ）
-- stdio のサーバーにエージェントの作業ディレクトリを渡すこと（14 章 D1）
 - 移した plugin を marketplace から更新すること（台帳の更新・`plugin_update_request`。今は写した本体のまま）
 - 呼び出しの時間の上限（先が遅いとき）は claude の側の上限（`MCP_TOOL_TIMEOUT`）に任せている。gateway は中継する要求の応答の見出しを 30 分待ち、
   時間切れはその呼び出しのエラーだけにする（サーバーを「つながらない」にしない）
@@ -257,5 +270,5 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
 
 | # | 決めること | 選択肢 | 推し |
 |---|---|---|---|
-| D1 | stdio の作業ディレクトリ | **A. 定義の `cwd` か `CLAUDE_PLUGIN_DATA`（今の実装）** / B. エージェントの作業ディレクトリを `X-Ccc2-Cwd` で渡し、セッションごとの子をそこで起動する | A。gateway はアカウントに 1 つで、共有の子には決まった作業ディレクトリが要る。作業ディレクトリのファイルを読むサーバーが困るなら B を足す |
-| D2 | stdio の子に渡す secret | **A. アカウントの secret をすべて（今の実装。claude が起動していたときと同じ）** / B. 定義の `env`・`args` で `${…}` と書いたものだけ | A（今までと同じに動く）。トークンを絞りたいなら B（定義に書いていない環境変数を読むサーバーは動かなくなる） |
+| D1 | stdio の作業ディレクトリ | A. 定義の `cwd` か `CLAUDE_PLUGIN_DATA` / B. エージェントの作業ディレクトリを `X-Ccc2-Cwd` で渡し、セッションごとの子をそこで起動する | **決まった: B**（2026-12-02）。共有の子・使えないときは A のまま（7.1） |
+| D2 | stdio の子に渡す secret | A. アカウントの secret をすべて（claude が起動していたときと同じ） / B. 定義の `env`・`args` で `${…}` と書いたものだけ | **決まった: A**（2026-12-02。今のまま） |

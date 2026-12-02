@@ -314,10 +314,13 @@ Epic #157 の成果（設計の提案）。12 章の「決めること」は人�
 - **claude → gateway**: MCP の Streamable HTTP（`127.0.0.1` のランダムなポート、TLS なし）。パスは `/a/<ID>/p/<plugin>/s/<サーバー>`
   - 鍵（`Authorization: Bearer`）が合わなければ 401。アカウント ID がパスと鍵で食い違えば拒む（他のアカウントのものを呼べない）
   - `X-Ccc2-Agent`（`main`・`epic-<n>`）で、どのエージェントの呼び出しかを記録する（Task Board の利用量・記録に使う。内容は残さない）
+  - `X-Ccc2-Cwd`（エージェントの作業ディレクトリ。段階 ③ の D1 = B）で、セッションごとの stdio の子をその場所で起動する。
+    アカウントの範囲（worktree・Main の作業ディレクトリ・Project）の外は使わない（`docs/ccc2-mcp-gateway.md` 7.1）
   - **試しの結果**、loopback の http は使える（TLS も橋渡しも要らない）。claude は最初に `server/discover` を送るので、
     gateway は知らなければ -32601 を返す（claude は `initialize` に戻る）。SSE を開く `GET` は 405 でよい
 - **gateway → 先**: `http`/`sse` は HTTPS。`stdio` は子のプロセス（エージェントの MCP のセッションごとに 1 つ起動するのを基本にする。
-  状態を持つ stdio のサーバーを複数のセッションで共有すると混ざるため。軽いものは共有を選べるようにする）
+  状態を持つ stdio のサーバーを複数のセッションで共有すると混ざるため。軽いものは共有を選べるようにする）。
+  作業ディレクトリは、定義の `cwd` があればそこ、無ければセッションごとの子はエージェントの作業ディレクトリ、共有の子は `CLAUDE_PLUGIN_DATA`
 - **セッションの対応**: claude の MCP のセッション 1 つに、先のセッション 1 つを対応させる（`Mcp-Session-Id` を付け替える）。
   JSON-RPC の id は付け替えて返す
 - **道具の一覧の変化**: 先からの `notifications/tools/list_changed` はそのセッションへ伝える。台帳の変化（外す・URL の付け替え）では gateway が自分で送る

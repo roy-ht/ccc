@@ -6,7 +6,7 @@
 //!   stdio は gateway が子のプロセスとして起動し、sse は gateway が先へつなぐ
 //! - profile/mcp.json の載せるサーバーは ccc2 のアカウントの plugin（`ccc2-<ID>`）の `.mcp.json` に並べ、
 //!   `--mcp-config` には載せないものだけを渡す（道具の名前は `mcp__plugin_ccc2-<ID>_<サーバー>__*` になる）
-//! - URL・見出しの値（`${CCC2_GW_PORT}`・`${CCC2_GW_KEY}`・`${CCC2_AGENT}`）は `ccc2 exec` が起動の瞬間に環境変数で渡す
+//! - URL・見出しの値（`${CCC2_GW_PORT}`・`${CCC2_GW_KEY}`・`${CCC2_AGENT}`・`${CCC2_AGENT_CWD}`）は `ccc2 exec` が起動の瞬間に環境変数で渡す
 
 use super::Agent;
 use super::bundle::{Picked, pick};
@@ -86,6 +86,8 @@ pub fn gateway_def(account_id: &str, plugin: &str, server: &str) -> Value {
         "headers": {
             "Authorization": "Bearer ${CCC2_GW_KEY}",
             "X-Ccc2-Agent": "${CCC2_AGENT}",
+            // エージェントの作業ディレクトリ（符号化した絶対パス。セッションごとの stdio の子をここで起動する。無ければ空）
+            "X-Ccc2-Cwd": "${CCC2_AGENT_CWD:-}",
         },
     })
 }

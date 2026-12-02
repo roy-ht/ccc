@@ -66,7 +66,10 @@ pub struct StdioSpec {
     pub args: Vec<String>,
     /// 子に渡す環境変数のすべて（ccc2 の環境変数を丸ごとは渡さない。アカウントの env と secret・定義の env・基本のもの）
     pub env: BTreeMap<String, String>,
+    /// 既定の作業ディレクトリ（定義の `cwd` か plugin のデータの場所）。共有の子と、エージェントの作業ディレクトリが分からないときに使う
     pub cwd: PathBuf,
+    /// 定義に `cwd` がある（エージェントの作業ディレクトリより優先する）
+    pub cwd_fixed: bool,
     /// エージェントのセッションの間で 1 つのプロセスを共有する（状態を持たない軽いものだけ。既定はセッションごとに 1 つ）
     pub shared: bool,
 }
