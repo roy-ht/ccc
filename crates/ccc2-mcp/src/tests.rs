@@ -2796,3 +2796,112 @@ fn main_withdraws_one_unsent_pr_draft() {
     );
     assert!(!err && text.contains("PR の作成の下書き #"), "{text}");
 }
+
+#[test]
+fn epic_agent_withdraws_only_its_own_unsent_pr_drafts() {
+    use ccc2_board::{DraftKind, DraftState, FeatureState, GithubSettings, NewFeature, NewPrDraft};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let b = Board::open(&path).unwrap();
+    let p = b
+        .create_project(&NewProject {
+            name: "web".into(),
+            dir: "/src/web".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    b.set_project_github(
+        p.id,
+        &GithubSettings {
+            enabled: true,
+            replies: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let f = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: p.dir.clone(),
+            name: "feat/demo".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    b.set_feature_pr_number(f.id, Some(34)).unwrap();
+    b.set_feature_state(f.id, FeatureState::InReview, Some("abc"))
+        .unwrap();
+    let fix = |title: &str| {
+        b.create_epic(&NewEpic {
+            project_id: Some(p.id),
+            base_branch: Some("feat/demo".into()),
+            review_fix: true,
+            ..NewEpic::new(title, "PR の指摘を直す（架空）")
+        })
+        .unwrap()
+        .id
+    };
+    let (mine, other) = (fix("直す A"), fix("直す B"));
+    let add = |epic: Option<i64>, body: &str| {
+        b.add_pr_draft(&NewPrDraft {
+            feature_id: f.id,
+            epic_id: epic,
+            kind: Some(DraftKind::Comment),
+            body: body.into(),
+            author: "x".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id
+    };
+    let w = server(Board::open(&path).unwrap(), Role::Worker { epic_id: mine });
+    // 書き直す: 新しいまとめを置くと、古いまとめも残る
+    let old = add(Some(mine), "まとめ（古い・架空）");
+    let (err, text) = call(
+        &w,
+        "pr_comment_draft",
+        json!({"body": "まとめ（新しい・架空）"}),
+    );
+    assert!(!err, "{text}");
+    let new = b.list_pr_drafts(f.id).unwrap().last().unwrap().id;
+    let theirs = add(Some(other), "ほかの Epic のまとめ（架空）");
+    let by_main = add(None, "Main・人間の下書き（架空）");
+    let sent = add(Some(mine), "送ったまとめ（架空）");
+    b.set_pr_draft_state(sent, DraftState::Sent, Some("https://example.invalid/c/1"))
+        .unwrap();
+    // 自分の古い下書きは取り下げられる
+    let (err, text) = call(
+        &w,
+        "pr_draft_withdraw",
+        json!({"draft": old, "reason": "まとめを書き直した"}),
+    );
+    assert!(!err && text.contains("残り"), "{text}");
+    assert_eq!(b.get_pr_draft(old).unwrap().state, DraftState::Dropped);
+    assert_eq!(b.get_pr_draft(new).unwrap().state, DraftState::Draft);
+    // ほかの Epic・Main（人間）の下書き・送ったものは断る
+    for (id, word) in [
+        (theirs, "この Epic が置いたものではない"),
+        (by_main, "この Epic が置いたものではない"),
+        (sent, "送信済み"),
+    ] {
+        let (err, text) = call(&w, "pr_draft_withdraw", json!({"draft": id, "reason": "x"}));
+        assert!(err && text.contains(word), "{text}");
+    }
+    assert_eq!(b.get_pr_draft(theirs).unwrap().state, DraftState::Draft);
+    assert_eq!(b.get_pr_draft(by_main).unwrap().state, DraftState::Draft);
+    assert_eq!(b.get_pr_draft(sent).unwrap().state, DraftState::Sent);
+    // 返信の下書きを入れていない Project では使えない
+    b.set_project_github(
+        p.id,
+        &GithubSettings {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (err, text) = call(
+        &w,
+        "pr_draft_withdraw",
+        json!({"draft": new, "reason": "x"}),
+    );
+    assert!(err && text.contains("入れていません"), "{text}");
+}

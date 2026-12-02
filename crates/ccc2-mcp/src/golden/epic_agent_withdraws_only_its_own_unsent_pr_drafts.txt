@@ -1,0 +1,29 @@
+[worker#1] pr_comment_draft {"body":"まとめ（新しい・架空）"}
+--> ok
+会話欄へのコメントの下書き #2 を置きました（人間が承認すると ccc2 が送ります）
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: 直す A
+--- message epic=Some(2) kind=System author=main ref=None notify=0
+Epic を作成しました: 直す B
+=====
+[worker#1] pr_draft_withdraw {"draft":1,"reason":"まとめを書き直した"}
+--> ok
+feat/demo: 会話欄へのコメントの下書き #1 を取り消しました（送らない。人間の承認の窓から消えます）。このブランチの承認待ちの下書きは残り 3 件です
+--- message epic=Some(1) kind=System author=epic-1 ref=Some("feature:1") notify=0
+feat/demo: 会話欄へのコメントの下書き #1 を取り消しました（送らない）: まとめを書き直した
+=====
+[worker#1] pr_draft_withdraw {"draft":3,"reason":"x"}
+--> error
+下書き #3 はこの Epic が置いたものではないので取り下げられません（取り下げられるのは、この Epic が置いた下書きだけ）
+=====
+[worker#1] pr_draft_withdraw {"draft":4,"reason":"x"}
+--> error
+下書き #4 はこの Epic が置いたものではないので取り下げられません（取り下げられるのは、この Epic が置いた下書きだけ）
+=====
+[worker#1] pr_draft_withdraw {"draft":5,"reason":"x"}
+--> error
+invalid: 下書き #5 は送信済みなので取り消せません
+=====
+[worker#1] pr_draft_withdraw {"draft":2,"reason":"x"}
+--> error
+この Project は返信の下書きを入れていません

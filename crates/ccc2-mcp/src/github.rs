@@ -116,6 +116,15 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
                     json!({}),
                     &[],
                 ));
+                v.push(tool(
+                    "pr_draft_withdraw",
+                    "この Epic が置いた下書き（返信・会話欄のコメント）を 1 件取り下げる（送らないにする）。まだ送っていないもの（下書き・送れなかった）だけ。ほかの Epic・Main session・人間の下書き、承認済み（送っている途中）・送信済みのものは取り下げられない。人間の承認の窓から消える。会話欄のコメントの下書きは書き直しても前のものが残るので、書き直したら古いものをこれで取り下げる。番号は pr_drafts の #。",
+                    json!({
+                        "draft": int("下書きの番号（#7 なら 7）"),
+                        "reason": s("取り下げる理由（記録に残る）"),
+                    }),
+                    &["draft", "reason"],
+                ));
             }
             v
         }
@@ -139,7 +148,9 @@ pub fn call(
         (Role::Main, "pr_status") => pr_status(board, args),
         (Role::Main, "pr_refresh") => pr_refresh(board, args),
         (Role::Main, "pr_create") => pr_create(board, args, &author),
-        (Role::Main, "pr_draft_withdraw") => draft_withdraw(board, args, &author),
+        (Role::Main, "pr_draft_withdraw") => draft_withdraw(board, args, &author, None),
+        (Role::Worker { epic_id }, "pr_draft_withdraw") => writable(board, *epic_id)
+            .and_then(|_| draft_withdraw(board, args, &author, Some(*epic_id))),
         (Role::Worker { epic_id }, "pr_threads") => worker(board, *epic_id).and_then(|(f, _)| {
             threads_text(board, &f, *epic_id, args["state"].as_str() == Some("all"))
         }),
@@ -534,13 +545,26 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
     ))
 }
 
-fn draft_withdraw(board: &Board, args: &Value, author: &str) -> Result<String, String> {
+/// 下書きを 1 件取り下げる。`own_epic` があれば（Epic Agent）、その Epic が置いた下書きだけ。
+fn draft_withdraw(
+    board: &Board,
+    args: &Value,
+    author: &str,
+    own_epic: Option<i64>,
+) -> Result<String, String> {
     let id = arg_i64(args, "draft")?;
     let reason = arg_str(args, "reason")?.trim();
     if reason.is_empty() {
         return Err("reason（取り消す理由）を書いてください".into());
     }
     let d = board.get_pr_draft(id).map_err(e)?;
+    if let Some(me) = own_epic
+        && d.epic_id != Some(me)
+    {
+        return Err(format!(
+            "下書き #{id} はこの Epic が置いたものではないので取り下げられません（取り下げられるのは、この Epic が置いた下書きだけ）"
+        ));
+    }
     let f = board.get_feature(d.feature_id).map_err(e)?;
     if !f
         .project_id

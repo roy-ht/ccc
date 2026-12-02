@@ -282,6 +282,7 @@ fn worker_reads_threads_and_drafts_without_sending() {
         "pr_reply_draft",
         "pr_comment_draft",
         "pr_drafts",
+        "pr_draft_withdraw",
     ] {
         assert!(n.contains(&t.to_string()), "{t}");
     }

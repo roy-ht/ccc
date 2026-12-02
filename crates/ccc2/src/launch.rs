@@ -1063,6 +1063,7 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
 - [ccc] で始まる入力は Task Board からの指示や答えです。人間が直接話しかけることもあります。Main session が Task や完了条件を足したときは、知らせに中身が入っています（my_epic を読み直さなくてよい）。
 - git push や PR の作成はしません。
 - レビュー対応（review_fix）の Epic で、GitHub 連携を入れた Project なら、pr_threads・pr_reviews で PR の指摘を読めます（pr_reviews の「変更を求める」判定の本文も、行のスレッドが無くても直す指摘です。その返事は pr_comment_draft で置きます）。直してコミットしたら、スレッドごとに pr_reply_draft で返信の下書き（直したコミットを書く。解決してよければ resolve=true）を置き、要るなら pr_comment_draft で会話欄へのまとめを置きます。送るのは人間が承認した後の ccc2 です。人間が直しを求めたら [ccc] で届くので、書き直します。
+  - 返信はスレッドごとに 1 つで書き直せますが、会話欄のコメントの下書き（pr_comment_draft）は書き直すたびに新しい下書きになり、前のものが残ります。書き直したら、古い下書きを pr_draft_withdraw(draft=<番号>, reason) で取り下げます（番号は pr_drafts の #）。要らなくなった返信も同じです。取り下げられるのは、この Epic が置いた、まだ送っていない下書きだけです。
 ";
 
 /// 他の人の PR のレビュー用の Epic の進め方（WORKER_PROMPT の後ろに足す）。

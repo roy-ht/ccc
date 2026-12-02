@@ -143,6 +143,7 @@ ghtkn の取り方を使う Project があると、ブランチの画面の上�
   消せるのはまだ送っていないもの（下書き・送れなかった）だけ。承認済み（送っている途中）・送信済みは消せない。PR の作成の下書きのカードも同じ（番号と「削除」。Main session に知らせる）
 - Main session は `pr_draft_withdraw(draft, reason)` で、まだ送っていない下書きを 1 件ずつ取り消せる（同じく取り下げにし、理由を残す）。
   会話欄のコメントは書き直しても前の下書きが残るので、古いものはこれか画面の「削除」で消す。`pr_status` の「承認待ちの下書き」に番号が出る
+- review_fix の Epic Agent も `pr_draft_withdraw` で、自分の Epic が置いた、まだ送っていない下書きだけを取り下げられる（ほかの Epic・Main session・人間の下書きと送ったものは断る）。会話欄のコメントを書き直したら古いものを取り下げる
 - push を入れていない Project で手元の先頭が PR の先頭と違えば「push してから承認してください」と出し、送るときにも確かめて送らない
 - 「直しを求める…」: コメントを、下書きを作った Epic Agent（動いていれば）か Main session に渡す。「選んだ下書きをすべて送らない」は、「送る」を入れた下書きをまとめて取り下げる
 - 途中で失敗したら残りは送らず、どこまで送ったかを Main session と Epic に残す。送れなかった下書きは窓から送り直せる
@@ -190,7 +191,7 @@ Slack・macOS の通知には中身（ブランチ・PR・取り方の名前）�
 | `crates/ccc2-relay/src/fetch.rs` | HTTPS の要求を 1 回送る（hyper ＋ rustls。https だけ・リダイレクトを追わない・本文の上限） |
 | `crates/ccc2-board/src/pr_verdict.rs` | レビューの判定のまとめ（人ごとの最新の判定・前に読んだときから増えた・変わったレビュー） |
 | `crates/ccc2-board/src/github.rs` | 移行の手順 23 の表: `projects.github`（設定の JSON）・`pr_reads`（読んだ PR）・`pr_threads`（ccc2 の中の番号・`notified`）・`pr_drafts`（下書き。`approved` は `approve_pr_drafts` だけ）。meta の頼み `github.refresh:`・`github.send:`・`github.create:` と取り方の状態 `github.source:` |
-| `crates/ccc2-mcp/src/github.rs` | 道具（Main: `pr_status`・`pr_refresh`・`pr_create`・`pr_draft_withdraw`。Epic Agent〔review_fix・連携を入れた Project だけ〕: `pr_threads`・`pr_reviews`・`pr_reply_draft`・`pr_comment_draft`・`pr_drafts`）。`epic_create` の `pr_threads` は `epic.pr_threads:<番号>` に置く |
+| `crates/ccc2-mcp/src/github.rs` | 道具（Main: `pr_status`・`pr_refresh`・`pr_create`・`pr_draft_withdraw`。Epic Agent〔review_fix・連携を入れた Project だけ〕: `pr_threads`・`pr_reviews`・`pr_reply_draft`・`pr_comment_draft`・`pr_drafts`・`pr_draft_withdraw`〔この Epic が置いた、まだ送っていない下書きだけ〕）。`epic_create` の `pr_threads` は `epic.pr_threads:<番号>` に置く |
 | `crates/ccc2/src/github/mod.rs` | アカウントごとのスレッド `Hub`（1 秒ごと）: 読み直しの頼み・polling・承認した送信・PR の作成・接続の確かめ。`workspace.rs` で起こす |
 | `crates/ccc2/src/github/ghtkn.rs` | ghtkn の agent の見張り（アカウント共通のスレッド）・起動・起動し直し・unlock・ログイン |
 | `crates/ccc2/src/ui/app/github.rs` | PR の欄・承認の窓・PR を作る欄・Project の編集の GitHub の欄・ghtkn の帯と窓 |
