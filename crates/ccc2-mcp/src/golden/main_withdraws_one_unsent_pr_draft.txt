@@ -1,0 +1,39 @@
+[main] pr_draft_withdraw {"draft":1,"reason":"x"}
+--> error
+下書き #1 の Project は GitHub 連携を入れていません
+=====
+[main] pr_status {"feature":"feat/demo","project":"web"}
+--> ok
+- feat/demo [作業中] PR #34・未解決 0 件（新しい 0 件）・最後に読んだ まだ読んでいません・取り方 default（まだ使っていません）・承認待ちの下書き 2 件（#1・#2）
+=====
+[main] pr_draft_withdraw {"draft":1,"reason":" "}
+--> error
+reason が必要です
+=====
+[main] pr_draft_withdraw {"draft":1,"reason":"書き直して古くなった"}
+--> ok
+feat/demo: 会話欄へのコメントの下書き #1 を取り消しました（送らない。人間の承認の窓から消えます）。このブランチの承認待ちの下書きは残り 1 件です
+--- message epic=None kind=System author=main ref=Some("feature:1") notify=0
+feat/demo: 会話欄へのコメントの下書き #1 を取り消しました（送らない）: 書き直して古くなった
+=====
+[main] pr_draft_withdraw {"draft":1,"reason":"x"}
+--> error
+invalid: 下書き #1 はもう取り下げ済みなので取り消せません
+=====
+[main] pr_draft_withdraw {"draft":3,"reason":"x"}
+--> error
+invalid: 下書き #3 は送信済みなので取り消せません
+=====
+[main] pr_draft_withdraw {"draft":999,"reason":"x"}
+--> error
+not found: 下書き #999
+=====
+[main] pr_draft_withdraw {"draft":2,"reason":"x"}
+--> error
+invalid: 下書き #2 は承認済み（送っている途中）なので取り消せません
+=====
+[main] pr_draft_withdraw {"draft":4,"reason":"PR を作るのをやめた"}
+--> ok
+feat/demo: PR の作成の下書き #4 を取り消しました（送らない。人間の承認の窓から消えます）。このブランチの承認待ちの下書きは残り 0 件です
+--- message epic=None kind=System author=main ref=Some("feature:1") notify=0
+feat/demo: PR の作成の下書き #4 を取り消しました（送らない）: PR を作るのをやめた

@@ -106,6 +106,7 @@ fn main_tools_appear_only_when_enabled() {
         n.contains(&"pr_status".into())
             && n.contains(&"pr_refresh".into())
             && n.contains(&"pr_create".into())
+            && n.contains(&"pr_draft_withdraw".into())
     );
 }
 

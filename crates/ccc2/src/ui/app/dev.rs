@@ -259,6 +259,17 @@ impl BoardApp {
                     (!sso.is_empty()).then(|| sso.to_string()),
                 );
             }
+            // gh-approve <ブランチの番号>: PR の欄の「承認の窓を開く…」を押したのと同じ。
+            // gh-del <ブランチの番号> <下書きの番号>: 承認の窓の下書きのカードの「削除」を押したのと同じ
+            ("gh-approve", _) => {
+                let fid = b.parse().unwrap_or(0);
+                self.gh.approve_for = Some(fid);
+                self.gh.excluded.clear();
+                self.gh.error = None;
+            }
+            ("gh-del", _) => {
+                self.delete_pr_draft(b.parse().unwrap_or(0), c.trim().parse().unwrap_or(0), cx)
+            }
             ("gh-auth", "hide") => crate::github::ghtkn::hide_login(),
             ("gh-auth", "show") => crate::github::ghtkn::show_login(),
             // pf <name|dir|instructions> <文>: Project の欄に書く（\n は改行）。pf-save: 保存（作る）を押す

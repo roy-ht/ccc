@@ -60,6 +60,15 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
                     }),
                     &["project", "feature", "title", "body"],
                 ),
+                tool(
+                    "pr_draft_withdraw",
+                    "PR の下書き（返信・会話欄のコメント・PR の作成）を 1 件取り消す（送らないにする）。まだ送っていないもの（下書き・送れなかった）だけ。承認済み（送っている途中）・送信済みのものは取り消せない。人間の画面の承認の窓から消える。Epic Agent が書き直して古い下書きが残ったとき・要らなくなったときに使う。番号は pr_status の「承認待ちの下書き」や知らせの #。",
+                    json!({
+                        "draft": int("下書きの番号（#7 なら 7）"),
+                        "reason": s("取り消す理由（記録に残る）"),
+                    }),
+                    &["draft", "reason"],
+                ),
             ]
         }
         Role::Worker { epic_id } => {
@@ -130,6 +139,7 @@ pub fn call(
         (Role::Main, "pr_status") => pr_status(board, args),
         (Role::Main, "pr_refresh") => pr_refresh(board, args),
         (Role::Main, "pr_create") => pr_create(board, args, &author),
+        (Role::Main, "pr_draft_withdraw") => draft_withdraw(board, args, &author),
         (Role::Worker { epic_id }, "pr_threads") => worker(board, *epic_id).and_then(|(f, _)| {
             threads_text(board, &f, *epic_id, args["state"].as_str() == Some("all"))
         }),
@@ -386,7 +396,15 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
         source_label(board, g.source())
     ));
     if open_drafts > 0 {
-        s.push_str(&format!("・承認待ちの下書き {open_drafts} 件"));
+        let ids: Vec<String> = drafts
+            .iter()
+            .filter(|d| d.state.is_open())
+            .map(|d| format!("#{}", d.id))
+            .collect();
+        s.push_str(&format!(
+            "・承認待ちの下書き {open_drafts} 件（{}）",
+            ids.join("・")
+        ));
     }
     if let Some(err) = r.as_ref().and_then(|r| r.error.as_deref()) {
         s.push_str(&format!("・⚠ {err}"));
@@ -513,6 +531,54 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
     Ok(format!(
         "{} → {base} の PR の下書き（#{}）を置きました。人間が画面の承認の窓で承認すると、ccc2 が push して PR を作り、{} をレビュー待ち（凍結）にします。人間に承認を頼んでください",
         f.name, d.id, f.name
+    ))
+}
+
+fn draft_withdraw(board: &Board, args: &Value, author: &str) -> Result<String, String> {
+    let id = arg_i64(args, "draft")?;
+    let reason = arg_str(args, "reason")?.trim();
+    if reason.is_empty() {
+        return Err("reason（取り消す理由）を書いてください".into());
+    }
+    let d = board.get_pr_draft(id).map_err(e)?;
+    let f = board.get_feature(d.feature_id).map_err(e)?;
+    if !f
+        .project_id
+        .and_then(|p| board.project_github(p).ok())
+        .is_some_and(|g| g.enabled)
+    {
+        return Err(format!(
+            "下書き #{id} の Project は GitHub 連携を入れていません"
+        ));
+    }
+    let d = board
+        .withdraw_pr_draft(id, &format!("{author} が取り消しました: {reason}"))
+        .map_err(e)?;
+    let what = match d.kind {
+        DraftKind::Reply => "返信",
+        DraftKind::Comment => "会話欄へのコメント",
+        DraftKind::Create => "PR の作成",
+    };
+    let _ = board.add_message(&NewMessage {
+        epic_id: d.epic_id,
+        kind: MessageKind::System,
+        author: author.into(),
+        body: format!(
+            "{}: {what}の下書き #{id} を取り消しました（送らない）: {reason}",
+            f.name
+        ),
+        reference: Some(format!("feature:{}", f.id)),
+        notify_main: false,
+    });
+    let left = board
+        .list_pr_drafts(f.id)
+        .map_err(e)?
+        .iter()
+        .filter(|x| x.state.is_open())
+        .count();
+    Ok(format!(
+        "{}: {what}の下書き #{id} を取り消しました（送らない。人間の承認の窓から消えます）。このブランチの承認待ちの下書きは残り {left} 件です",
+        f.name
     ))
 }
 

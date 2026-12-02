@@ -74,6 +74,15 @@ impl GhInputs {
     }
 }
 
+/// 承認の窓に出す下書き（まだ送っていないもの）: PR の作成の下書きと、返信・コメントの下書き（古い順）。
+fn approval_drafts(drafts: &[PrDraft]) -> (Option<&PrDraft>, Vec<&PrDraft>) {
+    let open = || drafts.iter().filter(|d| d.state.is_open());
+    (
+        open().find(|d| d.kind == DraftKind::Create),
+        open().filter(|d| d.kind != DraftKind::Create).collect(),
+    )
+}
+
 fn row() -> gpui::Div {
     div().flex().flex_wrap().items_center().gap_2()
 }
@@ -511,15 +520,13 @@ impl BoardApp {
             .border_1()
             .border_color(theme::warn())
             .bg(theme::panel());
+        let (create, replies) = approval_drafts(drafts);
         // PR の作成の下書き
-        if let Some(d) = drafts
-            .iter()
-            .find(|d| d.kind == DraftKind::Create && d.state.is_open())
-        {
+        if let Some(d) = create {
             let did = d.id;
             card = card
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                    "PR の下書き: {} → {}{}",
+                    "PR の下書き #{did}: {} → {}{}",
                     f.name,
                     d.base.clone().unwrap_or_default(),
                     if d.draft_pr { "（draft）" } else { "" }
@@ -556,21 +563,12 @@ impl BoardApp {
                         ))
                         .child(button(
                             &format!("gh-create-drop-{did}"),
-                            "取り下げ",
+                            "削除",
                             theme::danger(),
-                            cx.listener(move |this, _, _, cx| {
-                                let _ = this.board.set_pr_draft_state(did, DraftState::Dropped, Some("人間が取り下げました"));
-                                this.tell_main(None, format!("feature:{id}"), &format!("PR の下書き #{did} を取り下げました"));
-                                this.gh.approve_for = None;
-                                cx.notify();
-                            }),
+                            cx.listener(move |this, _, _, cx| this.delete_pr_draft(id, did, cx)),
                         )),
                 );
         }
-        let replies: Vec<&PrDraft> = drafts
-            .iter()
-            .filter(|d| d.kind != DraftKind::Create && d.state.is_open())
-            .collect();
         if !replies.is_empty() {
             let chosen: Vec<i64> = replies
                 .iter()
@@ -642,6 +640,15 @@ impl BoardApp {
                                         cx.notify();
                                     }),
                                 ))
+                                .child(button(
+                                    &format!("gh-del-{did}"),
+                                    "削除",
+                                    theme::danger(),
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.delete_pr_draft(id, did, cx)
+                                    }),
+                                ))
+                                .child(chip(&format!("#{did}"), theme::dim()))
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(head))
                                 .when(d.resolve, |r| {
                                     r.child(chip("送った後に解決済みにする", theme::accent()))
@@ -733,7 +740,7 @@ impl BoardApp {
                     ))
                     .child(button(
                         &format!("gh-drop-{id}"),
-                        "送らない",
+                        "選んだ下書きをすべて送らない",
                         theme::danger(),
                         {
                             let ids = chosen;
@@ -782,6 +789,45 @@ impl BoardApp {
                 }),
             )));
         card.into_any_element()
+    }
+
+    /// 承認の窓の下書きのカードの「削除」: その下書きだけを送らない（取り下げ）にする。
+    /// 送った・送っている途中のものは断る（窓のカードはまだ送っていないものだけ）。残りが無くなれば窓を閉じる。
+    pub(super) fn delete_pr_draft(&mut self, fid: i64, did: i64, cx: &mut Context<Self>) {
+        match self.board.withdraw_pr_draft(did, "人間が削除しました") {
+            Ok(d) => {
+                self.gh.excluded.remove(&did);
+                self.gh.error = None;
+                let text = if d.kind == DraftKind::Create {
+                    format!("PR の作成の下書き #{did} を削除しました（送らない）")
+                } else {
+                    format!("下書き #{did} を削除しました（送らない）")
+                };
+                if d.kind == DraftKind::Create {
+                    // PR の作成は Main session が置くので、Main に知らせる（前の「取り下げ」と同じ）
+                    self.tell_main(d.epic_id, format!("feature:{fid}"), &text);
+                } else {
+                    let _ = self.board.add_message(
+                        &human_msg(
+                            d.epic_id,
+                            MessageKind::Judgment,
+                            format!("（画面で）{text}"),
+                        )
+                        .reference(format!("feature:{fid}")),
+                    );
+                }
+                let left = self.board.list_pr_drafts(fid).unwrap_or_default();
+                if approval_drafts(&left) == (None, vec![]) {
+                    self.gh.approve_for = None;
+                    self.gh.ask_fix_for = None;
+                }
+                self.flash(text);
+            }
+            Err(e) => {
+                self.gh.error = Some(e.to_string().trim_start_matches("invalid: ").to_string())
+            }
+        }
+        cx.notify();
     }
 
     /// 「直しを求める」: 下書きを作った Epic Agent（動いていれば）か Main session に、コメントを渡す。
@@ -1381,5 +1427,55 @@ impl BoardApp {
             }
         });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 承認の窓の「削除」: 押した下書きだけが送らないになり、窓に出す下書きから消える。送った下書きは消せない。
+    #[test]
+    fn delete_removes_only_that_draft_from_the_window() {
+        let b = Board::open_in_memory().unwrap();
+        let f = b
+            .add_feature(&ccc2_board::NewFeature {
+                repo: "/src/p".into(),
+                name: "feat/a".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let add = |kind: DraftKind, body: &str| {
+            b.add_pr_draft(&ccc2_board::NewPrDraft {
+                feature_id: f.id,
+                kind: Some(kind),
+                thread_id: (kind == DraftKind::Reply).then_some(1),
+                title: "t".into(),
+                body: body.into(),
+                author: "epic-1".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .id
+        };
+        let old = add(DraftKind::Comment, "古い");
+        let new = add(DraftKind::Comment, "新しい");
+        let reply = add(DraftKind::Reply, "返信");
+        let create = add(DraftKind::Create, "説明");
+        let ids = |b: &Board| {
+            let all = b.list_pr_drafts(f.id).unwrap();
+            let (c, r) = approval_drafts(&all);
+            (c.map(|d| d.id), r.iter().map(|d| d.id).collect::<Vec<_>>())
+        };
+        assert_eq!(ids(&b), (Some(create), vec![old, new, reply]));
+        b.withdraw_pr_draft(old, "人間が削除しました").unwrap();
+        assert_eq!(ids(&b), (Some(create), vec![new, reply]));
+        b.withdraw_pr_draft(create, "人間が削除しました").unwrap();
+        assert_eq!(ids(&b), (None, vec![new, reply]));
+        // 送った下書きは消せない（窓にも出ない）
+        b.set_pr_draft_state(reply, DraftState::Sent, Some("https://example.invalid/1"))
+            .unwrap();
+        assert!(b.withdraw_pr_draft(reply, "人間が削除しました").is_err());
+        assert_eq!(ids(&b), (None, vec![new]));
     }
 }

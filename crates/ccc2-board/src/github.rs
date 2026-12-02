@@ -673,6 +673,38 @@ impl Board {
         Ok(())
     }
 
+    /// 下書きを 1 件だけ送らない（取り下げ）にする。まだ送っていないもの（下書き・送れなかった）だけ。
+    /// 承認済み（送っている途中）・送信済み・取り下げ済みは断る。画面の「削除」と Main session の `pr_draft_withdraw` から。
+    pub fn withdraw_pr_draft(&self, id: i64, reason: &str) -> Result<PrDraft> {
+        let d = self.get_pr_draft(id)?;
+        let refuse = |label: &str| {
+            Err(Error::Invalid(format!(
+                "下書き #{id} は{label}なので取り消せません"
+            )))
+        };
+        match d.state {
+            DraftState::Draft | DraftState::Failed => {}
+            DraftState::Approved => return refuse("承認済み（送っている途中）"),
+            DraftState::Sent => return refuse("送信済み"),
+            DraftState::Dropped => return refuse("もう取り下げ済み"),
+        }
+        let reason = reason.trim();
+        // 読んだ後に送り始めていたら変えない（状態を条件にして書く）
+        let n = self.conn.execute(
+            "UPDATE pr_drafts SET state = 'dropped', result = ?2, updated_at = ?3 WHERE id = ?1 AND state IN ('draft', 'failed')",
+            params![
+                id,
+                if reason.is_empty() { None } else { Some(reason) },
+                now_ms()
+            ],
+        )?;
+        if n == 0 {
+            let now = self.get_pr_draft(id)?;
+            return refuse(now.state.label());
+        }
+        self.get_pr_draft(id)
+    }
+
     /// 人間が画面で承認した（下書きを承認済みにし、ccc2 本体への送る頼みを置く）。
     /// 返信・コメントは `github.send:<feature>`、PR の作成は `github.create:<draft>`。
     pub fn approve_pr_drafts(&self, feature_id: i64, ids: &[i64], push: bool) -> Result<()> {
@@ -909,6 +941,55 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn withdraw_drops_only_one_unsent_draft() {
+        let (b, _, f) = setup();
+        let add = |body: &str| {
+            b.add_pr_draft(&NewPrDraft {
+                feature_id: f,
+                kind: Some(DraftKind::Comment),
+                body: body.into(),
+                author: "epic-3".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .id
+        };
+        let (a, c, s, ap, fl) = (
+            add("古い"),
+            add("新しい"),
+            add("送った"),
+            add("送信中"),
+            add("失敗"),
+        );
+        b.set_pr_draft_state(s, DraftState::Sent, Some("https://example.invalid/1"))
+            .unwrap();
+        b.approve_pr_drafts(f, &[ap], false).unwrap();
+        b.set_pr_draft_state(fl, DraftState::Failed, Some("失敗（架空）"))
+            .unwrap();
+        // 1 件だけ取り下げになり、ほかは変わらない
+        let d = b.withdraw_pr_draft(a, "人間が削除しました").unwrap();
+        assert_eq!(
+            (d.state, d.result.as_deref()),
+            (DraftState::Dropped, Some("人間が削除しました"))
+        );
+        assert_eq!(b.get_pr_draft(c).unwrap().state, DraftState::Draft);
+        // 送れなかったものは取り消せる
+        assert_eq!(
+            b.withdraw_pr_draft(fl, "").unwrap().state,
+            DraftState::Dropped
+        );
+        // 送った・送っている途中・取り下げ済みは断る
+        for (id, word) in [(s, "送信済み"), (ap, "送っている途中"), (a, "取り下げ済み")]
+        {
+            let e = b.withdraw_pr_draft(id, "x").unwrap_err().to_string();
+            assert!(e.contains(word), "{e}");
+        }
+        assert_eq!(b.get_pr_draft(s).unwrap().state, DraftState::Sent);
+        assert_eq!(b.get_pr_draft(ap).unwrap().state, DraftState::Approved);
+        assert!(b.withdraw_pr_draft(999, "x").is_err());
     }
 
     #[test]

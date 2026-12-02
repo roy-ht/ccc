@@ -2681,3 +2681,118 @@ fn merge_approve_moves_held_changes_to_the_queue() {
     let (err, _) = call(&s, "merge_approve", json!({"change_id": c.id}));
     assert!(err, "確認待ちでないものは断る");
 }
+
+#[test]
+fn main_withdraws_one_unsent_pr_draft() {
+    use ccc2_board::{DraftKind, DraftState, GithubSettings, NewFeature, NewPrDraft};
+    let s = with_projects();
+    let b = &s.board;
+    let p = b.list_projects().unwrap()[0].clone();
+    let f = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: p.dir.clone(),
+            name: "feat/demo".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    b.set_feature_pr_number(f.id, Some(34)).unwrap();
+    let add = |kind: DraftKind, body: &str| {
+        b.add_pr_draft(&NewPrDraft {
+            feature_id: f.id,
+            kind: Some(kind),
+            thread_id: (kind == DraftKind::Reply).then_some(1),
+            title: "PR のタイトル（架空）".into(),
+            body: body.into(),
+            author: "epic-5".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id
+    };
+    let old = add(DraftKind::Comment, "古いまとめ（架空）");
+    let new = add(DraftKind::Comment, "新しいまとめ（架空）");
+    let sent = add(DraftKind::Reply, "直しました（架空）");
+    // 連携を入れていない Project の下書きは取り消さない
+    let (err, text) = call(
+        &s,
+        "pr_draft_withdraw",
+        json!({"draft": old, "reason": "x"}),
+    );
+    assert!(err && text.contains("連携を入れていません"), "{text}");
+    b.set_project_github(
+        p.id,
+        &GithubSettings {
+            enabled: true,
+            replies: true,
+            create_pr: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    b.set_pr_draft_state(sent, DraftState::Sent, Some("https://example.invalid/c/1"))
+        .unwrap();
+    let (_, st) = call(
+        &s,
+        "pr_status",
+        json!({"project": p.name, "feature": "feat/demo"}),
+    );
+    assert!(
+        st.contains(&format!("承認待ちの下書き 2 件（#{old}・#{new}）")),
+        "{st}"
+    );
+    // 理由は必須
+    let (err, _) = call(
+        &s,
+        "pr_draft_withdraw",
+        json!({"draft": old, "reason": " "}),
+    );
+    assert!(err);
+    // 1 件だけ取り消す
+    let (err, text) = call(
+        &s,
+        "pr_draft_withdraw",
+        json!({"draft": old, "reason": "書き直して古くなった"}),
+    );
+    assert!(!err && text.contains("残り 1 件"), "{text}");
+    let d = b.get_pr_draft(old).unwrap();
+    assert_eq!(d.state, DraftState::Dropped);
+    assert!(d.result.unwrap().contains("書き直して古くなった"));
+    assert_eq!(b.get_pr_draft(new).unwrap().state, DraftState::Draft);
+    // 取り消し済み・送った・無い下書きは断る
+    let (err, text) = call(
+        &s,
+        "pr_draft_withdraw",
+        json!({"draft": old, "reason": "x"}),
+    );
+    assert!(err && text.contains("取り下げ済み"), "{text}");
+    let (err, text) = call(
+        &s,
+        "pr_draft_withdraw",
+        json!({"draft": sent, "reason": "x"}),
+    );
+    assert!(err && text.contains("送信済み"), "{text}");
+    assert_eq!(b.get_pr_draft(sent).unwrap().state, DraftState::Sent);
+    let (err, _) = call(
+        &s,
+        "pr_draft_withdraw",
+        json!({"draft": 999, "reason": "x"}),
+    );
+    assert!(err);
+    // 承認済み（送っている途中）も断る
+    b.approve_pr_drafts(f.id, &[new], false).unwrap();
+    let (err, text) = call(
+        &s,
+        "pr_draft_withdraw",
+        json!({"draft": new, "reason": "x"}),
+    );
+    assert!(err && text.contains("送っている途中"), "{text}");
+    // PR の作成の下書きも取り消せる
+    let create = add(DraftKind::Create, "説明（架空）");
+    let (err, text) = call(
+        &s,
+        "pr_draft_withdraw",
+        json!({"draft": create, "reason": "PR を作るのをやめた"}),
+    );
+    assert!(!err && text.contains("PR の作成の下書き #"), "{text}");
+}
