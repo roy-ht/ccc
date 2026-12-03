@@ -29,48 +29,50 @@ impl PrComment {
 
     /// 直す指摘かどうかの目安（言葉で見るだけの目安。決めるのは人間か Epic Agent）。
     pub fn hint(&self) -> Hint {
-        if self.author.ends_with("[bot]") {
-            return Hint::Bot;
-        }
-        let low = self.body.to_lowercase();
-        const FIX: &[&str] = &[
-            "直して",
-            "直す",
-            "修正",
-            "してください",
-            "して下さい",
-            "ください",
-            "べき",
-            "変えて",
-            "間違",
-            "バグ",
-            "不具合",
-            "抜けて",
-            "漏れ",
-            "please",
-            "fix",
-            "should",
-            "must",
-            "typo",
-            "bug",
-            "nit:",
-            "change ",
-            "rename",
-            "remove",
-            "instead",
-        ];
-        if FIX.iter().any(|k| low.contains(k)) {
-            return Hint::Fix;
-        }
-        if low.contains('?')
-            || low.contains('？')
-            || low.contains("ですか")
-            || low.contains("ますか")
-        {
-            return Hint::Question;
-        }
-        Hint::Other
+        hint_of(&self.author, &self.body)
     }
+}
+
+/// 本文の言葉から見た、直す指摘かどうかの目安（会話欄のコメントと本文だけのレビューで使う）。
+pub fn hint_of(author: &str, body: &str) -> Hint {
+    if author.ends_with("[bot]") {
+        return Hint::Bot;
+    }
+    let low = body.to_lowercase();
+    const FIX: &[&str] = &[
+        "直して",
+        "直す",
+        "修正",
+        "してください",
+        "して下さい",
+        "ください",
+        "べき",
+        "変えて",
+        "間違",
+        "バグ",
+        "不具合",
+        "抜けて",
+        "漏れ",
+        "please",
+        "fix",
+        "should",
+        "must",
+        "typo",
+        "bug",
+        "nit:",
+        "change ",
+        "rename",
+        "remove",
+        "instead",
+    ];
+    if FIX.iter().any(|k| low.contains(k)) {
+        return Hint::Fix;
+    }
+    if low.contains('?') || low.contains('？') || low.contains("ですか") || low.contains("ますか")
+    {
+        return Hint::Question;
+    }
+    Hint::Other
 }
 
 /// 直す指摘かどうかの目安。

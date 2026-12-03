@@ -38,7 +38,7 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
             vec![
                 tool(
                     "pr_status",
-                    "フィーチャーブランチの PR の状態（開いている・マージ済み）、レビューの判定（人ごとの最新の承認・変更の求めと本文の要点。本文だけの承認も出る）、未解決のスレッドの数と前に知らせてから増えたもの、最後に読んだ時刻、トークンの取り方の状態、下書きの数を読む。ccc2 が最後に読んだ結果で、GitHub には問い合わせない（すぐ読み直すなら pr_refresh）。feature を省くと、その Project の PR のあるブランチをすべて。",
+                    "フィーチャーブランチの PR の状態（開いている・マージ済み）、レビューの判定（人ごとの最新の承認・変更の求めと本文の要点。本文だけの承認も出る）、未解決のスレッドの数と前に知らせてから増えたもの、会話欄のコメントと本文だけのコメントのレビューの数と新しいものの要点、送っていない書きかけのレビュー、最後に読んだ時刻、トークンの取り方の状態、下書きの数を読む。ccc2 が最後に読んだ結果で、GitHub には問い合わせない（すぐ読み直すなら pr_refresh）。feature を省くと、その Project の PR のあるブランチをすべて。",
                     json!({"project": s("Project の名前"), "feature": s("フィーチャーブランチの名前（省略可）")}),
                     &["project"],
                 ),
@@ -354,6 +354,20 @@ pub fn head_text(f: &Feature, r: &PrRead) -> String {
     s
 }
 
+/// 書きかけ（PENDING）のレビューの注意（無ければ None）。
+fn pending_text(r: &PrRead) -> Option<String> {
+    let p = pr_verdict::pending(&r.reviews);
+    if p.is_empty() {
+        return None;
+    }
+    let who: Vec<&str> = p.iter().map(|v| v.author.as_str()).collect();
+    Some(format!(
+        "送っていない書きかけのレビュー {} 件（{}。GitHub で「Submit review」を押すまで、ほかの人にも ccc2 の知らせにも出ません）",
+        p.len(),
+        who.join("・")
+    ))
+}
+
 pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<String, String> {
     let r = board.pr_read(f.id).map_err(e)?;
     let threads = board.pr_threads(f.id).map_err(e)?;
@@ -400,6 +414,17 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
             "・会話欄のコメント {total} 件（新しい {} 件）",
             new_c.len()
         ));
+        let body = pr_verdict::body_comments(&r.reviews);
+        if !body.is_empty() {
+            s.push_str(&format!(
+                "・本文だけのレビュー {} 件（新しい {} 件）",
+                body.len(),
+                body.iter().filter(|v| v.id > r.reviews_seen).count()
+            ));
+        }
+        if let Some(t) = pending_text(r) {
+            s.push_str(&format!("・⚠ {t}"));
+        }
     }
     s.push_str(&format!(
         "・最後に読んだ {}・取り方 {}",
@@ -427,6 +452,32 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
         .is_some()
     {
         s.push_str("・読み直しを待っています");
+    }
+    // 新しい会話欄のコメント・本文だけのレビューの要点（知らせた後は出ない。全部は pr_reviews で読む）
+    if let Some(r) = r.as_ref().filter(|r| r.read_at.is_some()) {
+        let (_, new_c) = ccc2_board::pr_comments::summary(r, &drafts);
+        for c in new_c.iter().take(5) {
+            s.push_str(&format!(
+                "\n  - 新しい会話欄のコメント {}（{}）[{}]: {}",
+                c.author,
+                c.created_at,
+                c.hint().label(),
+                c.gist(80)
+            ));
+        }
+        for v in pr_verdict::body_comments(&r.reviews)
+            .iter()
+            .filter(|v| v.id > r.reviews_seen)
+            .take(5)
+        {
+            s.push_str(&format!(
+                "\n  - 新しい本文だけのレビュー {}（{}）[{}]: {}",
+                v.author,
+                v.submitted_at,
+                v.hint().label(),
+                v.gist(80)
+            ));
+        }
     }
     for v in &verdicts {
         let gist = v.gist(80);
@@ -719,18 +770,34 @@ fn reviews_text(board: &Board, f: &Feature) -> Result<String, String> {
     for v in &verdicts {
         out.push_str(&format!("- {} [{}]\n", v.author, v.label()));
     }
-    out.push_str("\n## レビュー（送った順。本文だけの変更の求めも直す対象）\n");
+    out.push_str("\n## レビュー（送った順。本文だけの変更の求めも直す対象。本文だけのコメントへの返事は pr_comment_draft で会話欄に置く）\n");
     for v in pr_verdict::parse_reviews(&r.reviews) {
+        let mark = if v.is_body_comment() {
+            format!(
+                "{}・{}{}",
+                v.label(),
+                v.hint().label(),
+                if v.id > r.reviews_seen {
+                    "・新しい"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            v.label().to_string()
+        };
         out.push_str(&format!(
-            "- {} [{}]（{}）{}\n",
+            "- {} [{mark}]（{}）{}\n",
             v.author,
-            v.label(),
             v.submitted_at,
             match v.body.trim() {
                 "" => String::new(),
                 b => format!(": {}", b.replace('\n', "\n  ")),
             }
         ));
+    }
+    if let Some(t) = pending_text(&r) {
+        out.push_str(&format!("- ⚠ {t}\n"));
     }
     out.push_str("\n## 会話欄のコメント（普通のコメント。返事は pr_comment_draft で置く）\n");
     let drafts = board.list_pr_drafts(f.id).map_err(e)?;

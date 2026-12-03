@@ -403,6 +403,80 @@ fn pr_status_and_pr_reviews_show_verdicts_even_without_threads() {
 }
 
 #[test]
+fn pr_status_shows_body_only_comment_reviews_issue_comments_and_pending() {
+    let s = setup();
+    let b = Board::open(&s.path).unwrap();
+    enable(&b, s.pid, |_| {});
+    b.set_feature_pr(s.feat, None, Some(19)).unwrap();
+    b.set_feature_state(s.feat, FeatureState::InReview, Some("abc"))
+        .unwrap();
+    // 例は架空のもの: 承認の後の本文だけのコメント（人ごとの最新の判定には出ない）・会話欄のコメント・書きかけ
+    b.save_pr_read(&PrRead {
+        feature_id: s.feat,
+        repo: "example-org/example-repo".into(),
+        number: 19,
+        state: "open".into(),
+        read_at: Some(now_ms()),
+        reviews: json!([
+            {"id": 10, "author": "alice", "state": "APPROVED", "body": "", "submitted_at": "2026-11-27T00:00:00Z"},
+            {"id": 11, "author": "alice", "state": "COMMENTED", "body": "前のバージョンの説明が残っています", "submitted_at": "2026-11-28T00:00:00Z"},
+            {"id": 12, "author": "alice", "state": "COMMENTED", "body": "ここも直してください", "submitted_at": "2026-11-29T00:00:00Z"},
+            {"id": 13, "author": "carol", "state": "PENDING", "body": "書きかけ", "submitted_at": ""}
+        ]),
+        reviews_seen: 11,
+        comments: json!([
+            {"id": 501, "author": "bob", "body": "これは意図した動きですか？", "created_at": "2026-12-01T00:00:00Z"}
+        ]),
+        ..Default::default()
+    })
+    .unwrap();
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    let (err, t) = call(&main, "pr_status", json!({"project": "p"}));
+    assert!(!err, "{t}");
+    assert!(
+        t.contains("判定: alice 承認")
+            && t.contains("・会話欄のコメント 1 件（新しい 1 件）・本文だけのレビュー 2 件（新しい 1 件）")
+            && t.contains("・⚠ 送っていない書きかけのレビュー 1 件（carol。")
+            && t.contains("- 新しい会話欄のコメント bob（2026-12-01T00:00:00Z）[質問らしい（返事が要りそう）]: これは意図した動きですか？")
+            && t.contains("- 新しい本文だけのレビュー alice（2026-11-29T00:00:00Z）[直す指摘らしい]: ここも直してください")
+            && !t.contains("新しい本文だけのレビュー alice（2026-11-28"),
+        "{t}"
+    );
+    // 知らせた位置を進めると「新しい」は 0 になり、要点の行も出ない
+    b.mark_pr_comments_seen(s.feat).unwrap();
+    let r = b.pr_read(s.feat).unwrap().unwrap();
+    assert_eq!((r.comments_seen, r.reviews_seen), (501, 12));
+    let (_, t) = call(&main, "pr_status", json!({"project": "p"}));
+    assert!(
+        t.contains(
+            "・会話欄のコメント 1 件（新しい 0 件）・本文だけのレビュー 2 件（新しい 0 件）"
+        ) && !t.contains("新しい本文だけのレビュー")
+            && !t.contains("新しい会話欄のコメント"),
+        "{t}"
+    );
+    let epic = b
+        .create_epic(&NewEpic {
+            project_id: Some(s.pid),
+            base_branch: Some("feat/a".into()),
+            review_fix: true,
+            ..NewEpic::new("直す", "PR の指摘を直す")
+        })
+        .unwrap();
+    let w = server(
+        Board::open(&s.path).unwrap(),
+        Role::Worker { epic_id: epic.id },
+    );
+    let (err, t) = call(&w, "pr_reviews", json!({}));
+    assert!(!err, "{t}");
+    assert!(
+        t.contains(
+            "- alice [コメント・直す指摘らしい]（2026-11-29T00:00:00Z）: ここも直してください"
+        ) && t.contains("- ⚠ 送っていない書きかけのレビュー 1 件（carol。"),
+        "{t}"
+    );
+}
+
+#[test]
 fn pr_status_and_feature_list_show_github_head_and_conflict() {
     let s = setup();
     let b = Board::open(&s.path).unwrap();

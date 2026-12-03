@@ -56,10 +56,26 @@ impl PrReview {
         crate::text::first_line(line, n)
     }
 
-    /// 「alice 承認「LGTM」」の形（本文が空なら判定だけ）。
+    /// 本文だけのコメントのレビュー（判定が COMMENTED で本文がある。行のコメントだけのものは除く）。
+    pub fn is_body_comment(&self) -> bool {
+        self.state == "COMMENTED" && !self.body.trim().is_empty()
+    }
+
+    /// 本文の言葉から見た、直す指摘かどうかの目安（会話欄のコメントと同じ見方）。
+    pub fn hint(&self) -> crate::pr_comments::Hint {
+        crate::pr_comments::hint_of(&self.author, &self.body)
+    }
+
+    /// 「alice 承認「LGTM」」の形（本文が空なら判定だけ）。本文だけのコメントには目安を添える。
     pub fn short(&self, n: usize) -> String {
         match self.gist(n) {
             g if g.is_empty() => format!("{} {}", self.author, self.label()),
+            g if self.is_body_comment() => format!(
+                "{} {}「{g}」（{}）",
+                self.author,
+                self.label(),
+                self.hint().label()
+            ),
             g => format!("{} {}「{g}」", self.author, self.label()),
         }
     }
@@ -125,6 +141,26 @@ pub fn new_reviews(prev: Option<&Value>, now: &Value) -> Vec<PrReview> {
         .into_iter()
         .filter(|r| !before.iter().any(|b| b.id == r.id && b.state == r.state))
         .filter(|r| r.is_decisive() || !r.body.trim().is_empty())
+        .collect()
+}
+
+/// 本文だけのコメントのレビュー（送った順）。人ごとの最新の判定には、前に承認・変更の求めをした人の
+/// 後からのコメントが出ないので、これで件数と要点を出す。
+pub fn body_comments(v: &Value) -> Vec<PrReview> {
+    parse_reviews(v)
+        .into_iter()
+        .filter(PrReview::is_body_comment)
+        .collect()
+}
+
+/// 書きかけ（PENDING）のレビュー。GitHub で「Submit review」を押すまで送られていない。
+/// GitHub は書いた本人のトークンにだけ返すので、ccc2 が人間のトークンで読むと見える。
+pub fn pending(v: &Value) -> Vec<PrReview> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| serde_json::from_value::<PrReview>(r.clone()).ok())
+        .filter(|r| r.state == "PENDING")
         .collect()
 }
 
@@ -196,6 +232,36 @@ mod tests {
             verdicts_line(&l),
             "alice 変更を求める・bob コメント・carol 承認"
         );
+    }
+
+    #[test]
+    fn body_comments_and_pending_are_picked_out() {
+        let v = json!([
+            rv(1, "alice", "APPROVED", "LGTM", "2026-01-01T00:00:00Z"),
+            // 承認した人の後からの本文だけのコメント（人ごとの最新の判定には出ない）
+            rv(
+                2,
+                "alice",
+                "COMMENTED",
+                "\nこの名前は変えてください",
+                "2026-01-01T01:00:00Z"
+            ),
+            // 行のコメントだけのレビュー（本文が空）は除く
+            rv(3, "bob", "COMMENTED", " ", "2026-01-01T02:00:00Z"),
+            rv(4, "carol", "PENDING", "書きかけ", ""),
+        ]);
+        let b = body_comments(&v);
+        assert_eq!(b.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(
+            b[0].short(60),
+            "alice コメント「この名前は変えてください」（直す指摘らしい）"
+        );
+        assert_eq!(
+            verdicts_line(&latest_verdicts(&v)),
+            "alice 承認・bob コメント"
+        );
+        let p = pending(&v);
+        assert_eq!(p.iter().map(|r| r.id).collect::<Vec<_>>(), vec![4]);
     }
 
     #[test]

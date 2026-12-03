@@ -146,6 +146,9 @@ pub struct PrRead {
     /// 会話欄のコメントを Main に知らせた位置（知らせた中で最大のコメントの id。これより後が「新しい」）
     #[serde(default)]
     pub comments_seen: i64,
+    /// 本文だけのレビューを Main に知らせた位置（知らせた中で最大のレビューの id。これより後が「新しい」）
+    #[serde(default)]
+    pub reviews_seen: i64,
 }
 
 impl PrRead {
@@ -463,19 +466,22 @@ impl Board {
         Ok(())
     }
 
-    /// 会話欄のコメントを知らせた: 知らせた位置を今のコメントの最後に進める。
+    /// 会話欄のコメントと本文だけのレビューを知らせた: 知らせた位置を今の最後に進める。
     pub fn mark_pr_comments_seen(&self, feature_id: i64) -> Result<()> {
         if let Some(mut r) = self.pr_read(feature_id)? {
-            let max = r
-                .comments
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| c["id"].as_i64())
-                .max()
-                .unwrap_or(0);
-            if max > r.comments_seen {
-                r.comments_seen = max;
+            let max_id = |v: &serde_json::Value| {
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c["state"].as_str() != Some("PENDING"))
+                    .filter_map(|c| c["id"].as_i64())
+                    .max()
+                    .unwrap_or(0)
+            };
+            let (c, rv) = (max_id(&r.comments), max_id(&r.reviews));
+            if c > r.comments_seen || rv > r.reviews_seen {
+                r.comments_seen = r.comments_seen.max(c);
+                r.reviews_seen = r.reviews_seen.max(rv);
                 self.save_pr_read(&r)?;
             }
         }

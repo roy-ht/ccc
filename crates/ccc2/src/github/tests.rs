@@ -415,6 +415,68 @@ fn polling_tells_body_only_change_request_and_later_approval() {
 }
 
 #[test]
+fn polling_tells_body_only_comment_review_after_approval_and_marks_it_seen() {
+    let mut t = setup(
+        on(|g| {
+            g.polling = true;
+            g.auto_review_fix = true;
+        }),
+        FeatureState::InReview,
+        false,
+    );
+    // 例は架空のもの: 承認だけ。続いて同じ人が本文だけのコメントのレビュー（行のスレッドは無い）を送る
+    let ok = r#"[{"id":7,"user":{"login":"reviewer"},"state":"APPROVED","body":"","submitted_at":"2026-11-27T00:00:00Z"}]"#;
+    full_read_with(&t.rec, PR, ok, NO_THREADS);
+    t.hub.tick(1_000_000);
+    let n1 = messages(&t.hub).len();
+    let more = r#"[{"id":7,"user":{"login":"reviewer"},"state":"APPROVED","body":"","submitted_at":"2026-11-27T00:00:00Z"},
+                   {"id":8,"user":{"login":"reviewer"},"state":"COMMENTED","body":"README の手順も直してください","submitted_at":"2026-11-28T00:00:00Z"},
+                   {"id":9,"user":{"login":"other"},"state":"PENDING","body":"書きかけ","submitted_at":null}]"#;
+    full_read_with(&t.rec, PR, more, NO_THREADS);
+    t.hub.tick(1_061_000);
+    assert_eq!(messages(&t.hub).len(), n1 + 1);
+    let last = messages(&t.hub).pop().unwrap();
+    assert!(
+        last.notify_main > 0
+            // 人ごとの最新の判定は承認のまま。本文だけのコメントは新しいレビューとして目安付きで出る
+            && last.body.contains("判定: reviewer 承認・")
+            && last.body.contains(
+                "新しいレビュー: reviewer コメント「README の手順も直してください」（直す指摘らしい）"
+            )
+            && last.body.contains("本文だけのレビューに直す指摘らしいもの")
+            && !last.body.contains("承認されました")
+            && !last.body.contains("書きかけ"),
+        "{}",
+        last.body
+    );
+    // 知らせた位置が進む（書きかけは数えない）
+    assert_eq!(t.hub.board.pr_read(t.fid).unwrap().unwrap().reviews_seen, 8);
+    assert_no_token(&t.hub);
+}
+
+#[test]
+fn refresh_tells_body_only_comment_review() {
+    // 例は架空のもの: 本文だけのコメントのレビュー（質問）
+    let mut t = setup(on(|_| {}), FeatureState::InReview, false);
+    let reviews = r#"[{"id":7,"user":{"login":"reviewer"},"state":"COMMENTED","body":"この順番は意図したものですか？","submitted_at":"2026-11-27T00:00:00Z"}]"#;
+    full_read_with(&t.rec, PR, reviews, NO_THREADS);
+    t.hub
+        .board
+        .set_meta(&format!("{GH_REFRESH}{}", t.fid), "1")
+        .unwrap();
+    t.hub.tick(1_000_000);
+    let last = messages(&t.hub).pop().unwrap();
+    assert!(
+        last.body.contains("判定: reviewer コメント・")
+            && last.body.contains(
+                "新しいレビュー: reviewer コメント「この順番は意図したものですか？」（質問らしい（返事が要りそう））"
+            ),
+        "{}",
+        last.body
+    );
+}
+
+#[test]
 fn polling_only_for_in_review_features() {
     let mut t = setup(on(|g| g.polling = true), FeatureState::Open, false);
     t.hub.tick(1_000_000);

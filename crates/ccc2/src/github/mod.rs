@@ -1109,6 +1109,7 @@ impl Hub {
             .1
             .label(),
             comments_seen: prev.as_ref().map(|r| r.comments_seen).unwrap_or(0),
+            reviews_seen: prev.as_ref().map(|r| r.reviews_seen).unwrap_or(0),
         };
         self.board.save_pr_read(&rec).map_err(|e| e.to_string())?;
         // feature_list の「PR の時点」を GitHub 上の先頭に合わせる
@@ -1618,19 +1619,30 @@ fn new_change_requests(r: &ReadResult) -> Vec<&PrReview> {
 /// polling の知らせの「次にすること」。
 fn poll_todo(f: &Feature, g: &GithubSettings, r: &ReadResult) -> String {
     let changes = new_change_requests(r);
-    // 会話欄のコメントは言葉で見た目安しかないので、自動では review_fix を起こさない（人間に確かめる）
+    // 会話欄のコメント・本文だけのコメントのレビューは言葉で見た目安しかないので、自動では review_fix を起こさない（人間に確かめる）
+    let body_reviews: Vec<&PrReview> = r
+        .new_reviews
+        .iter()
+        .filter(|v| v.is_body_comment())
+        .collect();
     let comment_fix = r
         .new_comments
         .iter()
-        .any(|c| c.hint() == ccc2_board::pr_comments::Hint::Fix);
+        .any(|c| c.hint() == ccc2_board::pr_comments::Hint::Fix)
+        || body_reviews
+            .iter()
+            .any(|v| v.hint() == ccc2_board::pr_comments::Hint::Fix);
     if r.new_threads.is_empty() && changes.is_empty() && comment_fix {
         return format!(
-            "会話欄のコメントに直す指摘らしいものがあります（目安。Epic Agent は pr_reviews で本文を読めます）。review_fix の Epic を起こすか（epic_create の feature={}・review_fix=true）、人間に確かめてください",
+            "会話欄のコメント・本文だけのレビューに直す指摘らしいものがあります（目安。Epic Agent は pr_reviews で本文を読めます）。review_fix の Epic を起こすか（epic_create の feature={}・review_fix=true）、人間に確かめてください",
             f.name
         );
     }
-    if r.new_threads.is_empty() && changes.is_empty() && !r.new_comments.is_empty() {
-        return "会話欄のコメントです。返事が要りそうなら人間に伝えてください（返事の下書きは review_fix の Epic Agent が pr_comment_draft で置けます）".into();
+    if r.new_threads.is_empty()
+        && changes.is_empty()
+        && (!r.new_comments.is_empty() || !body_reviews.is_empty())
+    {
+        return "会話欄のコメント・本文だけのレビューです。返事が要りそうなら人間に伝えてください（返事の下書きは review_fix の Epic Agent が pr_comment_draft で会話欄に置けます）".into();
     }
     if r.new_threads.is_empty() && changes.is_empty() {
         if !r.dismissed.is_empty() {
