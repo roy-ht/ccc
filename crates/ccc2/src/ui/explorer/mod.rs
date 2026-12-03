@@ -626,6 +626,17 @@ impl Explorer {
         cx.notify();
     }
 
+    /// 「読み直す」: 木と開いているファイルを読み直す。埋め込みの画像もファイルから読み直させる
+    /// （gpui は画像をパスだけで覚えているので、同じ名前で作り直した図が古いまま出ないように）。
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        crate::ui::image_view::reload_all();
+        self.rebuild();
+        if let Some(p) = self.selected.clone() {
+            self.load(&p);
+        }
+        cx.notify();
+    }
+
     // ---- 開発用の命令 ------------------------------------------------------------
 
     /// 画面確認用の命令（dev.rs の `xp …`）。
@@ -633,6 +644,8 @@ impl Explorer {
         let (a, rest) = line.split_once(' ').unwrap_or((line, ""));
         let rest = rest.trim();
         match a {
+            // reload: 「読み直す」を押したのと同じ
+            "reload" => self.reload(cx),
             // select <根からの相対パス>
             "select" => {
                 self.menu = None;
@@ -1407,15 +1420,8 @@ impl Render for Explorer {
                     })
                     .child(div().flex_1())
                     .child(
-                        small_button("reload", "読み直す", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.rebuild();
-                                if let Some(p) = this.selected.clone() {
-                                    this.load(&p);
-                                }
-                                cx.notify();
-                            },
-                        )),
+                        small_button("reload", "読み直す", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     ),
             )
             .child(

@@ -13,6 +13,7 @@ use gpui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 /// 画像として扱う拡張子。
@@ -70,6 +71,62 @@ pub fn probe(path: &Path) -> Probe {
     }
     cache.insert(path.to_path_buf(), (mtime, len, p.clone()));
     p
+}
+
+/// ファイルの印（更新日時と大きさ。無ければ None）。
+type Stamp = Option<(Option<SystemTime>, u64)>;
+
+fn stamp_of(path: &Path) -> Stamp {
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()))
+}
+
+/// 「読み直す」の回数（増えたら、画像をすべて読み直す）。
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// 画像ごとに、前に読んだときの印と回数。
+static LOADED: Mutex<Option<HashMap<PathBuf, (Stamp, u64)>>> = Mutex::new(None);
+
+/// 表示しているすべての画像を、次に描くときにファイルから読み直させる（「読み直す」から呼ぶ）。
+pub fn reload_all() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 前に読んだときからファイルが変わった（または「読み直す」が押された）か。呼ぶと今の印を覚える。
+/// 覚えの無いもの（初めて見る・覚えを捨てた後）も true にする（gpui の側に何も無ければ捨てても何も起きない）。
+fn changed_since_loaded(path: &Path, stamp: Stamp) -> bool {
+    let generation = GENERATION.load(Ordering::Relaxed);
+    let mut map = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.get_or_insert_with(HashMap::new);
+    let changed = map
+        .get(path)
+        .is_none_or(|(s, g)| *s != stamp || *g != generation);
+    if changed {
+        // 見る画像の数は多くないが、増え続けないようにする
+        if map.len() > 512 {
+            map.clear();
+        }
+        map.insert(path.to_path_buf(), (stamp, generation));
+    }
+    changed
+}
+
+/// ファイルの画像を描く元。gpui は画像をパスだけを鍵にして、アプリを終えるまで持ち続ける
+/// （同じ名前で作り直したファイルでも、最初に読んだ中身を出し続ける）。
+/// そこで描くたびにファイルの更新日時と大きさを確かめ、変わっていれば（または「読み直す」が押されていれば）
+/// gpui の持っている分を捨ててから読ませる。
+pub fn source(path: &Path) -> gpui::ImageSource {
+    let path: std::sync::Arc<Path> = path.into();
+    gpui::ImageSource::Custom(std::sync::Arc::new(move |window, cx| {
+        let res = gpui::Resource::Path(path.clone());
+        if changed_since_loaded(&path, stamp_of(&path)) {
+            if let Some(Ok(old)) = cx.cached_asset::<gpui::ImgResourceLoader>(&res) {
+                cx.drop_image(old, Some(window));
+            }
+            cx.remove_asset::<gpui::ImgResourceLoader>(&res);
+        }
+        window.get_asset::<gpui::ImgResourceLoader>(&res, cx)
+    }))
 }
 
 fn probe_file(path: &Path, len: u64, max_pixels: u64) -> Probe {
@@ -162,13 +219,13 @@ pub fn thumb(id: impl Into<SharedString>, path: &Path, alt: &str, max_h: f32) ->
                     .max_w(px(fit_width(w, h, max_h)))
                     .aspect_ratio(w as f32 / h as f32)
                     .child(
-                        img(p.clone())
+                        img(source(&p))
                             .size_full()
                             .object_fit(ObjectFit::Contain)
                             .with_fallback(fallback),
                     )
                     .into_any_element(),
-                None => img(p.clone())
+                None => img(source(&p))
                     .max_w_full()
                     .max_h(px(max_h))
                     .object_fit(ObjectFit::ScaleDown)
@@ -306,7 +363,7 @@ impl Render for ImageWindow {
                     .child("SVG を描けませんでした")
                     .into_any_element();
             }
-            (None, false) => self.path.clone().into(),
+            (None, false) => source(&self.path),
         };
         let image = img(source).with_fallback(|| {
             div()
@@ -414,6 +471,32 @@ mod tests {
         // 書き換えたら読み直す
         png(&ok, 10, 40);
         assert_eq!(probe(&ok), Probe::Ok(Some((10, 40))));
+    }
+
+    #[test]
+    fn detects_rewritten_image_and_reload() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("fig.png");
+        png(&p, 30, 20);
+        // 初めて見るもの（gpui の側に残っているかもしれないので捨てさせる）
+        assert!(changed_since_loaded(&p, stamp_of(&p)));
+        // 変わっていなければ、gpui の持っている分をそのまま使う
+        assert!(!changed_since_loaded(&p, stamp_of(&p)));
+        assert!(!changed_since_loaded(&p, stamp_of(&p)));
+        // 同じ名前のまま作り直したら読み直す（大きさが同じでも更新日時で分かる）
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        png(&p, 30, 20);
+        assert!(changed_since_loaded(&p, stamp_of(&p)));
+        assert!(!changed_since_loaded(&p, stamp_of(&p)));
+        // 「読み直す」を押したら、変わっていなくても読み直す
+        reload_all();
+        assert!(changed_since_loaded(&p, stamp_of(&p)));
+        assert!(!changed_since_loaded(&p, stamp_of(&p)));
+        // 消えた・戻ったも変化として扱う
+        std::fs::remove_file(&p).unwrap();
+        assert!(changed_since_loaded(&p, stamp_of(&p)));
+        png(&p, 10, 10);
+        assert!(changed_since_loaded(&p, stamp_of(&p)));
     }
 
     #[test]
