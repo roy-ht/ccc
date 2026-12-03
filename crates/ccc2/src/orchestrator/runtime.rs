@@ -3,6 +3,9 @@
 use super::alerts::Alerter;
 use super::*;
 
+/// 実行基盤とやり取りの形が合わないときの案内（docs/ccc2-app-restart.md 3 章）。
+pub(crate) const RUNTIME_MISMATCH_HINT: &str = "実行基盤は前のバージョンの ccc2 で起動したものです。動いているエージェントの区切りを待って「ccc2 と動いているエージェントをすべて終了」を選び、開き直してください";
+
 impl Orchestrator {
     pub(super) fn connect(&mut self) -> Option<Arc<Client>> {
         if let Some(c) = &self.client {
@@ -11,7 +14,13 @@ impl Orchestrator {
         if !due(&mut self.last_connect_try, Duration::from_secs(3)) {
             return None;
         }
-        match self.runtime.ensure_started() {
+        // 前のバージョンの ccc2 が起動した実行基盤（アプリだけを入れ替えたとき）とは、やり取りの形を確かめてからつなぐ
+        let started = self.runtime.ensure_started().and_then(|c| {
+            c.check_compat()
+                .map_err(|e| format!("{e}。{RUNTIME_MISMATCH_HINT}"))?;
+            Ok(c)
+        });
+        match started {
             Ok(c) => {
                 let c = Arc::new(c);
                 self.client = Some(c.clone());

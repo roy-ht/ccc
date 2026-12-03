@@ -9,7 +9,7 @@
 mod client;
 mod types;
 
-pub use client::{Client, EventStream, RpcError};
+pub use client::{Client, EventStream, GENERATION, RpcError, USED_METHODS, compat_problem};
 pub use types::*;
 
 use std::path::{Path, PathBuf};
@@ -119,6 +119,21 @@ impl Runtime {
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
         }
+    }
+
+    /// core が動いていれば、つないだクライアントを返す（動いていなければ起動せずに None）。
+    pub fn probe(&self) -> Option<Client> {
+        let c = Client::connect(&self.socket()).ok()?;
+        c.call("server.status", serde_json::json!({})).ok()?;
+        Some(c)
+    }
+
+    /// 動いている端末（エージェント）。core が動いていなければ空。
+    pub fn live_terminals(&self) -> Vec<TerminalInfo> {
+        self.probe()
+            .and_then(|c| c.list().ok())
+            .map(|l| l.into_iter().filter(TerminalInfo::is_live).collect())
+            .unwrap_or_default()
     }
 
     /// core を止める（エージェントも終わる）。

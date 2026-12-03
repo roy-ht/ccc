@@ -1,7 +1,8 @@
 //! メニューバー（時計や Wi-Fi が並ぶところ）の ccc2 のアイコン。
 //!
 //! ccc2 は常駐するアプリで、ウィンドウを閉じても動き続ける。メニューバーのアイコンから
-//! アカウントのウィンドウを開き直したり、ccc2 を終了（エージェントもすべて止める）したりする。
+//! アカウントのウィンドウを開き直したり、ccc2 を終了したりする（アプリだけ終了／エージェントもすべて終了。
+//! docs/ccc2-app-restart.md）。
 //!
 //! gpui にはこの機能が無いので、macOS の NSStatusItem を直接使う。メニューを選んだことは
 //! ここに溜め、アプリの側が定期的に取り出して処理する（`take_events`）。
@@ -13,7 +14,10 @@ pub enum TrayEvent {
     Open(String),
     Chooser,
     Settings,
+    /// 動いているエージェントの数を出して確かめ、すべて止めて終える（⌘Q・Dock の「終了」と同じ）
     Quit,
+    /// アプリだけを終える（エージェントは動き続ける。アプリを入れ替えるとき）
+    QuitAppOnly,
 }
 
 /// メニューに並べるアカウント（ID・表示・ccc2 で動いているか）。
@@ -169,9 +173,10 @@ mod imp {
             separator(menu);
             add(
                 menu,
-                "ccc2 を終了（エージェントもすべて止める）",
-                Some(TrayEvent::Quit),
+                super::QUIT_APP_ONLY_LABEL,
+                Some(TrayEvent::QuitAppOnly),
             );
+            add(menu, super::QUIT_LABEL, Some(TrayEvent::Quit));
             let _: () = msg_send![item, setMenu: menu];
             let _: () = msg_send![menu, release];
         }
@@ -179,6 +184,27 @@ mod imp {
 
     pub fn take_events() -> Vec<TrayEvent> {
         std::mem::take(&mut *EVENTS.lock().unwrap())
+    }
+
+    /// 確認の窓（NSAlert）を出し、`ok` を押したら true。窓を閉じるまで待つ。
+    pub fn confirm(title: &str, detail: &str, ok: &str, cancel: &str) -> bool {
+        unsafe {
+            // ウィンドウを閉じていても前に出す
+            let app: Id = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![app, activateIgnoringOtherApps: YES];
+            let alert: Id = msg_send![class!(NSAlert), new];
+            let _: () = msg_send![alert, setMessageText: ns_string(title)];
+            let _: () = msg_send![alert, setInformativeText: ns_string(detail)];
+            // NSAlertStyleCritical = 2
+            let _: () = msg_send![alert, setAlertStyle: 2usize];
+            // 最初のボタンが既定（Enter）。危ない方を既定にしないよう、やめるを先に置く
+            let _: Id = msg_send![alert, addButtonWithTitle: ns_string(cancel)];
+            let _: Id = msg_send![alert, addButtonWithTitle: ns_string(ok)];
+            // NSAlertFirstButtonReturn = 1000、2 つ目は 1001
+            let r: isize = msg_send![alert, runModal];
+            let _: () = msg_send![alert, release];
+            r == 1001
+        }
     }
 }
 
@@ -190,6 +216,14 @@ mod imp {
     pub fn take_events() -> Vec<TrayEvent> {
         vec![]
     }
+    pub fn confirm(_: &str, _: &str, _: &str, _: &str) -> bool {
+        true
+    }
 }
 
-pub use imp::{install, set_accounts, take_events};
+pub use imp::{confirm, install, set_accounts, take_events};
+
+/// エージェントもすべて止めて終える項目の名前（数を出して確かめる。⌘Q・Dock の「終了」もこれ）。
+pub const QUIT_LABEL: &str = "ccc2 と動いているエージェントをすべて終了…";
+/// アプリだけを終える項目の名前（アプリを入れ替えるとき）。
+pub const QUIT_APP_ONLY_LABEL: &str = "アプリだけ終了（エージェントは動き続ける）";

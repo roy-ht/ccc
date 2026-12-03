@@ -13,5 +13,9 @@ path = "src/main.rs"
 [dependencies]
 herdr-core = { path = "../herdr-core" }
 
+[dev-dependencies]
+# ccc2 が話すやり取りの形と、同梱の実行基盤が合うかを確かめる（tests/compat.rs）
+ccc2-rt = { path = "../ccc2-rt" }
+
 [lints]
 workspace = true

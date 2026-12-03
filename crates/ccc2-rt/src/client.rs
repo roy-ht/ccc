@@ -163,6 +163,65 @@ impl Client {
         self.call("terminal.rm", json!({"terminal": terminal}))
             .map(|_| ())
     }
+
+    /// やり取りの形を確かめる（`hello`）。合わなければ、人間に見せる理由を Err で返す。
+    /// 前のバージョンの ccc2 が起動した実行基盤に、新しい ccc2 がつなぐとき（アプリだけを入れ替えたとき）に使う。
+    pub fn check_compat(&self) -> Result<(), String> {
+        match self.call("hello", json!({"generation": GENERATION})) {
+            Ok(v) => compat_problem(&v).map_or(Ok(()), Err),
+            Err(e) if e.kind == "unsupported_generation" => Err(format!(
+                "実行基盤のやり取りの形（generation）が、この ccc2 と合いません: {}",
+                e.message
+            )),
+            Err(e) => Err(format!("実行基盤に hello を送れません: {e}")),
+        }
+    }
+}
+
+/// ccc2 が話す実行基盤のやり取りの形の世代（herdr-core の `GENERATION`）。
+pub const GENERATION: u32 = 1;
+
+/// ccc2 が使う実行基盤の操作。実行基盤がこれを全部持っていなければ、つないでも動かない。
+pub const USED_METHODS: &[&str] = &[
+    "server.status",
+    "events.subscribe",
+    "terminal.run",
+    "terminal.list",
+    "terminal.get",
+    "terminal.send",
+    "terminal.type",
+    "terminal.keys",
+    "terminal.interrupt",
+    "terminal.read",
+    "terminal.kill",
+    "terminal.rm",
+];
+
+/// `hello` の結果から、この ccc2 と合わないところを探す（合えば None）。
+pub fn compat_problem(hello: &Value) -> Option<String> {
+    let generation = hello.get("generation").and_then(Value::as_u64);
+    if generation != Some(GENERATION as u64) {
+        return Some(format!(
+            "実行基盤のやり取りの形（generation）が、この ccc2 と合いません（実行基盤: {}、ccc2: {GENERATION}）",
+            generation.map_or("不明".to_string(), |g| g.to_string())
+        ));
+    }
+    let have: Vec<&str> = hello
+        .get("methods")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let missing: Vec<&str> = USED_METHODS
+        .iter()
+        .copied()
+        .filter(|m| !have.contains(m))
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "実行基盤に、この ccc2 が使う操作がありません（{}）",
+            missing.join(", ")
+        )
+    })
 }
 
 /// 要求 `id` への応答の行を読む（通知など、この要求への応答でない行は飛ばす）。
@@ -381,5 +440,48 @@ mod tests {
         assert_eq!(msg, json!({"message": "m", "data": {"kind": "k"}}));
         let r = fail(&[]);
         assert_eq!(r, ("io".into(), "connection closed".into()));
+    }
+
+    #[test]
+    fn compat_problem_checks_generation_and_methods() {
+        let all: Vec<&str> = USED_METHODS.to_vec();
+        let ok = json!({"generation": 1, "methods": all});
+        assert_eq!(compat_problem(&ok), None);
+        // 世代が違う・分からない
+        let r = compat_problem(&json!({"generation": 2, "methods": all})).unwrap();
+        assert!(r.contains("実行基盤: 2"), "{r}");
+        let r = compat_problem(&json!({"methods": all})).unwrap();
+        assert!(r.contains("不明"), "{r}");
+        // 使う操作が足りない
+        let some: Vec<&str> = USED_METHODS
+            .iter()
+            .copied()
+            .filter(|m| *m != "terminal.type")
+            .collect();
+        let r = compat_problem(&json!({"generation": 1, "methods": some})).unwrap();
+        assert!(r.contains("terminal.type"), "{r}");
+    }
+
+    #[test]
+    fn check_compat_sends_hello_with_generation() {
+        let all: Vec<&str> = USED_METHODS.to_vec();
+        let reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"generation": 1, "methods": all}})
+            .to_string();
+        let (p, h) = serve(&[&reply]);
+        let c = Client::connect(&p).unwrap();
+        assert_eq!(c.check_compat(), Ok(()));
+        assert_eq!(
+            sent(h),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {"generation": 1}})
+        );
+        let _ = std::fs::remove_file(p);
+        // 古い世代しか話さない実行基盤
+        let (p, _h) = serve(&[
+            r#"{"jsonrpc":"2.0","id":1,"error":{"message":"protocol generation 1 not supported","data":{"kind":"unsupported_generation"}}}"#,
+        ]);
+        let c = Client::connect(&p).unwrap();
+        let r = c.check_compat().unwrap_err();
+        assert!(r.contains("generation"), "{r}");
+        let _ = std::fs::remove_file(p);
     }
 }

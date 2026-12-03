@@ -4,7 +4,10 @@
 //! - アカウントごとに、実行基盤・Task Board・claude の設定・保存場所・オーケストレーターを分ける
 //! - 同じアカウントを別の ccc2 で二重に開けない（アカウントの印 `lock`）。このプロセスで開いていれば前に出す
 //! - ccc2 は常駐する。ウィンドウを閉じても、そのアカウントのオーケストレーターとエージェントは動き続ける
-//!   （開き直すと、動いているものにつながる）。ccc2 を終了すると、すべてのアカウントのエージェントを止める（`stop_all`）
+//!   （開き直すと、動いているものにつながる）
+//! - 終了は 2 つ（crate::quit・docs/ccc2-app-restart.md）。ふつうの終了（⌘Q・Dock の「終了」）は、動いているエージェントの
+//!   数を出して確かめてから、すべてのアカウントのエージェントを止める（`stop_all`）。メニューバーの「アプリだけ終了」は
+//!   エージェントを動かしたまま終え、開き直すと、実行基盤が動いているアカウントを引き継ぐ（`resume_running`）
 
 use super::app::BoardApp;
 use super::chooser::Chooser;
@@ -177,6 +180,110 @@ fn open_board_window(
         move |_, cx| cx.new(|cx| BoardApp::new(acc2, paths, board, shared, tx, cx)),
     )
     .map_err(|e| e.to_string())
+}
+
+/// ccc2 を終えるときに呼ぶ。「すべて終了」なら（`stop_agents`）エージェントも止め（`stop_all`）、
+/// 「アプリだけ終了」ならオーケストレーターだけを止める（エージェントは実行基盤の中で動き続ける）。
+pub fn on_quit(stop_agents: bool, cx: &mut App) {
+    if stop_agents {
+        stop_all(cx);
+    } else {
+        for o in cx.global::<Workspace>().open.values() {
+            let _ = o.tx.send(Cmd::Shutdown);
+        }
+    }
+}
+
+/// 設定にあるアカウントの、動いているエージェント（アカウントの表示・端末の名前）。実行基盤に聞く。
+pub fn running_agents() -> Vec<(String, Vec<String>)> {
+    let Some(bin) = ccc2_rt::find_runtime_bin() else {
+        return vec![];
+    };
+    let accounts = Config::load().map(|c| c.accounts).unwrap_or_default();
+    // 並べて聞く（固まった実行基盤があっても、ほかを待たせない）
+    let handles: Vec<_> = accounts
+        .into_iter()
+        .map(|a| {
+            let bin = bin.clone();
+            std::thread::spawn(move || {
+                let paths = Paths::for_account(&a.id);
+                if !paths.runtime().exists() {
+                    return None;
+                }
+                let rt = ccc2_rt::Runtime::new(bin, paths.runtime(), &config::sanitize(&a.id));
+                let names: Vec<String> = rt
+                    .live_terminals()
+                    .into_iter()
+                    .map(|t| t.name.unwrap_or(t.address))
+                    .collect();
+                (!names.is_empty()).then(|| (a.label().to_string(), names))
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .filter_map(|h| h.join().ok().flatten())
+        .collect()
+}
+
+/// 「すべて終了」の確認の文（見出し・本文）。動いているエージェントが無ければ None（確かめずに終える）。
+pub fn quit_all_message(running: &[(String, Vec<String>)]) -> Option<(String, String)> {
+    let total: usize = running.iter().map(|(_, n)| n.len()).sum();
+    if total == 0 {
+        return None;
+    }
+    let lines: Vec<String> = running
+        .iter()
+        .map(|(label, names)| {
+            let main = names.iter().filter(|n| *n == crate::launch::MAIN).count();
+            let others = names.len() - main;
+            let mut parts = vec![];
+            if main > 0 {
+                parts.push("Main session".to_string());
+            }
+            if others > 0 {
+                parts.push(format!("Epic Agent など {others} 件"));
+            }
+            format!("・{label}: {}", parts.join("・"))
+        })
+        .collect();
+    Some((
+        format!("動いているエージェント {total} 件をすべて止めて、ccc2 を終了しますか？"),
+        format!(
+            "{}\n\n作業の途中のエージェントは中断されます（開き直すと、待機中の Epic から起動し直します）。\nエージェントを動かしたままアプリだけを終えるときは、メニューバーの ccc2 のアイコンから「アプリだけ終了」を選んでください。",
+            lines.join("\n")
+        ),
+    ))
+}
+
+/// 起動したとき、実行基盤でエージェントが動いているアカウントを開いて引き継ぐ（アプリだけを終えて開き直したとき）。
+/// 開いたアカウントの数を返す。
+pub fn resume_running(cx: &mut App) -> usize {
+    let Some(bin) = ccc2_rt::find_runtime_bin() else {
+        return 0;
+    };
+    let ids: Vec<String> = Config::load()
+        .map(|c| c.accounts.into_iter().map(|a| a.id).collect())
+        .unwrap_or_default();
+    let mut opened = 0;
+    for id in ids {
+        if is_open(cx, &id) {
+            continue;
+        }
+        let paths = Paths::for_account(&id);
+        if !paths.runtime().exists() {
+            continue;
+        }
+        let rt = ccc2_rt::Runtime::new(bin.clone(), paths.runtime(), &config::sanitize(&id));
+        if rt.live_terminals().is_empty() {
+            continue;
+        }
+        match open_account(&id, cx) {
+            Ok(()) => opened += 1,
+            Err(e) => eprintln!("ccc2: 動いているアカウント {id} を引き継げません: {e}"),
+        }
+    }
+    opened
 }
 
 /// ccc2 を終えるときに呼ぶ。動いているオーケストレーターを止め、設定にあるすべてのアカウントの
@@ -372,4 +479,34 @@ pub fn open_from_notification(tag: &str, cx: &mut App) {
         cx.notify();
     });
     cx.activate(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quit_all_message;
+
+    #[test]
+    fn quit_all_message_counts_agents_per_account() {
+        // 動いていなければ確かめない
+        assert_eq!(quit_all_message(&[]), None);
+        let running = vec![
+            (
+                "仕事".to_string(),
+                vec![
+                    "main".to_string(),
+                    "epic-3".to_string(),
+                    "epic-4".to_string(),
+                ],
+            ),
+            ("個人".to_string(), vec!["epic-9".to_string()]),
+        ];
+        let (title, detail) = quit_all_message(&running).unwrap();
+        assert!(title.contains("4 件"), "{title}");
+        assert!(
+            detail.contains("・仕事: Main session・Epic Agent など 2 件"),
+            "{detail}"
+        );
+        assert!(detail.contains("・個人: Epic Agent など 1 件"), "{detail}");
+        assert!(detail.contains("アプリだけ終了"), "{detail}");
+    }
 }

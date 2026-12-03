@@ -24,6 +24,7 @@ mod orchestrator;
 mod plugins;
 mod profile;
 mod prompt;
+mod quit;
 mod relay_exec;
 mod screen_reader;
 mod search_path;
@@ -38,7 +39,7 @@ mod ui;
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 use ui::workspace;
 
-actions!(ccc2, [Quit, NewWindow, OpenSettings]);
+actions!(ccc2, [Quit, QuitAppOnly, NewWindow, OpenSettings]);
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -93,12 +94,15 @@ fn main() {
             KeyBinding::new("cmd-n", NewWindow, None),
             KeyBinding::new("cmd-,", OpenSettings, None),
         ]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        // ccc2 の終了（メニュー・⌘Q・Dock の「終了」・メニューバーのアイコン）では、エージェントもすべて止める
+        // 終了は 2 つ（quit.rs）。⌘Q・Dock の「終了」は、動いているエージェントの数を出して確かめてから、すべて止める。
+        // 「アプリだけ終了」は、エージェントを動かしたまま終える（アプリを入れ替えるとき）
+        quit::install();
+        cx.on_action(|_: &Quit, cx| quit::quit_all(cx));
+        cx.on_action(|_: &QuitAppOnly, cx| quit::quit_app_only(cx));
         cx.on_app_quit(|cx| {
             // ccc2 が起動した ghtkn の agent は既定で止めない（設定で止めるとしたときだけ止める）
             github::ghtkn::on_quit();
-            workspace::stop_all(cx);
+            workspace::on_quit(quit::stop_agents(), cx);
             async {}
         })
         .detach();
@@ -121,7 +125,8 @@ fn main() {
                             }
                             tray::TrayEvent::Chooser => workspace::open_chooser(cx),
                             tray::TrayEvent::Settings => workspace::open_settings(None, cx),
-                            tray::TrayEvent::Quit => cx.quit(),
+                            tray::TrayEvent::Quit => quit::quit_all(cx),
+                            tray::TrayEvent::QuitAppOnly => quit::quit_app_only(cx),
                         }
                     }
                     // オーケストレーターが積んだ macOS の通知を出す・消す
@@ -146,7 +151,8 @@ fn main() {
                 items: vec![
                     MenuItem::action("設定…", OpenSettings),
                     MenuItem::separator(),
-                    MenuItem::action("ccc2 を終了（エージェントもすべて止める）", Quit),
+                    MenuItem::action(tray::QUIT_APP_ONLY_LABEL, QuitAppOnly),
+                    MenuItem::action(tray::QUIT_LABEL, Quit),
                 ],
                 disabled: false,
             },
@@ -158,6 +164,8 @@ fn main() {
         ]);
         cx.set_dock_menu(vec![MenuItem::action("新しいウィンドウを開く", NewWindow)]);
 
+        // アプリだけを終えて開き直したとき: エージェントが動いているアカウントを開いて引き継ぐ
+        let resumed = workspace::resume_running(cx);
         match wanted.as_deref() {
             Some(id) => {
                 if let Err(e) = workspace::open_account(id, cx) {
@@ -165,6 +173,7 @@ fn main() {
                     workspace::open_chooser(cx);
                 }
             }
+            None if resumed > 0 => {}
             None => workspace::open_chooser(cx),
         }
         dev::dev_loop(cx);
