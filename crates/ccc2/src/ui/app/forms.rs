@@ -197,6 +197,19 @@ impl BoardApp {
                 cx.notify();
             }
             "form-open" => self.toggle_form_open(id, arg.to_string(), cx),
+            // form-scroll <番号> <px>: 描いたフォームの頭から px だけ下を会話の欄の上端にする（長いフォームの下の方の見た目の確かめ用）
+            "form-scroll" => {
+                let Some(ix) = self.form_slots.borrow().get(&id).copied() else {
+                    return;
+                };
+                self.chat_follow.hold();
+                self.chat_list.scroll_to(gpui::ListOffset {
+                    item_ix: ix,
+                    offset_in_item: px(arg.trim().parse().unwrap_or(0.)),
+                });
+                self.notify_chat(cx);
+                cx.notify();
+            }
             // form-pick <番号> <まとまり> <質問の id> <値>（hold・yes・no・選択肢の value・表は 行:列）
             "form-pick" => {
                 let mut it = arg.splitn(3, ' ');
@@ -526,7 +539,15 @@ impl BoardApp {
                         .items_center()
                         .gap_2()
                         .when_some(d.error.clone(), |el, e| {
-                            el.child(div().text_xs().text_color(theme::danger()).child(e))
+                            // 質問の名前を含む長い文でも「送る」を押し出さずに折り返す
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(theme::danger())
+                                    .child(e),
+                            )
                         })
                         .child(div().flex_1())
                         .child(button(
@@ -595,12 +616,15 @@ impl BoardApp {
                    act: Act,
                    cx: &mut Context<Self>| {
             let qid = qid.clone();
+            // 長い名前・スペースの無い長い語（パス・URL）も枠の中で折り返す: 名前の部品の最小の幅を 0 にして縮められるようにし、
+            // 印は縮めない。折り返したときに印が 1 行目にそろうよう上にそろえる
             div()
                 .id(SharedString::from(key))
                 .flex()
-                .items_center()
+                .items_start()
                 .gap_1()
                 .px_1()
+                .min_w_0()
                 .rounded_sm()
                 .text_sm()
                 .text_color(if on { theme::accent() } else { theme::text() })
@@ -611,10 +635,17 @@ impl BoardApp {
                             this.form_act(id, si, &qid, act.clone(), cx)
                         }))
                 })
-                .child(mark.to_string())
-                .child(label)
+                .child(div().flex_none().child(mark.to_string()))
+                .child(div().min_w_0().child(label))
                 .when(recommended, |d| {
-                    d.child(div().text_xs().text_color(theme::warn()).child("★推し"))
+                    d.child(
+                        div()
+                            .flex_none()
+                            .pt(px(2.))
+                            .text_xs()
+                            .text_color(theme::warn())
+                            .child("★推し"),
+                    )
                 })
         };
         let radio = |on: bool| if on { "◉" } else { "○" };
@@ -657,7 +688,7 @@ impl BoardApp {
                 }
             }
             QuestionKind::YesNo { recommended } => {
-                let mut r = div().flex().gap_3();
+                let mut r = div().flex().flex_wrap().gap_x_3();
                 for (b, label) in [(true, "はい"), (false, "いいえ")] {
                     let on = *pick == Pick::YesNo(b);
                     r = r.child(opt(
@@ -681,26 +712,36 @@ impl BoardApp {
                     Pick::Table(m) => m.clone(),
                     _ => BTreeMap::new(),
                 };
+                // 1 行: 行の名前（幅が足りれば左。足りなければ上に 1 行を使う）と、列の選択肢のまとまり（足りなければ下へ回り、中でも折り返す）。
+                // 行の名前は 200px を基準に伸び縮みし、最小の幅を 0 にしてパス・URL の長い語も折り返す
                 for r in rows {
-                    let mut line = div().flex().flex_wrap().items_center().gap_2().child(
-                        div()
-                            .flex_1()
-                            .min_w(px(100.))
-                            .flex()
-                            .flex_col()
-                            .child(div().text_sm().child(r.label.clone()))
-                            .when(!r.detail.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::dim())
-                                        .child(r.detail.clone()),
-                                )
-                            }),
-                    );
+                    let mut cells = div().flex().flex_wrap().items_start().gap_x_2().min_w_0();
+                    let mut line = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_start()
+                        .gap_x_2()
+                        .gap_y_1()
+                        .child(
+                            div()
+                                .flex_grow_1()
+                                .flex_basis(px(200.))
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_sm().child(r.label.clone()))
+                                .when(!r.detail.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme::dim())
+                                            .child(r.detail.clone()),
+                                    )
+                                }),
+                        );
                     for c in columns {
                         let on = chosen.get(&r.id) == Some(c);
-                        line = line.child(opt(
+                        cells = cells.child(opt(
                             format!("form-{id}-{}-{}-{c}", q.id, r.id),
                             radio(on),
                             c.clone(),
@@ -710,6 +751,7 @@ impl BoardApp {
                             cx,
                         ));
                     }
+                    line = line.child(cells);
                     col = col.child(line.pl_2().border_l_2().border_color(theme::border()));
                 }
             }

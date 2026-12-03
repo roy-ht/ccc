@@ -438,11 +438,12 @@ impl BoardApp {
             }
             // フォーム（forms.rs）: form-jump <番号> / form-comment <番号> <まとまり> <文>（自由欄を開いて書く）/
             // form-close-comment <番号> <まとまり> / form-open <番号> <鍵（reason:q1 など）> /
-            // form-pick <番号> <まとまり> <質問の id> <値> / form-submit <番号> / form-allok <番号>
+            // form-pick <番号> <まとまり> <質問の id> <値> / form-submit <番号> / form-allok <番号> /
+            // form-scroll <番号> <px>（フォームの頭から px 下へ送る）
             ("form-jump", _) => self.jump_to_form(b.parse().unwrap_or(0), cx),
             (
                 "form-comment" | "form-close-comment" | "form-open" | "form-pick" | "form-submit"
-                | "form-allok",
+                | "form-allok" | "form-scroll",
                 _,
             ) => self.dev_form(a, b.parse().unwrap_or(0), c, cx),
             _ => eprintln!("ccc2: unknown dev command: {line}"),
