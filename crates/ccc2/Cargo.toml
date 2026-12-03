@@ -28,7 +28,7 @@ serde_json = "1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 gpui = { package = "gpui-pre", version = "=0.3.8", features = ["render-to-image"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.8", features = ["font-kit", "runtime_shaders"] }
 # Explorer の Markdown のプレビューで mermaid の図を SVG にする（Rust だけ。CLI・PNG の機能は使わない）
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }

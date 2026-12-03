@@ -28,7 +28,7 @@ fn worker_target(board: &Board, epic_id: i64) -> Option<(Feature, GithubSettings
 }
 
 /// 道具の引数 `attachments` の説明。
-const ATTACH_DESC: &str = "添付する画像のパスの配列（任意。png・jpg・jpeg・gif・webp、1 枚 10 MB・1 件 10 枚まで）。相対パスは作業ディレクトリ（Main session は Project のディレクトリ）から。読めるのは Project のディレクトリ（共有するディレクトリを含む）とその Project の Epic の作業ディレクトリの中だけ。置いたときに ccc2 が写しを取り、承認の窓に出す。本文の `attachment:<ファイルの名前>` か `attachment:<番号>`（1 から。例 `![前](attachment:before.png)`）を、承認の後に ccc2 が上げた画像の URL に置き換える。本文に書かなかった画像は末尾に足す";
+const ATTACH_DESC: &str = "添付する画像のパスの配列（任意。png・jpg・jpeg・gif・webp、1 枚 10 MB・1 件 10 枚まで）。相対パスは作業ディレクトリ（Main session は Project のディレクトリ）から。読めるのは Project のディレクトリ（共有するディレクトリを含む）とその Project の Epic の作業ディレクトリの中だけ。置いたときに ccc2 が写しを取り、承認の窓に出す。画像は GitHub に上げない（公式の API が無いため）: 送るときに本文の `![…](attachment:<ファイルの名前>)` か `attachment:<番号>`（1 から。例 `![前](attachment:before.png)`）を「（画像 n「名前」: GitHub の画面でここに貼ってください）」の印に替え、本文に書かなかった画像は末尾に印を足す。送った後に人間が ccc2 の画面の「コピー」で GitHub の画面に貼る";
 
 pub fn list(board: &Board, role: &Role) -> Vec<Value> {
     let s = |d: &str| json!({"type": "string", "description": d});
@@ -129,7 +129,7 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
                 ));
                 v.push(tool(
                     "pr_drafts",
-                    "この PR の下書きの一覧（状態・送った結果・人間の直しの求め・添付の画像と上げた ref）。",
+                    "この PR の下書きの一覧（状態・送った結果・人間の直しの求め・添付の画像〔手で貼るもの〕と、前のバージョンが画像を上げた ref）。",
                     json!({}),
                     &[],
                 ));
@@ -466,12 +466,13 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
         .filter_map(|d| {
             d.assets
                 .as_ref()
+                .filter(|u| u.has_ref())
                 .map(|u| format!("{}（#{}）", u.ref_name, d.id))
         })
         .collect();
     if !refs.is_empty() {
         s.push_str(&format!(
-            "・画像を上げた ref {} 件（片付けは docs の「画像の添付」）: {}",
+            "・前のバージョンが画像をリポジトリに上げた ref {} 件（片付けは docs の「画像の添付」）: {}",
             refs.len(),
             refs.join("・")
         ));
@@ -633,7 +634,7 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
         d.id,
         att_note(n_att),
         if n_att > 0 {
-            "画像を上げて本文に埋め、"
+            "本文の画像の位置を「手で貼る」印に替えて、"
         } else {
             ""
         },
@@ -909,12 +910,12 @@ fn drafts_text(board: &Board, f: &Feature) -> Result<String, String> {
     Ok(out.join("\n"))
 }
 
-/// 下書きの添付の画像と、上げた ref（無ければ空）。
+/// 下書きの添付の画像（手で貼るもの）と、前のバージョンが上げた ref（無ければ空）。
 pub fn assets_text(d: &PrDraft) -> String {
     let mut s = String::new();
     if !d.attachments.is_empty() {
         s.push_str(&format!(
-            "\n  添付: {}",
+            "\n  添付（GitHub には上げず、人間が手で貼る）: {}",
             d.attachments
                 .iter()
                 .map(|a| a.label())
@@ -922,8 +923,8 @@ pub fn assets_text(d: &PrDraft) -> String {
                 .join("・")
         ));
     }
-    if let Some(up) = &d.assets {
-        s.push_str(&format!("\n  画像を上げた ref: {}", up.ref_name));
+    if let Some(up) = d.assets.as_ref().filter(|u| u.has_ref()) {
+        s.push_str(&format!("\n  {}", up.label()));
     }
     s
 }
@@ -1013,7 +1014,9 @@ fn att_note(n: usize) -> String {
     if n == 0 {
         String::new()
     } else {
-        format!("（画像 {n} 枚を添付。承認の窓に出ます）")
+        format!(
+            "（画像 {n} 枚を添付。承認の窓に出ます。画像は GitHub に上げず、送った後に人間が GitHub の画面で印の位置に貼ります）"
+        )
     }
 }
 

@@ -2,8 +2,10 @@
 //!
 //! - 下書きを置くときに、エージェントが指した画像を Task Board の隣（`<board.db のディレクトリ>/pr-assets/`）へ
 //!   sha256 の名前で写す。承認の窓はこの写しを見せ、送るときもこの写しを使う（承認したものと送るものを同じにする）
-//! - 送るのは人間が承認した後の ccc2 本体だけ。上げた先（ref・コミット・URL）は下書きの `assets` に記録する
-//! - 本文の `attachment:<名前>`・`attachment:<番号>` は上げた画像の URL に置き換え、本文に出てこない画像は末尾に足す
+//! - 画像は GitHub に上げない（公式の API が無いため。docs の「画像の添付」）。送るのは人間が承認した後の ccc2 本体だけで、
+//!   本文の `![…](attachment:<名前>)`・`attachment:<番号>` を「ここに貼る」印（`paste_marker`）に替え、本文に出てこない画像は末尾に印を足す。
+//!   人間が承認の窓・PR の欄の「コピー」で画像をクリップボードに写し、GitHub の画面で印の位置に貼る
+//! - 下書きの `assets` は、前のバージョンが隠れた ref（`refs/ccc/assets/<コミット>`）に上げた記録（片付けの一覧に使う）
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -22,7 +24,7 @@ pub const ASSET_DIR: &str = "pr-assets";
 /// 下書きに添付した画像 1 枚（写しの場所は `Board::asset_path`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
-    /// 元のファイルの名前（本文の `attachment:<名前>` と、上げた先のファイルの名前に使う）
+    /// 元のファイルの名前（本文の `attachment:<名前>` と、手で貼る印に使う）
     pub name: String,
     /// 中身の sha256（16 進）
     pub sha256: String,
@@ -41,16 +43,36 @@ impl Attachment {
     }
 }
 
-/// 上げた結果（下書きの `assets`）。送り直しのときは上げ直さずに使う。
+/// 前のバージョンが画像を上げた結果（下書きの `assets`）。今のバージョンは画像を上げないので書かない。
+/// 隠れた ref に上げたものは、片付けの一覧（`pr_asset_refs`・pr_status）に出す。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Uploaded {
-    /// 上げ方の名前（`hidden_ref` など）
+    /// 上げ方の名前（`hidden_ref`）
     pub method: String,
-    /// 作った ref（例: `refs/ccc/assets/<コミット>`）。片付けで消すもの
+    /// リポジトリに作った ref（例: `refs/ccc/assets/<コミット>`）。片付けで消すもの
+    #[serde(default)]
     pub ref_name: String,
+    #[serde(default)]
     pub commit: String,
-    /// 添付の順に、本文に埋める URL
+    /// 添付の順に、本文に埋めた URL
+    #[serde(default)]
     pub urls: Vec<String>,
+}
+
+impl Uploaded {
+    /// 片付けの要る ref があるか。
+    pub fn has_ref(&self) -> bool {
+        !self.ref_name.is_empty()
+    }
+
+    /// 一覧に出す 1 行。
+    pub fn label(&self) -> String {
+        format!(
+            "前のバージョンが画像 {} 枚を上げた ref: {}（片付けは docs の「画像の添付」）",
+            self.urls.len(),
+            self.ref_name
+        )
+    }
 }
 
 /// 大きさを読みやすく（1.2 MB・340 KB・12 B）。
@@ -78,30 +100,6 @@ pub fn looks_like(ext: &str, b: &[u8]) -> bool {
 pub fn sha256_hex(b: &[u8]) -> String {
     let d = Sha256::digest(b);
     d.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// 上げた先のファイルの名前（`<番号>-<元の名前>`。名前は英数字・`-`・`_`・`.` 以外を `_` にする）。
-pub fn upload_name(i: usize, a: &Attachment) -> String {
-    let stem: String = Path::new(&a.name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(60)
-        .collect();
-    let stem = if stem.trim_matches('_').is_empty() {
-        "image".to_string()
-    } else {
-        stem
-    };
-    format!("{}-{stem}.{}", i + 1, a.ext)
 }
 
 /// 本文に画像の URL を埋める。`attachment:<名前>`・`attachment:<番号>`（1 から）を URL に置き換え、
@@ -157,6 +155,42 @@ pub fn embed(body: &str, atts: &[Attachment], urls: &[String]) -> String {
         } else {
             format!("{trimmed}\n\n{}", rest.join("\n\n"))
         };
+    }
+    out
+}
+
+/// 本文の画像の位置に置く「手で貼る」印（`i` は 0 から）。
+pub fn paste_marker(i: usize, a: &Attachment) -> String {
+    format!(
+        "（画像 {}「{}」: GitHub の画面でここに貼ってください）",
+        i + 1,
+        alt_text(&a.name)
+    )
+}
+
+/// 本文の画像の位置を「手で貼る」印に替える。`![…](attachment:<名前・番号>)` は全体を、
+/// 画像の形でない `attachment:<名前・番号>` はその語を印にし、本文に出てこない画像は末尾に印を足す。
+pub fn mark_for_paste(body: &str, atts: &[Attachment]) -> String {
+    // 一度、他の文に出ない目印で埋めてから、目印を印に替える
+    let keys: Vec<String> = (0..atts.len()).map(|i| format!("\u{1}{i}\u{1}")).collect();
+    let mut out = embed(body, atts, &keys);
+    for (i, a) in atts.iter().enumerate() {
+        let key = &keys[i];
+        let marker = paste_marker(i, a);
+        // `![alt](目印)` を印にする（alt は同じ行の中だけを見る）
+        let closing = format!("]({key})");
+        while let Some(p) = out.find(&closing) {
+            let head = &out[..p];
+            let line_start = head.rfind('\n').map(|n| n + 1).unwrap_or(0);
+            match head[line_start..].rfind("![") {
+                Some(q) => {
+                    let start = line_start + q;
+                    out.replace_range(start..p + closing.len(), &marker);
+                }
+                None => break,
+            }
+        }
+        out = out.replace(key, &marker);
     }
     out
 }
@@ -253,7 +287,7 @@ impl Board {
         Ok(a)
     }
 
-    /// 送る前に写しを読み直し、承認したときの中身（sha256）と同じかを確かめる。
+    /// 写しを読み直し、承認したときの中身（sha256）と同じかを確かめる（画像をクリップボードに写すときなど）。
     pub fn read_asset(&self, a: &Attachment) -> Result<Vec<u8>> {
         let p = self.asset_path(a)?;
         let b = std::fs::read(&p)
@@ -267,7 +301,7 @@ impl Board {
         Ok(b)
     }
 
-    /// 上げた結果を下書きに記録する（送り直しで上げ直さないため・片付けの一覧のため）。
+    /// 上げた結果を下書きに記録する（前のバージョンの記録。今は試験だけが使う）。
     pub fn set_pr_draft_assets(&self, id: i64, up: &Uploaded) -> Result<()> {
         self.conn.execute(
             "UPDATE pr_drafts SET assets = ?2, updated_at = ?3 WHERE id = ?1",
@@ -285,7 +319,7 @@ impl Board {
         Ok(())
     }
 
-    /// 画像を上げた ref の一覧（片付け用。Project を絞らなければすべて）。
+    /// 前のバージョンで画像を上げた ref の一覧（片付け用。Project を絞らなければすべて）。
     pub fn pr_asset_refs(&self, feature_id: Option<i64>) -> Result<Vec<(PrDraft, Uploaded)>> {
         let drafts = match feature_id {
             Some(f) => self.list_pr_drafts(f)?,
@@ -294,7 +328,7 @@ impl Board {
         Ok(drafts
             .into_iter()
             .filter_map(|d| {
-                let up = d.assets.clone()?;
+                let up = d.assets.clone().filter(Uploaded::has_ref)?;
                 Some((d, up))
             })
             .collect())
@@ -349,11 +383,28 @@ mod tests {
     }
 
     #[test]
-    fn upload_names_are_safe() {
-        assert_eq!(upload_name(0, &att("画面 前.png")), "1-image.png");
-        let mut a = att("shot-01_a.b.png");
-        a.ext = "png".into();
-        assert_eq!(upload_name(2, &a), "3-shot-01_a_b.png");
+    fn mark_for_paste_puts_markers_where_images_go() {
+        let atts = vec![att("before.png"), att("after.png"), att("c.png")];
+        let body = "前: ![前](attachment:before.png)\n後: attachment:2";
+        assert_eq!(
+            mark_for_paste(body, &atts),
+            "前: （画像 1「before.png」: GitHub の画面でここに貼ってください）\n\
+             後: （画像 2「after.png」: GitHub の画面でここに貼ってください）\n\n\
+             （画像 3「c.png」: GitHub の画面でここに貼ってください）"
+        );
+        // 空の本文なら印だけ。画像の無い本文はそのまま
+        assert_eq!(
+            mark_for_paste("", &atts[..1]),
+            "（画像 1「before.png」: GitHub の画面でここに貼ってください）"
+        );
+        assert_eq!(mark_for_paste("本文", &[]), "本文");
+        // 知らない名前・別の行の `![` は触らない
+        let out = mark_for_paste("![x\n](attachment:1) attachment:zz.png", &atts[..1]);
+        assert_eq!(
+            out,
+            "![x\n](（画像 1「before.png」: GitHub の画面でここに貼ってください）) attachment:zz.png"
+        );
+        assert!(!out.contains('\u{1}'));
     }
 
     #[test]
@@ -452,6 +503,13 @@ mod tests {
         let refs = board.pr_asset_refs(Some(f.id)).unwrap();
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].1.ref_name, "refs/ccc/assets/abc");
+        assert!(refs[0].1.label().contains("refs/ccc/assets/abc"));
+        // ref の無い記録は片付けの一覧に出ない
+        board
+            .set_pr_draft_assets(d.id, &Uploaded::default())
+            .unwrap();
+        assert!(board.pr_asset_refs(Some(f.id)).unwrap().is_empty());
+        board.set_pr_draft_assets(d.id, &up).unwrap();
         // 11 枚は断る
         let e = board
             .add_pr_draft(&NewPrDraft {

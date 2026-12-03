@@ -156,7 +156,6 @@ fn setup(g: GithubSettings, state: FeatureState, fail_login: bool) -> T {
         var: Arc::new(|_: &str| None),
         pusher: push.clone(),
         relogin: Arc::new(NoRelogin),
-        uploader: Arc::new(ccc2_github::assets::HiddenRef),
         gap_ms: 0,
     };
     let hub = Hub::new(board, GithubAccount::default(), env, Default::default());
@@ -1577,30 +1576,20 @@ fn attachment(t: &T, name: &str) -> pr_assets::Attachment {
     t.hub.board.store_asset(&p).unwrap()
 }
 
-/// 画像を上げる応答（blobs ×n → trees → commits → refs）。
-fn asset_replies(rec: &Recorded, n: usize, refs: Response) {
-    for i in 0..n {
-        rec.reply(
-            Method::Post,
-            &format!("{BASE}/git/blobs"),
-            Response::json(201, &format!(r#"{{"sha":"b{i}"}}"#), &[]),
-        );
-    }
-    rec.reply(
-        Method::Post,
-        &format!("{BASE}/git/trees"),
-        Response::json(201, r#"{"sha":"t1"}"#, &[]),
-    );
-    rec.reply(
-        Method::Post,
-        &format!("{BASE}/git/commits"),
-        Response::json(201, r#"{"sha":"c0ffee1234567890"}"#, &[]),
-    );
-    rec.reply(Method::Post, &format!("{BASE}/git/refs"), refs);
-}
+/// 本文の画像の位置に置く印（画像 1 枚目・before.png）。
+const MARK: &str = "（画像 1「before.png」: GitHub の画面でここに貼ってください）";
 
-const ASSET_URL: &str =
-    "https://github.com/example-org/example-repo/blob/c0ffee1234567890/1-before.png?raw=true";
+/// 画像を送るときに、リポジトリ・アップロードの口へ書いていないこと。
+fn assert_no_upload(rec: &Recorded) {
+    assert!(
+        rec.sent().iter().all(|s| !s.url.contains("/git/")
+            && !s.url.contains("uploads.github.com")
+            && !s.url.contains("user-attachments")
+            && !s.body.as_deref().unwrap_or("").contains("refs/ccc/assets")),
+        "{:?}",
+        rec.sent().iter().map(|s| s.url.clone()).collect::<Vec<_>>()
+    );
+}
 
 /// 画像を添付した会話欄のコメントの下書きを置き、承認する。
 fn approved_comment_with_image(t: &mut T) -> i64 {
@@ -1626,18 +1615,13 @@ fn approved_comment_with_image(t: &mut T) -> i64 {
 }
 
 #[test]
-fn approved_comment_uploads_images_then_posts_the_body_with_urls() {
+fn approved_comment_marks_images_for_pasting_without_uploading() {
     let mut t = setup(on(|g| g.replies = true), FeatureState::InReview, false);
     let d = approved_comment_with_image(&mut t);
     t.rec.reply(
         Method::Get,
         &format!("{BASE}/pulls/19"),
         Response::json(304, "", &[]),
-    );
-    asset_replies(
-        &t.rec,
-        1,
-        Response::json(201, r#"{"ref":"refs/ccc/assets/c0ffee1234567890"}"#, &[]),
     );
     t.rec.reply(
         Method::Post,
@@ -1652,106 +1636,42 @@ fn approved_comment_uploads_images_then_posts_the_body_with_urls() {
     t.hub.tick(1_002_000);
     let dr = t.hub.board.get_pr_draft(d).unwrap();
     assert_eq!(dr.state, DraftState::Sent, "{:?}", dr.result);
-    // 画像を先に上げ、URL を埋めた本文でコメントした
+    // 書いたのはコメントだけ（画像は上げない）
     let sent = t.rec.sent();
     let writes: Vec<&str> = sent
         .iter()
         .filter(|s| s.method == Method::Post && !s.url.ends_with("/graphql"))
         .map(|s| s.url.trim_start_matches(BASE))
         .collect();
-    assert_eq!(
-        writes,
-        vec![
-            "/git/blobs",
-            "/git/trees",
-            "/git/commits",
-            "/git/refs",
-            "/issues/19/comments"
-        ]
-    );
+    assert_eq!(writes, vec!["/issues/19/comments"]);
+    assert_no_upload(&t.rec);
+    // 本文の画像の位置は「手で貼る」印になる
     let c = sent
         .iter()
         .find(|s| s.url.ends_with("/issues/19/comments"))
         .unwrap();
     let body: serde_json::Value = serde_json::from_str(c.body.as_deref().unwrap()).unwrap();
-    assert_eq!(body["body"], format!("画面の前: ![前]({ASSET_URL})"));
-    // 上げた先と送った本文を記録する（「ccc2 が送った」の見分け・片付けの一覧）
-    assert_eq!(dr.body, format!("画面の前: ![前]({ASSET_URL})"));
-    let up = dr.assets.unwrap();
-    assert_eq!(up.ref_name, "refs/ccc/assets/c0ffee1234567890");
-    assert_eq!(up.urls, vec![ASSET_URL.to_string()]);
+    assert_eq!(body["body"], format!("画面の前: {MARK}"));
+    // 送った本文を記録し、上げた記録は作らない。結果・知らせに貼る画像と写しの場所が出る
+    assert_eq!(dr.body, format!("画面の前: {MARK}"));
+    assert!(dr.assets.is_none());
+    let copy = t.hub.board.asset_path(&dr.attachments[0]).unwrap();
+    let result = dr.result.unwrap();
     assert!(
-        dr.result
-            .unwrap()
-            .contains("画像 1 枚を上げた ref: refs/ccc/assets/c0ffee1234567890")
+        result.contains("手で貼る画像 1 枚: 1. before.png"),
+        "{result}"
     );
+    assert!(result.contains(&copy.display().to_string()), "{result}");
     assert!(
         messages(&t.hub)
             .iter()
-            .any(|m| m.body.contains("refs/ccc/assets/c0ffee1234567890"))
+            .any(|m| m.body.contains("手で貼る画像 1 枚"))
     );
     assert_no_token(&t.hub);
 }
 
 #[test]
-fn image_upload_failure_sends_nothing_and_retry_uploads_again() {
-    let mut t = setup(on(|g| g.replies = true), FeatureState::InReview, false);
-    let d = approved_comment_with_image(&mut t);
-    t.rec.reply(
-        Method::Get,
-        &format!("{BASE}/pulls/19"),
-        Response::json(304, "", &[]),
-    );
-    // GitHub が隠れた ref を断った
-    asset_replies(
-        &t.rec,
-        1,
-        Response::json(422, r#"{"message":"Reference name is invalid"}"#, &[]),
-    );
-    full_read(&t.rec, PR);
-    t.hub.tick(1_002_000);
-    let dr = t.hub.board.get_pr_draft(d).unwrap();
-    assert_eq!(dr.state, DraftState::Failed);
-    let why = dr.result.unwrap();
-    assert!(
-        why.contains("refs/ccc/assets/") && why.contains("Reference name is invalid"),
-        "{why}"
-    );
-    assert!(dr.assets.is_none());
-    // 本文は送っていない
-    assert!(
-        !t.rec
-            .sent()
-            .iter()
-            .any(|s| s.url.ends_with("/issues/19/comments"))
-    );
-    assert!(
-        messages(&t.hub)
-            .iter()
-            .any(|m| m.kind == MessageKind::Failure && m.body.contains("Reference name is invalid"))
-    );
-
-    // 写しが書き換わっていたら、上げずに断る
-    let a = dr.attachments[0].clone();
-    let copy = t.hub.board.asset_path(&a).unwrap();
-    std::fs::write(&copy, b"\x89PNG\r\n\x1a\nother").unwrap();
-    t.hub.board.approve_pr_drafts(t.fid, &[d], false).unwrap();
-    t.rec.reply(
-        Method::Get,
-        &format!("{BASE}/pulls/19"),
-        Response::json(304, "", &[]),
-    );
-    full_read(&t.rec, PR);
-    let before = t.rec.writes();
-    t.hub.tick(1_003_000);
-    let dr = t.hub.board.get_pr_draft(d).unwrap();
-    assert_eq!(dr.state, DraftState::Failed);
-    assert!(dr.result.unwrap().contains("変わっています"));
-    assert_eq!(t.rec.writes(), before, "画像も本文も送っていない");
-}
-
-#[test]
-fn approved_create_with_images_uploads_before_push_and_stops_on_failure() {
+fn approved_create_with_images_marks_the_description_and_pushes() {
     let repo_dir = tempfile::tempdir().unwrap();
     let rd = repo_dir.path();
     git(rd, &["init", "-q", "-b", "main"]);
@@ -1814,41 +1734,16 @@ fn approved_create_with_images_uploads_before_push_and_stops_on_failure() {
         })
         .unwrap();
     *t.push.head.lock().unwrap() = Some("x".into());
-    // 1 回目: 画像を上げられない → push も PR の作成もしない
     t.hub.board.approve_pr_drafts(f.id, &[d.id], false).unwrap();
-    t.rec.reply(
-        Method::Post,
-        &format!("{BASE}/git/blobs"),
-        Response::json(
-            403,
-            r#"{"message":"Resource not accessible by integration"}"#,
-            &[],
-        ),
-    );
-    t.hub.tick(1_001_000);
-    let dr = t.hub.board.get_pr_draft(d.id).unwrap();
-    assert_eq!(dr.state, DraftState::Failed);
-    assert!(dr.result.unwrap().contains("Contents: write"));
-    assert!(t.push.pushes.lock().unwrap().is_empty());
-    assert!(!t.rec.sent().iter().any(|s| s.url.ends_with("/pulls")));
-    // 2 回目: 上げてから push・PR の作成。説明の末尾に画像が付く
-    t.hub.board.approve_pr_drafts(f.id, &[d.id], false).unwrap();
-    asset_replies(
-        &t.rec,
-        1,
-        Response::json(201, r#"{"ref":"refs/ccc/assets/c0ffee1234567890"}"#, &[]),
-    );
     t.rec.reply(Method::Post, &format!("{BASE}/pulls"), Response::json(201, r#"{"id":1,"number":21,"html_url":"https://github.com/example-org/example-repo/pull/21"}"#, &[]));
     t.hub.tick(1_002_000);
     let dr = t.hub.board.get_pr_draft(d.id).unwrap();
     assert_eq!(dr.state, DraftState::Sent, "{:?}", dr.result);
     assert_eq!(t.push.pushes.lock().unwrap().len(), 1);
+    // 本文に出てこない画像は、説明の末尾に印を足す
     let body: serde_json::Value =
         serde_json::from_str(t.rec.sent().last().unwrap().body.as_deref().unwrap()).unwrap();
-    assert_eq!(body["body"], format!("説明\n\n![before.png]({ASSET_URL})"));
-    assert!(
-        dr.result
-            .unwrap()
-            .contains("refs/ccc/assets/c0ffee1234567890")
-    );
+    assert_eq!(body["body"], format!("説明\n\n{MARK}"));
+    assert!(dr.result.unwrap().contains("手で貼る画像 1 枚"));
+    assert_no_upload(&t.rec);
 }

@@ -742,7 +742,7 @@ fn drafts_take_image_attachments_only_from_the_project_and_its_worktrees() {
     }
     let (_, t) = call(&w, "pr_drafts", json!({}));
     assert!(
-        t.contains("添付: before.png（16 B）・after.png（16 B）"),
+        t.contains("人間が手で貼る）: before.png（16 B）・after.png（16 B）"),
         "{t}"
     );
     // 外・`..` で出る・画像でない・無いファイルは断る（下書きは増えない）
@@ -789,7 +789,7 @@ fn drafts_take_image_attachments_only_from_the_project_and_its_worktrees() {
         json!({"thread": tid, "body": "直しました", "attachments": ["after.png"]}),
     );
     assert!(!err && t.contains("画像 1 枚"), "{t}");
-    // 上げた ref は pr_status（Main）・pr_drafts（Epic Agent）に出る
+    // 前のバージョンが上げた ref は pr_status（Main）・pr_drafts（Epic Agent）に出る（片付けのため）
     b.set_pr_draft_assets(
         d.id,
         &ccc2_board::pr_assets::Uploaded {
@@ -802,7 +802,7 @@ fn drafts_take_image_attachments_only_from_the_project_and_its_worktrees() {
     .unwrap();
     let (_, t) = call(&w, "pr_drafts", json!({}));
     assert!(
-        t.contains("画像を上げた ref: refs/ccc/assets/c0ffee"),
+        t.contains("前のバージョンが画像 2 枚を上げた ref: refs/ccc/assets/c0ffee"),
         "{t}"
     );
     let main = server(Board::open(&s.path).unwrap(), Role::Main);
@@ -811,8 +811,23 @@ fn drafts_take_image_attachments_only_from_the_project_and_its_worktrees() {
         "pr_status",
         json!({"project": "p", "feature": "feat/a"}),
     );
-    assert!(t.contains("画像を上げた ref 1 件"), "{t}");
+    assert!(t.contains("画像をリポジトリに上げた ref 1 件"), "{t}");
     assert!(t.contains("refs/ccc/assets/c0ffee（#"), "{t}");
+    // ref の無い記録は片付けの一覧に出さない
+    b.set_pr_draft_assets(d.id, &ccc2_board::pr_assets::Uploaded::default())
+        .unwrap();
+    let (_, t) = call(&w, "pr_drafts", json!({}));
+    assert!(
+        t.contains("添付（GitHub には上げず、人間が手で貼る）"),
+        "{t}"
+    );
+    assert!(!t.contains("refs/ccc/assets"), "{t}");
+    let (_, t) = call(
+        &main,
+        "pr_status",
+        json!({"project": "p", "feature": "feat/a"}),
+    );
+    assert!(!t.contains("refs/ccc/assets"), "{t}");
     // Main の pr_create: 相対パスは Project のディレクトリから。Epic の worktree の絶対パスも読める
     let other = b
         .add_feature(&NewFeature {
@@ -831,7 +846,7 @@ fn drafts_take_image_attachments_only_from_the_project_and_its_worktrees() {
     );
     assert!(!err, "{t}");
     assert!(
-        t.contains("画像 2 枚") && t.contains("画像を上げて本文に埋め"),
+        t.contains("画像 2 枚") && t.contains("「手で貼る」印に替えて"),
         "{t}"
     );
     assert_eq!(

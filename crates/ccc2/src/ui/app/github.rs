@@ -94,6 +94,37 @@ fn note(s: &str) -> gpui::Div {
         .child(s.to_string())
 }
 
+/// 画像の「コピー」「Finder」の並び。
+fn row_buttons() -> gpui::Div {
+    div().flex().flex_wrap().gap_1()
+}
+
+/// 添付の写しを読み直し（承認したときの中身か確かめる）、クリップボードに置く形にする。
+/// ブラウザが貼り付けで受け取れるのは PNG が確かなので、PNG 以外は PNG に直す（GIF は最初のコマだけになる）。
+fn copy_image(
+    board: &ccc2_board::Board,
+    a: &ccc2_board::pr_assets::Attachment,
+) -> Result<gpui::ClipboardItem, String> {
+    let bytes = board.read_asset(a).map_err(crate::github::board_err)?;
+    let png = clipboard_png(&a.ext, bytes)
+        .map_err(|e| format!("画像「{}」をコピーできません（{e}）", a.name))?;
+    Ok(gpui::ClipboardItem::from(gpui::ClipboardEntry::Image(
+        gpui::Image::from_bytes(gpui::ImageFormat::Png, png),
+    )))
+}
+
+/// クリップボードに置く PNG のバイト（PNG はそのまま、ほかは読み直して PNG に書き直す）。
+fn clipboard_png(ext: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if ext == "png" {
+        return Ok(bytes);
+    }
+    let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
 fn toggle_label(on: bool, label: &str) -> String {
     format!("{}{label}", if on { "☑ " } else { "☐ " })
 }
@@ -448,6 +479,12 @@ impl BoardApp {
                         LINE,
                     )),
             );
+            // 送った下書きの画像は、ここから GitHub の画面に貼る
+            if d.state == DraftState::Sent
+                && let Some(a) = self.attachments_view(d, true, cx)
+            {
+                col = col.child(a);
+            }
         }
         Some(col.into_any_element())
     }
@@ -533,7 +570,7 @@ impl BoardApp {
                 )))
                 .child(div().child(format!("タイトル: {}", d.title)))
                 .child(div().p_2().rounded_md().bg(theme::card()).child(if d.body.is_empty() { "（説明なし）".to_string() } else { d.body.clone() }))
-                .when_some(self.attachments_view(d), |c, a| c.child(a))
+                .when_some(self.attachments_view(d, false, cx), |c, a| c.child(a))
                 .when_some(d.result.clone(), |c, r| c.child(div().text_color(theme::danger()).child(r)))
                 .child(note("承認すると、ccc2 がブランチを origin へ push して PR を作り、このブランチをレビュー待ち（凍結）にします"))
                 .child(
@@ -662,7 +699,7 @@ impl BoardApp {
                             c.child(div().text_color(theme::dim()).child(first))
                         })
                         .child(div().child(format!("下書き: {}", d.body)))
-                        .when_some(self.attachments_view(d), |c, a| c.child(a))
+                        .when_some(self.attachments_view(d, false, cx), |c, a| c.child(a))
                         .when_some(d.result.clone(), |c, r| {
                             c.child(div().text_color(theme::danger()).child(r))
                         }),
@@ -793,8 +830,15 @@ impl BoardApp {
         card.into_any_element()
     }
 
-    /// 下書きに添付した画像（承認の窓）。縮小の画像（押すと原寸）・名前・大きさと、上げた ref を出す。添付が無ければ None。
-    fn attachments_view(&self, d: &PrDraft) -> Option<AnyElement> {
+    /// 下書きに添付した画像（承認の窓・送った後の PR の欄）。縮小の画像（押すと原寸）・名前・大きさと、
+    /// 「コピー」（画像をクリップボードへ。GitHub の画面に貼れる）・「Finder」（写しの場所を示す。そこから GitHub の画面へドラッグできる）を出す。
+    /// 画像は GitHub に上げない（`sent` なら貼る案内、そうでなければ送るときの説明を出す）。添付が無ければ None。
+    fn attachments_view(
+        &self,
+        d: &PrDraft,
+        sent: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if d.attachments.is_empty() {
             return None;
         }
@@ -802,12 +846,53 @@ impl BoardApp {
         for (i, a) in d.attachments.iter().enumerate() {
             let label = format!("{}. {}", i + 1, a.label());
             let item: AnyElement = match self.board.asset_path(a) {
-                Ok(path) => crate::ui::image_view::thumb(
-                    SharedString::from(format!("gh-att-{}-{i}", d.id)),
-                    &path,
-                    &label,
-                    120.,
-                ),
+                Ok(path) => {
+                    let a2 = a.clone();
+                    let reveal = path.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(crate::ui::image_view::thumb(
+                            SharedString::from(format!("gh-att-{}-{i}", d.id)),
+                            &path,
+                            &label,
+                            120.,
+                        ))
+                        .child(
+                            row_buttons()
+                                .child(button(
+                                    &format!("gh-att-copy-{}-{i}", d.id),
+                                    "コピー",
+                                    theme::accent(),
+                                    cx.listener(move |this, _, _, cx| {
+                                        match copy_image(&this.board, &a2) {
+                                            Ok(item) => {
+                                                cx.write_to_clipboard(item);
+                                                this.flash(format!(
+                                                    "画像「{}」をクリップボードに写しました。GitHub の画面の印の位置に貼ってください",
+                                                    a2.name
+                                                ));
+                                            }
+                                            Err(e) => this.flash(e),
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(button(
+                                    &format!("gh-att-reveal-{}-{i}", d.id),
+                                    "Finder",
+                                    theme::dim(),
+                                    move |_, _, _| {
+                                        let _ = std::process::Command::new("open")
+                                            .arg("-R")
+                                            .arg(&reveal)
+                                            .spawn();
+                                    },
+                                )),
+                        )
+                        .into_any_element()
+                }
                 Err(e) => div()
                     .text_xs()
                     .text_color(theme::warn())
@@ -816,23 +901,26 @@ impl BoardApp {
             };
             row = row.child(div().w(px(180.)).min_w_0().child(item));
         }
+        let head = if sent {
+            format!(
+                "手で貼る画像 {} 枚: GitHub の画面でコメント・説明を編集し、「（画像 n「名前」: …ここに貼ってください）」の印を、「コピー」で写した画像の貼り付け（⌘V）に置き換えてください（「Finder」で示した写しをドラッグしても貼れます）",
+                d.attachments.len()
+            )
+        } else {
+            format!(
+                "添付の画像 {} 枚（GitHub には上げません。承認すると、本文の attachment:<名前・番号> の位置〔無ければ末尾〕を「ここに貼ってください」の印にして送ります。送った後に、ここか PR の欄の「コピー」で GitHub の画面に貼ってください）",
+                d.attachments.len()
+            )
+        };
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_xs().text_color(theme::dim()).child(format!(
-                    "添付の画像 {} 枚（承認すると ccc2 が GitHub に上げて本文に埋めます。本文の attachment:<名前・番号> の位置、無ければ末尾）",
-                    d.attachments.len()
-                )))
+                .child(div().text_xs().text_color(theme::dim()).child(head))
                 .child(row)
-                .when_some(d.assets.as_ref(), |c, u| {
-                    c.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child(format!("上げた ref: {}", u.ref_name)),
-                    )
+                .when_some(d.assets.as_ref().filter(|u| u.has_ref()), |c, u| {
+                    c.child(div().text_xs().text_color(theme::dim()).child(u.label()))
                 })
                 .into_any_element(),
         )
@@ -1480,6 +1568,40 @@ impl BoardApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 「コピー」: 写しを確かめて PNG にし、クリップボードの画像にする。写しが変わっていれば断る。
+    #[test]
+    fn copy_image_puts_a_png_on_the_clipboard_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Board::open(&dir.path().join("board.db")).unwrap();
+        // JPEG（架空の 2×2 の画像）は PNG に直す
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(2, 2)
+            .write_to(&mut jpg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let src = dir.path().join("shot.jpg");
+        std::fs::write(&src, jpg.into_inner()).unwrap();
+        let a = b.store_asset(&src).unwrap();
+        let item = copy_image(&b, &a).unwrap();
+        match item.entries() {
+            [gpui::ClipboardEntry::Image(img)] => {
+                assert_eq!(img.format, gpui::ImageFormat::Png);
+                assert!(img.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            }
+            e => panic!("{e:?}"),
+        }
+        // PNG はそのまま
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(1, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        assert_eq!(clipboard_png("png", png.clone()).unwrap(), png);
+        // 写しが書き換わっていたら写さない
+        std::fs::write(b.asset_path(&a).unwrap(), b"\xFF\xD8\xFFother").unwrap();
+        let e = copy_image(&b, &a).unwrap_err();
+        assert!(e.contains("変わっています"), "{e}");
+    }
 
     /// 承認の窓の「削除」: 押した下書きだけが送らないになり、窓に出す下書きから消える。送った下書きは消せない。
     #[test]
