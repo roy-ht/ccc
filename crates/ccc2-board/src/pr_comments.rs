@@ -233,6 +233,8 @@ mod tests {
             author: String::new(),
             created_at: 0,
             updated_at: 0,
+            attachments: vec![],
+            assets: None,
         }
     }
 }

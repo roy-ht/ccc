@@ -613,6 +613,12 @@ impl<'a> Api<'a> {
         })
     }
 
+    /// JSON を POST して応答の JSON を返す（画像を上げる Git Data API など）。
+    pub fn post_json(&self, url: &str, body: &Value) -> Result<Value, ApiError> {
+        let (res, _) = self.send(Method::Post, url, Some(body.to_string()), None)?;
+        Self::parse(&res)
+    }
+
     /// 会話欄へコメントする。
     pub fn comment(&self, repo: &Repo, number: i64, body: &str) -> Result<Created, ApiError> {
         let (res, _) = self.send(

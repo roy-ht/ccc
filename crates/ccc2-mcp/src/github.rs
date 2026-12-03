@@ -27,9 +27,13 @@ fn worker_target(board: &Board, epic_id: i64) -> Option<(Feature, GithubSettings
     g.enabled.then_some((f, g))
 }
 
+/// 道具の引数 `attachments` の説明。
+const ATTACH_DESC: &str = "添付する画像のパスの配列（任意。png・jpg・jpeg・gif・webp、1 枚 10 MB・1 件 10 枚まで）。相対パスは作業ディレクトリ（Main session は Project のディレクトリ）から。読めるのは Project のディレクトリ（共有するディレクトリを含む）とその Project の Epic の作業ディレクトリの中だけ。置いたときに ccc2 が写しを取り、承認の窓に出す。本文の `attachment:<ファイルの名前>` か `attachment:<番号>`（1 から。例 `![前](attachment:before.png)`）を、承認の後に ccc2 が上げた画像の URL に置き換える。本文に書かなかった画像は末尾に足す";
+
 pub fn list(board: &Board, role: &Role) -> Vec<Value> {
     let s = |d: &str| json!({"type": "string", "description": d});
     let int = |d: &str| json!({"type": "integer", "description": d});
+    let atts = || json!({"type": "array", "items": {"type": "string"}, "description": ATTACH_DESC});
     match role {
         Role::Main => {
             if !any_enabled(board) {
@@ -68,6 +72,7 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
                         "title": s("PR のタイトル"),
                         "body": s("PR の説明（Markdown）"),
                         "draft": {"type": "boolean", "description": "draft の PR として作る（既定 false）"},
+                        "attachments": atts(),
                     }),
                     &["project", "feature", "title", "body"],
                 ),
@@ -112,18 +117,19 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
                         "thread": int("スレッドの番号（pr_threads の #）"),
                         "body": s("返信の本文（Markdown）"),
                         "resolve": {"type": "boolean", "description": "送った後にスレッドを解決済みにする（既定 false）"},
+                        "attachments": atts(),
                     }),
                     &["thread", "body"],
                 ));
                 v.push(tool(
                     "pr_comment_draft",
                     "PR の会話欄へのコメント（レビュー本体への返事・まとめ）の下書きを作る。送るのは、人間が画面で承認した後の ccc2。",
-                    json!({"body": s("本文（Markdown）")}),
+                    json!({"body": s("本文（Markdown）"), "attachments": atts()}),
                     &["body"],
                 ));
                 v.push(tool(
                     "pr_drafts",
-                    "この PR の下書きの一覧（状態・送った結果・人間の直しの求め）。",
+                    "この PR の下書きの一覧（状態・送った結果・人間の直しの求め・添付の画像と上げた ref）。",
                     json!({}),
                     &[],
                 ));
@@ -455,6 +461,21 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
             ids.join("・")
         ));
     }
+    let refs: Vec<String> = drafts
+        .iter()
+        .filter_map(|d| {
+            d.assets
+                .as_ref()
+                .map(|u| format!("{}（#{}）", u.ref_name, d.id))
+        })
+        .collect();
+    if !refs.is_empty() {
+        s.push_str(&format!(
+            "・画像を上げた ref {} 件（片付けは docs の「画像の添付」）: {}",
+            refs.len(),
+            refs.join("・")
+        ));
+    }
     if let Some(err) = r.as_ref().and_then(|r| r.error.as_deref()) {
         s.push_str(&format!("・⚠ {err}"));
     }
@@ -580,6 +601,8 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
         ));
     }
     let base = pr_base(board, &f)?;
+    let attachments = attachments(board, args, &p, None)?;
+    let n_att = attachments.len();
     let d = board
         .add_pr_draft(&NewPrDraft {
             feature_id: f.id,
@@ -589,6 +612,7 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
             base: Some(base.clone()),
             draft_pr: args["draft"].as_bool().unwrap_or(false),
             author: author.into(),
+            attachments,
             ..Default::default()
         })
         .map_err(e)?;
@@ -604,8 +628,16 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
         notify_main: false,
     });
     Ok(format!(
-        "{} → {base} の PR の下書き（#{}）を置きました。人間が画面の承認の窓で承認すると、ccc2 が push して PR を作り、{} をレビュー待ち（凍結）にします。人間に承認を頼んでください",
-        f.name, d.id, f.name
+        "{} → {base} の PR の下書き（#{}）を置きました{}。人間が画面の承認の窓で承認すると、ccc2 が push して{}PR を作り、{} をレビュー待ち（凍結）にします。人間に承認を頼んでください",
+        f.name,
+        d.id,
+        att_note(n_att),
+        if n_att > 0 {
+            "画像を上げて本文に埋め、"
+        } else {
+            ""
+        },
+        f.name
     ))
 }
 
@@ -863,17 +895,37 @@ fn drafts_text(board: &Board, f: &Feature) -> Result<String, String> {
             _ => "会話欄へのコメント".into(),
         };
         out.push(format!(
-            "- 下書き #{} {what} [{}]{}\n  {}",
+            "- 下書き #{} {what} [{}]{}\n  {}{}",
             d.id,
             d.state.label(),
             d.result
                 .as_deref()
                 .map(|r| format!(" {r}"))
                 .unwrap_or_default(),
-            d.body.replace('\n', "\n  ")
+            d.body.replace('\n', "\n  "),
+            assets_text(d)
         ));
     }
     Ok(out.join("\n"))
+}
+
+/// 下書きの添付の画像と、上げた ref（無ければ空）。
+pub fn assets_text(d: &PrDraft) -> String {
+    let mut s = String::new();
+    if !d.attachments.is_empty() {
+        s.push_str(&format!(
+            "\n  添付: {}",
+            d.attachments
+                .iter()
+                .map(|a| a.label())
+                .collect::<Vec<_>>()
+                .join("・")
+        ));
+    }
+    if let Some(up) = &d.assets {
+        s.push_str(&format!("\n  画像を上げた ref: {}", up.ref_name));
+    }
+    s
 }
 
 fn writable(board: &Board, epic_id: i64) -> Result<Feature, String> {
@@ -900,15 +952,19 @@ fn reply_draft(board: &Board, epic_id: i64, args: &Value, author: &str) -> Resul
         ));
     }
     let resolve = args["resolve"].as_bool().unwrap_or(false);
+    let body = arg_str(args, "body")?.to_string();
+    let attachments = worker_attachments(board, epic_id, args)?;
+    let n_att = attachments.len();
     let d = board
         .add_pr_draft(&NewPrDraft {
             feature_id: f.id,
             epic_id: Some(epic_id),
             kind: Some(DraftKind::Reply),
             thread_id: Some(tid),
-            body: arg_str(args, "body")?.to_string(),
+            body,
             resolve,
             author: author.into(),
+            attachments,
             ..Default::default()
         })
         .map_err(e)?;
@@ -918,8 +974,9 @@ fn reply_draft(board: &Board, epic_id: i64, args: &Value, author: &str) -> Resul
         ""
     };
     Ok(format!(
-        "スレッド #{tid} への返信の下書き #{} を置きました（人間が承認すると ccc2 が送ります）{warn}",
-        d.id
+        "スレッド #{tid} への返信の下書き #{} を置きました{}（人間が承認すると ccc2 が送ります）{warn}",
+        d.id,
+        att_note(n_att)
     ))
 }
 
@@ -930,18 +987,127 @@ fn comment_draft(
     author: &str,
 ) -> Result<String, String> {
     let f = writable(board, epic_id)?;
+    let body = arg_str(args, "body")?.to_string();
+    let attachments = worker_attachments(board, epic_id, args)?;
+    let n_att = attachments.len();
     let d = board
         .add_pr_draft(&NewPrDraft {
             feature_id: f.id,
             epic_id: Some(epic_id),
             kind: Some(DraftKind::Comment),
-            body: arg_str(args, "body")?.to_string(),
+            body,
             author: author.into(),
+            attachments,
             ..Default::default()
         })
         .map_err(e)?;
     Ok(format!(
-        "会話欄へのコメントの下書き #{} を置きました（人間が承認すると ccc2 が送ります）",
-        d.id
+        "会話欄へのコメントの下書き #{} を置きました{}（人間が承認すると ccc2 が送ります）",
+        d.id,
+        att_note(n_att)
     ))
+}
+
+/// 下書きを置いた答えに添える、添付の枚数。
+fn att_note(n: usize) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        format!("（画像 {n} 枚を添付。承認の窓に出ます）")
+    }
+}
+
+/// Epic Agent の `attachments`（相対パスは Epic の作業ディレクトリから）。
+fn worker_attachments(
+    board: &Board,
+    epic_id: i64,
+    args: &Value,
+) -> Result<Vec<ccc2_board::pr_assets::Attachment>, String> {
+    let epic = board.get_epic(epic_id).map_err(e)?;
+    let p = epic
+        .project_id
+        .map(|id| board.get_project(id))
+        .transpose()
+        .map_err(e)?
+        .ok_or("この Epic の Project が分かりません")?;
+    attachments(board, args, &p, Some(epic.effective_dir()))
+}
+
+/// 引数 `attachments` の画像を確かめて写す。読めるのは Project のディレクトリ（共有するディレクトリを含む）と、
+/// その Project の Epic の作業ディレクトリの中だけ。相対パスは `base`（無ければ Project のディレクトリ）から。
+pub fn attachments(
+    board: &Board,
+    args: &Value,
+    p: &Project,
+    base: Option<&str>,
+) -> Result<Vec<ccc2_board::pr_assets::Attachment>, String> {
+    let v = &args["attachments"];
+    if v.is_null() {
+        return Ok(vec![]);
+    }
+    let list = v
+        .as_array()
+        .ok_or("attachments は画像のパスの配列にしてください")?;
+    let paths: Vec<&str> = list
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if paths.len() != list.len() {
+        return Err("attachments は画像のパス（文字列）の配列にしてください".into());
+    }
+    if paths.len() > ccc2_board::pr_assets::ASSET_MAX_COUNT {
+        return Err(format!(
+            "添付する画像が多すぎます（1 件 {} 枚まで）",
+            ccc2_board::pr_assets::ASSET_MAX_COUNT
+        ));
+    }
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
+    if p.host.is_some() {
+        return Err("リモートの Project では画像を添付できません".into());
+    }
+    let mut roots: Vec<std::path::PathBuf> = vec![std::path::PathBuf::from(&p.dir)];
+    for ep in board.list_epics().map_err(e)? {
+        if ep.project_id == Some(p.id) {
+            roots.push(std::path::PathBuf::from(ep.effective_dir()));
+        }
+    }
+    let roots: Vec<std::path::PathBuf> = roots
+        .into_iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .collect();
+    let base = std::path::Path::new(base.unwrap_or(&p.dir));
+    let mut out: Vec<ccc2_board::pr_assets::Attachment> = vec![];
+    for s in paths {
+        let raw = std::path::Path::new(s);
+        let full = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            base.join(raw)
+        };
+        let real = std::fs::canonicalize(&full)
+            .map_err(|err| format!("画像がありません: {}（{err}）", full.display()))?;
+        if !roots.iter().any(|r| real.starts_with(r)) {
+            return Err(format!(
+                "画像 {} は Project のディレクトリ・Epic の作業ディレクトリの外なので添付できません",
+                full.display()
+            ));
+        }
+        let mut a = board.store_asset(&real).map_err(|err| match err {
+            Error::Invalid(m) => m,
+            other => other.to_string(),
+        })?;
+        a.source = full.to_string_lossy().into_owned();
+        if out.iter().any(|x| x.name == a.name) {
+            return Err(format!(
+                "同じ名前の画像が 2 つあります: {}（本文の attachment:<名前> で区別できないので、名前を変えてください）",
+                a.name
+            ));
+        }
+        out.push(a);
+    }
+    Ok(out)
 }

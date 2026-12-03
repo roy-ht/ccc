@@ -262,6 +262,11 @@ pub(crate) const LAYOUT: Layout = Layout {
              updated_at  INTEGER NOT NULL
          );
          CREATE INDEX plugin_requests_state ON plugin_requests(state);",
+        // 28: PR の下書きに添付する画像（pr_assets.rs・docs/ccc2-github-pr.md「画像の添付」）
+        //     attachments: 添付（JSON の配列。名前・sha256・大きさ・拡張子・元のパス）。写しは board.db の隣の pr-assets/
+        //     assets: 上げた結果（JSON。上げ方・ref・コミット・URL。上げる前は NULL）
+        "ALTER TABLE pr_drafts ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]';
+         ALTER TABLE pr_drafts ADD COLUMN assets TEXT;",
     ],
 };
 

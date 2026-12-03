@@ -355,10 +355,14 @@ pub struct PrDraft {
     pub author: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 添付する画像（写しは `Board::asset_path`）
+    pub attachments: Vec<crate::pr_assets::Attachment>,
+    /// 画像を上げた結果（上げる前は None）
+    pub assets: Option<crate::pr_assets::Uploaded>,
 }
 
 impl PrDraft {
-    const COLUMNS: &'static str = "id, feature_id, epic_id, kind, thread_id, title, body, resolve, base, draft_pr, state, result, author, created_at, updated_at";
+    const COLUMNS: &'static str = "id, feature_id, epic_id, kind, thread_id, title, body, resolve, base, draft_pr, state, result, author, created_at, updated_at, attachments, assets";
 
     fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(PrDraft {
@@ -377,6 +381,10 @@ impl PrDraft {
             author: r.get(12)?,
             created_at: r.get(13)?,
             updated_at: r.get(14)?,
+            attachments: serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or_default(),
+            assets: r
+                .get::<_, Option<String>>(16)?
+                .and_then(|s| serde_json::from_str(&s).ok()),
         })
     }
 }
@@ -393,6 +401,8 @@ pub struct NewPrDraft {
     pub base: Option<String>,
     pub draft_pr: bool,
     pub author: String,
+    /// 添付する画像（`Board::store_asset` で写したもの）
+    pub attachments: Vec<crate::pr_assets::Attachment>,
 }
 
 /// 承認した送信の頼み（`github.send:<feature_id>` の値）。
@@ -568,7 +578,14 @@ impl Board {
     /// 下書きを足す。返信は同じスレッドの開いている下書きがあれば書き直す。
     pub fn add_pr_draft(&self, d: &NewPrDraft) -> Result<PrDraft> {
         let body = d.body.trim();
-        if body.is_empty() && d.kind != Some(DraftKind::Create) {
+        if d.attachments.len() > crate::pr_assets::ASSET_MAX_COUNT {
+            return Err(Error::Invalid(format!(
+                "添付する画像が多すぎます（1 件 {} 枚まで）",
+                crate::pr_assets::ASSET_MAX_COUNT
+            )));
+        }
+        let atts = serde_json::to_string(&d.attachments).unwrap_or_else(|_| "[]".into());
+        if body.is_empty() && d.kind != Some(DraftKind::Create) && d.attachments.is_empty() {
             return Err(Error::Invalid("本文が空です".into()));
         }
         if body.chars().count() > DRAFT_MAX_CHARS {
@@ -592,7 +609,7 @@ impl Board {
         }) {
             self.conn.execute(
                 "UPDATE pr_drafts SET body = ?2, title = ?3, resolve = ?4, base = ?5, draft_pr = ?6, epic_id = COALESCE(?7, epic_id),
-                     state = 'draft', result = NULL, author = ?8, updated_at = ?9 WHERE id = ?1",
+                     state = 'draft', result = NULL, author = ?8, updated_at = ?9, attachments = ?10, assets = NULL WHERE id = ?1",
                 params![
                     found.id,
                     body,
@@ -602,14 +619,15 @@ impl Board {
                     d.draft_pr as i64,
                     d.epic_id,
                     d.author,
-                    now
+                    now,
+                    atts
                 ],
             )?;
             return self.get_pr_draft(found.id);
         }
         self.conn.execute(
-            "INSERT INTO pr_drafts (feature_id, epic_id, kind, thread_id, title, body, resolve, base, draft_pr, state, author, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'draft', ?10, ?11, ?11)",
+            "INSERT INTO pr_drafts (feature_id, epic_id, kind, thread_id, title, body, resolve, base, draft_pr, state, author, created_at, updated_at, attachments)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'draft', ?10, ?11, ?11, ?12)",
             params![
                 d.feature_id,
                 d.epic_id,
@@ -621,7 +639,8 @@ impl Board {
                 d.base,
                 d.draft_pr as i64,
                 d.author,
-                now
+                now,
+                atts
             ],
         )?;
         self.get_pr_draft(self.conn.last_insert_rowid())

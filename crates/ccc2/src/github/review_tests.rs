@@ -164,6 +164,7 @@ fn setup() -> (Env2, String, String, String) {
         var: Arc::new(|_: &str| None),
         pusher: push,
         relogin: Arc::new(NoRelogin),
+        uploader: Arc::new(ccc2_github::assets::HiddenRef),
         gap_ms: 0,
     };
     let hub = Hub::new(board, GithubAccount::default(), env, Default::default());

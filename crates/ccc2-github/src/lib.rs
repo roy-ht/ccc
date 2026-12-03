@@ -5,12 +5,14 @@
 //! - `api`: REST・GraphQL の読み書き（ETag の条件付きの読み・401 の取り直し・rate limit）
 //! - `ghtkn`: ghtkn の agent の確かめ・起動・unlock（pty）・device flow
 //! - `push`: その場限りの資格情報で git push する
+//! - `assets`: PR の本文・返信に埋める画像を上げる（既定は隠れた ref `refs/ccc/assets/<コミット>`）
 //!
 //! 決まり（3.5 章）: トークンは `Token` の中にだけ持ち、Debug・Display・エラーの文に出さない。
 //! 外のプロセスの標準エラーを残すときは `redact` で伏せる。通信は `http::Transport` を通す
 //! （ccc2 本体が HTTPS の実装を渡す。試験では録画した応答を返す）。
 
 pub mod api;
+pub mod assets;
 pub mod ghtkn;
 pub mod http;
 pub mod push;

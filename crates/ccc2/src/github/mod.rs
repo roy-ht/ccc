@@ -21,6 +21,7 @@ use ccc2_board::github::{GH_CREATE, GH_REFRESH, GH_SEND, GH_SETTLED, GH_SOURCE};
 use ccc2_board::pr_verdict::PrReview;
 use ccc2_board::*;
 use ccc2_github::api::{Api, ApiError, Auth, Etags};
+use ccc2_github::assets::{AssetFile, AssetUploader};
 use ccc2_github::push::{FetchSpec, PushSpec};
 use ccc2_github::remote::{Repo, parse_pr_url};
 use ccc2_github::source::{Ctx, Exec, SecretReader, SourceDef};
@@ -147,6 +148,8 @@ pub struct Env {
     pub var: EnvVar,
     pub pusher: Arc<dyn Pusher>,
     pub relogin: Arc<dyn Relogin>,
+    /// 下書きに添付した画像の上げ方（既定は隠れた ref。見えないときなどは別の実装に差し替える）
+    pub uploader: Arc<dyn AssetUploader>,
     /// 送る間の待ち（試験では 0）
     pub gap_ms: u64,
 }
@@ -162,6 +165,7 @@ impl Env {
             var: Arc::new(|k: &str| std::env::var(k).ok()),
             pusher: Arc::new(GitPusher),
             relogin: Arc::new(GhtknRelogin),
+            uploader: Arc::new(ccc2_github::assets::HiddenRef),
             gap_ms: SEND_GAP_MS,
         }
     }
@@ -1301,11 +1305,17 @@ impl Hub {
                 let cid = t
                     .first_comment_id()
                     .ok_or("スレッドの先頭のコメントが分かりません")?;
+                let body = self.body_with_assets(g, repo, d, now)?;
                 let c = self
-                    .with_api(g, now, |api| api.reply(repo, n, cid, &d.body))
+                    .with_api(g, now, |api| api.reply(repo, n, cid, &body))
                     .map_err(|e| e.to_string())?;
+                self.keep_sent_body(d, &body);
                 let _ = self.board.bump_pr_thread_notified(tid);
-                let mut text = format!("スレッド #{tid} に返信しました {}", c.url);
+                let mut text = format!(
+                    "スレッド #{tid} に返信しました {}{}",
+                    c.url,
+                    self.assets_note(d.id)
+                );
                 if d.resolve {
                     if !t.can_resolve {
                         text.push_str("。このトークンでは解決できないので、解決は送っていません");
@@ -1328,13 +1338,78 @@ impl Hub {
                 Ok(text)
             }
             DraftKind::Comment => {
+                let body = self.body_with_assets(g, repo, d, now)?;
                 let c = self
-                    .with_api(g, now, |api| api.comment(repo, n, &d.body))
+                    .with_api(g, now, |api| api.comment(repo, n, &body))
                     .map_err(|e| e.to_string())?;
-                Ok(format!("会話欄にコメントしました {}", c.url))
+                self.keep_sent_body(d, &body);
+                Ok(format!(
+                    "会話欄にコメントしました {}{}",
+                    c.url,
+                    self.assets_note(d.id)
+                ))
             }
             DraftKind::Create => Err("PR の作成は別の頼みで送ります".into()),
         }
+    }
+
+    /// 下書きに添付した画像を上げ、URL を埋めた本文を返す（画像が無ければ本文のまま）。
+    /// 写しを読み直して承認したときの中身（sha256）と同じかを確かめてから上げる。前に上げていれば（送り直し）上げ直さない。
+    /// 上げられなければ Err（本文も送らない）。
+    fn body_with_assets(
+        &mut self,
+        g: &GithubSettings,
+        repo: &Repo,
+        d: &PrDraft,
+        now: i64,
+    ) -> Result<String, String> {
+        if d.attachments.is_empty() {
+            return Ok(d.body.clone());
+        }
+        let up = match &d.assets {
+            Some(u) if u.urls.len() == d.attachments.len() => u.clone(),
+            _ => {
+                let mut files = vec![];
+                for (i, a) in d.attachments.iter().enumerate() {
+                    let bytes = self.board.read_asset(a).map_err(board_err)?;
+                    files.push(AssetFile {
+                        name: pr_assets::upload_name(i, a),
+                        bytes,
+                    });
+                }
+                let msg = format!("ccc2: PR に添付する画像（下書き #{}）", d.id);
+                let uploader = self.env.uploader.clone();
+                let r = self
+                    .with_api(g, now, |api| Ok(uploader.upload(api, repo, &files, &msg)))
+                    .map_err(|e| format!("画像を上げられませんでした: {e}"))??;
+                let up = pr_assets::Uploaded {
+                    method: r.method,
+                    ref_name: r.ref_name,
+                    commit: r.commit,
+                    urls: r.urls,
+                };
+                let _ = self.board.set_pr_draft_assets(d.id, &up);
+                up
+            }
+        };
+        Ok(pr_assets::embed(&d.body, &d.attachments, &up.urls))
+    }
+
+    /// 送った本文（画像の URL を埋めたもの）を下書きに残す（会話欄の「ccc2 が送った」の見分けに使う）。
+    fn keep_sent_body(&self, d: &PrDraft, body: &str) {
+        if body != d.body {
+            let _ = self.board.set_pr_draft_sent_body(d.id, body);
+        }
+    }
+
+    /// 送った結果に添える、画像を上げた ref（無ければ空）。
+    fn assets_note(&self, id: i64) -> String {
+        self.board
+            .get_pr_draft(id)
+            .ok()
+            .and_then(|d| d.assets)
+            .map(|u| format!("（画像 {} 枚を上げた ref: {}）", u.urls.len(), u.ref_name))
+            .unwrap_or_default()
     }
 
     /// トークンを取って `f` に渡す（push 用）。
@@ -1468,6 +1543,8 @@ impl Hub {
             .pusher
             .head(std::path::Path::new(&f.repo), &f.name)
             .ok_or_else(|| format!("手元に {} がありません", f.name))?;
+        // 画像は push の前に上げる（上げられなければ push もしない）
+        let body = self.body_with_assets(&g, &repo, d, now)?;
         let spec = PushSpec {
             dir: f.repo.clone().into(),
             url: repo.https_url(),
@@ -1479,9 +1556,10 @@ impl Hub {
             .map_err(|e| format!("push できません: {e}"))?;
         let c = self
             .with_api(&g, now, |api| {
-                api.create_pull(&repo, &f.name, &base, &d.title, &d.body, d.draft_pr)
+                api.create_pull(&repo, &f.name, &base, &d.title, &body, d.draft_pr)
             })
             .map_err(|e| e.to_string())?;
+        self.keep_sent_body(d, &body);
         let number = c.number.ok_or("PR の番号が返りませんでした")?;
         // 番号はアカウント共通の印にも書く（印の中で書かないと、次の見回りで印に戻される）
         ccc2_mcp::features::set_pr(&self.board, &p, &f, Some(&c.url), Some(number))?;
@@ -1489,8 +1567,10 @@ impl Hub {
         let frozen = ccc2_mcp::features::mark_in_review(&self.board, &p, &f)?;
         let _ = local;
         Ok(format!(
-            "{} → {base} の PR #{number} を作りました {}。{frozen}",
-            f.name, c.url
+            "{} → {base} の PR #{number} を作りました {}{}。{frozen}",
+            f.name,
+            c.url,
+            self.assets_note(d.id)
         ))
     }
 
@@ -1748,4 +1828,12 @@ fn changes_todo(r: &ReadResult) -> String {
         todo.push("必要なら人間に伝えてください");
     }
     todo.join("。")
+}
+
+/// Task Board の誤りを、人に見せる文にする（「invalid: 」などの頭を付けない）。
+fn board_err(e: ccc2_board::Error) -> String {
+    match e {
+        ccc2_board::Error::Invalid(m) | ccc2_board::Error::NotFound(m) => m,
+        other => other.to_string(),
+    }
 }

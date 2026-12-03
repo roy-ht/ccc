@@ -533,6 +533,7 @@ impl BoardApp {
                 )))
                 .child(div().child(format!("タイトル: {}", d.title)))
                 .child(div().p_2().rounded_md().bg(theme::card()).child(if d.body.is_empty() { "（説明なし）".to_string() } else { d.body.clone() }))
+                .when_some(self.attachments_view(d), |c, a| c.child(a))
                 .when_some(d.result.clone(), |c, r| c.child(div().text_color(theme::danger()).child(r)))
                 .child(note("承認すると、ccc2 がブランチを origin へ push して PR を作り、このブランチをレビュー待ち（凍結）にします"))
                 .child(
@@ -661,6 +662,7 @@ impl BoardApp {
                             c.child(div().text_color(theme::dim()).child(first))
                         })
                         .child(div().child(format!("下書き: {}", d.body)))
+                        .when_some(self.attachments_view(d), |c, a| c.child(a))
                         .when_some(d.result.clone(), |c, r| {
                             c.child(div().text_color(theme::danger()).child(r))
                         }),
@@ -789,6 +791,51 @@ impl BoardApp {
                 }),
             )));
         card.into_any_element()
+    }
+
+    /// 下書きに添付した画像（承認の窓）。縮小の画像（押すと原寸）・名前・大きさと、上げた ref を出す。添付が無ければ None。
+    fn attachments_view(&self, d: &PrDraft) -> Option<AnyElement> {
+        if d.attachments.is_empty() {
+            return None;
+        }
+        let mut row = div().flex().flex_wrap().items_start().gap_2();
+        for (i, a) in d.attachments.iter().enumerate() {
+            let label = format!("{}. {}", i + 1, a.label());
+            let item: AnyElement = match self.board.asset_path(a) {
+                Ok(path) => crate::ui::image_view::thumb(
+                    SharedString::from(format!("gh-att-{}-{i}", d.id)),
+                    &path,
+                    &label,
+                    120.,
+                ),
+                Err(e) => div()
+                    .text_xs()
+                    .text_color(theme::warn())
+                    .child(format!("{label}: {e}"))
+                    .into_any_element(),
+            };
+            row = row.child(div().w(px(180.)).min_w_0().child(item));
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(theme::dim()).child(format!(
+                    "添付の画像 {} 枚（承認すると ccc2 が GitHub に上げて本文に埋めます。本文の attachment:<名前・番号> の位置、無ければ末尾）",
+                    d.attachments.len()
+                )))
+                .child(row)
+                .when_some(d.assets.as_ref(), |c, u| {
+                    c.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(format!("上げた ref: {}", u.ref_name)),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     /// 承認の窓の下書きのカードの「削除」: その下書きだけを送らない（取り下げ）にする。

@@ -174,6 +174,50 @@ ghtkn の取り方を使う Project があると、ブランチの画面の上�
 - **stacked PR**: 子のフィーチャーブランチの PR の base は親のブランチ。親の PR がまだ無ければ断る（親から先に作る）
 - PR のマージ: ccc2 が読み直し・polling でマージに気づくと、人間の pull を待たずに片付ける（下の「マージの片付け」）。クローズ（マージなし）は Main session に知らせる
 
+### 画像の添付
+
+PR の作成（`pr_create`）・スレッドへの返信（`pr_reply_draft`）・会話欄のコメント（`pr_comment_draft`）の下書きに、手元の画像を添付できる
+（変えた画面の前後のスクリーンショットなど）。送るのは今までどおり、人間が承認の窓で承認した後の ccc2 だけ。
+
+- **指し方**: 道具の `attachments` に画像のパスを並べる（1 件 10 枚まで・1 枚 10 MB まで・png / jpg / jpeg / gif / webp。中身の頭も確かめる）。
+  相対パスは、Epic Agent なら作業ディレクトリ、Main session なら Project のディレクトリから。読めるのは Project のディレクトリ（共有するディレクトリを含む）と、
+  その Project の Epic の作業ディレクトリの中だけ（外のファイル・`..` で出るものは断る）
+- **写し**: 下書きを置くときに、画像を Task Board の隣（`<アカウント>/pr-assets/<sha256>.<拡張子>`）へ写して sha256 を覚える。承認の窓はこの写しを見せ、
+  送るときも写しを読み直して sha256 を確かめる（承認したものと送るものを同じにする。worktree を片付けても消えない）
+- **本文での位置**: 本文に `![前](attachment:before.png)` のように `attachment:<ファイルの名前>` か `attachment:<番号>`（1 から）を書くと、そこを上げた画像の URL に置き換える。
+  本文に出てこない画像は、本文の末尾に `![名前](URL)` で足す
+- **承認の窓**: 下書きのカードに添付の縮小の画像（押すと原寸）と、名前・大きさを出す
+- **送るとき**: 画像を上げ（下の「上げ方」）→ URL を埋めた本文で PR を作る・返信する・コメントする。上げられなければ本文も送らず「送れなかった」にして理由を残す。
+  上げた ref・コミット・URL は下書きに記録し（送り直しでは上げ直さない）、送った本文は URL を埋めたものに書き換える（会話欄の「ccc2 が送った」の見分けのため）。
+  送った知らせと `pr_status`・`pr_drafts` に、上げた ref が出る
+
+**上げ方**（`crates/ccc2-github/src/assets.rs` の `AssetUploader`。既定は `HiddenRef`）: GitHub の公式の API には、PR の説明欄へのドラッグと同じ
+画像のアップロードの口が無い（`user-attachments` はブラウザのセッションが要り、トークンでは使えない）。候補を比べて、次を選んだ。
+
+| 候補 | 履歴・一覧を汚さない | private で見える | 権限 | 片付け | 判定 |
+|---|---|---|---|---|---|
+| **隠れた ref**: Git Data API（blobs → trees → commits）で親の無いコミットに画像だけを入れ、`refs/ccc/assets/<コミット>` を作る。本文には `https://github.com/<owner>/<repo>/blob/<コミット>/<名前>?raw=true` | ◎ ブランチ・タグの外。clone でも取られない | ○ 見込み（github.com を通るので、読める人だけ） | Contents: write | ref を消す | **採用** |
+| 見えるブランチ（`ccc-assets` など）にコミット | △ ブランチの一覧に出る | ◎ | Contents: write | ブランチのファイルを消す | 隠れた ref が使えないときの替え |
+| リリースの添付 | × タグ・リリースができる | △ draft のリリースの添付は表示に認証が要る | Contents: write | リリースを消す | 不採用 |
+| 説明欄のドラッグの口（user-attachments） | ◎ | ◎ | ブラウザのセッション | 不要 | トークンでは使えない |
+
+- REST だけなので git の push も手元のリポジトリも要らず、試験は録画した応答で書ける。同じ中身を上げ直すと同じコミット・同じ ref になる（既にあれば 422 をそのまま使う）
+- ref を作れない（GitHub が `refs/heads`・`refs/tags` の外の ref を断るなど）ときは、理由を出して本文を送らない
+- **未確かめ**: 本物の GitHub で、(1) `refs/ccc/assets/…` の ref を作れること、(2) private のリポジトリでレビューする人に画像が見えること、はまだ確かめていない。
+  見えなかったときは、`AssetUploader` を見えるブランチに上げる実装に替える（`Hub` に渡す上げ方を差し替えるだけで、下書き・承認・本文の埋め込みは変わらない）
+- 返信・コメントだけを入れた Project でトークンに Contents: write が無いと、画像は上げられない（「Contents: write が要ります」と出して送らない）
+
+**確かめ方**: 試験は `cargo test -p ccc2-board pr_assets`・`-p ccc2-github hidden_ref`・`-p ccc2-mcp attachments`・`-p ccc2 github::tests::`（画像の名前の付いたもの。GitHub は録画した応答）。
+承認の窓の見た目は、Project の共有するディレクトリの `.shared/epic-183/gh/` の `setup.sh`・`shots.sh`（架空の下書きに撮った画面を添付して承認の窓を撮る）。
+
+**片付け**: ccc2 は上げた画像を自動では消さない。上げた ref は、送った知らせ・`pr_status`（Main session）・`pr_drafts`（Epic Agent）に出る。
+PR を閉じた後などに消すときは、人間が手元で次を行う（消すと、その画像を埋めたコメント・説明の画像は表示されなくなる）。
+
+```sh
+git ls-remote origin 'refs/ccc/assets/*'              # 上げた ref の一覧
+git push origin --delete refs/ccc/assets/<コミット>   # 1 つ消す
+```
+
 ### マージの片付け
 
 1. ccc2 がトークンで GitHub から分岐元（PR の base）を `refs/ccc/<board-id>/github/<分岐元>` に取ってくる（取れなければ 1 度だけ知らせ、polling の間隔ごとにやり直す）
@@ -206,8 +250,10 @@ Slack・macOS の通知には中身（ブランチ・PR・取り方の名前）�
 | `crates/ccc2-github/` | トークンの取り方（`source.rs`）・メモリの覚え（`tokens.rs`）・REST/GraphQL（`api.rs`。ETag・401 とトークンの取り消しの 403 の取り直し・rate limit と権限の見分け）・ghtkn（`ghtkn.rs`。STATUS・pty の unlock・device flow の読み取り）・push（`push.rs`）。通信は `http::Transport` を通す（試験は `Recorded`） |
 | `crates/ccc2-relay/src/fetch.rs` | HTTPS の要求を 1 回送る（hyper ＋ rustls。https だけ・リダイレクトを追わない・本文の上限） |
 | `crates/ccc2-board/src/pr_verdict.rs` | レビューの判定のまとめ（人ごとの最新の判定・前に読んだときから増えた・変わったレビュー） |
+| `crates/ccc2-board/src/pr_assets.rs` | 下書きの添付の画像（移行の手順 28: `pr_drafts.attachments`・`pr_drafts.assets`）。写し（`pr-assets/<sha256>.<拡張子>`）・形式と大きさの確かめ・sha256 の確かめ直し・本文への埋め込み（`embed`） |
+| `crates/ccc2-github/src/assets.rs` | 画像の上げ方（`AssetUploader`。既定の `HiddenRef` は Git Data API で親の無いコミットと `refs/ccc/assets/<コミット>` を作る） |
 | `crates/ccc2-board/src/github.rs` | 移行の手順 23 の表: `projects.github`（設定の JSON）・`pr_reads`（読んだ PR）・`pr_threads`（ccc2 の中の番号・`notified`）・`pr_drafts`（下書き。`approved` は `approve_pr_drafts` だけ）。meta の頼み `github.refresh:`・`github.send:`・`github.create:` と取り方の状態 `github.source:` |
-| `crates/ccc2-mcp/src/github.rs` | 道具（Main: `pr_status`・`pr_comments`〔本文は `github_comments.rs`〕・`pr_refresh`・`pr_create`・`pr_draft_withdraw`。Epic Agent〔review_fix・連携を入れた Project だけ〕: `pr_threads`・`pr_reviews`・`pr_reply_draft`・`pr_comment_draft`・`pr_drafts`・`pr_draft_withdraw`〔この Epic が置いた、まだ送っていない下書きだけ〕）。`epic_create` の `pr_threads` は `epic.pr_threads:<番号>` に置く |
+| `crates/ccc2-mcp/src/github.rs` | 道具（`pr_create`・`pr_reply_draft`・`pr_comment_draft` の `attachments` は読める場所を確かめて写す。Main: `pr_status`・`pr_comments`〔本文は `github_comments.rs`〕・`pr_refresh`・`pr_create`・`pr_draft_withdraw`。Epic Agent〔review_fix・連携を入れた Project だけ〕: `pr_threads`・`pr_reviews`・`pr_reply_draft`・`pr_comment_draft`・`pr_drafts`・`pr_draft_withdraw`〔この Epic が置いた、まだ送っていない下書きだけ〕）。`epic_create` の `pr_threads` は `epic.pr_threads:<番号>` に置く |
 | `crates/ccc2/src/github/mod.rs` | アカウントごとのスレッド `Hub`（1 秒ごと）: 読み直しの頼み・polling・承認した送信・PR の作成・接続の確かめ。`workspace.rs` で起こす |
 | `crates/ccc2/src/github/ghtkn.rs` | ghtkn の agent の見張り（アカウント共通のスレッド）・起動・起動し直し・unlock・ログイン |
 | `crates/ccc2/src/ui/app/github.rs` | PR の欄・承認の窓・PR を作る欄・Project の編集の GitHub の欄・ghtkn の帯と窓 |

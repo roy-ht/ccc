@@ -1142,3 +1142,176 @@ fn relogin_stops_when_revoke_fails_and_hides_tokens() {
         "revoke example-app\n"
     );
 }
+
+/// 画像を上げる試験の応答（blobs ×n → trees → commits → refs）。
+fn asset_replies(t: &Recorded, r: &Repo, n: usize, refs: Response) {
+    for i in 0..n {
+        t.reply(
+            Method::Post,
+            &r.rest("/git/blobs"),
+            Response::json(201, &format!(r#"{{"sha":"b{i}"}}"#), &[]),
+        );
+    }
+    t.reply(
+        Method::Post,
+        &r.rest("/git/trees"),
+        Response::json(201, r#"{"sha":"t1"}"#, &[]),
+    );
+    t.reply(
+        Method::Post,
+        &r.rest("/git/commits"),
+        Response::json(201, r#"{"sha":"c0ffee1234567890"}"#, &[]),
+    );
+    t.reply(Method::Post, &r.rest("/git/refs"), refs);
+}
+
+#[test]
+fn hidden_ref_uploads_images_as_an_orphan_commit() {
+    use crate::assets::{AssetFile, AssetUploader, HiddenRef};
+    let r = repo();
+    let t = Recorded::new();
+    asset_replies(
+        &t,
+        &r,
+        2,
+        Response::json(201, r#"{"ref":"refs/ccc/assets/c0ffee1234567890"}"#, &[]),
+    );
+    let auth = FakeAuth::new(&[TOKEN]);
+    let etags = Etags::new();
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
+    let files = vec![
+        AssetFile {
+            name: "1-before.png".into(),
+            bytes: b"\x89PNG\r\n\x1a\nA".to_vec(),
+        },
+        AssetFile {
+            name: "2-after_x.png".into(),
+            bytes: b"\x89PNG\r\n\x1a\nB".to_vec(),
+        },
+    ];
+    let up = HiddenRef.upload(&api, &r, &files, "msg").unwrap();
+    assert_eq!(up.ref_name, "refs/ccc/assets/c0ffee1234567890");
+    assert_eq!(up.commit, "c0ffee1234567890");
+    assert_eq!(
+        up.urls,
+        vec![
+            "https://github.com/example-org/example-repo/blob/c0ffee1234567890/1-before.png?raw=true",
+            "https://github.com/example-org/example-repo/blob/c0ffee1234567890/2-after_x.png?raw=true",
+        ]
+    );
+    let sent = t.sent();
+    assert_eq!(sent.len(), 5);
+    assert!(sent.iter().all(|s| s.authorized));
+    // blob は base64 で送る
+    let b0: serde_json::Value = serde_json::from_str(sent[0].body.as_deref().unwrap()).unwrap();
+    assert_eq!(b0["encoding"], "base64");
+    assert_eq!(b0["content"], "iVBORw0KGgpB");
+    // tree は 2 つのファイル・commit は親が無い・ref は隠れた名前
+    let tree: serde_json::Value = serde_json::from_str(sent[2].body.as_deref().unwrap()).unwrap();
+    assert_eq!(tree["tree"][1]["path"], "2-after_x.png");
+    assert_eq!(tree["tree"][1]["sha"], "b1");
+    assert!(tree.get("base_tree").is_none());
+    let commit: serde_json::Value = serde_json::from_str(sent[3].body.as_deref().unwrap()).unwrap();
+    assert_eq!(commit["parents"], serde_json::json!([]));
+    assert_eq!(commit["tree"], "t1");
+    let rf: serde_json::Value = serde_json::from_str(sent[4].body.as_deref().unwrap()).unwrap();
+    assert_eq!(rf["ref"], "refs/ccc/assets/c0ffee1234567890");
+    // 書く要求だけ（作業のブランチ・タグには触れない）
+    assert!(sent.iter().all(|s| !s.url.contains("/git/refs/heads")));
+}
+
+#[test]
+fn hidden_ref_failures_are_explained() {
+    use crate::assets::{AssetFile, AssetUploader, HiddenRef};
+    let r = repo();
+    let file = || {
+        vec![AssetFile {
+            name: "a.png".into(),
+            bytes: b"x".to_vec(),
+        }]
+    };
+    let auth = FakeAuth::new(&[TOKEN]);
+    let etags = Etags::new();
+    // 同じ中身の ref がもうある（前に上げた）: そのまま使う
+    let t = Recorded::new();
+    asset_replies(
+        &t,
+        &r,
+        1,
+        Response::json(422, r#"{"message":"Reference already exists"}"#, &[]),
+    );
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
+    let up = HiddenRef.upload(&api, &r, &file(), "m").unwrap();
+    assert_eq!(up.ref_name, "refs/ccc/assets/c0ffee1234567890");
+    // refs/heads・refs/tags の外の ref を断られた: 理由を出す
+    let t = Recorded::new();
+    asset_replies(
+        &t,
+        &r,
+        1,
+        Response::json(422, r#"{"message":"Reference name is invalid"}"#, &[]),
+    );
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
+    let e = HiddenRef.upload(&api, &r, &file(), "m").unwrap_err();
+    assert!(e.contains("refs/ccc/assets/c0ffee1234567890"), "{e}");
+    assert!(e.contains("Reference name is invalid"), "{e}");
+    assert!(e.contains("見えるブランチ"), "{e}");
+    // 権限が足りない: Contents: write が要ることを添える
+    let t = Recorded::new();
+    t.reply(
+        Method::Post,
+        &r.rest("/git/blobs"),
+        Response::json(
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#,
+            &[("x-accepted-github-permissions", "contents=write")],
+        ),
+    );
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
+    let e = HiddenRef.upload(&api, &r, &file(), "m").unwrap_err();
+    assert!(e.contains("Contents: write"), "{e}");
+    assert_eq!(t.sent().len(), 1);
+    // `/` を含む名前は上げない
+    let t = Recorded::new();
+    let api = Api {
+        transport: &t,
+        auth: &auth,
+        etags: &etags,
+        now_ms: 0,
+    };
+    let bad = vec![AssetFile {
+        name: "../a.png".into(),
+        bytes: vec![1],
+    }];
+    assert!(HiddenRef.upload(&api, &r, &bad, "m").is_err());
+    assert!(t.sent().is_empty());
+}
+
+#[test]
+fn blob_urls_follow_the_host_and_escape_names() {
+    let ghes = Repo::parse_slug("ghe.example.invalid", "org/repo").unwrap();
+    assert_eq!(
+        crate::assets::blob_url(&ghes, "abc1234", "1-a b.png"),
+        "https://ghe.example.invalid/org/repo/blob/abc1234/1-a%20b.png?raw=true"
+    );
+}

@@ -672,3 +672,172 @@ fn pr_comments_cuts_long_lists_to_gists_and_reads_one_in_full() {
     );
     assert!(!err && t.contains(&body(29)) && !t.contains("残り"), "{t}");
 }
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000IHDR";
+
+#[test]
+fn drafts_take_image_attachments_only_from_the_project_and_its_worktrees() {
+    let s = setup();
+    let b = Board::open(&s.path).unwrap();
+    // 本物のディレクトリ: Project・Epic の worktree・外
+    let proj = s._dir.path().join("proj");
+    let wt = s._dir.path().join("wt");
+    let outside = s._dir.path().join("outside");
+    for d in [&proj, &wt, &outside, &proj.join(".shared")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(proj.join(".shared/before.png"), PNG).unwrap();
+    std::fs::write(wt.join("after.png"), PNG).unwrap();
+    std::fs::write(outside.join("secret.png"), PNG).unwrap();
+    std::fs::write(wt.join("notes.txt"), "x").unwrap();
+    b.update_project(
+        s.pid,
+        &NewProject {
+            name: "p".into(),
+            dir: proj.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    enable(&b, s.pid, |g| {
+        g.replies = true;
+        g.create_pr = true;
+    });
+    b.set_feature_pr(s.feat, None, Some(19)).unwrap();
+    b.set_feature_state(s.feat, FeatureState::InReview, Some("abc"))
+        .unwrap();
+    let epic = b
+        .create_epic(&NewEpic {
+            project_id: Some(s.pid),
+            base_branch: Some("feat/a".into()),
+            review_fix: true,
+            ..NewEpic::new("直す", "PR の指摘を直す")
+        })
+        .unwrap();
+    b.set_epic_workdir(epic.id, wt.to_str().unwrap(), Some("x"), None)
+        .unwrap();
+    let w = server(
+        Board::open(&s.path).unwrap(),
+        Role::Worker { epic_id: epic.id },
+    );
+    // 作業ディレクトリからの相対パスと、Project の共有するディレクトリの絶対パス
+    let (err, t) = call(
+        &w,
+        "pr_comment_draft",
+        json!({"body": "前後です: ![後](attachment:2)", "attachments": [proj.join(".shared/before.png"), "after.png"]}),
+    );
+    assert!(!err, "{t}");
+    assert!(t.contains("画像 2 枚を添付"), "{t}");
+    let d = w.board.list_pr_drafts(s.feat).unwrap().pop().unwrap();
+    assert_eq!(
+        d.attachments
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["before.png", "after.png"]
+    );
+    // 写しが Task Board の隣にある（worktree を片付けても消えない）
+    for a in &d.attachments {
+        assert!(w.board.asset_path(a).unwrap().exists());
+    }
+    let (_, t) = call(&w, "pr_drafts", json!({}));
+    assert!(
+        t.contains("添付: before.png（16 B）・after.png（16 B）"),
+        "{t}"
+    );
+    // 外・`..` で出る・画像でない・無いファイルは断る（下書きは増えない）
+    let n = w.board.list_pr_drafts(s.feat).unwrap().len();
+    for (bad, why) in [
+        (json!([outside.join("secret.png")]), "外なので"),
+        (json!(["../outside/secret.png"]), "外なので"),
+        (json!(["notes.txt"]), "添付できる画像は"),
+        (json!(["nothing.png"]), "画像がありません"),
+        (json!("after.png"), "配列"),
+        (
+            json!(["after.png", proj.join(".shared/before.png"), "after.png"]),
+            "同じ名前",
+        ),
+    ] {
+        let (err, t) = call(
+            &w,
+            "pr_comment_draft",
+            json!({"body": "x", "attachments": bad}),
+        );
+        assert!(err && t.contains(why), "{bad}: {t}");
+    }
+    assert_eq!(w.board.list_pr_drafts(s.feat).unwrap().len(), n);
+    // 返信にも付けられる
+    let tid = b
+        .sync_pr_threads(
+            s.feat,
+            &[ThreadIn {
+                node_id: "T1".into(),
+                path: "a.rs".into(),
+                line: Some(1),
+                resolved: false,
+                outdated: false,
+                can_reply: true,
+                can_resolve: true,
+                diff_hunk: String::new(),
+                comments: json!([{"id": 1, "author": "r", "body": "b", "created_at": "t"}]),
+            }],
+        )
+        .unwrap()[0];
+    let (err, t) = call(
+        &w,
+        "pr_reply_draft",
+        json!({"thread": tid, "body": "直しました", "attachments": ["after.png"]}),
+    );
+    assert!(!err && t.contains("画像 1 枚"), "{t}");
+    // 上げた ref は pr_status（Main）・pr_drafts（Epic Agent）に出る
+    b.set_pr_draft_assets(
+        d.id,
+        &ccc2_board::pr_assets::Uploaded {
+            method: "hidden_ref".into(),
+            ref_name: "refs/ccc/assets/c0ffee".into(),
+            commit: "c0ffee".into(),
+            urls: vec!["U1".into(), "U2".into()],
+        },
+    )
+    .unwrap();
+    let (_, t) = call(&w, "pr_drafts", json!({}));
+    assert!(
+        t.contains("画像を上げた ref: refs/ccc/assets/c0ffee"),
+        "{t}"
+    );
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    let (_, t) = call(
+        &main,
+        "pr_status",
+        json!({"project": "p", "feature": "feat/a"}),
+    );
+    assert!(t.contains("画像を上げた ref 1 件"), "{t}");
+    assert!(t.contains("refs/ccc/assets/c0ffee（#"), "{t}");
+    // Main の pr_create: 相対パスは Project のディレクトリから。Epic の worktree の絶対パスも読める
+    let other = b
+        .add_feature(&NewFeature {
+            project_id: Some(s.pid),
+            repo: proj.to_string_lossy().into_owned(),
+            name: "feat/c".into(),
+            parent_id: Some(s.trunk),
+            ..Default::default()
+        })
+        .unwrap();
+    let (err, t) = call(
+        &main,
+        "pr_create",
+        json!({"project": "p", "feature": "feat/c", "title": "C", "body": "画面",
+               "attachments": [".shared/before.png", wt.join("after.png")]}),
+    );
+    assert!(!err, "{t}");
+    assert!(
+        t.contains("画像 2 枚") && t.contains("画像を上げて本文に埋め"),
+        "{t}"
+    );
+    assert_eq!(
+        main.board.list_pr_drafts(other.id).unwrap()[0]
+            .attachments
+            .len(),
+        2
+    );
+}

@@ -992,6 +992,7 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
 - 新しいレビュー（スレッド・承認・変更の求め）に ccc2 が気づくと（polling を入れた Project）、[ccc] で知らせが来ます。「直す指摘があります」とあり、自動で起こす設定なら、知らせのとおり epic_create(feature=<ブランチ>, review_fix=true, pr_threads=[…]) でレビュー対応の Epic を起こします。そうでなければ人間に確かめます。
 - review_fix の Epic Agent は、直したうえで返信の下書き（pr_reply_draft・pr_comment_draft）を置きます。送るのは、人間が画面の承認の窓で承認した後の ccc2 です（push も含められます）。送った結果は [ccc] で知らせが来ます。
 - まだ送っていない下書き（返信・会話欄のコメント・PR の作成）が要らなくなったら、pr_draft_withdraw(draft=<番号>, reason) で 1 件ずつ取り消します（送らないにし、人間の承認の窓から消えます）。使うのは、Epic Agent が書き直して古い下書きが残ったとき（会話欄のコメントは書き直しても前のものが残ります）、人間が「#7 を消して」と頼んだとき、PR の作成をやめたときです。下書きの番号は pr_status の「承認待ちの下書き」に出ます。承認済み（送っている途中）・送った下書きは取り消せません。人間も承認の窓の下書きごとの「削除」で消せます。
+- 画像の添付: pr_create に attachments=[画像のパス…]（png・jpg・jpeg・gif・webp、1 枚 10 MB・10 枚まで。Project のディレクトリか、その Project の Epic の作業ディレクトリの中）を渡すと、画面の前後のスクリーンショットなどを PR の説明に付けられます。本文に `![前](attachment:before.png)` のように attachment:<ファイルの名前> か attachment:<番号>（1 から）を書くと、そこに埋まります（書かなかった画像は末尾に足します）。置いたときに ccc2 が写しを取り、承認の窓に出します。承認の後に ccc2 が GitHub の隠れた ref（refs/ccc/assets/<コミット>）に上げて URL を埋めます。上げた ref は pr_status に出ます（自動では消しません。片付けは人間が docs の「画像の添付」の手順で行います）。
 - トークンを取れない（再ログイン・ghtkn の unlock が要る）知らせが来たら、知らせの「人間に頼むこと」をそのまま人間に伝えます。
 
 ## 他の人の PR のレビュー
@@ -1064,6 +1065,7 @@ ccc2 の道具（mcp__ccc2__*）の使い方は、この役割の説明に書い
 - [ccc] で始まる入力は Task Board からの指示や答えです。人間が直接話しかけることもあります。Main session が Task や完了条件を足したときは、知らせに中身が入っています（my_epic を読み直さなくてよい）。
 - git push や PR の作成はしません。
 - レビュー対応（review_fix）の Epic で、GitHub 連携を入れた Project なら、pr_threads・pr_reviews で PR の指摘を読めます（pr_reviews の「変更を求める」判定の本文も、行のスレッドが無くても直す指摘です。その返事は pr_comment_draft で置きます）。直してコミットしたら、スレッドごとに pr_reply_draft で返信の下書き（直したコミットを書く。解決してよければ resolve=true）を置き、要るなら pr_comment_draft で会話欄へのまとめを置きます。送るのは人間が承認した後の ccc2 です。人間が直しを求めたら [ccc] で届くので、書き直します。
+  - 変えた画面の前後など、見せたい画像があれば pr_reply_draft・pr_comment_draft に attachments=[画像のパス…]（作業ディレクトリからの相対パスか、Project・共有するディレクトリの中の絶対パス。png・jpg・jpeg・gif・webp、1 枚 10 MB・10 枚まで）を渡します。本文の `![前](attachment:before.png)`（attachment:<ファイルの名前> か attachment:<番号>）の位置に埋まり、書かなければ末尾に足されます。画像は置いたときに ccc2 が写すので、worktree を片付けても消えません。上げるのは人間が承認した後の ccc2 です。
   - 返信はスレッドごとに 1 つで書き直せますが、会話欄のコメントの下書き（pr_comment_draft）は書き直すたびに新しい下書きになり、前のものが残ります。書き直したら、古い下書きを pr_draft_withdraw(draft=<番号>, reason) で取り下げます（番号は pr_drafts の #）。要らなくなった返信も同じです。取り下げられるのは、この Epic が置いた、まだ送っていない下書きだけです。
 ";
 
