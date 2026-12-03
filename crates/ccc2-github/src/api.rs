@@ -258,6 +258,16 @@ fn login(v: &Value) -> String {
     v["login"].as_str().unwrap_or("ghost").to_string()
 }
 
+/// GraphQL の作者の名前。bot は REST と同じく `<名前>[bot]` にそろえる（GraphQL は `[bot]` を付けずに返す）。
+fn graphql_login(v: &Value) -> String {
+    let l = login(v);
+    if v["__typename"].as_str() == Some("Bot") && !l.ends_with("[bot]") {
+        format!("{l}[bot]")
+    } else {
+        l
+    }
+}
+
 impl<'a> Api<'a> {
     fn build(
         &self,
@@ -554,7 +564,7 @@ impl<'a> Api<'a> {
                     .flatten()
                     .map(|c| ThreadComment {
                         id: c["databaseId"].as_i64().unwrap_or(0),
-                        author: login(&c["author"]),
+                        author: graphql_login(&c["author"]),
                         body: s(&c["body"]),
                         created_at: s(&c["createdAt"]),
                     })
@@ -727,7 +737,7 @@ impl<'a> Api<'a> {
     }
 }
 
-const THREADS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine viewerCanReply viewerCanResolve comments(first:50){nodes{databaseId author{login} body createdAt diffHunk}}}}}}}";
+const THREADS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine viewerCanReply viewerCanResolve comments(first:50){nodes{databaseId author{login __typename} body createdAt diffHunk}}}}}}}";
 
 pub fn pr_info(v: &Value) -> PrInfo {
     PrInfo {

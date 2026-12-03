@@ -2798,6 +2798,182 @@ fn main_withdraws_one_unsent_pr_draft() {
 }
 
 #[test]
+fn main_reads_pr_comment_bodies_including_seen_ones() {
+    use ccc2_board::{
+        DraftKind, DraftState, GithubSettings, NewFeature, NewPrDraft, PrRead, ThreadIn, now_ms,
+    };
+    // 例はすべて架空のもの
+    let s = with_projects();
+    let b = &s.board;
+    let p = b.list_projects().unwrap()[0].clone();
+    b.set_project_github(
+        p.id,
+        &GithubSettings {
+            enabled: true,
+            replies: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let f = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: p.dir.clone(),
+            name: "feat/demo".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    b.set_feature_pr_number(f.id, Some(41)).unwrap();
+    // まだ読んでいない
+    let (err, text) = call(
+        &s,
+        "pr_comments",
+        json!({"project": p.name, "feature": "feat/demo"}),
+    );
+    assert!(!err && text.contains("まだ読んでいません"), "{text}");
+    let sent = b
+        .add_pr_draft(&NewPrDraft {
+            feature_id: f.id,
+            kind: Some(DraftKind::Comment),
+            body: "直しました（abc1234）".into(),
+            author: "epic-5".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    b.set_pr_draft_state(sent, DraftState::Sent, Some("https://example.invalid/c/1"))
+        .unwrap();
+    let long = "長い説明の行です。".repeat(250);
+    b.save_pr_read(&PrRead {
+        feature_id: f.id,
+        repo: "example-org/example-repo".into(),
+        number: 41,
+        state: "open".into(),
+        title: "例の PR".into(),
+        read_at: Some(now_ms() - 3 * 3600 * 1000),
+        reviews: json!([
+            {"id": 11, "author": "alice", "state": "CHANGES_REQUESTED", "body": "![must](https://example.invalid/must.png)\n\nエラーを握りつぶさないでください", "submitted_at": "2026-12-01T00:00:00Z"},
+            {"id": 12, "author": "alice", "state": "COMMENTED", "body": "", "submitted_at": "2026-12-01T00:01:00Z"},
+            {"id": 13, "author": "bob", "state": "COMMENTED", "body": "この値はどこから来ますか？", "submitted_at": "2026-12-02T00:00:00Z"},
+            {"id": 14, "author": "carol", "state": "PENDING", "body": "書きかけ", "submitted_at": ""}
+        ]),
+        reviews_seen: 11,
+        comments: json!([
+            {"id": 501, "author": "dave", "body": "全体として良さそうです", "created_at": "2026-12-01T01:00:00Z"},
+            {"id": 502, "author": "me", "body": "直しました（abc1234）", "created_at": "2026-12-01T02:00:00Z"},
+            {"id": 503, "author": "ci-helper[bot]", "body": "テストは通りました", "created_at": "2026-12-02T01:00:00Z"},
+            {"id": 504, "author": "erin", "body": long, "created_at": "2026-12-02T02:00:00Z"}
+        ]),
+        comments_seen: 501,
+        ..Default::default()
+    })
+    .unwrap();
+    let th = |node: &str, resolved: bool, comments: serde_json::Value| ThreadIn {
+        node_id: node.into(),
+        path: "src/lib.rs".into(),
+        line: Some(12),
+        resolved,
+        outdated: false,
+        can_reply: true,
+        can_resolve: true,
+        diff_hunk: "@@ -1 +1 @@\n-a\n+b".into(),
+        comments,
+    };
+    b.sync_pr_threads(
+        f.id,
+        &[
+            th(
+                "T1",
+                false,
+                json!([{"id": 1001, "author": "alice", "body": "unwrap しないで", "created_at": "2026-12-01T00:00:30Z"}]),
+            ),
+            th(
+                "T2",
+                true,
+                json!([
+                    {"id": 1002, "author": "lint-helper[bot]", "body": "typo", "created_at": "2026-12-01T00:00:40Z"},
+                    {"id": 1003, "author": "me", "body": "直しました", "created_at": "2026-12-01T03:00:00Z"}
+                ]),
+            ),
+        ],
+    )
+    .unwrap();
+    // 知らせた後に T1 へ返事が増えた
+    b.mark_pr_threads_notified(f.id).unwrap();
+    b.sync_pr_threads(
+        f.id,
+        &[th(
+            "T1",
+            false,
+            json!([
+                {"id": 1001, "author": "alice", "body": "unwrap しないで", "created_at": "2026-12-01T00:00:30Z"},
+                {"id": 1004, "author": "alice", "body": "追記: expect も避けて", "created_at": "2026-12-02T03:00:00Z"}
+            ]),
+        )],
+    )
+    .unwrap();
+    let (err, text) = call(
+        &s,
+        "pr_comments",
+        json!({"project": p.name, "feature": "feat/demo"}),
+    );
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("### r11 alice [変更を求める・既読]（2026-12-01T00:00:00Z）")
+            && text.contains("### r13 bob [コメント・質問らしい（返事が要りそう）・新しい]")
+            && !text.contains("### r12 ")
+            && text.contains("書きかけのレビュー 1 件（carol）")
+            && !text.contains("書きかけ\n")
+            && text.contains("### c501 dave [感想・連絡など（直す指摘ではなさそう）・既読]")
+            && text.contains("### c502 me [ccc2 が送った・既読]")
+            && text.contains("### c503 ci-helper[bot] [bot・新しい]")
+            && text.contains("（残り 250 文字。全文は item=c504 で読めます）")
+            && text.contains("- alice [新しい]（2026-12-02T03:00:00Z）")
+            && text.contains("- alice [既読]（2026-12-01T00:00:30Z）")
+            && text.contains("（解決済み）（コメント 2 件）")
+            && text.contains("- lint-helper[bot] [bot・既読]"),
+        "{text}"
+    );
+    // 1 件だけ全文で
+    let (err, text) = call(
+        &s,
+        "pr_comments",
+        json!({"project": p.name, "feature": "feat/demo", "item": "c504"}),
+    );
+    assert!(
+        !err && text.contains(&long) && !text.contains("残り"),
+        "{text}"
+    );
+    let tid = b.pr_threads(f.id).unwrap()[0].id;
+    let (err, text) = call(
+        &s,
+        "pr_comments",
+        json!({"project": p.name, "feature": "feat/demo", "item": format!("t{tid}")}),
+    );
+    assert!(!err && text.contains("```diff\n@@ -1 +1 @@"), "{text}");
+    // 種類を絞る
+    let (_, text) = call(
+        &s,
+        "pr_comments",
+        json!({"project": p.name, "feature": "feat/demo", "kind": "reviews"}),
+    );
+    assert!(text.contains("### r11") && !text.contains("### c501") && !text.contains("### t"));
+    // 印の誤り・記録に無いもの・種類の誤り
+    for (args, want) in [
+        (json!({"item": "x1"}), "c<番号>"),
+        (json!({"item": "c999"}), "記録にありません"),
+        (json!({"kind": "all-of-it"}), "kind は"),
+    ] {
+        let mut a = json!({"project": p.name, "feature": "feat/demo"});
+        a.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        let (err, text) = call(&s, "pr_comments", a);
+        assert!(err && text.contains(want), "{text}");
+    }
+}
+
+#[test]
 fn epic_agent_withdraws_only_its_own_unsent_pr_drafts() {
     use ccc2_board::{DraftKind, DraftState, FeatureState, GithubSettings, NewFeature, NewPrDraft};
     let dir = tempfile::tempdir().unwrap();

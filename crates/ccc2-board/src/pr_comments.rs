@@ -16,15 +16,9 @@ pub struct PrComment {
 }
 
 impl PrComment {
-    /// 本文の最初の空でない行を `n` 文字まで。
+    /// 本文の要点（画像を alt の文字に置き換え、空でない行をつないで `n` 文字まで。空なら空）。
     pub fn gist(&self, n: usize) -> String {
-        let line = self
-            .body
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("");
-        crate::text::first_line(line, n)
+        crate::text::gist(&self.body, n)
     }
 
     /// 直す指摘かどうかの目安（言葉で見るだけの目安。決めるのは人間か Epic Agent）。
@@ -38,7 +32,8 @@ pub fn hint_of(author: &str, body: &str) -> Hint {
     if author.ends_with("[bot]") {
         return Hint::Bot;
     }
-    let low = body.to_lowercase();
+    // 画像の URL（…/must.png など）の言葉で見誤らないよう、alt の文字に置き換えてから見る
+    let low = crate::text::images_to_alt(body).to_lowercase();
     const FIX: &[&str] = &[
         "直して",
         "直す",
@@ -197,6 +192,26 @@ mod tests {
         assert!(
             t.contains("会話欄の新しいコメント 3 件")
                 && t.contains("bob「この関数名を変えてください」（直す指摘らしい）"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn notice_gist_shows_label_images_as_alt_text() {
+        // 架空のコメント: ラベルの画像で始まる本文
+        let r = PrRead {
+            comments: json!([
+                {"id": 20, "author": "dave", "body": "![must](https://example.invalid/badge/must-red.svg)\n\nエラーを握りつぶさないでください", "created_at": "t1"},
+                {"id": 21, "author": "erin", "body": "<img alt=\"ask\" src=\"https://example.invalid/ask.svg\"> この値はどこから来ますか？", "created_at": "t2"},
+            ]),
+            ..Default::default()
+        };
+        let (_, new) = summary(&r, &[]);
+        let t = new_text(&new);
+        assert!(
+            t.contains("dave「[must] エラーを握りつぶさないでください」（直す指摘らしい）")
+                && t.contains("erin「[ask] この値はどこから来ますか？」（質問らしい")
+                && !t.contains("https://"),
             "{t}"
         );
     }

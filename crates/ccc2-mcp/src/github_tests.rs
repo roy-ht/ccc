@@ -107,6 +107,7 @@ fn main_tools_appear_only_when_enabled() {
             && n.contains(&"pr_refresh".into())
             && n.contains(&"pr_create".into())
             && n.contains(&"pr_draft_withdraw".into())
+            && n.contains(&"pr_comments".into())
     );
 }
 
@@ -611,4 +612,63 @@ fn pr_status_and_pr_reviews_show_issue_comments() {
             && t.contains("pr_comment_draft"),
         "{t}"
     );
+}
+
+#[test]
+fn pr_comments_cuts_long_lists_to_gists_and_reads_one_in_full() {
+    let s = setup();
+    let b = Board::open(&s.path).unwrap();
+    b.set_feature_pr(s.feat, None, Some(19)).unwrap();
+    // 例は架空のもの: 1 件ごとの上限を超える長いコメントが 30 件（全体の上限を超える）
+    let body = |i: usize| {
+        format!(
+            "![must](https://example.invalid/m.png) 指摘 {i}: {}",
+            "あ".repeat(3000)
+        )
+    };
+    let comments: Vec<Value> = (0..30)
+        .map(|i| json!({"id": 100 + i, "author": "alice", "body": body(i), "created_at": "2026-12-01T00:00:00Z"}))
+        .collect();
+    b.save_pr_read(&PrRead {
+        feature_id: s.feat,
+        number: 19,
+        state: "open".into(),
+        read_at: Some(now_ms()),
+        comments: json!(comments),
+        comments_seen: 200,
+        ..Default::default()
+    })
+    .unwrap();
+    let main = server(Board::open(&s.path).unwrap(), Role::Main);
+    // 連携を入れていない Project では使えない
+    let (err, t) = call(
+        &main,
+        "pr_comments",
+        json!({"project": "p", "feature": "feat/a"}),
+    );
+    assert!(err && t.contains("入れていません"), "{t}");
+    enable(&b, s.pid, |_| {});
+    let (err, t) = call(
+        &main,
+        "pr_comments",
+        json!({"project": "p", "feature": "feat/a"}),
+    );
+    assert!(!err, "{t}");
+    let full = t.matches("全文は item=c").count();
+    let gists = t.matches("長くなったので要点だけ").count();
+    assert!(
+        t.chars().count() < crate::github_comments::TOTAL_LIMIT + 30 * 300
+            && gists > 0
+            && full + gists >= 30
+            && t.contains("要点: [must] 指摘 29: あ")
+            && t.contains("件は要点だけにしました"),
+        "{full} {gists}"
+    );
+    // 1 件だけなら上限なしで全文
+    let (err, t) = call(
+        &main,
+        "pr_comments",
+        json!({"project": "p", "feature": "feat/a", "item": "#c129"}),
+    );
+    assert!(!err && t.contains(&body(29)) && !t.contains("残り"), "{t}");
 }

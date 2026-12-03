@@ -43,6 +43,17 @@ pub fn list(board: &Board, role: &Role) -> Vec<Value> {
                     &["project"],
                 ),
                 tool(
+                    "pr_comments",
+                    "フィーチャーブランチの PR の、レビューの本文（判定つき）・会話欄のコメント・行のスレッド（ファイル・行・やり取り）を本文ごと読む。知らせた後（既読）のものも含め、書いた人・時刻・新しいか既読か・bot・ccc2 が送ったものの印が付く。一覧は 1 件ごとに本文を 2000 文字まで、全体が 30000 文字を超えた後ろは要点だけ。各件の印（c<id>・r<id>・t<番号>）を item に渡すと、その 1 件を全文で読める（スレッドは差分の断片も）。ccc2 が最後に読んだ結果で、GitHub には問い合わせない（すぐ読み直すなら pr_refresh）。",
+                    json!({
+                        "project": s("Project の名前"),
+                        "feature": s("フィーチャーブランチの名前"),
+                        "kind": {"type": "string", "enum": ["all", "reviews", "comments", "threads"], "description": "読む種類（既定 all）"},
+                        "item": s("1 件だけ全文で読む印（c501・r11・t3 など。一覧の ### の後ろ）"),
+                    }),
+                    &["project", "feature"],
+                ),
+                tool(
                     "pr_refresh",
                     "フィーチャーブランチの PR を ccc2 にすぐ読み直してもらう（人間が「レビューが来た」と言ったとき）。読み終わると結果を [ccc] で知らせる。",
                     json!({"project": s("Project の名前"), "feature": s("フィーチャーブランチの名前")}),
@@ -147,6 +158,8 @@ pub fn call(
     Some(match (role, name) {
         (Role::Main, "pr_status") => pr_status(board, args),
         (Role::Main, "pr_refresh") => pr_refresh(board, args),
+        (Role::Main, "pr_comments") => project_feature(board, args)
+            .and_then(|(_, f, _)| crate::github_comments::text(board, &f, args)),
         (Role::Main, "pr_create") => pr_create(board, args, &author),
         (Role::Main, "pr_draft_withdraw") => draft_withdraw(board, args, &author, None),
         (Role::Worker { epic_id }, "pr_draft_withdraw") => writable(board, *epic_id)
@@ -453,7 +466,7 @@ pub fn status_line(board: &Board, f: &Feature, g: &GithubSettings) -> Result<Str
     {
         s.push_str("・読み直しを待っています");
     }
-    // 新しい会話欄のコメント・本文だけのレビューの要点（知らせた後は出ない。全部は pr_reviews で読む）
+    // 新しい会話欄のコメント・本文だけのレビューの要点（知らせた後は出ない。全部は pr_comments・pr_reviews で読む）
     if let Some(r) = r.as_ref().filter(|r| r.read_at.is_some()) {
         let (_, new_c) = ccc2_board::pr_comments::summary(r, &drafts);
         for c in new_c.iter().take(5) {

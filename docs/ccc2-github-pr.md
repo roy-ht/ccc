@@ -15,7 +15,7 @@ ccc2 が GitHub の PR のレビューを読み、Epic Agent が直して返信�
 
 | 項目 | 段階 | 入れると |
 |---|---|---|
-| PR を読む（道具・PR の欄） | 1 | ブランチの画面の PR の欄・Main session の `pr_status`・`pr_refresh`・review_fix の Epic Agent の `pr_threads`・`pr_reviews` |
+| PR を読む（道具・PR の欄） | 1 | ブランチの画面の PR の欄・Main session の `pr_status`・`pr_comments`・`pr_refresh`・review_fix の Epic Agent の `pr_threads`・`pr_reviews` |
 | 定期に読む（polling） | 3 | レビュー待ちの PR を間隔（既定 60 秒・下限 30 秒）ごとに読み、新しいレビューを Main session に知らせる |
 | 新しいレビューで review_fix の Epic を自動で起こす | 3 | 知らせに「Epic を起こしてください」と書く（Main session が起こす）。切なら「人間に確かめて」と書く |
 | 返信の下書きと送信 | 4 | Epic Agent の `pr_reply_draft`・`pr_comment_draft`・`pr_drafts` と承認の窓 |
@@ -134,6 +134,16 @@ ghtkn の取り方を使う Project があると、ブランチの画面の上�
   後からのコメントが出ないので、別に数える。Main session に知らせた位置（`PrRead::reviews_seen`。会話欄のコメントと同じときに進める）より新しいものを「新しい」とし、
   `pr_status` に「本文だけのレビュー N 件（新しい M 件）」と、新しいものの要点・目安の行を出す（新しい会話欄のコメントも同じ形で要点の行を出す）。
   知らせの「新しいレビュー」に会話欄のコメントと同じ目安を添え、直す指摘らしければ review_fix を勧める（自動では起こさない）。返事は `pr_comment_draft` で会話欄に置く
+- **本文を読む（Main session の `pr_comments`）**: 知らせ・`pr_status` の要点は途中で切れ、知らせた後（既読）は件数しか出ないので、Main session は
+  `pr_comments(project, feature, kind?, item?)` で本文を読む。ccc2 が最後に読んだ記録を返すだけで、GitHub には問い合わせない。
+  レビュー（送った順。判定と本文。本文の無いコメントのレビューは除く）・会話欄のコメント・行のスレッド（解決済みも。コメントごと）を、
+  書いた人・時刻・印（新しい / 既読・bot・ccc2 が送った・判定・直す指摘かの目安）付きで出す。各件の印は `r<レビューの id>`・`c<コメントの id>`・`t<スレッドの番号>`
+  - 長さ: 一覧は 1 件（スレッドはコメント 1 つ）ごとに本文を 2000 文字まで（超えたら「残り N 文字。全文は item=… で」）。全体が 30000 文字を超えた後ろの件は要点の 1 行だけにする。
+    `item=<印>` で 1 件だけ上限なしの全文を返す（スレッドは差分の断片も）。`kind`（reviews・comments・threads）で種類を絞れる
+  - 新しい / 既読: レビューは `reviews_seen`、会話欄のコメントは `comments_seen` より後なら新しい。スレッドのコメントは、知らせた時点のコメントの数（`notified`）より後で未解決なら新しい
+  - bot: 作者の名前が `[bot]` で終わる。GraphQL（スレッド）は bot の名前に `[bot]` を付けないので、`__typename` が `Bot` なら付けて REST とそろえる
+- **要点の作り方**: 知らせ・`pr_status` の要点は、Markdown の画像（`![must](…)`・`![must][1]`）と `<img alt="must">` を alt の文字（`[must]`。空なら `[画像]`）に置き換え、
+  空でない行を空白でつないでから切る。ラベルの画像だけの行で始まる本文でも、続く本文が見える。直す指摘かの目安も置き換えた後の文で見る（画像の URL の言葉で見誤らない）
 - **書きかけのレビュー**（PENDING）: GitHub で「Submit review」を押すまで送られていない。GitHub は書いた本人のトークンにだけ返すので、ccc2 が人間のトークンで読むと見える。
   判定・知らせには数えず、`pr_status`・`pr_reviews` に「⚠ 送っていない書きかけのレビュー N 件」と出して、送り忘れに気づけるようにする
 - **GitHub 上の先頭と衝突**: `GET /pulls/{n}` の `head.sha`・`base.sha`・`mergeable`・`mergeable_state` を記録する。
@@ -197,7 +207,7 @@ Slack・macOS の通知には中身（ブランチ・PR・取り方の名前）�
 | `crates/ccc2-relay/src/fetch.rs` | HTTPS の要求を 1 回送る（hyper ＋ rustls。https だけ・リダイレクトを追わない・本文の上限） |
 | `crates/ccc2-board/src/pr_verdict.rs` | レビューの判定のまとめ（人ごとの最新の判定・前に読んだときから増えた・変わったレビュー） |
 | `crates/ccc2-board/src/github.rs` | 移行の手順 23 の表: `projects.github`（設定の JSON）・`pr_reads`（読んだ PR）・`pr_threads`（ccc2 の中の番号・`notified`）・`pr_drafts`（下書き。`approved` は `approve_pr_drafts` だけ）。meta の頼み `github.refresh:`・`github.send:`・`github.create:` と取り方の状態 `github.source:` |
-| `crates/ccc2-mcp/src/github.rs` | 道具（Main: `pr_status`・`pr_refresh`・`pr_create`・`pr_draft_withdraw`。Epic Agent〔review_fix・連携を入れた Project だけ〕: `pr_threads`・`pr_reviews`・`pr_reply_draft`・`pr_comment_draft`・`pr_drafts`・`pr_draft_withdraw`〔この Epic が置いた、まだ送っていない下書きだけ〕）。`epic_create` の `pr_threads` は `epic.pr_threads:<番号>` に置く |
+| `crates/ccc2-mcp/src/github.rs` | 道具（Main: `pr_status`・`pr_comments`〔本文は `github_comments.rs`〕・`pr_refresh`・`pr_create`・`pr_draft_withdraw`。Epic Agent〔review_fix・連携を入れた Project だけ〕: `pr_threads`・`pr_reviews`・`pr_reply_draft`・`pr_comment_draft`・`pr_drafts`・`pr_draft_withdraw`〔この Epic が置いた、まだ送っていない下書きだけ〕）。`epic_create` の `pr_threads` は `epic.pr_threads:<番号>` に置く |
 | `crates/ccc2/src/github/mod.rs` | アカウントごとのスレッド `Hub`（1 秒ごと）: 読み直しの頼み・polling・承認した送信・PR の作成・接続の確かめ。`workspace.rs` で起こす |
 | `crates/ccc2/src/github/ghtkn.rs` | ghtkn の agent の見張り（アカウント共通のスレッド）・起動・起動し直し・unlock・ログイン |
 | `crates/ccc2/src/ui/app/github.rs` | PR の欄・承認の窓・PR を作る欄・Project の編集の GitHub の欄・ghtkn の帯と窓 |

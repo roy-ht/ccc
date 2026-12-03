@@ -529,7 +529,7 @@ fn forbidden_and_rate_limits_are_told_apart() {
 
 const THREADS_JSON: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
  {"id":"PRRT_1","isResolved":false,"isOutdated":true,"path":"src/chat.rs","line":null,"originalLine":120,"viewerCanReply":true,"viewerCanResolve":true,
-  "comments":{"nodes":[{"databaseId":1001,"author":{"login":"reviewer"},"body":"ここで unwrap しないでください","createdAt":"2026-11-26T00:00:00Z","diffHunk":"@@ -1 +1 @@\n-a\n+b"}]}},
+  "comments":{"nodes":[{"databaseId":1001,"author":{"login":"reviewer"},"body":"ここで unwrap しないでください","createdAt":"2026-11-26T00:00:00Z","diffHunk":"@@ -1 +1 @@\n-a\n+b"},{"databaseId":1003,"author":{"login":"review-helper","__typename":"Bot"},"body":"自動の指摘","createdAt":"2026-11-26T00:01:00Z","diffHunk":""}]}},
  {"id":"PRRT_2","isResolved":true,"isOutdated":false,"path":"README.md","line":3,"originalLine":3,"viewerCanReply":true,"viewerCanResolve":false,
   "comments":{"nodes":[{"databaseId":1002,"author":null,"body":"typo","createdAt":"2026-11-26T00:00:00Z","diffHunk":""}]}}
 ]}}}}}"#;
@@ -558,6 +558,8 @@ fn threads_are_read_from_graphql() {
     );
     assert_eq!(th[0].comments[0].id, 1001);
     assert_eq!(th[1].comments[0].author, "ghost");
+    // GraphQL は bot の名前に [bot] を付けないので、REST とそろえて付ける（名前は架空のもの）
+    assert_eq!(th[0].comments[1].author, "review-helper[bot]");
     let body = t.sent()[0].body.clone().unwrap();
     assert!(body.contains("reviewThreads") && !body.contains("mutation"));
     assert_eq!(t.writes(), 0);

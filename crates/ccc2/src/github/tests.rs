@@ -385,7 +385,7 @@ fn polling_tells_body_only_change_request_and_later_approval() {
     assert!(
         last.notify_main > 0
             && last.body.contains("判定: reviewer 変更を求める")
-            && last.body.contains("「名前を変えてください」")
+            && last.body.contains("「名前を変えてください 理由は…」")
             && last.body.contains("直す指摘があります")
             && last.body.contains("本文だけ")
             && last.body.contains("review_fix=true）")

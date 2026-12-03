@@ -45,15 +45,9 @@ impl PrReview {
         state_label(&self.state)
     }
 
-    /// 本文の要点（先頭の空でない行を `n` 文字まで。空なら空）。
+    /// 本文の要点（画像を alt の文字に置き換え、空でない行をつないで `n` 文字まで。空なら空）。
     pub fn gist(&self, n: usize) -> String {
-        let line = self
-            .body
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("");
-        crate::text::first_line(line, n)
+        crate::text::gist(&self.body, n)
     }
 
     /// 本文だけのコメントのレビュー（判定が COMMENTED で本文がある。行のコメントだけのものは除く）。
@@ -301,7 +295,7 @@ mod tests {
         let ids: Vec<i64> = n.iter().map(|r| r.id).collect();
         // 取り下げ（判定が変わった）と変更の求め。本文の無いコメント（行のコメントだけ）は除く
         assert_eq!(ids, vec![1, 4]);
-        assert_eq!(n[1].gist(40), "名前を変えてください");
+        assert_eq!(n[1].gist(40), "名前を変えてください 詳しくは…");
         // 初めて読んだときは、すべて新しい
         assert_eq!(new_reviews(None, &before).len(), 1);
         assert!(new_reviews(Some(&now), &now).is_empty());

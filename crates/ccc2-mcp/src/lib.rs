@@ -8,6 +8,7 @@ pub mod features;
 mod forms;
 mod gateway;
 pub mod github;
+mod github_comments;
 mod memory;
 mod peers;
 mod plugins;
