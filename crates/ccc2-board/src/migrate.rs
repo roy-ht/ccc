@@ -151,6 +151,40 @@ mod tests {
         );
     }
 
+    /// 移行は、前のバージョンの ccc2 のプロセス（アプリだけを入れ替えたときに動き続けるエージェントの ccc2-mcp・中継）が
+    /// 同じ DB を使い続けても壊れない形に限る（docs/ccc2-app-restart.md 3 章）: 表・列を消さない・名前を変えない、
+    /// 足す列に NOT NULL を付けるなら DEFAULT も付ける（古いプロセスの INSERT はその列を書かない）。
+    /// 落ちたら: その手順を、表・列を足すだけの形に直すこと
+    #[test]
+    fn steps_keep_older_processes_working() {
+        for layout in [
+            &crate::schema::LAYOUT,
+            &crate::chat::LAYOUT,
+            &crate::exchange::LAYOUT,
+            &crate::memory::COMMON_LAYOUT,
+        ] {
+            for (i, step) in layout.steps.iter().enumerate() {
+                let up = step.to_uppercase();
+                let at = format!(
+                    "{} のバージョン {}",
+                    layout.name,
+                    layout.base_version + i as i64 + 1
+                );
+                assert!(!up.contains("DROP TABLE"), "{at}: 表を消している");
+                assert!(!up.contains("DROP COLUMN"), "{at}: 列を消している");
+                assert!(!up.contains("RENAME"), "{at}: 名前を変えている");
+                for stmt in up.split(';') {
+                    if stmt.contains("ADD COLUMN") && stmt.contains("NOT NULL") {
+                        assert!(
+                            stmt.contains("DEFAULT"),
+                            "{at}: NOT NULL の列に DEFAULT が無い: {stmt}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// 版 17: 前からある Change はリポジトリの基準のブランチ（stack.base:<repo>）を、Epic はその Change のものを受け継ぐ。
     /// Change の無い Epic は ''（ccc2 が後でリポジトリのものを受け継ぐ）。新しく作る Epic は NULL（まだ決めていない）。
     #[test]

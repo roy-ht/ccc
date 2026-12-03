@@ -6,7 +6,7 @@ use gpui::{App, prelude::*};
 
 /// 開発・画面確認用。
 /// - `CCC2_DEV_CMD=<ファイル>`: そこに書かれた命令を実行する（読んだら空にする）。
-///   `open <ID>` / `close <ID>` / `chooser` / `settings [ID]` / `theme` / `quit` / `quit-app` はアプリ全体への命令、それ以外は最後に開いたアカウントの画面への命令
+///   `open <ID>` / `close <ID>` / `chooser` / `settings [ID]` / `theme` / `quit` / `quit-ask` / `quit-app` はアプリ全体への命令、それ以外は最後に開いたアカウントの画面への命令
 /// - `CCC2_SNAPSHOT=<path.png>`: 全ウィンドウを描いて書き出す。最後に開いたアカウントの画面は `<path>.png`、
 ///   ほかは `<path>-<ID>.png` / `<path>-chooser.png` / `<path>-settings.png` / `<path>-other<n>.png`
 pub fn dev_loop(cx: &mut App) {
@@ -73,6 +73,8 @@ fn dev_command(line: &str, cx: &mut App) {
         },
         // すべて終了（エージェントもすべて止める。開発用なので確かめの窓は出さない）
         "quit" => crate::quit::quit_all_now(cx),
+        // ⌘Q と同じ（動いているエージェントがあれば確かめの窓を出す）
+        "quit-ask" => crate::quit::quit_all(cx),
         // メニューバーの「アプリだけ終了」と同じ（エージェントは動き続ける）
         "quit-app" => crate::quit::quit_app_only(cx),
         // アカウントを選ぶ画面でクリックしたのと同じ

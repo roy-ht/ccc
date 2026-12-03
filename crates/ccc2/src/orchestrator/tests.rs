@@ -838,6 +838,50 @@ mod alert_flow {
             .collect()
     }
 
+    /// アプリだけを終えている間（オーケストレーターが止まっている間）に、エージェントが MCP で書いた報告・相談は、
+    /// 開き直した新しいオーケストレーターが続きから拾う。macOS の通知は 1 つにまとめ、Slack と Main への知らせは 1 件ずつ残る
+    /// （docs/ccc2-app-restart.md 2 章）
+    #[test]
+    fn events_while_the_app_is_closed_come_out_when_reopened() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("board.db");
+        let s = NotifySettings::default();
+        {
+            // 前のアプリ: 使い始めの印を付けて終える
+            let board = Board::open(&path).unwrap();
+            al(&board, "Claude Max").collect(false);
+        }
+        // アプリが止まっている間: エージェントの MCP（別のプロセス・別の接続）が書く
+        let ids: Vec<i64> = {
+            let mcp = Board::open(&path).unwrap();
+            (0..5)
+                .map(|i| {
+                    let e = mcp
+                        .create_epic(&NewEpic::new(format!("e{i}"), "g"))
+                        .unwrap();
+                    mcp.set_epic_state(e.id, EpicState::Reported).unwrap();
+                    msg(&mcp, Some(e.id), MessageKind::Report, None);
+                    e.id
+                })
+                .collect()
+        };
+        // 開き直した新しいアプリ
+        let board = Board::open(&path).unwrap();
+        let a = al(&board, "Claude Max");
+        a.collect(false);
+        let mac = a.plan_mac(&s, now_ms());
+        assert_eq!(
+            shown(&mac),
+            ["[Claude Max] 通知が 5 件あります（ccc2 の画面で確かめてください）"]
+        );
+        assert_eq!(a.plan_slack(&s, true, now_ms()).len(), 5);
+        // Main session への知らせも、知らせた印が無いので残っている
+        let pending = board.pending_main_notifications().unwrap();
+        for id in ids {
+            assert!(pending.iter().any(|m| m.epic_id == Some(id)), "#{id}");
+        }
+    }
+
     /// 出来事 → 台帳 → macOS・Slack。文はアカウント・Project・番号・状態だけで、重ねて送らない
     #[test]
     fn events_become_short_sentences_once() {

@@ -84,14 +84,16 @@ app: build
     bash scripts/sign-app.sh dist/ccc2.app
     @echo "dist/ccc2.app を作りました"
 
-# 動いている実行基盤（エージェント）は止めない。ccc2 を開き直すと新しい版になる
+# 動いているアプリ・実行基盤（エージェント）は止めない。入れ替えの手順（docs/ccc2-app-restart.md 6 章）:
+#   just install → メニューバーの ccc2 のアイコンの「アプリだけ終了（エージェントは動き続ける）」→ 開き直す
+#   （エージェントが動いているアカウントは自動で開いて引き継ぐ。⌘Q・Dock の「終了」はエージェントもすべて止める）
 # dist/ccc2.app を作り、~/Applications/ccc2.app に入れる（ここから起動するのを標準にする）
 install: app
     mkdir -p "$HOME/Applications"
     rm -rf "$HOME/Applications/ccc2.app"
     ditto dist/ccc2.app "$HOME/Applications/ccc2.app"
     codesign --verify --strict --deep "$HOME/Applications/ccc2.app"
-    @echo "$HOME/Applications/ccc2.app に入れました"
+    @echo "$HOME/Applications/ccc2.app に入れました。動いているエージェントを止めずに入れ替えるには、メニューバーの ccc2 の「アプリだけ終了」を選んでから開き直してください"
 
 # 実行基盤を止める（エージェントもすべて終わる）。ACCOUNT はアカウント名
 runtime-stop ACCOUNT:
