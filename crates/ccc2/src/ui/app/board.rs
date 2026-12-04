@@ -101,7 +101,7 @@ impl BoardApp {
                         .border_color(theme::border())
                         .text_color(theme::dim())
                         .child(match self.scope.project_name(self) {
-                            Some(n) => format!("{n} の Epic はまだありません。左の Main session に「{n} の〇〇を直して」のように話しかけてください。Main session が Epic に分けて Epic Agent に任せ、ここに並びます。"),
+                            Some(n) => format!("{n} の Epic はまだありません。左の Main session に「{n} の〇〇を直して」のように話しかけると、Main session が Epic に分けて Epic Agent に任せ、ここに並びます。"),
                             None => "Epic はありません。".to_string(),
                         }),
                 )

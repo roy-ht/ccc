@@ -1138,7 +1138,7 @@ impl BoardApp {
             .child(row()
                 .child(set("PR を取得（ツール・PR の欄）", g.enabled, "enabled", |g| g.enabled = !g.enabled))
                 .child(set("定期的に取得（polling）", g.polling, "polling", |g| g.polling = !g.polling))
-                .child(set("新しいレビューで review_fix の Epic を自動作成", g.auto_review_fix, "auto", |g| g.auto_review_fix = !g.auto_review_fix)))
+                .child(set("新しいレビューで、指摘を直す Epic を自動作成", g.auto_review_fix, "auto", |g| g.auto_review_fix = !g.auto_review_fix)))
             .child(row()
                 .child(set("返信の下書きと送信", g.replies, "replies", |g| g.replies = !g.replies))
                 .child(set("push も ccc2 が", g.push, "push", |g| g.push = !g.push))
@@ -1165,7 +1165,7 @@ impl BoardApp {
             .child(row()
                 .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("取得の間隔（秒）"))
                 .child(div().w(px(80.)).flex().child(self.gh_in.interval.clone()))
-                .child(note("下限 30 秒。変わっていなければ 304 で rate limit に数えない")))
+                .child(note("下限は 30 秒です。変わっていなければ rate limit に数えません")))
             .child(row()
                 .when_some(editing, |r, pid| {
                     let account = account.clone();

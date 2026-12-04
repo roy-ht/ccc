@@ -96,7 +96,7 @@ impl BoardApp {
             .unwrap_or(self.account.level)
             .label();
         d = d.child(div().text_xs().text_color(theme::dim()).child(self.side_text(format!(
-            "このアカウントは権限レベル {my_level}。自分以下のレベルの Task Board は Main session が読めます。自分以上のレベルへは引き継げます（返ってくるのは状態だけ）。頼むときは Main session に「この Epic を〇〇のアカウントに引き継いで」と話しかけてください。"
+            "このアカウントは権限レベル {my_level} です。自分以下のレベルの Task Board は Main session が読め、自分以上のレベルへは引き継げます（返ってくるのは状態だけです。頼むときは Main session に「この Epic を〇〇のアカウントに引き継いで」と話しかけてください）。"
         ), LINE, false)));
         if self.links.is_empty() {
             d = d.child(div().text_color(theme::dim()).child(self.side_text(

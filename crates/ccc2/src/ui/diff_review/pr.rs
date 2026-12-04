@@ -297,9 +297,7 @@ impl DiffReview {
                     short_rev(sha)
                 )
             }
-            _ => {
-                "下書き: Epic Agent がまだ全体の下書き（pr_review_summary）を置いていません".into()
-            }
+            _ => "下書き: Epic Agent がまだ全体の下書きを置いていません".into(),
         };
         col = col.child(div().text_color(theme::dim()).child(ver));
         if m.stale() && d.reviewed_sha.is_some() {

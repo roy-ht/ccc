@@ -70,7 +70,7 @@ impl FeatureOp {
 }
 
 /// ブランチの画面の「使い方」に出す流れの説明。
-const STACK_FLOW_HELP: &str = "フィーチャーブランチを作る → Epic の対象ブランチにする（閉じると自動でマージ）→ PR を出す（「PR を作成」。Project の編集で GitHub 連携の「PR の作成」を ON にすると、ccc2 が push して PR を作る）→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上にリベースします（すぐ確かめるなら「今すぐ確かめる」）";
+const STACK_FLOW_HELP: &str = "フィーチャーブランチを作り、Epic の対象ブランチにします（Epic を閉じると自動でマージします）。「PR を作成」で PR を出し（Project の編集で GitHub 連携の「PR の作成」を ON にすると、ccc2 が push して PR を作ります）、PR がマージされたら手元の main を git pull してください。ccc2 が 1 分ごとに気づいて確定し、上に積んだブランチを main の上にリベースします（すぐ確かめるときは「今すぐ確かめる」）。";
 
 impl BoardApp {
     pub(super) fn stack_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -151,7 +151,7 @@ impl BoardApp {
                     .border_1()
                     .border_color(theme::border())
                     .text_color(theme::dim())
-                    .child("ブランチはまだありません。Project を作ると、その default ブランチとフィーチャーブランチをここで管理できます。Epic を閉じると、その成果が Change として対象ブランチへ自動でマージされます。"),
+                    .child("ブランチはまだありません。Project を作ると、その default ブランチとフィーチャーブランチをここで管理でき、閉じた Epic の成果は Change として対象ブランチへ自動でマージされます。"),
             );
         }
         for p in ps {
@@ -839,7 +839,7 @@ impl BoardApp {
                         "{} の登録を解除します。よろしいですか？",
                         f.name
                     )))
-                    .child(div().text_xs().text_color(theme::dim()).child(
+                    .child(help_text(
                         "git に無いブランチの記録だけを解除できます（git のブランチは触りません）。子のフィーチャーブランチのベースブランチは default ブランチに変更します。当たっている Epic・未完了の Change があると解除できません。ほかのアカウントの ccc2 にも、共有の印を通して伝わります。",
                     ));
             }
@@ -899,7 +899,7 @@ impl BoardApp {
                         "{} のベースブランチ（分岐元）を変更します（今は {cur}）",
                         f.name
                     )))
-                    .child(div().text_xs().text_color(theme::dim()).child(
+                    .child(help_text(
                         "記録の分岐元と分岐の時点（新しい分岐元との merge-base）だけを変えます。ブランチの中身は変えません（リベースしたいときは、変更した後に「最新を取り込む」）。ほかのアカウントの ccc2 にも、共有の印を通して伝わります。",
                     ))
                     .child(pick);
@@ -984,7 +984,7 @@ impl BoardApp {
                         "{} の PR がマージされたことを確かめます",
                         f.name
                     )))
-                    .child(div().text_xs().text_color(theme::dim()).child(format!(
+                    .child(help_text(&format!(
                         "分岐元 {parent}。手元の {parent} にマージの内容が入っているかを見てからマージ済みにします（このパネルでは ccc2 は fetch しません。古ければ先に git pull してください。GitHub 連携を ON にした Project では、ccc2 がマージに気づくと自分で分岐元を取ってきて確定します）。ブランチは削除しません。"
                     )))
                     .child(self.plain_row(
@@ -1167,7 +1167,7 @@ impl BoardApp {
                     .child(div().flex_1().flex().child(self.feature_name.clone())),
             )
             .child(parents)
-            .child(div().text_xs().text_color(theme::muted()).child(
+            .child(help_text(
                 "手元のリポジトリに、分岐元の今の先頭からブランチを作ります（push はしません）。同じ名前のブランチがすでにあれば、それを管理に追加します。レビュー待ちのブランチから分けると、その PR の中身の上に積めます（マージされた後にリベースします）。",
             ))
             .when_some(form.error.clone(), |d, e| {
@@ -1678,7 +1678,7 @@ impl BoardApp {
                         .rounded_lg()
                         .border_1()
                         .border_color(theme::danger())
-                        .child(self.sel_text(format!("対象ブランチと衝突しています: {f}（ccc2 が解消の Epic を自動作成します。自動作成しなかったときは Main session の change_resolve でやり直せます）"))),
+                        .child(self.sel_text(format!("対象ブランチと衝突しています: {f}（ccc2 が解消の Epic を自動作成します。自動作成しなかったときは、Main session に頼むとやり直せます）"))),
                 )
             })
             .when(c.state == ChangeState::Dropped, |d| {
@@ -1686,7 +1686,7 @@ impl BoardApp {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(self.sel_text("取り下げた Change です。対象ブランチにはマージしません。ブランチは残してあります（理由はやり取りの記録にあります）")),
+                        .child(self.sel_text("取り下げた Change です。対象ブランチにはマージせず、ブランチは残してあります（理由はやり取りの記録にあります）。")),
                 )
             })
             .when_some(form, |d, reason| {

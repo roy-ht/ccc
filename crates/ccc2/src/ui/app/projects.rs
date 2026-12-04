@@ -538,19 +538,19 @@ impl BoardApp {
                             )),
                     )
                     .child(help_text(
-                        "Epic は worktree（リポジトリの別の作業場所）で動きます。git で管理していないものは worktree に入らないので、必要なものをここに書きます（Project のディレクトリからの相対パス。../ で外も指せる）。",
+                        "Epic は worktree（リポジトリの別の作業場所）で動きます。git で管理していないものは worktree に入らないので、必要なものをここに書きます（Project のディレクトリからの相対パスで書きます。../ で外も指せます）。",
                     ))
                     .child(field("共有する\nディレクトリ", self.pf_shared.clone()))
                     .child(div().pl(px(108.)).child(help_text(
-                        "生成物の出力先・依存（node_modules など）。worktree には本来の場所へのリンクを置くので、相対パスで書いた出力も本来の場所に出る",
+                        "生成物の出力先や依存（node_modules など）を書きます。worktree には本来の場所へのリンクを置くので、相対パスで書いた出力も本来の場所に出ます。",
                     )))
                     .child(field("複製する\nファイル", self.pf_copied.clone()))
                     .child(div().pl(px(108.)).child(help_text(
-                        ".env などの設定。worktree を作るときに複製する（Epic の中で書き換えても元は変わらない）",
+                        ".env などの設定を書きます。worktree を作るときに複製します（Epic の中で書き換えても元は変わりません）。",
                     )))
                     .child(field("クリーンアップで\n削除してよい", self.pf_cleanup.clone()))
                     .child(div().pl(px(108.)).child(help_text(
-                        "target/・node_modules/ などの再生成できる生成物（worktree の中のパターン。/ で終わるとディレクトリ、*.log のような * も使える）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を削除する",
+                        "target/・node_modules/ など、再生成できる生成物のパターンを書きます（/ で終わるとディレクトリ、*.log のような * も使えます）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を削除します。",
                     )))
                     .child(
                         div()
@@ -575,7 +575,7 @@ impl BoardApp {
                             )),
                     )
                     .child(div().pl(px(108.)).child(help_text(
-                        "Epic の Change がマージ済み（または取り下げ）になってから 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を削除し、名前と先頭のコミットを Main session に知らせる。削除した後は開き直し・やり直しはできない。コミットされていない変更などがあれば削除せずに知らせる",
+                        "Epic の Change がマージ済み（または取り下げ）になって 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を削除し、Main session に知らせます。削除した後は開き直し・やり直しはできません（コミットされていない変更などがあれば、削除せずに知らせます）。",
                     )))
                     .child(help_text(
                         "ブランチ: Epic は default ブランチかフィーチャーブランチのどれかを対象ブランチにし、閉じると ccc2 がそこへ自動でマージします。",
@@ -615,7 +615,7 @@ impl BoardApp {
                             )),
                     )
                     .child(div().pl(px(108.)).child(help_text(
-                        "禁止すると、Epic の対象ブランチは必ずフィーチャーブランチになり、default ブランチには PR を通してだけ入る（ccc2 は default ブランチに直接マージしない）",
+                        "禁止すると、Epic の対象ブランチは必ずフィーチャーブランチになり、default ブランチには PR を通してだけ入ります（ccc2 は default ブランチに直接マージしません）。",
                     )))
                     .child({
                         let mut row = div()
@@ -641,16 +641,16 @@ impl BoardApp {
                         row
                     })
                     .child(div().pl(px(108.)).child(help_text(
-                        "PR がマージされたことに気づく判定の順と、知らせの文に使う",
+                        "PR がマージされたことに気づく判定の順と、知らせの文に使います。",
                     )))
                     .child(field("マージの前の\nテスト", self.pf_merge_test.clone()))
                     .child(div().pl(px(108.)).child(help_text(
-                        "対象ブランチへマージする前に、積み直した結果で動かすコマンド（任意。CI の代わり）。空白で区切って、シェルを介さずに動かす（| や && などは使えない）。落ちたらマージせず、修正の Epic を自動作成する",
+                        "対象ブランチへマージする前に、積み直した結果で動かすコマンドです（任意。CI の代わり）。落ちたらマージせず、修正の Epic を自動作成します（空白で区切り、シェルを介さずに動かすので | や && は使えません）。",
                     )))
                     .child(self.github_form_section(cx))
                     .child(field("追加の指示", self.pf_instructions.clone()))
                     .child(div().pl(px(108.)).child(help_text(
-                        "この Project の Epic Agent だけに渡す指示（Markdown）。役割の説明（--append-system-prompt）の後ろに追加するので、worktree にファイルは作らない。編集すると次に起動する（やり直す・開き直す）Epic Agent から効き、動いている Epic Agent には効かない。Main session には project_focus の結果で見える",
+                        "この Project の Epic Agent だけに渡す指示（Markdown）です。編集すると、次に起動する（やり直す・開き直す）Epic Agent から効きます（役割の説明の後ろに追加するので、worktree にファイルは作りません。Main session も読めます）。",
                     )))
             );
         let card = div()

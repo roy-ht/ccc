@@ -338,7 +338,7 @@ impl PluginsEditor {
         })();
         match res {
             Ok(t) => self.ok(format!(
-                "{t}（Epic Agent は次に起動するときから。Main session は起動し直すと効きます）"
+                "{t}（Epic Agent には次に起動するときから、Main session には起動し直すと効きます）"
             )),
             Err(e) => self.err(e),
         }
@@ -678,7 +678,7 @@ impl PluginsEditor {
         self.ok(if quiet_now {
             format!("{name}: 同意が要るときは Main session・通知に知らせます")
         } else {
-            format!("{name}: 同意が要っても知らせません（状態はこの欄と mcp_status に出ます）")
+            format!("{name}: 同意が要っても知らせません（状態はこの欄に出ます。Main session にも聞けます）")
         });
         std::thread::spawn(move || crate::gateway::reload(&paths));
         self.gw_read = None;
@@ -1175,18 +1175,10 @@ impl PluginsEditor {
                                     s.plugin,
                                     siblings.len()
                                 )))
-                                .child(button(
+                                .child(toggle(
                                     &format!("pl-gw-quiet-all-{i}"),
-                                    if quiet_all {
-                                        "同意の知らせ: 切"
-                                    } else {
-                                        "同意の知らせ: 入"
-                                    },
-                                    if quiet_all {
-                                        theme::accent()
-                                    } else {
-                                        theme::dim()
-                                    },
+                                    "同意の知らせ",
+                                    !quiet_all,
                                     cx.listener(move |this, _, _, cx| {
                                         this.toggle_quiet(all.clone(), sib.clone(), cx)
                                     }),
@@ -1202,7 +1194,7 @@ impl PluginsEditor {
                 }
                 if st.servers.iter().any(|s| s.auth.needs_human() || s.quiet) {
                     out.push(hint(
-                    "同意しないままにしておくサーバーは「同意の知らせ: 切」にすると、同意待ちでも Main session・通知に知らせません（状態はこの欄と Main session の mcp_status に出ます。使うときは「ブラウザで同意する」を押してください）",
+                    "同意しないままにしておくサーバーは「同意の知らせ」を OFF にすると、同意待ちでも Main session・通知に知らせません（状態はこの欄に出ます。使うときは「ブラウザで同意する」を押してください）",
                 ));
                 }
                 if st.servers.iter().any(|s| s.kind == "stdio") {
@@ -1245,7 +1237,7 @@ impl PluginsEditor {
                 .child("claude.ai のコネクタ")
                 .into_any_element(),
             hint(
-                "claude.ai で接続したコネクタ（claude.ai のログインに付く MCP）を、このアカウントの Main session・Epic Agent に読み込むか。既定は ON（今までどおり）。OFF にすると読み込みません（トークンを ccc2 だけが持つ方針を徹底するとき）。起動し直すと効きます",
+                "claude.ai で接続したコネクタ（claude.ai のログインに付く MCP）を、このアカウントの Main session・Epic Agent に読み込むかを選びます（既定は ON）。OFF にすると読み込みません（トークンを ccc2 だけが持つ方針を徹底するときに使います。起動し直すと効きます）。",
             ),
             div()
                 .flex()
@@ -1274,7 +1266,7 @@ impl PluginsEditor {
                 .child("/plugin で追加した plugin を ccc2 の管理に移す")
                 .into_any_element(),
             hint(
-                "claude の /plugin で追加して有効になっている plugin です。移すと ccc2 の登録一覧に載せ（このアカウントの claude の本体をコピーする。ネットワークを使わない）、このアカウントで有効にし、profile の settings.json の enabledPlugins から削除します（二重に読ませない）。レベルでの出し分けと gateway が効くようになります",
+                "claude の /plugin で追加して有効になっている plugin です。移すと ccc2 の登録一覧に載せてこのアカウントで有効にし、レベルでの出し分けと gateway が効くようになります（本体はこのアカウントの claude からコピーし、ネットワークは使いません。二重に読ませないよう、claude の設定の有効な plugin からは削除します）。",
             ),
             hint(if gw_on {
                 "注意: claude が持っていた MCP のトークンは移せません（ccc2 は読みません）。移した後、http・sse の MCP は下の「MCP（gateway）」で同意し直しが要ります"
@@ -1466,14 +1458,10 @@ impl PluginsEditor {
             ));
         }
         let l = label.clone();
-        r = r.child(button(
+        r = r.child(toggle(
             &format!("pl-gw-quiet-{i}"),
-            if quiet {
-                "同意の知らせ: 切"
-            } else {
-                "同意の知らせ: 入"
-            },
-            if quiet { theme::accent() } else { theme::dim() },
+            "同意の知らせ",
+            !quiet,
             cx.listener(move |this, _, _, cx| this.toggle_quiet(l.clone(), siblings.clone(), cx)),
         ));
         let l = label.clone();
@@ -1532,7 +1520,7 @@ impl Render for PluginsEditor {
                 "Main session に「X の plugin を追加して・削除して・一覧を見せて」と頼むと、ここに確認が出ます。承認すると ccc2 が追加し、プラグイン構成を再生成します。",
             ))
             .child(hint(
-                "いつ効くか: Epic Agent は次に起動するときから。動いている Main session は起動し直すと効きます（済んだ後に聞きます）。同梱の MCP は、下の「MCP（gateway）」で gateway を使うと ccc2 が中継します。",
+                "いつ効くか: Epic Agent には次に起動するときから、動いている Main session には起動し直すと効きます（済んだ後に聞きます）。同梱の MCP は、下の「MCP（gateway）」で gateway を使うと ccc2 が中継します。",
             ))
             .when_some(self.note.clone(), |d, (ok, s)| {
                 d.child(
