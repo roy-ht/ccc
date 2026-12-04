@@ -96,6 +96,11 @@ pub struct Account {
     /// 載っていないものはセッションごとに 1 つ起動する（既定。状態を持つサーバーで混ざらないように）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_shared: Vec<String>,
+    /// gateway のサーバーのうち、同意の知らせ（Main session への `[ccc]`・macOS の通知・Slack）を出さないもの
+    /// （`<plugin>/<サーバー>`、plugin のすべては `<plugin>/*`）。人間が意図して同意していないサーバーに使う。
+    /// 状態（mcp_status・設定の画面）は今までどおり出し、mcp_auth_request で同意を頼むこともできる
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_quiet: Vec<String>,
     /// claude.ai のコネクタを読み込む（既定は入。切ると `ENABLE_CLAUDEAI_MCP_SERVERS=false` で起動する。docs/ccc2-mcp-gateway.md）
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub claude_ai_connectors: bool,
@@ -187,7 +192,54 @@ impl Account {
             github: GithubAccount::default(),
             mcp_gateway: false,
             mcp_shared: vec![],
+            mcp_quiet: vec![],
             claude_ai_connectors: true,
+        }
+    }
+
+    /// gateway のサーバーの同意の知らせを止めているか（サーバーか、その plugin のすべてが `mcp_quiet` に載っている）。
+    pub fn mcp_quiet_for(&self, plugin: &str, server: &str) -> bool {
+        let one = format!("{plugin}/{server}");
+        let all = format!("{plugin}/*");
+        self.mcp_quiet.iter().any(|k| *k == one || *k == all)
+    }
+
+    /// 知らせを止めているか（`<plugin>/<サーバー>` か plugin のすべて `<plugin>/*`）。
+    pub fn mcp_quiet_state(&self, target: &str) -> bool {
+        match target.split_once('/') {
+            Some((p, "*")) => self.mcp_quiet.iter().any(|k| *k == format!("{p}/*")),
+            Some((p, s)) => self.mcp_quiet_for(p, s),
+            None => false,
+        }
+    }
+
+    /// 同意の知らせの入り切り（設定の画面の MCP の欄）。`target` は `<plugin>/<サーバー>` か `<plugin>/*`。
+    /// `siblings` は同じ plugin のサーバー（plugin のすべてを止めている中で 1 つだけ入れるとき、ほかは 1 つずつ止めたままにする）。
+    pub fn toggle_mcp_quiet(&mut self, target: &str, siblings: &[String]) {
+        let Some((plugin, server)) = target.split_once('/') else {
+            return;
+        };
+        let all = format!("{plugin}/*");
+        let quiet_now = self.mcp_quiet_state(target);
+        let mine = |k: &String| k.split_once('/').is_some_and(|(p, _)| p == plugin);
+        if server == "*" {
+            // plugin のすべて: 1 つずつの指定は外して * だけにする（切るときはすべて外す）
+            self.mcp_quiet.retain(|k| !mine(k));
+            if !quiet_now {
+                self.mcp_quiet.push(all);
+            }
+        } else if quiet_now {
+            if self.mcp_quiet.contains(&all) {
+                self.mcp_quiet.retain(|k| *k != all);
+                for o in siblings.iter().filter(|o| *o != target) {
+                    if !self.mcp_quiet.contains(o) {
+                        self.mcp_quiet.push(o.clone());
+                    }
+                }
+            }
+            self.mcp_quiet.retain(|k| k != target);
+        } else {
+            self.mcp_quiet.push(target.to_string());
         }
     }
 
@@ -799,6 +851,37 @@ mod tests {
         {"id":"b","secrets":{"TOKEN":"sample"}},
         {"id":"c"}
     ]}"#;
+
+    /// MCP の同意の知らせの入り切り（サーバーごと・plugin のすべて）。設定のファイルに残り、読み直しても保たれる
+    #[test]
+    fn mcp_quiet_toggles_per_server_and_plugin_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, TWO_ACCOUNTS).unwrap();
+        let mut c = Config::load_from(&path).unwrap();
+        let sib: Vec<String> = vec!["acme-chat/chat".into(), "acme-chat/files".into()];
+        let a = &mut c.accounts[0];
+        assert!(a.mcp_quiet.is_empty() && !a.mcp_quiet_for("acme-chat", "chat"));
+        // サーバー 1 つ
+        a.toggle_mcp_quiet("acme-chat/chat", &sib);
+        assert!(a.mcp_quiet_for("acme-chat", "chat") && !a.mcp_quiet_for("acme-chat", "files"));
+        // plugin のすべて（1 つずつの指定は * にまとまる）
+        a.toggle_mcp_quiet("acme-chat/*", &sib);
+        assert_eq!(a.mcp_quiet, vec!["acme-chat/*"]);
+        assert!(a.mcp_quiet_for("acme-chat", "files") && a.mcp_quiet_state("acme-chat/*"));
+        assert!(!a.mcp_quiet_for("acme-bridge", "wiki"));
+        c.save_to(&path).unwrap();
+        let mut c = Config::load_from(&path).unwrap();
+        let a = &mut c.accounts[0];
+        assert_eq!(a.mcp_quiet, vec!["acme-chat/*"], "起動し直しても保たれる");
+        // すべてを止めている中で 1 つだけ入れる: ほかは止めたまま
+        a.toggle_mcp_quiet("acme-chat/chat", &sib);
+        assert_eq!(a.mcp_quiet, vec!["acme-chat/files"]);
+        a.toggle_mcp_quiet("acme-chat/files", &sib);
+        assert!(a.mcp_quiet.is_empty());
+        // 既定（空）は書き出さない
+        assert!(!serde_json::to_string(a).unwrap().contains("mcp_quiet"));
+    }
 
     /// secret を消すと、全アカウントの割り当ても外れて設定に保存される（一時ディレクトリと偽の保存先）
     #[test]

@@ -648,6 +648,41 @@ impl PluginsEditor {
         cx.notify();
     }
 
+    /// 同意の知らせの入り切り（config.json の mcp_quiet。gateway に読み直させる）。
+    /// `target` は `<plugin>/<サーバー>` か plugin のすべて（`<plugin>/*`）。`siblings` は同じ plugin のサーバー
+    /// （plugin のすべてを止めている中で 1 つだけ入れるとき、ほかを 1 つずつ止めたままにする）。
+    fn toggle_quiet(&mut self, target: String, siblings: Vec<String>, cx: &mut Context<Self>) {
+        let (Some(a), Some(paths)) = (self.account.clone(), self.paths.clone()) else {
+            return;
+        };
+        let Some((plugin, server)) = target.split_once('/') else {
+            return;
+        };
+        let whole = server == "*";
+        let quiet_now = a.mcp_quiet_state(&target);
+        let a = match Config::update_account(&a.id, |x| x.toggle_mcp_quiet(&target, &siblings)) {
+            Ok(a) => a,
+            Err(e) => return self.err(format!("設定を保存できません: {e}")),
+        };
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Cmd::AccountUpdated(Box::new(a.clone())));
+        }
+        self.account = Some(a);
+        let name = if whole {
+            format!("{plugin} のすべてのサーバー")
+        } else {
+            target.clone()
+        };
+        self.ok(if quiet_now {
+            format!("{name}: 同意が要るときは Main session・通知に知らせます")
+        } else {
+            format!("{name}: 同意が要っても知らせません（状態はこの欄と mcp_status に出ます）")
+        });
+        std::thread::spawn(move || crate::gateway::reload(&paths));
+        self.gw_read = None;
+        cx.notify();
+    }
+
     /// claude.ai のコネクタの入り切り（config.json。Main session・Epic Agent は起動し直すと効く）。
     fn toggle_connectors(&mut self, cx: &mut Context<Self>) {
         let Some(a) = self.account.clone() else {
@@ -1123,8 +1158,60 @@ impl PluginsEditor {
                 if st.servers.is_empty() {
                     out.push(hint("（中継するサーバーはありません）"));
                 }
+                let account = self.account.clone();
+                let mut last_plugin: Option<&str> = None;
                 for (i, s) in st.servers.iter().enumerate() {
-                    out.push(self.gw_row(i, s, cx));
+                    let siblings: Vec<String> = st
+                        .servers
+                        .iter()
+                        .filter(|x| x.plugin == s.plugin)
+                        .map(|x| x.key().label())
+                        .collect();
+                    // 同じ plugin のサーバーが 2 つ以上なら、先頭に plugin のすべての知らせの入り切り
+                    if last_plugin != Some(s.plugin.as_str()) && siblings.len() > 1 {
+                        let all = format!("{}/*", s.plugin);
+                        let quiet_all =
+                            account.as_ref().is_some_and(|a| a.mcp_quiet.contains(&all));
+                        let sib = siblings.clone();
+                        out.push(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().text_xs().text_color(theme::dim()).child(format!(
+                                    "{} のすべて（{}）",
+                                    s.plugin,
+                                    siblings.len()
+                                )))
+                                .child(button(
+                                    &format!("pl-gw-quiet-all-{i}"),
+                                    if quiet_all {
+                                        "同意の知らせ: 切"
+                                    } else {
+                                        "同意の知らせ: 入"
+                                    },
+                                    if quiet_all {
+                                        theme::accent()
+                                    } else {
+                                        theme::dim()
+                                    },
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.toggle_quiet(all.clone(), sib.clone(), cx)
+                                    }),
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+                    last_plugin = Some(s.plugin.as_str());
+                    let quiet = account
+                        .as_ref()
+                        .is_some_and(|a| a.mcp_quiet_for(&s.plugin, &s.server));
+                    out.push(self.gw_row(i, s, quiet, siblings, cx));
+                }
+                if st.servers.iter().any(|s| s.auth.needs_human() || s.quiet) {
+                    out.push(hint(
+                    "同意しないままにしておくサーバーは「同意の知らせ: 切」にすると、同意待ちでも Main session・通知に知らせません（状態はこの欄と Main session の mcp_status に出ます。使うときは「ブラウザで同意する」を押してください）",
+                ));
                 }
                 if st.servers.iter().any(|s| s.kind == "stdio") {
                     out.push(hint(
@@ -1322,7 +1409,14 @@ impl PluginsEditor {
     }
 
     /// gateway のサーバー 1 行（名前・先・状態・道具の数・操作）。
-    fn gw_row(&self, i: usize, s: &ServerStatus, cx: &mut Context<Self>) -> AnyElement {
+    fn gw_row(
+        &self,
+        i: usize,
+        s: &ServerStatus,
+        quiet: bool,
+        siblings: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         use ccc2_gateway::Conn;
         let label = s.key().label();
         let color = match (&s.conn, &s.auth) {
@@ -1380,6 +1474,17 @@ impl PluginsEditor {
                 cx.listener(move |this, _, _, cx| this.toggle_shared(l.clone(), cx)),
             ));
         }
+        let l = label.clone();
+        r = r.child(button(
+            &format!("pl-gw-quiet-{i}"),
+            if quiet {
+                "同意の知らせ: 切"
+            } else {
+                "同意の知らせ: 入"
+            },
+            if quiet { theme::accent() } else { theme::dim() },
+            cx.listener(move |this, _, _, cx| this.toggle_quiet(l.clone(), siblings.clone(), cx)),
+        ));
         let l = label.clone();
         r = r.child(button(
             &format!("pl-gw-reconnect-{i}"),

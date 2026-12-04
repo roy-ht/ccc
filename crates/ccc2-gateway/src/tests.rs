@@ -607,6 +607,7 @@ fn def(key: &ServerKey, url: &str) -> ServerDef {
         fingerprint: fingerprint("http", url, &["x-acme-key"]),
         headers,
         unusable: None,
+        quiet: false,
     }
 }
 
@@ -1209,6 +1210,7 @@ fn stdio_def(key: &ServerKey, dir: &std::path::Path, mode: &str, shared: bool) -
         headers: BTreeMap::new(),
         fingerprint: fingerprint("stdio", &format!("sh {}", args.join(" ")), &[]),
         unusable: None,
+        quiet: false,
     }
 }
 
@@ -1692,4 +1694,82 @@ async fn per_session_stdio_children_start_in_the_agents_working_directory() {
     );
     // 範囲の外を指しても、外のディレクトリには何も書かれない（子を起動していない）
     assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+}
+
+/// 同意の知らせを止めたサーバー（quiet）: 同意待ちでも状態はそのまま出し（quiet の印つき）、initialize に instructions を出さず、
+/// 道具の呼び出しには「Main session に知らせる必要はない」と返す。入り切りだけの読み直しでは、つなぎ直さない
+#[tokio::test]
+async fn quiet_servers_wait_for_consent_without_asking_agents_to_tell() {
+    let up = FakeServer::start(true).await;
+    let quiet = ServerDef {
+        quiet: true,
+        ..def(&wiki(), &up.url())
+    };
+    let s = gateway("work", vec![quiet.clone()]).await;
+    assert!(
+        eventually(|| matches!(
+            s.gw.status().server(&wiki()).unwrap().auth,
+            Auth::NeedsConsent { .. }
+        ))
+        .await
+    );
+    let st = s.gw.status();
+    let me = st.server(&wiki()).unwrap();
+    assert!(me.quiet);
+    assert!(me.summary().contains("同意待ち") && me.summary().contains("知らせは止めています"));
+    let saved = std::fs::read_to_string(s.dir.join("status.json")).unwrap();
+    assert!(
+        saved.contains("\"quiet\": true") || saved.contains("\"quiet\":true"),
+        "{saved}"
+    );
+
+    let mut a = Agent::new(s.gw.port(), "work", &wiki(), "KEY-work");
+    let init = a.init().await;
+    assert!(init["result"].get("instructions").is_none(), "{init}");
+    let r = a
+        .rpc("tools/call", json!({"name": "echo", "arguments": {}}))
+        .await
+        .json();
+    assert_eq!(r["result"]["isError"], true);
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("知らせる必要はありません"), "{text}");
+    assert!(
+        !text.contains("急ぐときは Main session に知らせて"),
+        "{text}"
+    );
+
+    // 止めていても、人間は同意を始められる
+    let url = s.gw.start_consent(&wiki(), false).await.unwrap();
+    assert!(url.contains("code_challenge="));
+
+    // 知らせを入れ直す（読み直し）: 同じサーバーのまま（同意の途中を保つ）、文は元に戻る
+    let mut rx = a.open_stream().await;
+    s.gw.set_servers(vec![ServerDef {
+        quiet: false,
+        ..quiet
+    }])
+    .await;
+    let st = s.gw.status();
+    let me = st.server(&wiki()).unwrap();
+    assert!(!me.quiet);
+    assert!(matches!(me.auth, Auth::Pending { .. }), "{:?}", me.auth);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), async {
+            wait_for(&mut rx, "notifications/tools/list_changed").await
+        })
+        .await
+        .map(|b| !b)
+        .unwrap_or(true),
+        "入り切りだけではつなぎ直さない"
+    );
+    let r = a
+        .rpc("tools/call", json!({"name": "echo", "arguments": {}}))
+        .await
+        .json();
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("人間の同意を待っています")
+    );
 }

@@ -162,7 +162,12 @@ fn defs_with(
                 url,
                 headers,
                 unusable,
+                quiet: false,
             }
+        })
+        .map(|mut d| {
+            d.quiet = account.mcp_quiet_for(&d.key.plugin, &d.key.server);
+            d
         })
         .collect()
 }
@@ -240,6 +245,7 @@ fn stdio_def(
         headers: BTreeMap::new(),
         fingerprint: fp,
         unusable,
+        quiet: false,
     }
 }
 
@@ -907,6 +913,21 @@ mod tests {
         assert!(get("wiki").unusable.is_none());
         assert!(get("rooted").url.contains("acme-bridge/0.6.0"));
         assert!(get("missing").unusable.as_ref().unwrap().contains("NOPE"));
+        // 同意の知らせを止める（mcp_quiet）: サーバーごと・plugin のすべて（*）
+        assert!(d.iter().all(|x| !x.quiet), "既定は知らせる");
+        account.mcp_quiet = vec!["acme-bridge/wiki".into()];
+        let d3 = defs_with(&paths, &account, Level::A, &secret_of);
+        let quiet: Vec<&str> = d3
+            .iter()
+            .filter(|x| x.quiet)
+            .map(|x| x.key.server.as_str())
+            .collect();
+        assert_eq!(quiet, vec!["wiki"]);
+        account.mcp_quiet = vec!["acme-bridge/*".into()];
+        let d3 = defs_with(&paths, &account, Level::A, &secret_of);
+        assert!(d3.iter().all(|x| x.quiet));
+        // 知らせの入り切りだけなら、先へのつなぎ方は同じ（gateway はつなぎ直さない）
+        assert!(d3.iter().zip(&d2).all(|(a, b)| a.same_upstream(b)));
         assert!(get("plain").unusable.as_ref().unwrap().contains("https"));
         assert!(
             !format!("{d:?}").contains("VALUE"),

@@ -86,6 +86,16 @@ fn summary(s: &Value) -> String {
         ),
         _ => String::new(),
     };
+    // 知らせを止めたサーバー（人間が意図して同意していない）の同意待ち
+    let quiet = if s["quiet"] == true
+        && matches!(
+            s["auth"]["state"].as_str().unwrap_or(""),
+            "needs_consent" | "pending"
+        ) {
+        "（知らせは止めています）"
+    } else {
+        ""
+    };
     let tools = s["tools"]
         .as_u64()
         .map(|n| format!("・道具 {n}"))
@@ -104,7 +114,7 @@ fn summary(s: &Value) -> String {
             )
         })
         .unwrap_or_default();
-    format!("{conn}{auth}{tools}{procs}")
+    format!("{conn}{auth}{quiet}{tools}{procs}")
 }
 
 fn label(s: &Value) -> String {
@@ -138,6 +148,9 @@ fn mcp_status(p: &Peers) -> Result<String, String> {
         ));
     }
     out.push_str("同意が要るものは mcp_auth_request で人間に頼めます。道具の名前は mcp__plugin_<plugin>_<サーバー>__<道具> です。");
+    if servers.iter().any(|s| s["quiet"] == true) {
+        out.push_str("「知らせは止めています」は、人間が設定で同意の知らせを止めたサーバーです（意図して同意していないので、こちらから知らせる必要はありません。人間が使いたいと言えば、mcp_auth_request で頼むか「設定 → plugin の MCP の欄で『ブラウザで同意する』を押してください」と伝えます）。");
+    }
     Ok(out)
 }
 
@@ -184,11 +197,16 @@ fn auth_request(board: &Board, p: &Peers, args: &Value) -> Result<String, String
         .map_err(|e| e.to_string())?;
     let reason = args["reason"].as_str().unwrap_or("").trim();
     Ok(format!(
-        "人間に同意を頼む知らせを出しました（{want}{}）。人間に「設定 → plugin の MCP の欄で『ブラウザで同意する』を押してください」と伝えてください。済むと [ccc] の知らせで届きます。",
+        "人間に同意を頼む知らせを出しました（{want}{}）。人間に「設定 → plugin の MCP の欄で『ブラウザで同意する』を押してください」と伝えてください。{}",
         if reason.is_empty() {
             String::new()
         } else {
             format!("・理由: {reason}")
+        },
+        if s["quiet"] == true {
+            "このサーバーは同意の知らせを止めているので、済んでも [ccc] の知らせは届きません（mcp_status で確かめてください）。"
+        } else {
+            "済むと [ccc] の知らせで届きます。"
         }
     ))
 }
@@ -276,5 +294,38 @@ mod tests {
                 .contains("認証済み")
         );
         assert!(auth_request(&b, &p, &json!({"server": "x/y"})).is_err());
+    }
+
+    /// 同意の知らせを止めたサーバーも、状態（同意待ち・知らせを止めている）を読め、mcp_auth_request で頼める
+    #[test]
+    fn quiet_servers_are_listed_and_can_still_be_requested() {
+        let t = tempfile::tempdir().unwrap();
+        let p = peers(t.path());
+        let b = Board::open_in_memory().unwrap();
+        let st = json!({
+            "account": "work", "pid": 1, "port": 1, "started_at": 0, "updated_at": now_ms(),
+            "servers": [
+                {"plugin": "acme-chat", "server": "chat", "host": "https://chat.example.invalid", "quiet": true,
+                 "conn": {"state": "unknown"}, "auth": {"state": "needs_consent", "reason": "x"},
+                 "tools": null, "sessions": 0, "calls": 0, "errors": 0}]
+        });
+        std::fs::create_dir_all(t.path().join("accounts/work/gw")).unwrap();
+        std::fs::write(
+            t.path().join("accounts/work/gw/status.json"),
+            st.to_string(),
+        )
+        .unwrap();
+        let s = mcp_status(&p).unwrap();
+        assert!(
+            s.contains("acme-chat/chat（http https://chat.example.invalid）: まだつないでいません・同意待ち（人間のブラウザでの同意が要ります）（知らせは止めています）"),
+            "{s}"
+        );
+        assert!(s.contains("設定で同意の知らせを止めた"), "{s}");
+        let r = auth_request(&b, &p, &json!({"server": "acme-chat/chat"})).unwrap();
+        assert!(
+            r.contains("知らせを出しました") && r.contains("届きません"),
+            "{r}"
+        );
+        assert_eq!(b.notifications_open().unwrap().len(), 1);
     }
 }

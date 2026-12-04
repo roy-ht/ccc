@@ -4,7 +4,9 @@
 //! - 設定で切られたら止める
 //! - 人間のブラウザでの同意が要るサーバーが出たら、Main session に知らせ（`[ccc]`）、macOS の通知・Slack にも出す（中身は出さない）。
 //!   同意が済んだら Main session に知らせる（待っていたエージェントに続きを促すため）
+//! - 設定の `mcp_quiet` に載せたサーバー（人間が意図して同意していないもの）は、同意が要っても知らせない（起動・つなぎ直しのときも）
 
+use super::alerts::Alerter;
 use super::*;
 use crate::alerts::Subject;
 use ccc2_board::NotifyEvent;
@@ -31,13 +33,23 @@ pub(super) struct GwWatch {
     gave_up: bool,
 }
 
-/// 同意が要るサーバー（`<plugin>/<server>`）。
-pub(super) fn needs_consent(s: &Status) -> Vec<String> {
+/// 同意が要るサーバー（`<plugin>/<server>`）を、知らせるものと知らせを止めたもの（`mcp_quiet`）に分ける。
+pub(super) fn consent_lists(
+    s: &Status,
+    account: &crate::config::Account,
+) -> (Vec<String>, Vec<String>) {
     s.servers
         .iter()
         .filter(|x| matches!(x.auth, Auth::NeedsConsent { .. } | Auth::Pending { .. }))
-        .map(|x| x.key().label())
-        .collect()
+        .map(|x| (x.key().label(), account.mcp_quiet_for(&x.plugin, &x.server)))
+        .fold((vec![], vec![]), |(mut tell, mut hush), (k, q)| {
+            if q {
+                hush.push(k)
+            } else {
+                tell.push(k)
+            }
+            (tell, hush)
+        })
 }
 
 /// Main session に送る文（同意が要る・済んだ）。値は入れない。
@@ -73,7 +85,7 @@ impl Orchestrator {
                 let _ = crate::gateway::stop(&self.paths);
                 self.log("MCP の gateway を止めました（設定で切られたため）");
             }
-            self.settle_consent(&[]);
+            self.settle_consent(&[], &[]);
             return;
         }
         self.gw.stopped_for_off = false;
@@ -81,8 +93,8 @@ impl Orchestrator {
             self.start_gateway();
             return;
         };
-        let now_open = needs_consent(&status);
-        self.settle_consent(&now_open);
+        let (open, hushed) = consent_lists(&status, &self.account);
+        self.settle_consent(&open, &hushed);
     }
 
     /// 起動する（裏のスレッドで。起動を待つ間も他の処理を止めない）。
@@ -127,44 +139,62 @@ impl Orchestrator {
     }
 
     /// 同意が要るサーバーの知らせ（Main session・通知）を、今の状態に合わせる。
-    fn settle_consent(&mut self, open: &[String]) {
-        let added: Vec<String> = open
-            .iter()
-            .filter(|k| !self.gw.consent.contains(*k))
-            .cloned()
-            .collect();
-        let done: Vec<String> = self
-            .gw
-            .consent
-            .iter()
-            .filter(|k| !open.contains(k))
-            .cloned()
-            .collect();
-        for k in open {
-            self.raise(
-                format!("mcp-auth:{k}"),
-                NotifyEvent::McpAuth,
-                &Subject::Account,
-                false,
-            );
+    fn settle_consent(&mut self, open: &[String], hushed: &[String]) {
+        let mut seen = std::mem::take(&mut self.gw.consent);
+        let r = settle_consent(&self.alerter(), &mut seen, open, hushed);
+        self.gw.consent = seen;
+        if let Err(e) = r {
+            self.log(format!("MCP の同意の知らせを書けません: {e}"));
         }
-        if let Ok(list) = self.board.notifications_open() {
-            for n in list
-                .iter()
-                .filter(|n| n.event == NotifyEvent::McpAuth)
-                .filter(|n| !open.iter().any(|k| n.key == format!("mcp-auth:{k}")))
-            {
-                let _ = self.board.notification_resolve(n.id);
-            }
-        }
-        if let Some(text) = consent_message(&added, &done) {
-            let m = crate::msg::ccc_msg(None, MessageKind::System, text).notify(true);
-            if let Err(e) = self.board.add_message(&m) {
-                self.log(format!("MCP の同意の知らせを書けません: {e}"));
-            }
-        }
-        self.gw.consent = open.iter().cloned().collect();
     }
+}
+
+/// 同意の知らせを `open`（知らせるサーバー。知らせを止めたものは入れない）に合わせる。
+/// 新しく出たものは Main session への `[ccc]` と通知（macOS・Slack）、消えたものは「済みました」と通知の片付け。
+/// `seen` は前の回に知らせたサーバー（書き換える）。`hushed` は同意待ちのまま知らせを止めたもの
+/// （前に知らせていても「済みました」とは言わずに、黙って外す）。
+pub(super) fn settle_consent(
+    al: &Alerter,
+    seen: &mut HashSet<String>,
+    open: &[String],
+    hushed: &[String],
+) -> Result<(), String> {
+    seen.retain(|k| !hushed.contains(k));
+    let added: Vec<String> = open
+        .iter()
+        .filter(|k| !seen.contains(*k))
+        .cloned()
+        .collect();
+    let done: Vec<String> = seen.iter().filter(|k| !open.contains(k)).cloned().collect();
+    for k in open {
+        al.raise(
+            format!("mcp-auth:{k}"),
+            NotifyEvent::McpAuth,
+            &Subject::Account,
+            false,
+        );
+    }
+    if let Ok(list) = al.board.notifications_open() {
+        for n in list
+            .iter()
+            .filter(|n| n.event == NotifyEvent::McpAuth)
+            // 知らせを止めたものでも、Main session が mcp_auth_request で頼んだ知らせは同意が済むまで残す
+            .filter(|n| {
+                !open
+                    .iter()
+                    .chain(hushed)
+                    .any(|k| n.key == format!("mcp-auth:{k}"))
+            })
+        {
+            let _ = al.board.notification_resolve(n.id);
+        }
+    }
+    *seen = open.iter().cloned().collect();
+    if let Some(text) = consent_message(&added, &done) {
+        let m = crate::msg::ccc_msg(None, MessageKind::System, text).notify(true);
+        al.board.add_message(&m).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -192,11 +222,100 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(needs_consent(&s), vec!["acme-bridge/wiki"]);
+        let account = crate::config::Account::new("work", 0);
+        assert_eq!(consent_lists(&s, &account).0, vec!["acme-bridge/wiki"]);
         let m = consent_message(&["acme-bridge/wiki".into()], &[]).unwrap();
         assert!(m.contains("acme-bridge/wiki") && m.contains("ブラウザで同意する"));
         let m = consent_message(&[], &["acme-bridge/wiki".into()]).unwrap();
         assert!(m.contains("同意が済みました"));
         assert!(consent_message(&[], &[]).is_none());
+    }
+
+    fn waiting(plugin: &str, server: &str) -> ServerStatus {
+        ServerStatus {
+            plugin: plugin.into(),
+            server: server.into(),
+            auth: Auth::NeedsConsent { reason: "x".into() },
+            ..Default::default()
+        }
+    }
+
+    /// Main session に知らせるやり取り（[ccc] で届くもの）の本文。
+    fn told(board: &Board) -> Vec<String> {
+        board
+            .messages_after(0, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.notify_main != 0)
+            .map(|m| m.body)
+            .collect()
+    }
+
+    /// 知らせを止めたサーバー（mcp_quiet。サーバーごと・plugin ごと）は、同意待ちでも Main session に [ccc] を送らず、
+    /// 通知の台帳にも出さない。止めていないものは今までどおり知らせる
+    #[test]
+    fn quiet_servers_are_not_told_to_the_main_session() {
+        let board = Board::open_in_memory().unwrap();
+        let al = Alerter {
+            board: &board,
+            account_id: "work",
+            account_label: "work",
+        };
+        let mut account = crate::config::Account::new("work", 0);
+        account.mcp_quiet = vec!["acme-chat/*".into(), "acme-bridge/wiki".into()];
+        let s = Status {
+            servers: vec![
+                waiting("acme-chat", "chat"),
+                waiting("acme-chat", "files"),
+                waiting("acme-bridge", "wiki"),
+                waiting("acme-bridge", "db"),
+            ],
+            ..Default::default()
+        };
+        let mut seen = HashSet::new();
+        // 起動の後の最初の見回り
+        let open = consent_lists(&s, &account).0;
+        assert_eq!(open, vec!["acme-bridge/db"]);
+        settle_consent(&al, &mut seen, &open, &[]).unwrap();
+        let out = told(&board);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].contains("acme-bridge/db"), "{}", out[0]);
+        assert!(!out[0].contains("acme-chat") && !out[0].contains("acme-bridge/wiki"));
+        let keys: Vec<String> = board
+            .notifications_open()
+            .unwrap()
+            .into_iter()
+            .map(|n| n.key)
+            .collect();
+        assert_eq!(keys, vec!["mcp-auth:acme-bridge/db"]);
+
+        // 知らせた後に止めた: 「済みました」とは言わない（同意は済んでいない）
+        account.mcp_quiet.push("acme-bridge/db".into());
+        let (open, hushed) = consent_lists(&s, &account);
+        assert!(open.is_empty());
+        assert_eq!(hushed.len(), 4);
+        settle_consent(&al, &mut seen, &open, &hushed).unwrap();
+        assert!(seen.is_empty());
+        assert_eq!(told(&board).len(), 1, "済みましたを送らない");
+        // 止めたサーバーの知らせ（mcp_auth_request で頼んだもの）は、同意待ちの間は片付けない。済めば片付ける
+        assert_eq!(board.notifications_open().unwrap().len(), 1);
+        let s2 = Status {
+            servers: vec![ServerStatus {
+                auth: Auth::Ok { expires_at: None },
+                ..waiting("acme-bridge", "db")
+            }],
+            ..Default::default()
+        };
+        let (open, hushed) = consent_lists(&s2, &account);
+        settle_consent(&al, &mut seen, &open, &hushed).unwrap();
+        assert!(board.notifications_open().unwrap().is_empty());
+        assert_eq!(told(&board).len(), 1);
+
+        // gateway が起動し直して（つなぎ直し）同じ状態を書いても、止めたものは知らせない
+        let mut seen = HashSet::new();
+        let before = told(&board).len();
+        let (open, hushed) = consent_lists(&s, &account);
+        settle_consent(&al, &mut seen, &open, &hushed).unwrap();
+        assert_eq!(told(&board).len(), before);
     }
 }

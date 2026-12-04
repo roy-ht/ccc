@@ -99,6 +99,21 @@ pub struct ServerDef {
     pub fingerprint: String,
     /// 使えない理由（展開できない変数・未対応の種類など）。あれば先へつながない
     pub unusable: Option<String>,
+    /// 同意の知らせを出さない（人間が意図して同意していない。config.json の mcp_quiet）。
+    /// 先へのつなぎ方は変えない（入れ替えてもつなぎ直さない）
+    pub quiet: bool,
+}
+
+impl ServerDef {
+    /// 先へのつなぎ方が同じか（`quiet` は見ない）。
+    pub fn same_upstream(&self, o: &ServerDef) -> bool {
+        self.key == o.key
+            && self.transport == o.transport
+            && self.url == o.url
+            && self.headers == o.headers
+            && self.fingerprint == o.fingerprint
+            && self.unusable == o.unusable
+    }
 }
 
 impl fmt::Debug for ServerDef {
@@ -114,6 +129,7 @@ impl fmt::Debug for ServerDef {
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .field("fingerprint", &self.fingerprint)
             .field("unusable", &self.unusable)
+            .field("quiet", &self.quiet)
             .finish_non_exhaustive()
     }
 }
@@ -189,6 +205,9 @@ pub struct ServerStatus {
     /// stdio: セッションの間で 1 つのプロセスを共有する
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
+    /// 同意の知らせを出さない（人間が意図して同意していない。状態はそのまま出す）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     pub conn: Conn,
     pub auth: Auth,
     /// 最後に知った道具の数
@@ -225,7 +244,12 @@ impl ServerStatus {
             Auth::Pending { .. } => "・同意の途中（ブラウザでの操作を待っています）".into(),
             Auth::RefreshFailed { reason, .. } => format!("・トークンの取り直しに失敗（{reason}）"),
         };
-        format!("{conn}{auth}")
+        let quiet = if self.quiet && self.auth.needs_human() {
+            "（知らせは止めています）"
+        } else {
+            ""
+        };
+        format!("{conn}{auth}{quiet}")
     }
 }
 

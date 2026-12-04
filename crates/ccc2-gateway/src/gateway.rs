@@ -91,6 +91,8 @@ struct Server {
     shared: tokio::sync::Mutex<Option<(Arc<Link>, Value)>>,
     /// 開いた線（stdio の子のプロセスの数と、止めるときに使う）
     links: Mutex<Vec<std::sync::Weak<Link>>>,
+    /// 同意の知らせを出さない（定義の `quiet`。読み直しで、つなぎ直さずに変える）
+    quiet: AtomicBool,
 }
 
 impl Server {
@@ -102,6 +104,9 @@ impl Server {
     }
     fn is_shared(&self) -> bool {
         matches!(&self.def.transport, Transport::Stdio(s) if s.shared)
+    }
+    fn is_quiet(&self) -> bool {
+        self.quiet.load(Ordering::Relaxed)
     }
     fn track(&self, l: &Arc<Link>) {
         let mut v = self.links.lock().unwrap();
@@ -234,8 +239,13 @@ enum Why {
 }
 
 impl Why {
-    fn text(&self, key: &ServerKey) -> String {
+    /// エージェントに返す文。`quiet`（同意の知らせを止めたサーバー）の同意待ちは、
+    /// 人間が意図して同意していないので、Main session に知らせに行かないように書く。
+    fn text(&self, key: &ServerKey, quiet: bool) -> String {
         match self {
+            Why::Consent if quiet => format!(
+                "ccc2 gateway: {key} は今は使えません（人間がまだ同意していません。人間の判断で止めているので、Main session に知らせる必要はありません）"
+            ),
             Why::Consent => format!(
                 "ccc2 gateway: {key} は人間の同意を待っています（ccc2 が頼みました）。同意が済むと使えるようになります。急ぐときは Main session に知らせてください"
             ),
@@ -464,6 +474,7 @@ impl Gateway {
                     },
                     processes: s.processes(),
                     shared: s.is_shared(),
+                    quiet: s.is_quiet(),
                     conn: rt.conn.clone(),
                     auth: rt.auth.clone(),
                     tools: rt.tools,
@@ -553,7 +564,10 @@ impl Gateway {
             for d in defs {
                 removed.remove(&d.key);
                 match map.get(&d.key) {
-                    Some(old) if old.def == d => {}
+                    Some(old) if old.def.same_upstream(&d) => {
+                        // 知らせの入り切りだけなら、つなぎ直さない
+                        old.quiet.store(d.quiet, Ordering::Relaxed);
+                    }
                     Some(_) => {
                         // 先（URL・見出し・コマンド）が変わった: 新しいサーバーとして扱う（古いトークンを送らない）
                         changed.push(d.key.clone());
@@ -1769,13 +1783,24 @@ impl Gateway {
         json_response(&rpc::result(id, r), Some(&s.id))
     }
 
+    /// 知らせを止めたサーバーか（知らないサーバーは止めていない）。
+    fn quiet_of(&self, key: &ServerKey) -> bool {
+        self.server(key).is_some_and(|x| x.is_quiet())
+    }
+
     fn local_init(&self, s: &Session, why: &Why) -> Value {
-        json!({
+        let quiet = self.quiet_of(&s.key);
+        let mut v = json!({
             "protocolVersion": s.init_params["protocolVersion"].as_str().unwrap_or(PROBE_PROTOCOL),
             "capabilities": {"tools": {"listChanged": true}},
             "serverInfo": {"name": s.key.server, "version": "ccc2-gateway"},
-            "instructions": why.text(&s.key),
-        })
+        });
+        // 知らせを止めたサーバーの同意待ちは instructions を出さない（エージェントが Main session に知らせに来ないように。
+        // 道具を呼べば、知らせなくてよいと書いたエラーが返る）
+        if !(quiet && matches!(why, Why::Consent)) {
+            v["instructions"] = json!(why.text(&s.key, quiet));
+        }
+        v
     }
 
     /// gateway が自分で答える（先につなげないとき）。
@@ -1800,12 +1825,12 @@ impl Gateway {
                     (_, Some(c)) => rpc::result(id, json!({"tools": c["tools"].clone()})),
                 }
             }
-            "tools/call" => rpc::tool_error(id, &why.text(&s.key)),
+            "tools/call" => rpc::tool_error(id, &why.text(&s.key, self.quiet_of(&s.key))),
             "ping" => rpc::result(id, json!({})),
             "resources/list" => rpc::result(id, json!({"resources": []})),
             "resources/templates/list" => rpc::result(id, json!({"resourceTemplates": []})),
             "prompts/list" => rpc::result(id, json!({"prompts": []})),
-            _ => rpc::error(id, -32603, &why.text(&s.key)),
+            _ => rpc::error(id, -32603, &why.text(&s.key, self.quiet_of(&s.key))),
         };
         let mut r = json_response(&v, Some(&s.id));
         r.headers_mut()
@@ -2080,6 +2105,7 @@ impl Server {
             probing: AtomicBool::new(false),
             shared: tokio::sync::Mutex::new(None),
             links: Mutex::new(vec![]),
+            quiet: AtomicBool::new(def.quiet),
             def,
         };
         if let Some(r) = &s.def.unusable {
