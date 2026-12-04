@@ -13,6 +13,7 @@ mod auth_retry;
 mod branch_cleanup;
 mod cli;
 mod config;
+mod correction;
 mod dev;
 mod gateway;
 mod github;

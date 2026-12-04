@@ -47,6 +47,21 @@ pub fn stop_record(who: &str, sent_esc: bool, outcome: Option<&str>, pending: us
     s
 }
 
+/// 訂正を送った記録の文（最近の動きに残す）。
+pub fn correct_record(sent_esc: bool, outcome: Option<&str>) -> String {
+    let how = match (sent_esc, outcome) {
+        (false, _) => "作業中ではなかったので、止めずに送ります",
+        (true, Some("stopped")) => "返事を作っている途中だったので、Esc で止めてから送ります",
+        (true, Some("still_working")) => {
+            "Esc を送りましたが、まだ作業中と報告されています。訂正はそのまま送ります（Main は次の区切りで読みます）"
+        }
+        (true, Some("exited")) => "Main session が終了しました。起動し直した後に送ります",
+        (true, Some(_)) => "Esc を送りましたが、止まったかは確かめられませんでした。訂正はそのまま送ります",
+        (true, None) => "Esc を送れませんでした。訂正はそのまま送ります",
+    };
+    format!("人間が Main session に渡した入力を訂正しました。{how}。")
+}
+
 /// 止めたエージェントの呼び名（記録の文に使う）。
 pub fn agent_label(agent: &str) -> String {
     match launch::epic_id_of_agent(agent) {
@@ -76,6 +91,29 @@ impl Orchestrator {
         let text = stop_record(&agent_label(agent), sent_esc, outcome.as_deref(), pending);
         self.record_stop(agent, &text);
         self.log(format!("{agent} を止めました"));
+    }
+
+    /// 渡した入力の訂正を送る。Main が作業中・確認待ちなら先に Esc で今の返事を止める（止めた状態にはしない）。
+    /// 訂正の文は人間の入力として送信待ちに入れる（猶予の間は、さらに直す・取り消すができる）。
+    /// Esc は送信待ちに入れる前に送り終えるので、猶予が 0 でも訂正が止める前に渡ることはない
+    pub(super) fn correct_main(&mut self, text: &str) {
+        let agent = launch::MAIN;
+        let state = self
+            .agent(agent)
+            .filter(|a| a.live)
+            .and_then(|a| a.status.map(|s| s.state));
+        let sent_esc = should_send_esc(state.as_deref());
+        let mut outcome = None;
+        if sent_esc && let Some(c) = self.connect() {
+            match c.interrupt(agent) {
+                Ok(v) => outcome = v["outcome"].as_str().map(str::to_string),
+                Err(e) => self.log(format!("{agent} を止められません: {e}")),
+            }
+            self.screens.request(agent);
+        }
+        self.check(self.board.enqueue_human(agent, text).map(|_| ()));
+        self.record_stop(agent, &correct_record(sent_esc, outcome.as_deref()));
+        self.log("Main session への入力の訂正を送信待ちに入れました");
     }
 
     /// 止めた状態を解く（起動し直したとき）。
@@ -182,6 +220,13 @@ mod tests {
             release_record("Epic Agent", "人間が次の指示を送った", 1),
             "人間が次の指示を送ったので、Epic Agent を止めた状態を解きました。保留していた指示 1 件を順に送ります。"
         );
+    }
+
+    #[test]
+    fn the_correct_record_says_whether_it_stopped() {
+        assert!(correct_record(false, None).contains("止めずに送ります"));
+        assert!(correct_record(true, Some("stopped")).contains("Esc で止めてから送ります"));
+        assert!(correct_record(true, None).contains("Esc を送れませんでした"));
     }
 
     /// 止めた記録・解いた記録・取り消しの記録は、Epic Agent なら Epic のやり取りに残る

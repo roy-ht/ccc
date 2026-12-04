@@ -507,10 +507,13 @@ fn to_runs(
                     thickness: px(1.),
                     wavy: false,
                 }),
-                strikethrough: st.strike.then_some(StrikethroughStyle {
-                    color: Some(color),
-                    thickness: px(1.),
-                }),
+                // 外の要素の取り消し線（`line_through()`。訂正した発言など）も引き継ぐ
+                strikethrough: (st.strike || base.strikethrough.is_some()).then_some(
+                    StrikethroughStyle {
+                        color: Some(color),
+                        thickness: px(1.),
+                    },
+                ),
             }
         })
         .collect()

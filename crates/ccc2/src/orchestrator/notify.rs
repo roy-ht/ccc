@@ -8,22 +8,30 @@ impl Orchestrator {
             return;
         };
         // 人間が止めた宛先には送らない（解くまで保留。stop.rs）
-        let mut busy: HashSet<String> = self
+        let held: HashSet<String> = self
             .board
             .held_agents()
             .map(|h| h.into_keys().collect())
             .unwrap_or_default();
-        for item in items {
+        let ready = |target: &str| {
+            self.agent(target)
+                .is_some_and(|a| a.live && a.status.as_ref().is_some_and(|s| s.state != "blocked"))
+        };
+        let now_up = deliverable(items, &held, &ready, send_grace_ms(&self.account), now_ms());
+        let mut busy: HashSet<String> = HashSet::new();
+        for item in now_up {
             if busy.contains(&item.target) {
-                continue; // 宛先ごとに順番を守る
+                continue; // 宛先ごとに順番を守る（前のものが送れなかったら、後ろも送らない）
             }
-            let agent = self.agent(&item.target);
-            let ready = agent
-                .as_ref()
-                .is_some_and(|a| a.live && a.status.as_ref().is_some_and(|s| s.state != "blocked"));
-            if !ready {
-                busy.insert(item.target.clone());
-                continue;
+            // 送る前に押さえる（画面の取り消し・直しと同時になっても、どちらか一方だけが通る）
+            match self.board.outbox_claim(item.id) {
+                Ok(true) => {}
+                Ok(false) => continue, // 取り消された・直された
+                Err(e) => {
+                    self.log(format!("送信待ちを押さえられません: {e}"));
+                    busy.insert(item.target.clone());
+                    continue;
+                }
             }
             // 人間が TUI で打っている最中なら待たずに断られる（送信待ちに残し、次の巡回で送る）。
             // 待つ send だと、人間の下書きの間（最大 3 分）このスレッドが止まる
@@ -35,6 +43,7 @@ impl Orchestrator {
                     }
                 }
                 Err(e) => {
+                    self.check(self.board.outbox_unclaim(item.id));
                     busy.insert(item.target.clone());
                     if !matches!(e.kind.as_str(), "blocked" | "person_typing") {
                         self.check(self.board.outbox_failed(item.id, &e.to_string()));
@@ -65,6 +74,13 @@ impl Orchestrator {
             .held_agents()
             .is_ok_and(|h| h.contains_key(launch::MAIN));
         if !ready || held {
+            return;
+        }
+        // 人間の入力が送信待ち（猶予の間）にある間は知らせを送らない。人間の入力を先に渡す
+        // （猶予は短いので、知らせは長くは待たない。docs/ccc2-correct-input.md）
+        if self.board.pending_outbox().is_ok_and(|o| {
+            o.iter().any(|i| i.target == launch::MAIN && i.human)
+        }) {
             return;
         }
         let Ok(pending) = self.board.pending_main_notifications() else {
@@ -111,6 +127,31 @@ impl Orchestrator {
         self.check(self.board.note_main_input(text));
         self.main_turn = MainTurn::started();
     }
+}
+
+/// 今送ってよい送信待ち（古い順）。宛先ごとに順番を守り、送れないもの（止めている・起動していない・確認待ち・
+/// 人間の入力の猶予の間）があれば、同じ宛先のそれより後ろは送らない。
+/// 続けて送った人間の入力は、前の入力の猶予が過ぎるまで後ろも待つ（順番を入れ替えない。docs/ccc2-correct-input.md）
+pub(super) fn deliverable(
+    items: Vec<OutboxItem>,
+    held: &HashSet<String>,
+    ready: &dyn Fn(&str) -> bool,
+    grace_ms: i64,
+    now: i64,
+) -> Vec<OutboxItem> {
+    let mut blocked: HashSet<String> = held.clone();
+    let mut out = vec![];
+    for item in items {
+        if blocked.contains(&item.target) {
+            continue;
+        }
+        if !ready(&item.target) || crate::correction::in_grace(&item, grace_ms, now) {
+            blocked.insert(item.target.clone());
+            continue;
+        }
+        out.push(item);
+    }
+    out
 }
 
 /// Main session が入力に答え終わったか（ほかの Project の知らせを送ってよいか）。

@@ -18,6 +18,7 @@ mod changes;
 mod chat;
 mod chat_filter;
 mod clear_recall;
+mod correct;
 mod detail;
 mod dev;
 mod forms;
@@ -345,6 +346,12 @@ pub struct BoardApp {
     project_explorer: Option<gpui::WindowHandle<super::explorer::Explorer>>,
     /// Main の欄のメニュー（☰）を開いているか
     main_menu_open: bool,
+    /// 入力の訂正（correct.rs）: 「訂正」の欄を開いているか・直している入力・会話の訂正のつながり
+    correct_open: bool,
+    correcting: Option<correct::Correcting>,
+    chat_corr: crate::correction::Links,
+    /// 入力欄から Main session に送った入力を渡すまでの猶予（ミリ秒。オーケストレーターから写す）
+    send_grace_ms: i64,
     /// 「直近の会話の記憶を消す」の確認の窓を開いているか（clear_recall.rs）
     clear_recall_open: bool,
     clear_recall_focus: gpui::FocusHandle,
@@ -392,6 +399,8 @@ impl BoardApp {
                 .multiline()
                 .submit_label("送信")
                 .max_height_of_window(0.5)
+                // 右端に「訂正」「送信」のアイコンを縦に重ねる（欄の幅は変えない。correct.rs）
+                .pad_right(px(correct::ICONS_W))
         });
         let agent_input = cx.new(|cx| {
             // 会話の入力欄は、長い文でもウィンドウの高さの半分まで広げる（超えたら欄の中でスクロール）
@@ -644,6 +653,10 @@ impl BoardApp {
             stack_help_open: false,
             project_explorer: None,
             main_menu_open: false,
+            correct_open: false,
+            correcting: None,
+            chat_corr: Default::default(),
+            send_grace_ms: 0,
             clear_recall_open: false,
             clear_recall_focus: cx.focus_handle(),
             gh: Default::default(),
@@ -797,6 +810,7 @@ impl BoardApp {
             )
         };
         self.profile_error = self.shared.lock().unwrap().profile_error.clone();
+        self.send_grace_ms = self.shared.lock().unwrap().send_grace_ms;
         self.auth = auth;
         self.auth_stalled = stalled;
         let data_changed = v != self.data_version || stack_rev != self.stack_rev;
@@ -1063,12 +1077,22 @@ impl BoardApp {
             return;
         }
         self.release_on_send(launch::MAIN);
+        if let Some(c) = self.correcting.take() {
+            self.submit_correction(c, text, cx);
+            return;
+        }
         // Project で絞り込んでいれば、その Project の札を付けて送る（chat_filter.rs）
         let text = self.with_filter_tag(text);
-        match self.board.enqueue(launch::MAIN, &text) {
+        // 猶予（既定 10 秒）の間は送信待ちに置き、直す・取り消すができる（correct.rs）
+        match self.board.enqueue_human(launch::MAIN, &text) {
+            Ok(_) if self.send_grace_ms > 0 => self.flash(format!(
+                "{} 秒後に Main session に渡します（それまでは直す・取り消すができます）",
+                self.send_grace_ms / 1000
+            )),
             Ok(_) => self.flash("Main session に送りました"),
             Err(e) => self.flash(format!("送れませんでした: {e}")),
         }
+        self.reload();
         cx.notify();
     }
 

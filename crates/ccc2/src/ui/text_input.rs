@@ -161,6 +161,8 @@ pub struct TextInput {
     last_visible: usize,
     /// 選んでいるときに右下に出す、確定のキーの案内の動詞（「送信」「保存」など）。付けたときだけ出す
     submit_label: Option<SharedString>,
+    /// 右端に重ねる部品のための空き（`pad_right`）
+    pad_right: Option<Pixels>,
 }
 
 struct LaidLine {
@@ -266,6 +268,27 @@ impl TextInput {
             window_rows: None,
             last_visible: 0,
             submit_label: None,
+            pad_right: None,
+        }
+    }
+
+    /// 欄の右端に、ほかの部品（送信のアイコンなど）を重ねるための空き。欄の幅は変えず、文がその下に入らないようにする。
+    pub fn pad_right(mut self, w: Pixels) -> Self {
+        self.pad_right = Some(w);
+        self
+    }
+
+    /// 確定のキーを押したときと同じように送る（送信のアイコンなど、外から送るとき）。
+    pub fn submit_now(&mut self, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() {
+            return; // 変換中
+        }
+        let Some(text) = edit::submitted(&self.content, self.masked) else {
+            return;
+        };
+        cx.emit(Submitted(text));
+        if !self.keep_after_submit {
+            self.clear(cx);
         }
     }
 
@@ -442,16 +465,7 @@ impl TextInput {
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
-        if self.marked_range.is_some() {
-            return; // 変換中
-        }
-        let Some(text) = edit::submitted(&self.content, self.masked) else {
-            return;
-        };
-        cx.emit(Submitted(text));
-        if !self.keep_after_submit {
-            self.clear(cx);
-        }
+        self.submit_now(cx);
     }
 
     fn on_clear(&mut self, _: &Clear, _: &mut Window, cx: &mut Context<Self>) {
@@ -1126,6 +1140,7 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .px_2()
+            .when_some(self.pad_right, |d, w| d.pr(w))
             .py_1()
             .rounded_md()
             .border_1()

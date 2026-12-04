@@ -273,10 +273,22 @@ impl BoardApp {
                 "止めています（{}）。次の指示を送るか「再開する」を押すまで、送信待ちは送りません。バックグラウンド処理は止めていません",
                 ago(at)
             ),
+            None if agent == launch::MAIN && items.iter().all(|i| i.human) => {
+                "まだ Main に渡していない入力（残り時間の間は、直す・取り消すができます）".into()
+            }
             None => {
                 "まだエージェントに届いていない指示（確認待ち・起動中などで送れていない）".into()
             }
         };
+        // Main session の「再開する」は見出しから外したので、ここに出す（Epic Agent は見出しにある）
+        let resume = (held.is_some() && agent == launch::MAIN).then(|| {
+            button(
+                &format!("{prefix}-release"),
+                "再開する",
+                theme::accent(),
+                cx.listener(|this, _, _, cx| this.release_agent(launch::MAIN, cx)),
+            )
+        });
         let mut d = div()
             .flex()
             .flex_col()
@@ -294,15 +306,47 @@ impl BoardApp {
             .text_xs()
             .child(
                 div()
-                    .text_color(if held.is_some() {
-                        theme::warn()
-                    } else {
-                        theme::dim()
-                    })
-                    .child(head),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(if held.is_some() {
+                                theme::warn()
+                            } else {
+                                theme::dim()
+                            })
+                            .child(head),
+                    )
+                    .children(resume),
             );
         for i in items.iter().take(5) {
             let id = i.id;
+            // Main session への人間の入力: 残り時間と「直す」「取り消す」「今すぐ渡す」（correct.rs）
+            if agent == launch::MAIN && i.human {
+                d = d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.unread_chip(i))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme::text())
+                                .child(ccc2_board::text::flatten(
+                                    &ccc2_board::topic::strip_tag(&i.text),
+                                    120,
+                                )),
+                        )
+                        .child(self.unread_actions(i, cx)),
+                );
+                continue;
+            }
             d = d.child(
                 div()
                     .flex()
@@ -333,6 +377,45 @@ impl BoardApp {
             );
         }
         Some(d.into_any_element())
+    }
+
+    /// 会話と TUI の表示の切り替え（2 つを並べ、今の表示を塗る。押すと切り替わる）。
+    fn view_toggle(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let show = self.show_tui;
+        let seg = |label: &'static str, on: bool| {
+            let mut bg = theme::accent();
+            bg.a = 0.2;
+            div()
+                .px(px(7.))
+                .py(px(2.))
+                .text_xs()
+                .when(on, |d| d.bg(bg).text_color(theme::accent()))
+                .when(!on, |d| d.text_color(theme::dim()))
+                .child(label)
+        };
+        div()
+            .id(id)
+            .flex_shrink_0()
+            .flex()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::border())
+            .overflow_hidden()
+            .cursor_pointer()
+            .child(seg("会話", !show))
+            .child(seg("TUI", show))
+            .tooltip(text_tip(if show {
+                "会話の表示に切り替える"
+            } else {
+                "TUI の表示に切り替える"
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.show_tui = !show;
+                this.chat_sig = (0, 0, 0, false);
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     /// 会話と TUI の画面の切り替え。
@@ -388,8 +471,9 @@ impl BoardApp {
                         d.child(chip(&format!("送信待ち {pending_out}"), theme::warn()))
                     })
                     .child(div().flex_1())
-                    .child(self.stop_button(launch::MAIN, "main", main.as_ref(), cx))
-                    // TUI・再起動はあまり使わないので、1 つのメニュー（☰）にまとめる
+                    // 会話と TUI の切り替え（前に「止める」があった場所。止めるのは入力欄の ✎ の「訂正」の欄から。correct.rs）
+                    .child(self.view_toggle("main-view", cx))
+                    // 再起動・記憶の削除はあまり使わないので、1 つのメニュー（☰）にまとめる
                     .child(self.main_menu(cx)),
             )
             .when_some(main.as_ref().and_then(|a| a.info.clone()), |d, i| {
@@ -444,6 +528,7 @@ impl BoardApp {
                 d.child(div().px_3().pt_2().child(key_row(launch::MAIN, "main", cx)))
             })
             .when_some(self.stop_bar(launch::MAIN, "main", cx), |d, b| d.child(b))
+            .when_some(self.correct_panel(cx), |d, b| d.child(b))
             .child(
                 div()
                     .flex()
@@ -493,7 +578,8 @@ impl BoardApp {
                             )
                         },
                     )
-                    .child(div().flex().child(self.main_input.clone())),
+                    .when_some(self.correcting_bar(cx), |d, b| d.child(b))
+                    .child(div().flex().child(self.main_input_box(cx))),
             )
     }
 }
@@ -614,7 +700,6 @@ impl BoardApp {
     /// Main の欄の右上のメニュー（☰）。押すと TUI の表示の切り替え・中断（Esc を送る）・再起動・直近の会話の記憶を消すを出す。
     fn main_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.main_menu_open;
-        let show_tui = self.show_tui;
         let entry =
             |id: &str, label: &str| menu_item(id, label.to_string(), true).whitespace_nowrap();
         div()
@@ -637,24 +722,6 @@ impl BoardApp {
                             .absolute()
                             .top(px(28.))
                             .right_0()
-                            .child(
-                                entry(
-                                    "main-menu-tui",
-                                    if show_tui {
-                                        "会話を表示"
-                                    } else {
-                                        "TUI を表示"
-                                    },
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.main_menu_open = false;
-                                        this.show_tui = !show_tui;
-                                        this.chat_sig = (0, 0, 0, false);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
                             .child(entry("main-menu-restart", "再起動").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.main_menu_open = false;

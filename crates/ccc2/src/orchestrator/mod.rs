@@ -53,6 +53,11 @@ pub enum Cmd {
     Stop {
         agent: String,
     },
+    /// 人間が Main session に渡した入力を訂正する: 作業中なら止めて（Esc。止めた状態にはしない）から、
+    /// 訂正の印付きの文を送信待ちに入れる（correction.rs・stop.rs）
+    Correct {
+        text: String,
+    },
 
     /// 画面を読み直して共有状態に入れる
     Read {
@@ -129,6 +134,9 @@ pub struct Shared {
     pub typer: Option<crate::typer::Typer>,
     /// GUI が出す・消す macOS の通知（GUI が取り出す。alerts.rs）
     pub mac_alerts: Vec<crate::alerts::MacAlert>,
+    /// 入力欄から Main session に送った入力を、渡す前に送信待ちに置く時間（ミリ秒。設定の `main_send_grace_secs`）。
+    /// 画面の残り時間に使う
+    pub send_grace_ms: i64,
 }
 
 impl Shared {
@@ -143,6 +151,11 @@ impl Shared {
 }
 
 pub type SharedRef = Arc<Mutex<Shared>>;
+
+/// 入力欄から Main session に送った入力を、渡す前に送信待ちに置く時間（ミリ秒）。
+pub fn send_grace_ms(account: &Account) -> i64 {
+    (account.main_send_grace_secs.min(3600) * 1000) as i64
+}
 
 /// Main session を止めて（`stop`）から、直近の会話の記憶を消した時刻を残す。
 fn clear_after_stop(board: &Board, stop: impl FnOnce()) -> Result<i64, ccc2_board::Error> {
@@ -432,6 +445,7 @@ impl Orchestrator {
         shared: SharedRef,
     ) -> Result<(Self, Sender<Cmd>), String> {
         let (tx, rx) = std::sync::mpsc::channel();
+        shared.lock().unwrap().send_grace_ms = send_grace_ms(&account);
         let board = open_board(&paths)?;
         let chat = ChatStore::open(&paths.chat_db()).ok();
         // アカウント共通の決まりごと（無ければ作り、最初の内容を入れる）
@@ -574,6 +588,7 @@ impl Orchestrator {
                 }
             }
             Cmd::Stop { agent } => self.stop_agent(&agent),
+            Cmd::Correct { text } => self.correct_main(&text),
             Cmd::Read { agent } => self.screens.request(&agent),
             Cmd::RestartMain => {
                 if let Some(c) = self.connect() {
@@ -624,6 +639,7 @@ impl Orchestrator {
             Cmd::Shutdown => {}
             Cmd::AccountUpdated(a) => {
                 self.account = *a;
+                self.shared.lock().unwrap().send_grace_ms = send_grace_ms(&self.account);
                 self.log("設定を読み直しました（次に起動するエージェントから反映）");
                 self.check_auth();
             }

@@ -55,6 +55,10 @@ pub struct Account {
     /// Main session を起動するときに渡す直近の会話の文字数の上限（specs/ccc2/memory.md）。
     #[serde(default = "default_recall_chars")]
     pub main_recall_chars: usize,
+    /// 人間が入力欄から Main session に送った入力を、渡す前に送信待ちに置く秒数（その間は直す・取り消すができる。
+    /// 0 なら置かずにすぐ渡す。docs/ccc2-correct-input.md）。
+    #[serde(default = "default_send_grace")]
+    pub main_send_grace_secs: u64,
     /// Epic Agent に使うモデル（None なら claude の既定）。
     #[serde(default)]
     pub worker_model: Option<String>,
@@ -154,6 +158,11 @@ pub const DEFAULT_RECALL_CHARS: usize = 7000;
 fn default_recall_chars() -> usize {
     DEFAULT_RECALL_CHARS
 }
+/// Main session への入力の猶予の既定（秒）。
+pub const DEFAULT_SEND_GRACE_SECS: u64 = 10;
+fn default_send_grace() -> u64 {
+    DEFAULT_SEND_GRACE_SECS
+}
 fn default_linger() -> u64 {
     120
 }
@@ -179,6 +188,7 @@ impl Account {
             main_cwd: None,
             main_model: None,
             main_recall_chars: default_recall_chars(),
+            main_send_grace_secs: default_send_grace(),
             worker_model: None,
             worker_permission_mode: None,
             finished_agent_grace_secs: default_linger(),

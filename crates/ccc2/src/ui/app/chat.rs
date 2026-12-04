@@ -359,6 +359,18 @@ impl BoardApp {
                 HashMap::new()
             };
             self.rebuild_chat_keys();
+            // 訂正のつながり（訂正した元の発言に印を付ける。correction.rs）
+            self.chat_corr = if agent == launch::MAIN {
+                let human: Vec<(i64, String)> = self
+                    .chat_msgs
+                    .iter()
+                    .filter(|m| m.role == ChatRole::Human)
+                    .map(|m| (m.id, human_shown(&m.text)))
+                    .collect();
+                crate::correction::links(human.iter().map(|(id, t)| (*id, t.as_str())))
+            } else {
+                Default::default()
+            };
         }
         if agent == launch::MAIN {
             // 既読にするのは、会話の欄（TUI でない）が見えているときだけ
@@ -397,6 +409,38 @@ impl BoardApp {
         }
         self.forms_sync(cx);
         self.apply_form_jump(cx);
+    }
+
+    /// 訂正した・訂正の発言の印（元の発言は取り消し線で薄く、訂正の発言には「訂正」を添える。correction.rs）。
+    fn corrected_mark(&self, id: i64, part: usize, bubble: AnyElement) -> AnyElement {
+        if part != 0 {
+            return bubble;
+        }
+        let note = |s: &str| {
+            div()
+                .flex()
+                .justify_end()
+                .text_size(px(11.))
+                .text_color(theme::violet())
+                .child(s.to_string())
+        };
+        if self.chat_corr.corrected_by.contains_key(&id) {
+            return div()
+                .flex()
+                .flex_col()
+                .child(note("訂正済み（下の訂正に置き換えました）"))
+                .child(div().line_through().opacity(0.55).child(bubble))
+                .into_any_element();
+        }
+        if self.chat_corr.corrects.contains_key(&id) {
+            return div()
+                .flex()
+                .flex_col()
+                .child(note("↑ 上の入力の訂正"))
+                .child(bubble)
+                .into_any_element();
+        }
+        bubble
     }
 
     /// Main session の会話の、claude の応答ごとの話題（読み込んだ範囲より前の道具から、最初の対象も決める）。
@@ -588,9 +632,12 @@ impl BoardApp {
                 ChatRole::Human => {
                     let shown = human_shown(&m.text);
                     let n = ccc2_board::split_reminders(&shown).len();
+                    // 訂正の印が付いた・外れたときも描き直す（corrected_mark）
+                    let corr = (self.chat_corr.corrected_by.contains_key(&m.id) as u64) << 1
+                        | (self.chat_corr.corrects.contains_key(&m.id) as u64) << 2;
                     for part in 0..n {
                         let k = key + (part as i64).min(PARTS - 1);
-                        items.push((Item::HumanPart { idx, part }, k, open(k)));
+                        items.push((Item::HumanPart { idx, part }, k, open(k) | corr));
                     }
                 }
                 ChatRole::Ccc if fold_ccc => items.push((Item::CccFold { idx }, key, open(key))),
@@ -790,7 +837,8 @@ impl BoardApp {
                 let shown = human_shown(&m.text);
                 match ccc2_board::split_reminders(&shown).into_iter().nth(*part) {
                     Some(Part::Text(t)) => {
-                        bubble(sel, known, images.as_ref(), key, m.role, t, at, cx)
+                        let b = bubble(sel, known, images.as_ref(), key, m.role, t, at, cx);
+                        self.corrected_mark(m.id, *part, b)
                     }
                     Some(Part::System(kind, t)) => {
                         self.system_fold(sel, known, key, kind, t, at, cx)
@@ -1257,7 +1305,7 @@ const CCC_KINDS: &[(&str, &str)] = &[
 /// `[ccc]` で始まる Task Board からの知らせを、折りたたんだときの 1 行の見出しにする。
 ///
 /// 画面に出す人間の文（入力の頭の札と、貼り付けの印を外す）。
-fn human_shown(text: &str) -> String {
+pub(super) fn human_shown(text: &str) -> String {
     ccc2_board::strip_pasted_tags(&strip_tag(text)).into_owned()
 }
 

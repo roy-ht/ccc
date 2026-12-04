@@ -97,7 +97,7 @@ impl Section {
     fn detail(self) -> &'static str {
         match self {
             Section::Accounts => "認証・環境変数・profile",
-            Section::Rules => "渡す先・短期の記憶",
+            Section::Rules => "渡す先・短期の記憶・入力の猶予",
             Section::Secrets => "Keychain・割り当て",
             Section::Notify => "macOS・Slack",
             Section::Environment => "PATH・追加の CA",
@@ -348,7 +348,13 @@ impl Settings {
         let sel = self.sel();
         let label = sel.label().to_string();
         self.memory.update(cx, |m, cx| {
-            m.set_account(&sel.id, &label, sel.main_recall_chars, cx)
+            m.set_account(
+                &sel.id,
+                &label,
+                sel.main_recall_chars,
+                sel.main_send_grace_secs,
+                cx,
+            )
         });
         self.tokens
             .update(cx, |t, cx| t.set_account(&sel.id, &label, cx));

@@ -14,7 +14,7 @@
 use super::components::{button, section_title};
 use super::text_input::{Submitted, TextInput, input_to, multiline_to};
 use super::theme;
-use crate::config::{Config, DEFAULT_RECALL_CHARS, Paths};
+use crate::config::{Config, DEFAULT_RECALL_CHARS, DEFAULT_SEND_GRACE_SECS, Paths};
 use crate::orchestrator::Cmd;
 use ccc2_board::memory::{self, CommonRules, MAX_MEMOS, MAX_RULES};
 use ccc2_board::{Board, MemoryItem, RuleScope, RuleTarget};
@@ -33,6 +33,8 @@ pub struct MemoryEditor {
     rules: Vec<MemoryItem>,
     memos: Vec<MemoryItem>,
     recall_chars: usize,
+    /// Main session への入力を渡すまでの猶予（秒。`main_send_grace_secs`）
+    grace_secs: u64,
     /// 直している決まりごと
     editing: Option<(RuleScope, i64)>,
     /// 足す共通の決まりごとの渡す先
@@ -42,6 +44,7 @@ pub struct MemoryEditor {
     new_rule: Entity<TextInput>,
     edit_text: Entity<TextInput>,
     recall: Entity<TextInput>,
+    grace: Entity<TextInput>,
     _subs: Vec<Subscription>,
 }
 
@@ -51,6 +54,7 @@ impl MemoryEditor {
         let new_rule = multiline_to(cx, "このアカウントの Main session の決まりごと", "追加");
         let edit_text = multiline_to(cx, "決まりごと", "保存");
         let recall = input_to(cx, "文字数", "保存");
+        let grace = input_to(cx, "秒", "保存");
         let subs = vec![
             cx.subscribe(&new_common, |this, _, ev: &Submitted, cx| {
                 this.add(RuleScope::Common, Some(ev.0.clone()), cx)
@@ -64,6 +68,9 @@ impl MemoryEditor {
             cx.subscribe(&recall, |this, _, ev: &Submitted, cx| {
                 this.save_recall(Some(ev.0.clone()), cx)
             }),
+            cx.subscribe(&grace, |this, _, ev: &Submitted, cx| {
+                this.save_grace(Some(ev.0.clone()), cx)
+            }),
         ];
         let common_db = CommonRules::open(&memory::common_rules_path(&crate::config::root())).ok();
         MemoryEditor {
@@ -75,6 +82,7 @@ impl MemoryEditor {
             rules: vec![],
             memos: vec![],
             recall_chars: DEFAULT_RECALL_CHARS,
+            grace_secs: DEFAULT_SEND_GRACE_SECS,
             editing: None,
             new_target: RuleTarget::Main,
             note: None,
@@ -82,12 +90,25 @@ impl MemoryEditor {
             new_rule,
             edit_text,
             recall,
+            grace,
             _subs: subs,
         }
     }
 
     /// 選んでいるアカウントを合わせる（設定ウィンドウのタブ・定期の読み直しから呼ぶ）。
-    pub fn set_account(&mut self, id: &str, label: &str, recall: usize, cx: &mut Context<Self>) {
+    pub fn set_account(
+        &mut self,
+        id: &str,
+        label: &str,
+        recall: usize,
+        grace: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.account != id || self.grace_secs != grace {
+            self.grace_secs = grace;
+            self.grace
+                .update(cx, |i, cx| i.set_text(&grace.to_string(), cx));
+        }
         if self.account != id {
             self.account = id.to_string();
             self.board = Board::open(&Paths::for_account(id).board_db()).ok();
@@ -282,6 +303,33 @@ impl MemoryEditor {
         cx.notify();
     }
 
+    fn save_grace(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let text = text.unwrap_or_else(|| self.grace.read(cx).text());
+        let Some(n) = text.trim().parse::<u64>().ok().filter(|n| *n <= 600) else {
+            self.note = Some((false, "猶予は 0 から 600 までの秒数で書いてください".into()));
+            cx.notify();
+            return;
+        };
+        match Config::update_account(&self.account, |a| a.main_send_grace_secs = n) {
+            Ok(a) => {
+                if let Some(o) = cx.global::<super::workspace::Workspace>().open.get(&a.id) {
+                    let _ = o.tx.send(Cmd::AccountUpdated(Box::new(a)));
+                }
+                self.grace_secs = n;
+                self.note = Some((
+                    true,
+                    if n == 0 {
+                        "入力をすぐ Main session に渡します".to_string()
+                    } else {
+                        format!("入力を {n} 秒待ってから Main session に渡します")
+                    },
+                ));
+            }
+            Err(e) => self.note = Some((false, format!("設定を保存できません: {e}"))),
+        }
+        cx.notify();
+    }
+
     /// 開発・画面確認用（`settings-memory <命令>`）: `add-common …` / `add …` / `edit a3` / `del a3` / `recall 5000` /
     /// `target c3 epic`（渡す先を main / epic / both に）/ `new-target both`（足す共通の決まりごとの渡す先）。
     pub fn dev_command(&mut self, line: &str, cx: &mut Context<Self>) {
@@ -293,6 +341,7 @@ impl MemoryEditor {
             "add-common" => self.add(RuleScope::Common, Some(rest.to_string()), cx),
             "add" => self.add(RuleScope::Account, Some(rest.to_string()), cx),
             "recall" => self.save_recall(Some(rest.to_string()), cx),
+            "grace" => self.save_grace(Some(rest.to_string()), cx),
             "target" => {
                 let (r, t) = rest.split_once(' ').unwrap_or((rest, ""));
                 if let Some(id) = memory::parse_item_ref(r, 'c') {
@@ -589,6 +638,27 @@ impl Render for MemoryEditor {
             )
             .child(hint(
                 "直近の会話の記憶を消すには、メインの画面の Main の欄の ☰ から「直近の会話の記憶を消す…」を選びます。",
+            ))
+            .child(section_title("Main session に入力を渡すまでの猶予"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(140.)).child(self.grace.clone()))
+                    .child(div().min_w_0().text_xs().text_color(theme::dim()).child(format!(
+                        "秒（今は {}・既定は {DEFAULT_SEND_GRACE_SECS}・0 ですぐ渡す）",
+                        self.grace_secs
+                    )))
+                    .child(button(
+                        "grace-save",
+                        "保存",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.save_grace(None, cx)),
+                    )),
+            )
+            .child(hint(
+                "入力欄から送った入力は、この間だけ送信待ちに置き、直す・取り消すができます。",
             ))
     }
 }

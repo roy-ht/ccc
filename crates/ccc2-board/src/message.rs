@@ -123,9 +123,19 @@ impl Board {
     // ---- 送信待ち --------------------------------------------------------
 
     pub fn enqueue(&self, target: &str, text: &str) -> Result<i64> {
+        self.enqueue_as(target, text, false)
+    }
+
+    /// 人間が入力欄から送った入力を送信待ちに入れる。Main session 宛なら、Main が答え終わるまで送らない
+    /// （送る前なら直す・取り消すができる。docs/ccc2-correct-input.md）。
+    pub fn enqueue_human(&self, target: &str, text: &str) -> Result<i64> {
+        self.enqueue_as(target, text, true)
+    }
+
+    fn enqueue_as(&self, target: &str, text: &str, human: bool) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO outbox (target, text, created_at) VALUES (?1, ?2, ?3)",
-            params![target, text, now_ms()],
+            "INSERT INTO outbox (target, text, created_at, human) VALUES (?1, ?2, ?3, ?4)",
+            params![target, text, now_ms(), human],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -134,7 +144,7 @@ impl Board {
     pub fn pending_outbox(&self) -> Result<Vec<OutboxItem>> {
         query_list(
             &self.conn,
-            "SELECT id, target, text, attempts, last_error, created_at FROM outbox
+            "SELECT id, target, text, attempts, last_error, created_at, human, urgent FROM outbox
              WHERE sent_at IS NULL AND dropped = 0 ORDER BY id",
             [],
             |r| {
@@ -145,9 +155,28 @@ impl Board {
                     attempts: r.get(3)?,
                     last_error: r.get(4)?,
                     created_at: r.get(5)?,
+                    human: r.get(6)?,
+                    urgent: r.get(7)?,
                 })
             },
         )
+    }
+
+    /// 送る直前に 1 件を押さえる（送った印を先に付ける）。押さえたら true。
+    /// 取り消し・直しと同時になったときは、先に印を付けた側が勝つ（どちらも 1 回の UPDATE なので割り込まれない）。
+    /// 送れなかったら `outbox_unclaim` で戻す。
+    pub fn outbox_claim(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET sent_at = ?2 WHERE id = ?1 AND sent_at IS NULL AND dropped = 0",
+            params![id, now_ms()],
+        )? == 1)
+    }
+
+    /// 押さえたが送れなかった 1 件を、送信待ちに戻す。
+    pub fn outbox_unclaim(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE outbox SET sent_at = NULL WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     pub fn outbox_sent(&self, id: i64) -> Result<()> {
@@ -176,17 +205,26 @@ impl Board {
         Ok(())
     }
 
-    /// まだ送っていない 1 件を取り消す（人間が画面で取り消したとき）。取り消したらその中身、
-    /// 送った後・無いものなら None。
+    /// まだ送っていない 1 件を取り消す（人間が画面で取り消した・直したとき）。取り消したらその中身、
+    /// 送った後（送っている最中を含む）・無いものなら None。
     pub fn outbox_cancel(&self, id: i64) -> Result<Option<OutboxItem>> {
-        let item = self.pending_outbox()?.into_iter().find(|i| i.id == id);
-        if item.is_some() {
-            self.conn.execute(
-                "UPDATE outbox SET dropped = 1 WHERE id = ?1 AND sent_at IS NULL",
-                [id],
-            )?;
-        }
-        Ok(item)
+        let Some(item) = self.pending_outbox()?.into_iter().find(|i| i.id == id) else {
+            return Ok(None);
+        };
+        // 読んだ後に送られたかもしれないので、まだ送っていないことを UPDATE の条件で確かめる
+        let n = self.conn.execute(
+            "UPDATE outbox SET dropped = 1 WHERE id = ?1 AND sent_at IS NULL AND dropped = 0",
+            [id],
+        )?;
+        Ok((n == 1).then_some(item))
+    }
+
+    /// まだ送っていない 1 件を「今すぐ渡す」にする（Main が作業中でも送る）。印を付けたら true。
+    pub fn outbox_urgent(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET urgent = 1 WHERE id = ?1 AND sent_at IS NULL AND dropped = 0",
+            [id],
+        )? == 1)
     }
 
     // ---- 止めた宛先（送信待ちの保留） ------------------------------------

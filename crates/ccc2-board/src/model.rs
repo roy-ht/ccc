@@ -991,6 +991,10 @@ pub struct OutboxItem {
     pub attempts: i64,
     pub last_error: Option<String>,
     pub created_at: i64,
+    /// 人間が入力欄から送った入力（`enqueue_human`）
+    pub human: bool,
+    /// 人間が「今すぐ渡す」を押した（Main が作業中でも送る）
+    pub urgent: bool,
 }
 
 #[derive(Debug, Clone)]

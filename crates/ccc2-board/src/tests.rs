@@ -71,6 +71,32 @@ fn outbox_retries_and_drops() {
     assert!(b.pending_outbox().unwrap().is_empty());
 }
 
+/// 人間の入力の印・「今すぐ渡す」・送る直前の押さえと取り消しの競合（docs/ccc2-correct-input.md）
+#[test]
+fn human_outbox_claim_and_cancel_race() {
+    let b = Board::open_in_memory().unwrap();
+    let h = b.enqueue_human("main", "やって").unwrap();
+    let c = b.enqueue("main", "[ccc] 知らせ").unwrap();
+    let p = b.pending_outbox().unwrap();
+    assert!(p[0].human && !p[0].urgent);
+    assert!(!p[1].human);
+    assert!(b.outbox_urgent(h).unwrap());
+    assert!(b.pending_outbox().unwrap()[0].urgent);
+    // 送る側が先に押さえたら、取り消しは失敗する（安全な側: 訂正として送り直す）
+    assert!(b.outbox_claim(h).unwrap());
+    assert!(b.outbox_cancel(h).unwrap().is_none());
+    assert!(!b.outbox_urgent(h).unwrap());
+    assert!(b.outbox_delivered(h).unwrap());
+    // 送れなかったら戻す。戻した後は取り消せる
+    b.outbox_unclaim(h).unwrap();
+    assert!(b.outbox_cancel(h).unwrap().is_some());
+    // 取り消した後は押さえられない（送らない）
+    assert!(!b.outbox_claim(h).unwrap());
+    assert!(b.outbox_claim(c).unwrap());
+    assert!(!b.outbox_claim(c).unwrap(), "2 度は押さえない");
+    assert!(b.pending_outbox().unwrap().is_empty());
+}
+
 /// 人間が止めた宛先は覚えておき、送っていない指示は 1 件ずつ取り消せる
 #[test]
 fn held_agents_and_cancelled_outbox() {
