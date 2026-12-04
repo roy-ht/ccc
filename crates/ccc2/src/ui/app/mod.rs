@@ -181,8 +181,6 @@ pub struct BoardApp {
     recent: Vec<Message>,
     /// このアカウントが関わる、アカウントをまたぐ連携
     links: Vec<Link>,
-    /// Main session への送信待ちの数（描画のたびに DB を読まないよう reload で数える）
-    main_outbox: usize,
     /// まだ送っていない送信待ち（宛先ごとに古い順）
     outbox: HashMap<String, Vec<ccc2_board::OutboxItem>>,
     /// 人間が止めている宛先と、止めた時刻（orchestrator/stop.rs）
@@ -554,7 +552,6 @@ impl BoardApp {
             pf_scroll: ScrollHandle::new(),
             recent: vec![],
             links: vec![],
-            main_outbox: 0,
             outbox: HashMap::new(),
             held: HashMap::new(),
             notice_open: HashMap::new(),
@@ -729,7 +726,6 @@ impl BoardApp {
         for i in self.board.pending_outbox().unwrap_or_default() {
             self.outbox.entry(i.target.clone()).or_default().push(i);
         }
-        self.main_outbox = self.outbox.get(launch::MAIN).map_or(0, Vec::len);
         self.held = self.board.held_agents().unwrap_or_default();
         self.links = Exchange::open(&crate::config::root().join("exchange.db"))
             .and_then(|x| x.for_account(&self.account.id))
@@ -1130,7 +1126,9 @@ impl BoardApp {
     fn cancel_outbox(&mut self, id: i64, cx: &mut Context<Self>) {
         match stop::cancel(&self.board, id) {
             Ok(Some(_)) => self.flash("送信待ちの指示を取り消しました"),
-            Ok(None) => self.flash("もう送った後なので取り消せませんでした"),
+            Ok(None) => self.flash(
+                "もう送った後なので取り消せませんでした（Main session なら ✎ から訂正できます）",
+            ),
             Err(e) => self.flash(format!("取り消せませんでした: {e}")),
         }
         self.reload();

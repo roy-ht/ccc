@@ -1229,7 +1229,15 @@ fn human_inputs_wait_for_the_grace_in_order() {
     let ready = |_: &str| true;
     let ids = |v: Vec<OutboxItem>| v.into_iter().map(|i| i.id).collect::<Vec<_>>();
     let held = HashSet::new();
-    let go = |now: i64| ids(deliverable(b.pending_outbox().unwrap(), &held, &ready, 10_000, now));
+    let go = |now: i64| {
+        ids(deliverable(
+            b.pending_outbox().unwrap(),
+            &held,
+            &ready,
+            10_000,
+            now,
+        ))
+    };
     // 猶予の間: Main 宛は 1 つ目の猶予で止まる（後ろの ccc2 の知らせも追い越さない）。Epic Agent 宛は待たない
     assert_eq!(go(at + 5_000), [other]);
     // 過ぎたら古い順に渡す
@@ -1239,18 +1247,36 @@ fn human_inputs_wait_for_the_grace_in_order() {
     assert_eq!(go(at + 1_000), [first, other]);
     // 猶予 0 なら今と同じくすぐ渡す
     assert_eq!(
-        ids(deliverable(b.pending_outbox().unwrap(), &held, &ready, 0, at)),
+        ids(deliverable(
+            b.pending_outbox().unwrap(),
+            &held,
+            &ready,
+            0,
+            at
+        )),
         [first, second, ccc, other]
     );
     // 止めている宛先・用意ができていない宛先には渡さない
     let held: HashSet<String> = [launch::MAIN.to_string()].into();
     assert_eq!(
-        ids(deliverable(b.pending_outbox().unwrap(), &held, &ready, 0, at)),
+        ids(deliverable(
+            b.pending_outbox().unwrap(),
+            &held,
+            &ready,
+            0,
+            at
+        )),
         [other]
     );
     let only_epic = |t: &str| t != launch::MAIN;
     assert_eq!(
-        ids(deliverable(b.pending_outbox().unwrap(), &HashSet::new(), &only_epic, 0, at)),
+        ids(deliverable(
+            b.pending_outbox().unwrap(),
+            &HashSet::new(),
+            &only_epic,
+            0,
+            at
+        )),
         [other]
     );
 }

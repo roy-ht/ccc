@@ -54,8 +54,11 @@ pub enum Cmd {
         agent: String,
     },
     /// 人間が Main session に渡した入力を訂正する: 作業中なら止めて（Esc。止めた状態にはしない）から、
-    /// 訂正の印付きの文を送信待ちに入れる（correction.rs・stop.rs）
+    /// 訂正の印付きの文を送信待ちに入れる（correction.rs・stop.rs）。
+    /// original: 元の入力（札と包みを外したもの）/ tag: 元の入力の Project の札 / text: 直した文
     Correct {
+        original: String,
+        tag: Option<String>,
         text: String,
     },
 
@@ -588,7 +591,11 @@ impl Orchestrator {
                 }
             }
             Cmd::Stop { agent } => self.stop_agent(&agent),
-            Cmd::Correct { text } => self.correct_main(&text),
+            Cmd::Correct {
+                original,
+                tag,
+                text,
+            } => self.correct_main(&original, tag.as_deref(), &text),
             Cmd::Read { agent } => self.screens.request(&agent),
             Cmd::RestartMain => {
                 if let Some(c) = self.connect() {

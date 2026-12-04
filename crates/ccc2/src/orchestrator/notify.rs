@@ -78,9 +78,11 @@ impl Orchestrator {
         }
         // 人間の入力が送信待ち（猶予の間）にある間は知らせを送らない。人間の入力を先に渡す
         // （猶予は短いので、知らせは長くは待たない。docs/ccc2-correct-input.md）
-        if self.board.pending_outbox().is_ok_and(|o| {
-            o.iter().any(|i| i.target == launch::MAIN && i.human)
-        }) {
+        if self
+            .board
+            .pending_outbox()
+            .is_ok_and(|o| o.iter().any(|i| i.target == launch::MAIN && i.human))
+        {
             return;
         }
         let Ok(pending) = self.board.pending_main_notifications() else {

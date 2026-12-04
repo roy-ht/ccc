@@ -56,7 +56,9 @@ pub fn correct_record(sent_esc: bool, outcome: Option<&str>) -> String {
             "Esc を送りましたが、まだ作業中と報告されています。訂正はそのまま送ります（Main は次の区切りで読みます）"
         }
         (true, Some("exited")) => "Main session が終了しました。起動し直した後に送ります",
-        (true, Some(_)) => "Esc を送りましたが、止まったかは確かめられませんでした。訂正はそのまま送ります",
+        (true, Some(_)) => {
+            "Esc を送りましたが、止まったかは確かめられませんでした。訂正はそのまま送ります"
+        }
         (true, None) => "Esc を送れませんでした。訂正はそのまま送ります",
     };
     format!("人間が Main session に渡した入力を訂正しました。{how}。")
@@ -96,7 +98,7 @@ impl Orchestrator {
     /// 渡した入力の訂正を送る。Main が作業中・確認待ちなら先に Esc で今の返事を止める（止めた状態にはしない）。
     /// 訂正の文は人間の入力として送信待ちに入れる（猶予の間は、さらに直す・取り消すができる）。
     /// Esc は送信待ちに入れる前に送り終えるので、猶予が 0 でも訂正が止める前に渡ることはない
-    pub(super) fn correct_main(&mut self, text: &str) {
+    pub(super) fn correct_main(&mut self, original: &str, tag: Option<&str>, new_text: &str) {
         let agent = launch::MAIN;
         let state = self
             .agent(agent)
@@ -111,7 +113,9 @@ impl Orchestrator {
             }
             self.screens.request(agent);
         }
-        self.check(self.board.enqueue_human(agent, text).map(|_| ()));
+        // 止めたときは、止める前の道具が済んでいることがあると添える（docs/ccc2-correct-input.md 5 章）
+        let text = crate::correction::compose(original, tag, new_text, sent_esc);
+        self.check(self.board.enqueue_human(agent, &text).map(|_| ()));
         self.record_stop(agent, &correct_record(sent_esc, outcome.as_deref()));
         self.log("Main session への入力の訂正を送信待ちに入れました");
     }

@@ -43,16 +43,26 @@ pub fn snippet(shown: &str) -> String {
 
 /// 渡した入力の訂正として Main session に送る文。
 /// `original` は元の入力の文（札と貼り付けの包みを外したもの）、`tag` は元の入力の Project の札の名前。
-pub fn compose(original: &str, tag: Option<&str>, new_text: &str) -> String {
+/// `stopped` は、訂正のために Main の作業を Esc で止めたか（止める前に呼んでいた道具は済んでいることがあるので、
+/// 確かめるよう添える。docs/ccc2-correct-input.md 5 章）。
+pub fn compose(original: &str, tag: Option<&str>, new_text: &str, stopped: bool) -> String {
     let head = tag
         .map(|p| format!("{} ", ccc2_board::topic::tag(p)))
         .unwrap_or_default();
+    let note = if stopped {
+        format!("。{STOPPED_NOTE}")
+    } else {
+        String::new()
+    };
     format!(
-        "{head}{MARK}{OPEN}{}{CLOSE}（元の入力の指示は取り消してください）:\n\n{}",
+        "{head}{MARK}{OPEN}{}{CLOSE}（元の入力の指示は取り消してください）{note}:\n\n{}",
         snippet(original),
         new_text.trim()
     )
 }
+
+/// 作業を止めてから訂正を送るときに添える文。
+const STOPPED_NOTE: &str = "訂正のため、作業を途中で止めました。止める前に呼んでいた道具（epic_create など）は済んでいることがあるので、Task Board で確かめてから続けてください";
 
 /// 直した文に、元の入力の Project の札を付け直す（まだ渡していない入力を直したとき。印は付けない）。
 pub fn retag(tag: Option<&str>, new_text: &str) -> String {
@@ -134,13 +144,25 @@ mod tests {
         assert!(!in_grace(&i, 0, 1_000), "0 ならすぐ渡す");
         assert!(!in_grace(&item(main, true, true, 1_000), 10_000, 1_000));
         assert!(!in_grace(&item(main, false, false, 1_000), 10_000, 1_000));
-        assert!(!in_grace(&item("epic-1", true, false, 1_000), 10_000, 1_000));
-        assert_eq!(grace_left_secs(&item(main, false, false, 1_000), 10_000, 1_000), None);
+        assert!(!in_grace(
+            &item("epic-1", true, false, 1_000),
+            10_000,
+            1_000
+        ));
+        assert_eq!(
+            grace_left_secs(&item(main, false, false, 1_000), 10_000, 1_000),
+            None
+        );
     }
 
     #[test]
     fn compose_keeps_the_project_tag_and_quotes_the_head() {
-        let s = compose("README を直して\nください", Some("web"), " やっぱり docs も ");
+        let s = compose(
+            "README を直して\nください",
+            Some("web"),
+            " やっぱり docs も ",
+            false,
+        );
         assert_eq!(
             s,
             "[Project: web] 【訂正】先ほどの入力「README を直して ください」を次のように訂正します（元の入力の指示は取り消してください）:\n\nやっぱり docs も"
@@ -149,7 +171,11 @@ mod tests {
         assert_eq!(ccc2_board::topic::input_tag(&s), Some("web"));
         let shown = ccc2_board::topic::strip_tag(&s);
         assert_eq!(quoted(&shown), Some("README を直して ください"));
-        assert!(compose("a", None, "b").starts_with(MARK));
+        assert!(compose("a", None, "b", false).starts_with(MARK));
+        let stopped = compose("a", None, "b", true);
+        assert!(stopped.contains("Task Board で確かめてから"));
+        assert_eq!(quoted(&stopped), Some("a"));
+        assert_eq!(body(&stopped), "b");
         assert_eq!(retag(Some("web"), "b "), "[Project: web] b");
         assert_eq!(retag(None, " b"), "b");
     }
@@ -160,21 +186,24 @@ mod tests {
         let s = snippet(&long);
         assert_eq!(s.chars().count(), SNIPPET_CHARS + 1);
         assert!(s.ends_with('…'));
-        let c = compose(&long, None, "x");
+        let c = compose(&long, None, "x", true);
         assert_eq!(quoted(&c), Some(s.as_str()));
     }
 
     #[test]
     fn links_find_the_latest_matching_original() {
-        let c1 = compose("同じ文", None, "直し 1");
-        let c2 = compose("同じ文", None, "直し 2");
+        let c1 = compose("同じ文", None, "直し 1", false);
+        let c2 = compose("同じ文", None, "直し 2", true);
         let msgs = vec![
             (1, "同じ文"),
             (2, "別の文"),
             (3, "同じ文"),
             (4, c1.as_str()),
             (5, c2.as_str()),
-            (6, "【訂正】先ほどの入力「無い文」を次のように訂正します:\n\nx"),
+            (
+                6,
+                "【訂正】先ほどの入力「無い文」を次のように訂正します:\n\nx",
+            ),
         ];
         let l = links(msgs);
         // 新しい方から、まだ訂正されていないものを元にする
@@ -187,8 +216,8 @@ mod tests {
 
     #[test]
     fn a_correction_can_be_corrected_again() {
-        let c1 = compose("最初", None, "二度目");
-        let c2 = compose(&c1, None, "三度目");
+        let c1 = compose("最初", None, "二度目", true);
+        let c2 = compose(&c1, None, "三度目", false);
         let l = links(vec![(1, "最初"), (2, c1.as_str()), (3, c2.as_str())]);
         assert_eq!(l.corrects.get(&2), Some(&1));
         assert_eq!(l.corrects.get(&3), Some(&2));

@@ -30,9 +30,15 @@ const READ_ROWS: usize = 3;
 #[derive(Debug, Clone)]
 pub(super) enum Correcting {
     /// 送信待ちから戻した入力（送ると、直したものだけを渡す。`tag` は元の入力の Project の札）
-    Unread { tag: Option<String>, original: String },
+    Unread {
+        tag: Option<String>,
+        original: String,
+    },
     /// 渡した入力（送ると、止めてから訂正の印付きで送る。`original` は札と包みを外した元の文）
-    Read { tag: Option<String>, original: String },
+    Read {
+        tag: Option<String>,
+        original: String,
+    },
 }
 
 impl Correcting {
@@ -204,7 +210,11 @@ impl BoardApp {
                         &format!("correct-read-{id}"),
                         "直して送り直す",
                         theme::accent(),
-                        cx.listener(move |this, _, window, cx| this.begin_fix_read(id, window, cx)),
+                        cx.listener(move |this, _, window, cx| {
+                            if this.begin_fix_read(id, cx) {
+                                this.focus_main_input(window, cx);
+                            }
+                        }),
                     )),
             );
         }
@@ -243,7 +253,9 @@ impl BoardApp {
     pub(super) fn correcting_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.correcting.as_ref()?;
         let what = match c {
-            Correcting::Unread { .. } => "送信待ちから戻した入力を直しています。送ると、直したものだけを Main に渡します",
+            Correcting::Unread { .. } => {
+                "送信待ちから戻した入力を直しています。送ると、直したものだけを Main に渡します"
+            }
             Correcting::Read { .. } => {
                 "渡した入力を訂正しています。送ると、Main が作業中なら止めてから、訂正の印を付けて渡します"
             }
@@ -289,7 +301,11 @@ impl BoardApp {
                 &format!("main-fix-{id}"),
                 "直す",
                 theme::accent(),
-                cx.listener(move |this, _, window, cx| this.begin_fix_unread(id, window, cx)),
+                cx.listener(move |this, _, window, cx| {
+                    if this.begin_fix_unread(id, cx) {
+                        this.focus_main_input(window, cx);
+                    }
+                }),
             ))
             .child(button(
                 &format!("main-cancel-{id}"),
@@ -317,11 +333,18 @@ impl BoardApp {
     }
 
     /// まだ渡していない入力を送信待ちから外し、入力欄に戻す。
-    fn begin_fix_unread(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_main_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fh = self.main_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+    }
+
+    /// 戻したら true（呼ぶ側が入力欄を選ぶ）。
+    pub(super) fn begin_fix_unread(&mut self, id: i64, cx: &mut Context<Self>) -> bool {
+        let mut put = false;
         if !self.main_input.read(cx).text().trim().is_empty() {
             self.flash("入力欄に書きかけの文があるので戻せません（先に送るか消してください）");
             cx.notify();
-            return;
+            return false;
         }
         let before = self
             .outbox
@@ -335,9 +358,10 @@ impl BoardApp {
                     .update(cx, |i, cx| i.set_text(&original, cx));
                 self.correcting = Some(Correcting::Unread { tag, original });
                 self.correct_open = false;
-                self.flash("送信待ちから戻しました。直して送ると、直したものだけを Main に渡します");
-                let fh = self.main_input.read(cx).focus_handle(cx);
-                window.focus(&fh, cx);
+                self.flash(
+                    "送信待ちから戻しました。直して送ると、直したものだけを Main に渡します",
+                );
+                put = true;
             }
             // 押したときに渡ってしまっていた（競合）: 安全な側に倒し、渡した入力の訂正として直す
             Ok(None) => match before {
@@ -348,8 +372,7 @@ impl BoardApp {
                         .update(cx, |i, cx| i.set_text(&original, cx));
                     self.correcting = Some(Correcting::Read { tag, original });
                     self.flash("もう Main に渡っていました。直して送ると、訂正として送ります（作業中なら止めてから）");
-                    let fh = self.main_input.read(cx).focus_handle(cx);
-                    window.focus(&fh, cx);
+                    put = true;
                 }
                 None => self.flash("もう Main に渡っていました。✎ から訂正できます"),
             },
@@ -357,17 +380,18 @@ impl BoardApp {
         }
         self.reload();
         cx.notify();
+        put
     }
 
     /// 渡した入力を入力欄に戻す（送ると訂正として送る）。
-    fn begin_fix_read(&mut self, chat_id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn begin_fix_read(&mut self, chat_id: i64, cx: &mut Context<Self>) -> bool {
         let Some(m) = self.chat_msgs.iter().find(|m| m.id == chat_id) else {
-            return;
+            return false;
         };
         if !self.main_input.read(cx).text().trim().is_empty() {
             self.flash("入力欄に書きかけの文があるので戻せません（先に送るか消してください）");
             cx.notify();
-            return;
+            return false;
         }
         let original = super::chat::human_shown(&m.text).trim().to_string();
         let tag = ccc2_board::topic::input_tag(&m.text).map(str::to_string);
@@ -375,13 +399,17 @@ impl BoardApp {
         self.main_input.update(cx, |i, cx| i.set_text(&body, cx));
         self.correcting = Some(Correcting::Read { tag, original });
         self.correct_open = false;
-        let fh = self.main_input.read(cx).focus_handle(cx);
-        window.focus(&fh, cx);
         cx.notify();
+        true
     }
 
     /// 直した入力を送る。
-    pub(super) fn submit_correction(&mut self, c: Correcting, text: String, cx: &mut Context<Self>) {
+    pub(super) fn submit_correction(
+        &mut self,
+        c: Correcting,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         match c {
             Correcting::Unread { tag, .. } => {
                 match self
@@ -393,8 +421,11 @@ impl BoardApp {
                 }
             }
             Correcting::Read { tag, original } => {
-                let text = correction::compose(&original, tag.as_deref(), &text);
-                let _ = self.tx.send(Cmd::Correct { text });
+                let _ = self.tx.send(Cmd::Correct {
+                    original,
+                    tag,
+                    text,
+                });
                 self.flash(if self.main_busy() {
                     "Main の作業を止めてから、訂正を送ります"
                 } else {
@@ -407,7 +438,7 @@ impl BoardApp {
     }
 
     /// 猶予を待たずに渡す。
-    fn deliver_now(&mut self, id: i64, cx: &mut Context<Self>) {
+    pub(super) fn deliver_now(&mut self, id: i64, cx: &mut Context<Self>) {
         match self.board.outbox_urgent(id) {
             Ok(true) => self.flash("すぐに Main に渡します"),
             Ok(false) => self.flash("もう渡した後でした"),

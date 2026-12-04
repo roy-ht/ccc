@@ -451,7 +451,6 @@ impl BoardApp {
             .and_then(|a| a.status.as_ref())
             .filter(|s| s.state == "blocked")
             .cloned();
-        let pending_out = self.main_outbox;
         div()
             .flex()
             .flex_col()
@@ -467,9 +466,7 @@ impl BoardApp {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Main"))
                     .child(chip(label, color))
                     .child(focus_chip(self.focus.as_ref()))
-                    .when(pending_out > 0, |d| {
-                        d.child(chip(&format!("送信待ち {pending_out}"), theme::warn()))
-                    })
+                    // 送信待ちの数は、入力欄の上の送信待ちの欄に出す（見出しに出すと、狭い欄で見出しが 2 行になる）
                     .child(div().flex_1())
                     // 会話と TUI の切り替え（前に「止める」があった場所。止めるのは入力欄の ✎ の「訂正」の欄から。correct.rs）
                     .child(self.view_toggle("main-view", cx))
