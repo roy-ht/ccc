@@ -58,11 +58,30 @@ ccc2 がアカウントごとに常駐の中継（gateway）を動かし、plugi
 
 ## 4. 認証
 
-- 先が 401 を返すと「同意待ち」。ccc2 が Main session に `[ccc]` で知らせ、macOS の通知・Slack にも出す（「MCP の同意が要ります」。中身は出さない）
+- 先が 401 を返すと「同意待ち」。ccc2 が Main session に `[ccc]` で知らせ、macOS の通知・Slack にも出す（「MCP の同意が要ります」。中身は出さない。知らせを止めたサーバーは出さない: 4.1）
 - 人間が設定 → plugin の MCP の欄で「ブラウザで同意する」を押すと、gateway が認可サーバーを探し（保護されたリソースの情報 → 認可サーバーの情報）、
   client を動的に登録し、PKCE つきの認可の URL を既定のブラウザで開く。戻り先は `http://127.0.0.1:<ポート>/oauth/callback`
   - ブラウザが開けないときは `ccc2 gateway consent --account <ID> <plugin>/<サーバー>` で URL を出し、戻り先の URL を制御の `finish` で渡す
 - 同意が済むと「使える」になり、gateway が list_changed を送り、Main session に「同意が済みました」が届く
+
+### 4.1 同意の知らせを止める（サーバーごと・plugin ごと。Epic #193）
+
+人間が意図して同意しないままにするサーバー（使わない plugin の MCP など）は、同意の知らせを止められる。
+
+- 設定 → plugin の MCP の欄の各行の「同意の知らせ: 入 / 切」。同じ plugin のサーバーが 2 つ以上なら、その先頭の「<plugin> のすべて」で plugin ごとに切り替える。
+  既定は**入**（今までどおり知らせる）
+- `config.json` のアカウントの `"mcp_quiet": ["<plugin>/<サーバー>", "<plugin>/*"]` に残る（起動し直しても保つ。空なら書かない）。
+  切り替えると GUI が gateway に読み直させる（先へのつなぎ方は変えないので、つなぎ直さない。同意の途中もそのまま）
+- 止めたサーバーが同意待ち（同意の途中も）になっても:
+  - Main session に `[ccc]` を送らず、macOS の通知・Slack にも出さない。gateway の起動・つなぎ直しのときも同じ。
+    知らせた後に止めたときは「同意が済みました」とは言わない（同意は済んでいないため）
+  - エージェントに渡る MCP の初期化の答えに **instructions を出さない**（「急ぐときは Main session に知らせてください」の文がエージェントに届かないように）。
+    道具を呼ぶと「今は使えません（人間がまだ同意していません。人間の判断で止めているので、Main session に知らせる必要はありません）」のエラーが返る
+- 状態は今までどおり読める: 欄の行と `ccc2 gateway status` に「同意待ち（…）（知らせは止めています）」、`gw/status.json` に `"quiet": true`、
+  Main session の `mcp_status` にも同じ一言と「人間が設定で同意の知らせを止めたサーバーです」の説明が出る。
+  人間に「X は使える？」と聞かれたら、Main session は mcp_status で「今は同意していないので使えません。使うなら設定 → plugin の MCP の欄で『ブラウザで同意する』を押してください」と答える
+- 止めていても「ブラウザで同意する」と `mcp_auth_request` は使える（人間が求めたとき）。`mcp_auth_request` の知らせ（macOS の通知・Slack）は同意が済むまで残る。
+  済んでも `[ccc]` の「同意が済みました」は届かないので、Main session は mcp_status で確かめる
 - refresh: 期限の 10 分前（寿命の短いトークンは寿命の半分を過ぎたら）と、先の 401 のときに refresh token で取り直す（401 は 1 回だけやり直す）。
   断られたら「同意待ち」に戻る。認可サーバーにつながらないだけならトークンは捨てず、間を空けて試し直す（5 秒 → 5 分）
 - 「認証をやり直す」はトークンを捨てて同意し直す（登録した client は使い回す）
@@ -175,7 +194,7 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
 
 ## 8. 道具と命令
 
-- Main session の道具: `mcp_status`（サーバーごとの種類・状態・stdio のプロセスの数）・`mcp_auth_request(server, reason)`（人間に同意を頼む知らせ）。Epic Agent には出さない
+- Main session の道具: `mcp_status`（サーバーごとの種類・状態・stdio のプロセスの数・同意の知らせを止めているか）・`mcp_auth_request(server, reason)`（人間に同意を頼む知らせ。知らせを止めたサーバーにも使える）。Epic Agent には出さない
 - 命令（端末から。`--account <ID>`）
 
 | 命令 | 中身 |
@@ -230,6 +249,8 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
   - 段階 ③: 試し用の stdio の MCP（`crates/ccc2-gateway/src/tests.rs` の `FAKE_STDIO`。`/bin/sh` と `sed` だけで書いた架空の `acme-local`）と、
     偽の sse の MCP（同じファイルの `handle_sse`）。`cargo test -p ccc2-gateway stdio`・`sse`・`stubborn`・`crashed`、
     移行は `cargo test -p ccc2-board migrate`・`cargo test -p ccc2 --bin ccc2 migrated`、コネクタは `cargo test -p ccc2 --bin ccc2 claude_ai`
+  - 同意の知らせを止める（4.1）: `cargo test -p ccc2 --bin ccc2 quiet`（設定の入り切りと保存・Main session に知らせない）、
+    `cargo test -p ccc2-gateway quiet`（状態・instructions・道具のエラーの文・つなぎ直さない）、`cargo test -p ccc2-mcp quiet`（mcp_status・mcp_auth_request）
   - 試験は本物の Keychain に触れない（試験の実行ファイルから Keychain の backend を呼ぶと止まる。`ccc2-secrets` の `refuse_in_tests`）
 - 本物の claude（偽の API・偽の MCP）: `scripts/plugin-trial/gateway_trial.py`（道具の名前・hooks・先へ鍵を渡さない）、
   `scripts/plugin-trial/gateway_tui.py`（list_changed・gateway の起動し直し）。手順と結果は `docs/ccc2-plugin-claude-trial.md` の 10 章
