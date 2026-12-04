@@ -11,7 +11,7 @@
 //! 変えるたびに設定ファイルへ保存し、ccc2 が走らせる git の PATH を今の設定にする（search_path.rs）。
 
 use super::components::{button, section_title};
-use super::text_input::{Submitted, TextInput, input};
+use super::text_input::{Submitted, TextInput, input_to};
 use super::theme;
 use crate::config::{Config, expand_home};
 use gpui::{AnyElement, Context, Entity, Subscription, Window, div, prelude::*};
@@ -87,8 +87,8 @@ pub fn apply(dirs: &[String], op: &Op) -> Result<Vec<String>, String> {
 
 impl PathEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let new_dir = input(cx, "ディレクトリ（例: ~/.local/bin。Enter で追加）");
-        let edit_dir = input(cx, "ディレクトリ（Enter で保存）");
+        let new_dir = input_to(cx, "ディレクトリ（例: ~/.local/bin）", "追加");
+        let edit_dir = input_to(cx, "ディレクトリ", "保存");
         let subs = vec![
             cx.subscribe(&new_dir, |this, _, ev: &Submitted, cx| {
                 this.run(Op::Add(ev.0.clone()), cx)
@@ -284,12 +284,7 @@ impl Render for PathEditor {
         for (i, d) in self.dirs.clone().iter().enumerate() {
             rows = rows.child(self.row(i, d, cx));
         }
-        let hint = |s: &str| {
-            div()
-                .text_xs()
-                .text_color(theme::dim())
-                .child(s.to_string())
-        };
+        let hint = super::components::help_text;
         div()
             .flex()
             .flex_col()

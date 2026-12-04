@@ -841,6 +841,12 @@ impl BoardApp {
             // 「直近の会話の記憶を消す」の確認の窓を開く（窓にキーの向き先を移す。`tui-key enter` で本物のキーを試せる）
             "clear-recall" if arg.is_empty() => self.open_clear_recall(window, cx),
             "tui-focus" => window.focus(&focus, cx),
+            // focus-main: Main session の入力欄を選ぶ（確定のキーの案内を確かめる）
+            "focus-main" => {
+                let h = self.main_input.read(cx).focus_handle(cx);
+                window.focus(&h, cx);
+                cx.notify();
+            }
             // window-size 900 480: 窓の大きさを変える（狭い窓での見た目を確かめる）
             "window-size" => {
                 let mut it = arg.split_whitespace().filter_map(|n| n.parse::<f32>().ok());
@@ -849,6 +855,11 @@ impl BoardApp {
                 }
             }
             "tui-blur" => window.blur(cx),
+            // ブランチの画面の「使い方」を開く・たたむ
+            "stack-help" => {
+                self.stack_help_open = !self.stack_help_open;
+                cx.notify();
+            }
             // answer-other main 0 文字 / answer-other-mark main 0 にほんご / answer-other main 0（今の文字を出す）:
             // 答える欄の自由入力（answer.rs の dev_other）
             "answer-other" | "answer-other-mark" => {

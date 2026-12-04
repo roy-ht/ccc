@@ -108,7 +108,7 @@ impl BoardApp {
         d = self.thread_section(d, cx);
         if t.state == EpicState::Done {
             d = d
-                .child(self.sel_title("開き直す（理由を書いて Shift+Enter）"))
+                .child(self.sel_title("開き直す"))
                 .child(div().flex().child(self.reopen_input.clone()));
         }
         if matches!(t.state, EpicState::Failed | EpicState::Cancelled) {
@@ -293,33 +293,31 @@ impl BoardApp {
             ))
         })
         .when(!review_pr, |d| {
-            d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(self.meta_row(
-                        "自動マージ",
-                        if t.hold {
-                            "OFF".to_string()
-                        } else {
-                            "ON".to_string()
-                        },
-                    ))
-                    .when(!t.state.is_finished(), |d| {
-                        // トグル: 押すと ON / OFF が入れ替わる
-                        d.child(button(
+            if t.state.is_finished() {
+                d.child(self.meta_row("自動マージ", if t.hold { "OFF" } else { "ON" }.to_string()))
+            } else {
+                // トグルスイッチ: 押すと ON / OFF が入れ替わる
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .child(
+                            div()
+                                .w(px(70.))
+                                .flex_shrink_0()
+                                .text_color(theme::dim())
+                                .child(self.sel_text("自動マージ")),
+                        )
+                        .child(toggle(
                             "epic-hold",
-                            if t.hold {
-                                "ON にする"
-                            } else {
-                                "OFF にする"
-                            },
-                            theme::dim(),
+                            "",
+                            !t.hold,
                             cx.listener(move |this, _, _, cx| this.toggle_epic_hold(id, cx)),
-                        ))
-                    }),
-            )
+                        )),
+                )
+            }
         })
         .when_some(t.branch_removed.clone(), |d, h| {
             d.child(self.meta_row(

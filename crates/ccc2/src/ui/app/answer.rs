@@ -101,7 +101,8 @@ impl BoardApp {
             let others: Vec<Entity<TextInput>> = (0..n)
                 .map(|_| {
                     cx.new(|cx| {
-                        TextInput::new(cx, "自由に答える（Shift+Enter で答える）")
+                        TextInput::new(cx, "自由に答える")
+                            .submit_label("答える")
                             .keep_after_submit()
                             .shift_enter_only()
                     })

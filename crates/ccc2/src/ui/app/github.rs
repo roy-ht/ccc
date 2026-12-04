@@ -1134,7 +1134,7 @@ impl BoardApp {
             .border_1()
             .border_color(theme::border())
             .child(div().font_weight(FontWeight::SEMIBOLD).child("GitHub 連携（既定はすべて OFF）"))
-            .child(note("ON にしたときだけ、ccc2（このアプリ）が GitHub と話します。エージェントにはトークンを渡さず、取得した中身と下書きのツールだけを渡します。外に出る操作（返信・解決・push・PR の作成・レビューの送信）は、画面で承認したときだけ ccc2 が送ります"))
+            .child(help_text("ON にしたときだけ、ccc2（このアプリ）が GitHub と話します。エージェントにはトークンを渡さず、取得した中身と下書きのツールだけを渡します。外に出る操作（返信・解決・push・PR の作成・レビューの送信）は、画面で承認したときだけ ccc2 が送ります"))
             .child(row()
                 .child(set("PR を取得（ツール・PR の欄）", g.enabled, "enabled", |g| g.enabled = !g.enabled))
                 .child(set("定期的に取得（polling）", g.polling, "polling", |g| g.polling = !g.polling))

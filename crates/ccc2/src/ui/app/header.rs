@@ -58,8 +58,13 @@ impl BoardApp {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .py_1()
+                    .py(px(3.))
                     .rounded_md()
+                    // 押すとメニューが開くことが分かるよう、名前・権限レベル・▾ を 1 つの枠にまとめる
+                    .border_1()
+                    .border_color(theme::border())
+                    .bg(theme::card())
+                    .when(self.accounts_open, |d| d.bg(theme::card_hover()))
                     .cursor_pointer()
                     .hover(|d| d.bg(theme::card_hover()))
                     .child(acct.label().to_string())
@@ -218,15 +223,46 @@ impl BoardApp {
             .flex()
             .flex_col()
             .gap_1()
+            // 今のアカウント（✓）
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .px_2()
                     .py_1()
+                    .child(div().w(px(12.)).text_color(theme::accent()).child("✓"))
+                    .child(
+                        div()
+                            .w(px(4.))
+                            .h(px(16.))
+                            .rounded_sm()
+                            .bg(rgb(self.account.color)),
+                    )
+                    .child(self.account.label().to_string())
+                    .child(
+                        div()
+                            .text_color(theme::dim())
+                            .text_xs()
+                            .child(format!("権限レベル {}", self.account.level.label())),
+                    ),
+            );
+        let others: Vec<&Account> = self
+            .accounts
+            .iter()
+            .filter(|a| a.id != self.account.id)
+            .collect();
+        if !others.is_empty() {
+            menu = menu.child(
+                div()
+                    .px_2()
+                    .pt_1()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("別のアカウントは別のウィンドウで開きます（Task Board は共有しません）"),
+                    .child("別のウィンドウで開く（Task Board は共有しません）"),
             );
-        for a in self.accounts.iter().filter(|a| a.id != self.account.id) {
+        }
+        for a in others {
             let name = a.id.clone();
             menu = menu.child(
                 div()
@@ -239,6 +275,7 @@ impl BoardApp {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|d| d.bg(theme::card_hover()))
+                    .child(div().w(px(12.)))
                     .child(div().w(px(4.)).h(px(16.)).rounded_sm().bg(rgb(a.color)))
                     .child(a.label().to_string())
                     .child(
@@ -253,6 +290,25 @@ impl BoardApp {
                     })),
             );
         }
+        // アカウントの追加・設定への導線
+        menu = menu
+            .child(div().my_1().h(px(1.)).bg(theme::border()))
+            .child(
+                div()
+                    .id("acct-settings")
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(theme::dim())
+                    .hover(|d| d.bg(theme::card_hover()).text_color(theme::text()))
+                    .child("アカウントの設定を開く…")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.accounts_open = false;
+                        this.open_settings(cx);
+                        cx.notify();
+                    })),
+            );
         menu.into_any_element()
     }
 

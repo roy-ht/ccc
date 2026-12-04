@@ -223,9 +223,11 @@ impl BoardApp {
                         .text_size(px(15.))
                         .child(title),
                 )
+                // 場所は残りの幅に収めて切り詰める（右のボタンを次の行へ押し出さない）
                 .child(
                     div()
-                        .min_w_0()
+                        .flex_1()
+                        .min_w(px(40.))
                         .text_xs()
                         .text_color(theme::dim())
                         .truncate()
@@ -259,51 +261,61 @@ impl BoardApp {
         };
         let p = self.project(id)?.clone();
         let pid = p.id;
-        let sub = if p.is_remote() {
+        let mut sub = if p.is_remote() {
             p.location()
         } else {
             short_path(&p.dir)
         };
+        // 誰が作ったかは押せる札にせず、場所の後ろに小さく添える
+        if p.by_main() {
+            sub.push_str(" ・ Main session が作成");
+        }
+        // 操作のボタンは 1 つのまとまりにして、途中で折り返さない（狭いときはまとまりごと次の行へ）
+        let actions = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .when(!p.is_remote(), |d| {
+                d.child(button(
+                    "project-manual-epic",
+                    "＋ 手動の Epic",
+                    theme::accent(),
+                    cx.listener(move |this, _, _, cx| this.create_manual_epic(pid, cx)),
+                ))
+            })
+            .child(
+                button(
+                    "project-ask",
+                    "質問",
+                    theme::violet(),
+                    cx.listener(move |this, _, window, cx| {
+                        this.ask_about(Sel::Project(pid), window, cx)
+                    }),
+                )
+                .tooltip(text_tip("この Project について Main session に質問します")),
+            )
+            .when(!p.is_remote(), |d| {
+                d.child(button(
+                    "project-explorer",
+                    "Explorer",
+                    theme::dim(),
+                    cx.listener(move |this, _, _, cx| this.open_project_explorer(pid, cx)),
+                ))
+            })
+            .child(button(
+                "project-edit",
+                "編集",
+                theme::dim(),
+                cx.listener(move |this, _, _, cx| this.open_project_form(Some(pid), cx)),
+            ));
         Some(
             frame(rgb(p.color), p.name.clone(), sub, true)
                 .when(p.is_remote(), |d| {
                     d.child(chip("リモート（実行は未対応）", theme::warn()))
                 })
-                .when(p.by_main(), |d| {
-                    d.child(chip("Main session が作成", theme::violet()))
-                })
                 .children(self.pending_mark(pid, "scope-pending", cx))
-                .child(div().flex_1())
-                .when(!p.is_remote(), |d| {
-                    d.child(button(
-                        "project-manual-epic",
-                        "＋ 手動の Epic",
-                        theme::accent(),
-                        cx.listener(move |this, _, _, cx| this.create_manual_epic(pid, cx)),
-                    ))
-                })
-                .child(button(
-                    "project-ask",
-                    "この Project について質問",
-                    theme::violet(),
-                    cx.listener(move |this, _, window, cx| {
-                        this.ask_about(Sel::Project(pid), window, cx)
-                    }),
-                ))
-                .when(!p.is_remote(), |d| {
-                    d.child(button(
-                        "project-explorer",
-                        "Explorer",
-                        theme::dim(),
-                        cx.listener(move |this, _, _, cx| this.open_project_explorer(pid, cx)),
-                    ))
-                })
-                .child(button(
-                    "project-edit",
-                    "編集",
-                    theme::dim(),
-                    cx.listener(move |this, _, _, cx| this.open_project_form(Some(pid), cx)),
-                ))
+                .child(actions)
                 .into_any_element(),
         )
     }
@@ -507,7 +519,7 @@ impl BoardApp {
                     .flex_shrink_0()
                     .gap_3()
                     .pr_2()
-                    .child(div().text_xs().text_color(theme::dim()).child(
+                    .child(help_text(
                         "ローカルならディレクトリだけ、リモートなら接続先とディレクトリを決めます。リモートでの Epic の実行はまだ対応していません（登録だけできます）。",
                     ))
                     .child(field("名前", self.pf_name.clone()))
@@ -525,21 +537,21 @@ impl BoardApp {
                                 cx.listener(|this, _, _, cx| this.pick_dir(cx)),
                             )),
                     )
-                    .child(div().text_xs().text_color(theme::dim()).child(
+                    .child(help_text(
                         "Epic は worktree（リポジトリの別の作業場所）で動きます。git で管理していないものは worktree に入らないので、必要なものをここに書きます（Project のディレクトリからの相対パス。../ で外も指せる）。",
                     ))
                     .child(field("共有する\nディレクトリ", self.pf_shared.clone()))
-                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    .child(div().pl(px(108.)).child(help_text(
                         "生成物の出力先・依存（node_modules など）。worktree には本来の場所へのリンクを置くので、相対パスで書いた出力も本来の場所に出る",
-                    ))
+                    )))
                     .child(field("複製する\nファイル", self.pf_copied.clone()))
-                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    .child(div().pl(px(108.)).child(help_text(
                         ".env などの設定。worktree を作るときに複製する（Epic の中で書き換えても元は変わらない）",
-                    ))
+                    )))
                     .child(field("クリーンアップで\n削除してよい", self.pf_cleanup.clone()))
-                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    .child(div().pl(px(108.)).child(help_text(
                         "target/・node_modules/ などの再生成できる生成物（worktree の中のパターン。/ で終わるとディレクトリ、*.log のような * も使える）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を削除する",
-                    ))
+                    )))
                     .child(
                         div()
                             .flex()
@@ -562,16 +574,16 @@ impl BoardApp {
                                 }),
                             )),
                     )
-                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    .child(div().pl(px(108.)).child(help_text(
                         "Epic の Change がマージ済み（または取り下げ）になってから 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を削除し、名前と先頭のコミットを Main session に知らせる。削除した後は開き直し・やり直しはできない。コミットされていない変更などがあれば削除せずに知らせる",
-                    ))
-                    .child(div().text_xs().text_color(theme::dim()).child(
+                    )))
+                    .child(help_text(
                         "ブランチ: Epic は default ブランチかフィーチャーブランチのどれかを対象ブランチにし、閉じると ccc2 がそこへ自動でマージします。",
                     ))
                     .child(field("default", self.pf_trunk.clone()))
-                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    .child(div().pl(px(108.)).child(help_text(
                         "PR のマージ先になる基準のブランチ（手元のリポジトリのブランチの名前）",
-                    ))
+                    )))
                     .child(
                         div()
                             .flex()
@@ -602,9 +614,9 @@ impl BoardApp {
                                 }),
                             )),
                     )
-                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    .child(div().pl(px(108.)).child(help_text(
                         "禁止すると、Epic の対象ブランチは必ずフィーチャーブランチになり、default ブランチには PR を通してだけ入る（ccc2 は default ブランチに直接マージしない）",
-                    ))
+                    )))
                     .child({
                         let mut row = div()
                             .flex()
@@ -628,18 +640,18 @@ impl BoardApp {
                         }
                         row
                     })
-                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    .child(div().pl(px(108.)).child(help_text(
                         "PR がマージされたことに気づく判定の順と、知らせの文に使う",
-                    ))
+                    )))
                     .child(field("マージの前の\nテスト", self.pf_merge_test.clone()))
-                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    .child(div().pl(px(108.)).child(help_text(
                         "対象ブランチへマージする前に、積み直した結果で動かすコマンド（任意。CI の代わり）。空白で区切って、シェルを介さずに動かす（| や && などは使えない）。落ちたらマージせず、修正の Epic を自動作成する",
-                    ))
+                    )))
                     .child(self.github_form_section(cx))
                     .child(field("追加の指示", self.pf_instructions.clone()))
-                    .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
+                    .child(div().pl(px(108.)).child(help_text(
                         "この Project の Epic Agent だけに渡す指示（Markdown）。役割の説明（--append-system-prompt）の後ろに追加するので、worktree にファイルは作らない。編集すると次に起動する（やり直す・開き直す）Epic Agent から効き、動いている Epic Agent には効かない。Main session には project_focus の結果で見える",
-                    ))
+                    )))
             );
         let card = div()
             .flex()
@@ -674,6 +686,10 @@ impl BoardApp {
                     .flex_shrink_0()
                     .items_center()
                     .gap_2()
+                    // 下に固定した操作の帯（欄だけがスクロールする）。境目に線を引く
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(theme::border())
                     .child(button(
                         "pf-save",
                         if editing.is_some() {

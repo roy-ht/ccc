@@ -86,6 +86,28 @@ mod key_tests {
     }
 
     #[test]
+    fn key_hint_follows_the_enter_rule() {
+        // 1 行の欄: 動詞を付けたときだけ「↩」
+        assert_eq!(key_hint_for(false, false, None), None);
+        assert_eq!(
+            key_hint_for(false, false, Some("追加")).as_deref(),
+            Some("↩ 追加")
+        );
+        // 複数行の欄: Shift+Enter で確定・Enter で改行
+        assert_eq!(
+            key_hint_for(true, false, Some("送信")).as_deref(),
+            Some("⇧↩ 送信・↩ 改行")
+        );
+        // 確定しない欄（動詞を付けない）は出さない
+        assert_eq!(key_hint_for(true, false, None), None);
+        // 1 行で Shift+Enter だけの欄
+        assert_eq!(
+            key_hint_for(false, true, Some("答える")).as_deref(),
+            Some("⇧↩ 答える")
+        );
+    }
+
+    #[test]
     fn enter_is_newline_key_and_shift_enter_submits() {
         // Enter は EnterKey（複数行の欄では改行・1 行の欄では送信）、Shift+Enter は送信
         assert!(action_for("enter").partial_eq(&EnterKey));
@@ -137,6 +159,8 @@ pub struct TextInput {
     window_rows: Option<usize>,
     /// 前回描いたときに見えていた行数（窓が小さくなって欄が縮んだら、カーソルが見えるように送り直す）
     last_visible: usize,
+    /// 選んでいるときに右下に出す、確定のキーの案内の動詞（「送信」「保存」など）。付けたときだけ出す
+    submit_label: Option<SharedString>,
 }
 
 struct LaidLine {
@@ -147,6 +171,19 @@ struct LaidLine {
 }
 
 const MASK: char = '•';
+
+/// 確定のキーの案内の文（`TextInput::key_hint` の中身。テストのため分けてある）。
+fn key_hint_for(multiline: bool, shift_only: bool, label: Option<&str>) -> Option<String> {
+    let shift = multiline || shift_only;
+    let verb = label?;
+    Some(if multiline {
+        format!("⇧↩ {verb}・↩ 改行")
+    } else if shift {
+        format!("⇧↩ {verb}")
+    } else {
+        format!("↩ {verb}")
+    })
+}
 /// 複数行の欄の右端に、スクロールバーのために空けておく幅
 const SCROLLBAR_ROOM: Pixels = px(8.);
 /// 複数行のとき、欄を広げる上限の行数（超えた分はスクロール）
@@ -179,6 +216,30 @@ pub fn multiline_input<V: 'static>(
     cx.new(|cx| TextInput::new(cx, placeholder).multiline())
 }
 
+/// 1 行の入力欄で、Enter で `verb`（「追加」など）する欄を作る（選んでいるときに「↩ 追加」を出す）。
+pub fn input_to<V: 'static>(
+    cx: &mut Context<V>,
+    placeholder: impl Into<SharedString>,
+    verb: &'static str,
+) -> Entity<TextInput> {
+    let placeholder = placeholder.into();
+    cx.new(|cx| TextInput::new(cx, placeholder).submit_label(verb))
+}
+
+/// 複数行の入力欄で、Shift+Enter で `verb` する欄を作る（選んでいるときに「⇧↩ 追加・↩ 改行」を出す）。
+pub fn multiline_to<V: 'static>(
+    cx: &mut Context<V>,
+    placeholder: impl Into<SharedString>,
+    verb: &'static str,
+) -> Entity<TextInput> {
+    let placeholder = placeholder.into();
+    cx.new(|cx| {
+        TextInput::new(cx, placeholder)
+            .multiline()
+            .submit_label(verb)
+    })
+}
+
 impl TextInput {
     pub fn new(cx: &mut Context<Self>, placeholder: impl Into<SharedString>) -> Self {
         TextInput {
@@ -204,7 +265,24 @@ impl TextInput {
             shift_enter_only: false,
             window_rows: None,
             last_visible: 0,
+            submit_label: None,
         }
+    }
+
+    /// 確定のキーの案内に出す動詞（例: 「送信」）。1 行の欄は「↩ 送信」、複数行の欄は「⇧↩ 送信・↩ 改行」を出す。
+    pub fn submit_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.submit_label = Some(label.into());
+        self
+    }
+
+    /// 選んでいるときに出す、確定のキーの案内（決まり: 1 行の欄は Enter で確定、
+    /// 複数行の欄は Shift+Enter で確定・Enter で改行）。出さないときは `None`。
+    pub fn key_hint(&self) -> Option<String> {
+        key_hint_for(
+            self.multiline,
+            self.shift_enter_only,
+            self.submit_label.as_deref(),
+        )
     }
 
     pub fn masked(mut self) -> Self {
@@ -1062,6 +1140,18 @@ impl Render for TextInput {
             .text_size(px(13.))
             .overflow_hidden()
             .child(TextElement { input: cx.entity() })
+            // 確定のキーの案内（選んでいるときだけ。文の邪魔にならないよう右下に小さく）
+            .when_some(focused.then(|| self.key_hint()).flatten(), |d, h| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .self_end()
+                        .pl_2()
+                        .text_size(px(11.))
+                        .text_color(theme::muted())
+                        .child(h),
+                )
+            })
     }
 }
 

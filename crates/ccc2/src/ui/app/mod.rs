@@ -38,10 +38,10 @@ mod text_select;
 mod tui;
 
 use super::components::{
-    Flash, button, chip, menu_item, menu_panel, menu_title, notice_text, screen_box, section_title,
-    text_tip, toast,
+    Flash, button, chip, help_text, menu_item, menu_panel, menu_title, notice_text, screen_box,
+    section_title, text_tip, toast, toggle,
 };
-use super::text_input::{Submitted, TextInput, input, multiline_input};
+use super::text_input::{Submitted, TextInput, input, input_to, multiline_input, multiline_to};
 use super::workspace;
 use super::{ago, kind_color, short_path, state_color, task_color, theme};
 use crate::auth::AuthState;
@@ -339,6 +339,8 @@ pub struct BoardApp {
     accounts_open: bool,
     /// テーマのメニューを開いている
     theme_open: bool,
+    /// ブランチの画面の「使い方」（流れの説明）を開いているか
+    stack_help_open: bool,
     /// Project の「Explorer」ボタンで開く Explorer（project_explorer.rs）
     project_explorer: Option<gpui::WindowHandle<super::explorer::Explorer>>,
     /// Main の欄のメニュー（☰）を開いているか
@@ -379,72 +381,50 @@ impl BoardApp {
     ) -> Self {
         let instr_input = cx.new(|cx| {
             // 会話の入力欄は、長い文でもウィンドウの高さの半分まで広げる（超えたら欄の中でスクロール）
-            TextInput::new(
-                cx,
-                "担当の Epic Agent に指示する…（Shift+Enter で送信・Enter で改行）",
-            )
-            .multiline()
-            .max_height_of_window(0.5)
+            TextInput::new(cx, "担当の Epic Agent に指示する…")
+                .multiline()
+                .submit_label("送信")
+                .max_height_of_window(0.5)
         });
         let main_input = cx.new(|cx| {
             // 会話の入力欄は、長い文でもウィンドウの高さの半分まで広げる（超えたら欄の中でスクロール）
-            TextInput::new(
-                cx,
-                "Main session に話しかける（Shift+Enter で送信・Enter で改行）",
-            )
-            .multiline()
-            .max_height_of_window(0.5)
+            TextInput::new(cx, "Main session に話しかける")
+                .multiline()
+                .submit_label("送信")
+                .max_height_of_window(0.5)
         });
         let agent_input = cx.new(|cx| {
             // 会話の入力欄は、長い文でもウィンドウの高さの半分まで広げる（超えたら欄の中でスクロール）
-            TextInput::new(
-                cx,
-                "Epic Agent に直接話しかける（Shift+Enter で送信・Enter で改行）",
-            )
-            .multiline()
-            .max_height_of_window(0.5)
+            TextInput::new(cx, "Epic Agent に直接話しかける")
+                .multiline()
+                .submit_label("送信")
+                .max_height_of_window(0.5)
         });
-        let login_input = input(cx, "コードを求められたら、ここに貼り付けて Enter");
-        let reopen_input = multiline_input(
+        let login_input = input_to(cx, "コードを求められたら、ここに貼り付ける", "送信");
+        let reopen_input = multiline_to(cx, "開き直す理由と、続けてやること", "開き直す");
+        let retry_input = multiline_to(cx, "やり直す理由と追加の指示（任意）", "やり直す");
+        let drop_input = multiline_to(
             cx,
-            "開き直す理由と、続けてやること（Shift+Enter で開き直す）",
+            "取り下げる理由（例: Change #5 で同じ内容が取り込み済み）",
+            "確認へ",
         );
-        let retry_input = multiline_input(
-            cx,
-            "やり直す理由と追加の指示（任意。Shift+Enter でやり直す）",
-        );
-        let drop_input = multiline_input(
-            cx,
-            "取り下げる理由（例: Change #5 で同じ内容が取り込み済み。Shift+Enter で確認へ）",
-        );
-        let feature_name = input(cx, "ブランチの名前（例: feat/chat-ui。Enter で作る）");
-        let review_input = multiline_input(
-            cx,
-            "レビューのコメント（Shift+Enter で「修正を依頼」として送る）",
-        );
+        let feature_name = input_to(cx, "ブランチの名前（例: feat/chat-ui）", "作る");
+        let review_input = multiline_to(cx, "レビューのコメント", "修正を依頼");
         let pf_name = input(cx, "名前（例: web）。「web の #11」のように呼ぶ");
         let pf_host = input(cx, "接続先（~/.ssh/config の Host 名）。空ならローカル");
         let pf_dir = input(cx, "ディレクトリ（絶対パス）");
-        // 1 行に 1 つ（Shift+Enter で改行）。Enter は保存
-        let pf_shared = multiline_input(
-            cx,
-            "例: data（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
-        );
-        let pf_copied = multiline_input(
-            cx,
-            "例: .env（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
-        );
-        let pf_cleanup = multiline_input(
-            cx,
-            "例: target/（1 行に 1 つ。Enter で改行・Shift+Enter で保存）",
-        );
+        // 1 行に 1 つ（Enter で改行）。Shift+Enter で保存
+        let pf_shared = multiline_to(cx, "例: data（1 行に 1 つ）", "保存");
+        let pf_copied = multiline_to(cx, "例: .env（1 行に 1 つ）", "保存");
+        let pf_cleanup = multiline_to(cx, "例: target/（1 行に 1 つ）", "保存");
         let pf_instructions = cx.new(|cx| {
             TextInput::new(
                 cx,
-                "例: - 作業の決まりは CLAUDE_CONDUCT.md に書く（Markdown。Enter で改行・Shift+Enter で保存）",
+                "例: - 作業の決まりは CLAUDE_CONDUCT.md に書く（Markdown）",
             )
             .multiline()
             .max_rows(10)
+            .submit_label("保存")
         });
         let pf_trunk = input(
             cx,
@@ -661,6 +641,7 @@ impl BoardApp {
             ticks: 0,
             accounts_open: false,
             theme_open: false,
+            stack_help_open: false,
             project_explorer: None,
             main_menu_open: false,
             clear_recall_open: false,

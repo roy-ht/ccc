@@ -336,11 +336,11 @@ impl BoardApp {
         div()
             .id(("epic", id as u64))
             .flex()
-            .items_center()
+            .items_start()
             .gap_2()
             .pl_1()
             .pr_2()
-            .py(px(5.))
+            .py(px(4.))
             .rounded_md()
             .border_1()
             .border_color(if selected {
@@ -351,7 +351,6 @@ impl BoardApp {
             .when(selected, |d| d.bg(theme::card_selected()))
             .hover(|d| d.bg(theme::card_hover()))
             .overflow_hidden()
-            .whitespace_nowrap()
             .cursor_pointer()
             // 見切れたタイトルも読めるよう、少し間を置いて全文を吹き出しで出す
             .tooltip(text_tip(t.display_title()))
@@ -387,136 +386,176 @@ impl BoardApp {
                         this.toggle_expanded(id, cx)
                     })),
             )
+            // 1 行目: 状態・番号・タイトル（幅をいちばん取る）・費用・更新の時刻。
+            // 2 行目: 今していること・対象ブランチ・条件・Task などの印と場所（狭いときは右から切り詰める）
             .child(
                 div()
-                    .flex_shrink_0()
-                    .w(px(3.))
-                    .h(px(18.))
-                    .rounded_sm()
-                    .bg(state_color(t.state)),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(36.))
-                    .text_color(theme::dim())
-                    .text_xs()
-                    .child(self.main_text(format!("#{id}"), LINE)),
-            )
-            // 状態の文字の幅をそろえ、タイトルの書き出しを縦に並べる
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(64.))
                     .flex()
-                    .child(chip(t.state.label(), state_color(t.state))),
-            )
-            // 手動の Epic（人間が作って Epic Agent と対話で進める）の印
-            .when(t.manual, |d| {
-                d.child(div().flex_shrink_0().child(chip("手動", theme::violet())))
-            })
-            .child(
-                div()
+                    .flex_col()
                     .flex_1()
-                    .min_w(px(80.))
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(t.title.trim().is_empty(), |d| d.text_color(theme::dim()))
-                    .child(self.main_text(t.display_title(), CELL)),
-            )
-            // 今していること・印・場所。狭いときはここを右から切り詰め、タイトルと更新の時刻を残す
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
                     .min_w_0()
-                    .overflow_hidden()
-                    .when_some(activity, |d, a| {
-                        d.child(
-                            div()
-                                .min_w_0()
-                                .max_w(px(260.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(activity_color)
-                                .child(a),
-                        )
-                    })
-                    .when(reviews > 0, |d| {
-                        d.child(chip(&format!("レビュー {reviews}"), theme::warn()))
-                    })
-                    // 当て先（閉じたらマージするブランチ）と、確かめてからマージする印
-                    .when_some(t.known_base_branch(), |d, b| {
-                        d.child(self.main_chip(format!("→ {b}"), theme::dim()))
-                    })
-                    .when(t.hold, |d| d.child(chip("自動マージ OFF", theme::warn())))
-                    .when(t.priority != Priority::Normal, |d| {
-                        d.child(chip(
-                            &format!("優先 {}", t.priority.label()),
-                            if t.priority == Priority::High {
-                                theme::warn()
-                            } else {
-                                theme::dim()
-                            },
-                        ))
-                    })
-                    // 報告に残った人間が決めること（残っている間は閉じられない）
-                    .when(
-                        !t.state.is_finished() && self.open_decision_count(id) > 0,
-                        |d| {
-                            d.child(chip(
-                                &format!("決めること {}", self.open_decision_count(id)),
-                                theme::warn(),
-                            ))
-                        },
-                    )
-                    .children(self.criteria.get(&id).filter(|v| !v.is_empty()).map(|v| {
-                        let met = v.iter().filter(|c| c.settled()).count();
-                        chip(&format!("条件 {met}/{}", v.len()), theme::dim()).into_any_element()
-                    }))
-                    .children(self.subtasks.get(&id).filter(|v| !v.is_empty()).map(|v| {
-                        let done = v.iter().filter(|x| x.state.is_closed()).count();
-                        chip(&format!("Task {done}/{}", v.len()), theme::dim()).into_any_element()
-                    }))
-                    .children(open_q)
-                    .children(self.links_for_epic(id).first().map(|l| {
-                        let other = if l.worker_account == self.account.id {
-                            &l.source_account
-                        } else {
-                            &l.worker_account
-                        };
-                        chip(
-                            &format!("⇄ {} {}", self.account_label(other), l.state_label()),
-                            theme::violet(),
-                        )
-                        .into_any_element()
-                    }))
+                    .gap(px(2.))
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(20.))
+                            .whitespace_nowrap()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(3.))
+                                    .h(px(18.))
+                                    .rounded_sm()
+                                    .bg(state_color(t.state)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(36.))
+                                    .text_color(theme::dim())
+                                    .text_xs()
+                                    .child(self.main_text(format!("#{id}"), LINE)),
+                            )
+                            // 状態の文字の幅をそろえ、タイトルの書き出しを縦に並べる
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(64.))
+                                    .flex()
+                                    .child(chip(t.state.label(), state_color(t.state))),
+                            )
+                            // 手動の Epic（人間が作って Epic Agent と対話で進める）の印
+                            .when(t.manual, |d| {
+                                d.child(div().flex_shrink_0().child(chip("手動", theme::violet())))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(80.))
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .when(t.title.trim().is_empty(), |d| d.text_color(theme::dim()))
+                                    .child(self.main_text(t.display_title(), CELL)),
+                            )
+                            .children(self.usage.get(&id).filter(|u| u.cost_usd > 0.0).map(|u| {
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(theme::muted())
+                                    .text_xs()
+                                    .child(format!("${:.2}", u.cost_usd))
+                            }))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(64.))
+                                    .text_right()
+                                    .text_color(theme::dim())
+                                    .text_xs()
+                                    .child(ago(t.updated_at)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .pl(px(55.))
                             .min_w_0()
-                            .max_w(px(180.))
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme::muted())
-                            .child(self.main_text(short_path(&t.cwd), CELL)),
+                            .whitespace_nowrap()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .when_some(activity, |d, a| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .max_w(px(260.))
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(activity_color)
+                                                .child(a),
+                                        )
+                                    })
+                                    .when(reviews > 0, |d| {
+                                        d.child(chip(&format!("レビュー {reviews}"), theme::warn()))
+                                    })
+                                    // 当て先（閉じたらマージするブランチ）と、確かめてからマージする印
+                                    .when_some(t.known_base_branch(), |d, b| {
+                                        d.child(self.main_chip(format!("→ {b}"), theme::dim()))
+                                    })
+                                    .when(t.hold, |d| {
+                                        d.child(chip("自動マージ OFF", theme::warn()))
+                                    })
+                                    .when(t.priority != Priority::Normal, |d| {
+                                        d.child(chip(
+                                            &format!("優先 {}", t.priority.label()),
+                                            if t.priority == Priority::High {
+                                                theme::warn()
+                                            } else {
+                                                theme::dim()
+                                            },
+                                        ))
+                                    })
+                                    // 報告に残った人間が決めること（残っている間は閉じられない）
+                                    .when(
+                                        !t.state.is_finished() && self.open_decision_count(id) > 0,
+                                        |d| {
+                                            d.child(chip(
+                                                &format!(
+                                                    "決めること {}",
+                                                    self.open_decision_count(id)
+                                                ),
+                                                theme::warn(),
+                                            ))
+                                        },
+                                    )
+                                    .children(self.criteria.get(&id).filter(|v| !v.is_empty()).map(
+                                        |v| {
+                                            let met = v.iter().filter(|c| c.settled()).count();
+                                            chip(&format!("条件 {met}/{}", v.len()), theme::dim())
+                                                .into_any_element()
+                                        },
+                                    ))
+                                    .children(self.subtasks.get(&id).filter(|v| !v.is_empty()).map(
+                                        |v| {
+                                            let done =
+                                                v.iter().filter(|x| x.state.is_closed()).count();
+                                            chip(&format!("Task {done}/{}", v.len()), theme::dim())
+                                                .into_any_element()
+                                        },
+                                    ))
+                                    .children(open_q)
+                                    .children(self.links_for_epic(id).first().map(|l| {
+                                        let other = if l.worker_account == self.account.id {
+                                            &l.source_account
+                                        } else {
+                                            &l.worker_account
+                                        };
+                                        chip(
+                                            &format!(
+                                                "⇄ {} {}",
+                                                self.account_label(other),
+                                                l.state_label()
+                                            ),
+                                            theme::violet(),
+                                        )
+                                        .into_any_element()
+                                    }))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .max_w(px(180.))
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(theme::muted())
+                                            .child(self.main_text(short_path(&t.cwd), CELL)),
+                                    ),
+                            ),
                     ),
-            )
-            .children(self.usage.get(&id).filter(|u| u.cost_usd > 0.0).map(|u| {
-                div()
-                    .flex_shrink_0()
-                    .text_color(theme::muted())
-                    .text_xs()
-                    .child(format!("${:.2}", u.cost_usd))
-            }))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(64.))
-                    .text_right()
-                    .text_color(theme::dim())
-                    .text_xs()
-                    .child(ago(t.updated_at)),
             )
     }
 

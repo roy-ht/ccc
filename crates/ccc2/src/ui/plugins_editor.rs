@@ -30,7 +30,7 @@
 //!   （台帳・選びに足し、enabledPlugins から外す）。claude が持っていたトークンは移せないので、同意し直しが要ることを出す
 //! - claude.ai のコネクタ: アカウントごとの入り切り（既定は入。切ると ENABLE_CLAUDEAI_MCP_SERVERS=false で起動する）
 
-use super::components::{button, chip, section_title};
+use super::components::{button, chip, section_title, toggle};
 use super::text_input::{TextInput, input};
 use super::theme;
 use crate::config::{Account, Config, Paths};
@@ -766,12 +766,9 @@ impl GwOp {
     }
 }
 
+/// 説明の文（最初の 1 文だけを出し、続きは「?」の吹き出しへ）。
 fn hint(s: &str) -> AnyElement {
-    div()
-        .text_xs()
-        .text_color(theme::dim())
-        .child(s.to_string())
-        .into_any_element()
+    super::components::help_text(s)
 }
 
 /// 確認の中身（等幅で行ごとに出す。hooks の全文を崩さない）。
@@ -970,14 +967,10 @@ impl PluginsEditor {
         if row.entry.as_ref().is_some_and(|e| !e.mcp.is_empty()) {
             let on = row.u.mcp;
             let a = id.clone();
-            r = r.child(button(
+            r = r.child(toggle(
                 &format!("pl-mcp-{i}"),
-                if on {
-                    "同梱の MCP: ON"
-                } else {
-                    "同梱の MCP: OFF"
-                },
-                theme::dim(),
+                "同梱の MCP",
+                on,
                 cx.listener(move |this, _, _, cx| {
                     let a = a.clone();
                     this.change(
@@ -1121,14 +1114,10 @@ impl PluginsEditor {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(button(
+                .child(toggle(
                     "pl-gw-toggle",
-                    if on {
-                        "gateway を使う: ON"
-                    } else {
-                        "gateway を使う: OFF"
-                    },
-                    if on { theme::accent() } else { theme::dim() },
+                    "gateway を使う",
+                    on,
                     cx.listener(|this, _, _, cx| this.toggle_gateway(cx)),
                 ))
                 .into_any_element(),
@@ -1262,14 +1251,10 @@ impl PluginsEditor {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(button(
+                .child(toggle(
                     "pl-connectors-toggle",
-                    if on {
-                        "読み込む: ON"
-                    } else {
-                        "読み込む: OFF"
-                    },
-                    if on { theme::accent() } else { theme::dim() },
+                    "読み込む",
+                    on,
                     cx.listener(|this, _, _, cx| this.toggle_connectors(cx)),
                 ))
                 .into_any_element(),
@@ -1473,18 +1458,10 @@ impl PluginsEditor {
             });
         if s.kind == "stdio" {
             let l = label.clone();
-            r = r.child(button(
+            r = r.child(toggle(
                 &format!("pl-gw-share-{i}"),
-                if s.shared {
-                    "共有: ON"
-                } else {
-                    "共有: OFF"
-                },
-                if s.shared {
-                    theme::accent()
-                } else {
-                    theme::dim()
-                },
+                "共有",
+                s.shared,
                 cx.listener(move |this, _, _, cx| this.toggle_shared(l.clone(), cx)),
             ));
         }

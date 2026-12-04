@@ -20,7 +20,7 @@
 mod sections;
 
 use super::components::{button, chip, section_title};
-use super::text_input::{Submitted, TextInput, input, multiline_input};
+use super::text_input::{Submitted, TextInput, input, input_to};
 use super::theme;
 use crate::auth::AuthState;
 use crate::config::{Account, AuthMode, Config, expand_home};
@@ -62,6 +62,23 @@ impl Section {
         Section::Environment,
         Section::Github,
         Section::Plugins,
+    ];
+
+    /// 左のサイドバーの並び（見出しと、その下のセクション）。
+    pub const GROUPS: [(&'static str, &'static [Section]); 2] = [
+        (
+            "アカウント別",
+            &[
+                Section::Accounts,
+                Section::Rules,
+                Section::Github,
+                Section::Plugins,
+            ],
+        ),
+        (
+            "全アカウント共通",
+            &[Section::Secrets, Section::Notify, Section::Environment],
+        ),
     ];
 
     pub fn label(self) -> &'static str {
@@ -156,16 +173,19 @@ impl Settings {
     pub fn new(focus: Option<String>, cx: &mut Context<Self>) -> Self {
         let new_name = input(cx, "名前（例: github-token）");
         let new_value = cx.new(|cx| {
-            TextInput::new(cx, "値（伏せ字で入力。Shift+Enter で保存・Enter で改行）")
+            TextInput::new(cx, "値（伏せ字で入力）")
                 .masked()
                 .multiline()
+                .submit_label("保存")
         });
         let assign_env = input(cx, "環境変数の名前（例: GITHUB_TOKEN）");
         let env_key = input(cx, "名前（例: AWS_PROFILE）");
-        let env_value = multiline_input(cx, "値（Shift+Enter で追加・Enter で改行）");
-        let ca_path = input(
+        // 環境変数の値は 1 行で足りるので 1 行の欄にし、Enter で追加する
+        let env_value = input_to(cx, "値", "追加");
+        let ca_path = input_to(
             cx,
             "PEM のファイルのパス（例: /opt/homebrew/etc/openssl@3/certs/ca.pem）",
+            "追加",
         );
         let subs = vec![
             cx.subscribe(&ca_path, |this, _, ev: &Submitted, cx| {
@@ -636,40 +656,52 @@ impl Settings {
 impl Settings {
     /// 左のサイドバー（タイトル・セクションの一覧・設定ファイルを開く）。
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        // アカウントごとに違う設定と、全アカウントで共通の設定を、見出しで分けて並べる
         let mut list = div().flex().flex_col().gap_1();
-        for sec in Section::ALL {
-            let on = sec == self.section;
+        for (gi, (title, secs)) in Section::GROUPS.iter().enumerate() {
             list = list.child(
                 div()
-                    .id(SharedString::from(format!("section-{}", sec.key())))
-                    .flex()
-                    .flex_col()
-                    .px_3()
-                    .py(px(6.))
-                    .rounded_md()
-                    .border_l_2()
-                    .border_color(if on {
-                        theme::accent()
-                    } else {
-                        gpui::transparent_black().into()
-                    })
-                    .when(on, |d| d.bg(theme::card_selected()))
-                    .hover(|d| d.bg(theme::card_hover()))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .text_color(if on { theme::text() } else { theme::dim() })
-                            .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .child(sec.label()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::muted())
-                            .child(sec.detail()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(sec, cx))),
+                    .px_1()
+                    .when(gi > 0, |d| d.mt_3())
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::muted())
+                    .child(*title),
             );
+            for &sec in *secs {
+                let on = sec == self.section;
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("section-{}", sec.key())))
+                        .flex()
+                        .flex_col()
+                        .px_3()
+                        .py(px(6.))
+                        .rounded_md()
+                        .border_l_2()
+                        .border_color(if on {
+                            theme::accent()
+                        } else {
+                            gpui::transparent_black().into()
+                        })
+                        .when(on, |d| d.bg(theme::card_selected()))
+                        .hover(|d| d.bg(theme::card_hover()))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .text_color(if on { theme::text() } else { theme::dim() })
+                                .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .child(sec.label()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::muted())
+                                .child(sec.detail()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.show(sec, cx))),
+                );
+            }
         }
         div()
             .flex()
@@ -810,6 +842,18 @@ fn remaining_at(now: i64, at_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_groups_list_every_section_once() {
+        let listed: Vec<Section> = Section::GROUPS
+            .iter()
+            .flat_map(|(_, v)| v.iter().copied())
+            .collect();
+        assert_eq!(listed.len(), Section::ALL.len());
+        for s in Section::ALL {
+            assert_eq!(listed.iter().filter(|x| **x == s).count(), 1, "{s:?}");
+        }
+    }
 
     #[test]
     fn remaining_picks_the_unit() {

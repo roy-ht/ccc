@@ -50,9 +50,10 @@ pub struct PrState {
 
 impl PrState {
     pub(super) fn new(mode: PrMode, cx: &mut Context<DiffReview>) -> PrState {
-        let ask = multiline_input(
+        let ask = multiline_to(
             cx,
-            "Epic Agent への修正依頼（Shift+Enter で送る。画面で編集した下書きも保存します）",
+            "Epic Agent への修正依頼（画面で編集した下書きも保存します）",
+            "送信",
         );
         PrState {
             meta: mode

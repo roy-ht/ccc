@@ -9,7 +9,7 @@ ccc2 がアカウントごとに常駐の中継（gateway）を動かし、plugi
 
 ## 1. ON・OFF の切り替え方
 
-- アカウントの設定 `mcp_gateway`（既定は **OFF**）。設定 → plugin の欄の「MCP（gateway）」の「gateway を使う: ON / OFF」で切り替える（`config.json` のアカウントに `"mcp_gateway": true` と書いても同じ）
+- アカウントの設定 `mcp_gateway`（既定は **OFF**）。設定 → plugin の欄の「MCP（gateway）」の「gateway を使う」のトグルスイッチで切り替える（`config.json` のアカウントに `"mcp_gateway": true` と書いても同じ）
 - ON にすると、ccc2（GUI）が gateway を起動し、プラグイン構成を再生成する。**Main session・Epic Agent は起動し直すと効く**（動いているエージェントは元の形のまま）
 - OFF にすると gateway を止め、プラグイン構成を段階 ① の形（claude が先へ直接つなぐ）に戻す。これが**戻し方**（10 章）
 
@@ -186,7 +186,7 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
 
 ### 7.4 claude.ai のコネクタ（アカウントごとの入り切り。F68 の D7・F75 の D3）
 
-- 設定 → plugin の欄の「claude.ai のコネクタ」の「読み込む: ON / OFF」。既定は **ON**（今までどおり。`config.json` には書かない）。
+- 設定 → plugin の欄の「claude.ai のコネクタ」の「読み込む」のトグルスイッチ。既定は **ON**（今までどおり。`config.json` には書かない）。
   OFF にすると `config.json` のアカウントに `"claude_ai_connectors": false` が入る
 - 切ったアカウントの Main session・Epic Agent は、環境変数 `ENABLE_CLAUDEAI_MCP_SERVERS=false` で起動する（claude 2.1.333 の実行ファイルの説明では
   `disableClaudeAiConnectors` の設定と同じく、claude.ai のコネクタの一覧を取らず、つながない）。人間がアカウントの env に同じ名前を書いていても設定を優先する

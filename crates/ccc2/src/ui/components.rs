@@ -70,7 +70,7 @@ pub(crate) fn button(
     label: &str,
     color: Rgba,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<Div> {
     let mut bg = color;
     bg.a = 0.14;
     div()
@@ -88,6 +88,115 @@ pub(crate) fn button(
         .child(label.to_string())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(on_click)
+}
+
+/// ON/OFF のトグルスイッチ（ラベルの右にスイッチ）。行全体を押すと切り替わる。
+/// ON は塗りつぶし（ok の色）でつまみが右、OFF は灰色でつまみが左。
+pub(crate) fn toggle(
+    id: &str,
+    label: &str,
+    on: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(SharedString::from(id.to_string()))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .when(!label.is_empty(), |d| {
+            d.child(div().text_xs().child(label.to_string()))
+        })
+        .child(switch(on))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+}
+
+/// トグルスイッチの見た目だけ（押したときの動きは親に付ける）。
+pub(crate) fn switch(on: bool) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .when(on, |d| d.justify_end())
+        .w(px(28.))
+        .h(px(16.))
+        .px(px(2.))
+        .rounded_full()
+        .bg(if on { theme::ok() } else { theme::border() })
+        .child(
+            div()
+                .w(px(12.))
+                .h(px(12.))
+                .rounded_full()
+                .bg(theme::bg())
+                .shadow_sm(),
+        )
+}
+
+/// 説明の文を、最初の 1 文と残りに分ける（括弧の中の「。」では切らない）。残りが無ければ `None`。
+pub(crate) fn split_help(text: &str) -> (&str, Option<&str>) {
+    let mut depth = 0i32;
+    for (i, c) in text.char_indices() {
+        match c {
+            '（' | '(' => depth += 1,
+            '）' | ')' => depth -= 1,
+            '。' if depth <= 0 => {
+                let end = i + c.len_utf8();
+                let rest = text[end..].trim();
+                return if rest.is_empty() {
+                    (text, None)
+                } else {
+                    (&text[..end], Some(rest))
+                };
+            }
+            _ => {}
+        }
+    }
+    (text, None)
+}
+
+/// 長い説明の文。最初の 1 文だけを出し、続きは右の「?」に置いて、マウスを載せると全文を吹き出しで出す。
+/// 1 文だけの説明はそのまま出す。
+pub(crate) fn help_text(text: &str) -> AnyElement {
+    let (head, rest) = split_help(text);
+    let base = div().text_xs().text_color(theme::dim());
+    match rest {
+        None => base.child(text.to_string()).into_any_element(),
+        Some(_) => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut h);
+            base.flex()
+                .items_start()
+                .gap_1()
+                .child(div().min_w_0().child(head.to_string()))
+                .child(help_mark(&format!("help-{:x}", h.finish()), text))
+                .into_any_element()
+        }
+    }
+}
+
+/// 「?」の印。マウスを載せると `text` を吹き出しで出す。
+pub(crate) fn help_mark(id: &str, text: &str) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id.to_string()))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(15.))
+        .h(px(15.))
+        .rounded_full()
+        .border_1()
+        .border_color(theme::border())
+        .text_size(px(10.))
+        .text_color(theme::dim())
+        .cursor_default()
+        .hover(|d| d.text_color(theme::text()).border_color(theme::dim()))
+        .child("?")
+        .tooltip(text_tip(text.to_string()))
 }
 
 pub(crate) fn screen_box(text: &str, lines: usize) -> impl IntoElement {
@@ -351,5 +460,20 @@ mod tip_tests {
         let w = tip_text_width(2000., 300.);
         assert_eq!(w, 300. - TIP_CHROME - 2. * TIP_WINDOW_MARGIN);
         assert!(w + TIP_CHROME <= 300.);
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+
+    #[test]
+    fn help_splits_at_first_sentence_outside_brackets() {
+        assert_eq!(split_help("一文だけ。"), ("一文だけ。", None));
+        assert_eq!(split_help("句点なし"), ("句点なし", None));
+        assert_eq!(
+            split_help("前（括弧の中。続き）です。後の文。"),
+            ("前（括弧の中。続き）です。", Some("後の文。"))
+        );
     }
 }

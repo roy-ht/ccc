@@ -13,7 +13,7 @@
 //! ```
 //! URL は伏せ字で受け取り、画面・設定ファイル・ログに出さない（Keychain の ccc2 の項目にだけ置く）。
 
-use super::components::{button, chip, section_title};
+use super::components::{button, chip, help_text, section_title, toggle};
 use super::text_input::{Submitted, TextInput};
 use super::theme;
 use crate::alerts;
@@ -57,9 +57,10 @@ impl NotifyEditor {
         let url = cx.new(|cx| {
             TextInput::new(
                 cx,
-                "Slack の Incoming Webhook の URL（https://hooks.slack.com/… 伏せ字で入力。Enter で保存）",
+                "Slack の Incoming Webhook の URL（https://hooks.slack.com/… 伏せ字で入力）",
             )
             .masked()
+            .submit_label("保存")
         });
         let subs = vec![cx.subscribe(&url, |this, _, ev: &Submitted, cx| {
             this.save_url(Some(ev.0.clone()), cx)
@@ -223,10 +224,10 @@ impl NotifyEditor {
         cx: &mut Context<Self>,
         f: impl Fn(&mut NotifySettings) + 'static,
     ) -> AnyElement {
-        button(
+        toggle(
             &id,
-            if on { "ON" } else { "OFF" },
-            if on { theme::ok() } else { theme::dim() },
+            "",
+            on,
             cx.listener(move |this, _, _, cx| this.update(&f, cx)),
         )
         .into_any_element()
@@ -236,18 +237,16 @@ impl NotifyEditor {
 impl Render for NotifyEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.settings.clone();
-        let hint = |t: &str| {
-            div()
-                .text_xs()
-                .text_color(theme::dim())
-                .child(t.to_string())
-        };
+        let hint = help_text;
         let label = |t: &str| div().w(px(280.)).child(t.to_string());
-        // 全体の on/off と遅らせる時間
+        // 全体の ON/OFF と遅らせる時間（下の出来事ごとの一覧と分けて、薄い背景の枠に入れる）
         let mut top = div()
             .flex()
             .items_center()
             .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(theme::card())
             .child(div().child("macOS の通知"))
             .child(self.switch("notify-mac".into(), s.mac, cx, |s| s.mac = !s.mac))
             .child(div().ml_2().child("Slack"))

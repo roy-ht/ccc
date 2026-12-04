@@ -748,12 +748,7 @@ fn load(id: &str) -> Vec<(String, SourceDef)> {
 
 impl Render for TokenSourcesEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hint = |s: &str| {
-            div()
-                .text_xs()
-                .text_color(theme::dim())
-                .child(s.to_string())
-        };
+        let hint = super::components::help_text;
         let mut rows = div().flex().flex_col().gap_1();
         if !self.list.iter().any(|(k, _)| k == "default") {
             rows = rows.child(

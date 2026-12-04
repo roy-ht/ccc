@@ -10,10 +10,10 @@
 mod model;
 mod pr;
 
-use super::components::{Flash, toast};
+use super::components::{Flash, toast, toggle};
 use super::markdown::Rich;
 use super::selectable::{CopySelection, SelectAllText, Selection};
-use super::text_input::{Submitted, TextInput, multiline_input};
+use super::text_input::{Submitted, TextInput, multiline_input, multiline_to};
 use super::{short_path, theme, workspace};
 use ccc2_board::{LineComment, Review, ReviewState, short_rev};
 use gpui::{
@@ -90,10 +90,7 @@ pub struct DiffReview {
 
 impl DiffReview {
     fn new(target: Target, color: u32, cx: &mut Context<Self>) -> Self {
-        let line_input = multiline_input(
-            cx,
-            "この行へのコメント（Shift+Enter で付ける・Enter で改行）",
-        );
+        let line_input = multiline_to(cx, "この行へのコメント", "付ける");
         let overall = multiline_input(
             cx,
             "全体のコメント（任意。修正を依頼するときは、これか行のコメントが要ります）",
@@ -865,22 +862,15 @@ impl Render for DiffReview {
                                     .text_color(theme::dim())
                                     .child(short_path(&self.target.workdir)),
                             )
-                            .child(
-                                button(
-                                    "wrap",
-                                    if self.wrap {
-                                        "折り返す: ON"
-                                    } else {
-                                        "折り返す: OFF"
-                                    },
-                                    theme::dim(),
-                                )
-                                .text_xs()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            .child(toggle(
+                                "wrap",
+                                "折り返す",
+                                self.wrap,
+                                cx.listener(|this, _, _, cx| {
                                     this.wrap = !this.wrap;
                                     cx.notify();
-                                })),
-                            ),
+                                }),
+                            )),
                     )
                     .when_some(self.pr_header(cx), |d, h| d.child(h))
                     .child(self.note_section(&note_first, cx))

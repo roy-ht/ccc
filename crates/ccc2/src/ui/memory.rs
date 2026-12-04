@@ -12,7 +12,7 @@
 //! Epic Agent）に [ccc] の知らせで伝える。
 
 use super::components::{button, section_title};
-use super::text_input::{Submitted, TextInput, input, multiline_input};
+use super::text_input::{Submitted, TextInput, input_to, multiline_to};
 use super::theme;
 use crate::config::{Config, DEFAULT_RECALL_CHARS, Paths};
 use crate::orchestrator::Cmd;
@@ -47,16 +47,10 @@ pub struct MemoryEditor {
 
 impl MemoryEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let new_common = multiline_input(
-            cx,
-            "全アカウントの決まりごと（渡す先は右で選ぶ。Shift+Enter で追加）",
-        );
-        let new_rule = multiline_input(
-            cx,
-            "このアカウントの Main session の決まりごと（Shift+Enter で追加）",
-        );
-        let edit_text = multiline_input(cx, "決まりごと（Shift+Enter で保存）");
-        let recall = input(cx, "文字数（Enter で保存）");
+        let new_common = multiline_to(cx, "全アカウントの決まりごと（渡す先は右で選ぶ）", "追加");
+        let new_rule = multiline_to(cx, "このアカウントの Main session の決まりごと", "追加");
+        let edit_text = multiline_to(cx, "決まりごと", "保存");
+        let recall = input_to(cx, "文字数", "保存");
         let subs = vec![
             cx.subscribe(&new_common, |this, _, ev: &Submitted, cx| {
                 this.add(RuleScope::Common, Some(ev.0.clone()), cx)
@@ -520,12 +514,9 @@ fn empty() -> AnyElement {
         .into_any_element()
 }
 
+/// 説明の文（最初の 1 文だけを出し、続きは「?」の吹き出しへ）。
 fn hint(s: &str) -> AnyElement {
-    div()
-        .text_xs()
-        .text_color(theme::dim())
-        .child(s.to_string())
-        .into_any_element()
+    super::components::help_text(s)
 }
 
 impl Render for MemoryEditor {

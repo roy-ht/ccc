@@ -69,6 +69,9 @@ impl FeatureOp {
     }
 }
 
+/// ブランチの画面の「使い方」に出す流れの説明。
+const STACK_FLOW_HELP: &str = "フィーチャーブランチを作る → Epic の対象ブランチにする（閉じると自動でマージ）→ PR を出す（「PR を作成」。Project の編集で GitHub 連携の「PR の作成」を ON にすると、ccc2 が push して PR を作る）→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上にリベースします（すぐ確かめるなら「今すぐ確かめる」）";
+
 impl BoardApp {
     pub(super) fn stack_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let groups = stack_groups(&self.stacks, &self.epics, &self.projects);
@@ -87,24 +90,52 @@ impl BoardApp {
                 cx,
             )
             .child(self.stack_filter_bar(cx))
-                .children(self.ghtkn_bar(cx))
-                .child(
+            .children(self.ghtkn_bar(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    // 流れの説明は長いので、ふだんはたたんで「使い方」から開く
+                    .child(
+                        div()
+                            .id("stack-help")
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme::accent())
+                            .cursor_pointer()
+                            .hover(|d| d.underline())
+                            .child(if self.stack_help_open {
+                                "▾ 使い方をたたむ"
+                            } else {
+                                "▸ 使い方を見る"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.stack_help_open = !this.stack_help_open;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(button(
+                        "stack-refresh",
+                        "今すぐ確かめる",
+                        theme::dim(),
+                        cx.listener(|this, _, _, _| {
+                            let _ = this.tx.send(Cmd::RefreshStack);
+                        }),
+                    )),
+            )
+            .when(self.stack_help_open, |d| {
+                d.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().text_xs().text_color(theme::dim()).child(
-                            "流れ: フィーチャーブランチを作る → Epic の対象ブランチにする（閉じると自動でマージ）→ PR を出す（「PR を作成」。Project の編集で GitHub 連携の「PR の作成」を ON にすると、ccc2 が push して PR を作る）→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上にリベースします（すぐ確かめるなら「今すぐ確かめる」）",
-                        ))
-                        .child(button(
-                            "stack-refresh",
-                            "今すぐ確かめる",
-                            theme::dim(),
-                            cx.listener(|this, _, _, _| {
-                                let _ = this.tx.send(Cmd::RefreshStack);
-                            }),
-                        )),
-                );
+                        .p_3()
+                        .rounded_md()
+                        .bg(theme::card())
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(STACK_FLOW_HELP),
+                )
+            });
         let mut ps: Vec<&Project> = self
             .projects
             .iter()

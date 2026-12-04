@@ -83,7 +83,7 @@ impl BoardApp {
                     cx.new(|cx| {
                         TextInput::new(
                             cx,
-                            "このまとまりのどの質問についても、意見・その他の答えを自由に（Enter で改行）",
+                            "このまとまりのどの質問についても、意見・その他の答えを自由に",
                         )
                         .multiline()
                         .max_rows(8)
