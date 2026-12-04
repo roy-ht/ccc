@@ -196,7 +196,7 @@ pub fn revoked_hint(def: &SourceDef, sso_url: Option<&str>, auto: bool) -> Strin
         }
         _ => format!(
             "トークンが取り消されたか、組織の SSO（SAML）の認可が済んでいません。{sso}。\
-             認可を済ませるかトークンを作り直してから、画面の「トークンを取り直す」を押してください"
+             認可を済ませるかトークンを作り直してから、画面の「トークンを再取得」を押してください"
         ),
     }
 }
@@ -555,7 +555,7 @@ impl Hub {
                     "ccc2 の画面の設定の GitHub の欄で、ghtkn の agent の状態を確かめてください"
                         .into()
                 }
-                _ => "画面の設定の GitHub の欄で「トークンを取り直す」を押してください".into(),
+                _ => "画面の設定の GitHub の欄で「トークンを再取得」を押してください".into(),
             };
             self.post(
                 ccc_msg(

@@ -8,17 +8,17 @@
 //! │ └──────────────────────────────────────────────────────────────────┘ │
 //! │ 起動し直し: P3 を済ませました。動いている Main session を起動し直しますか？ [いま] [次から] │
 //! │ 使っている plugin                                                                        │
-//! │ acme-bridge@acme-market 0.6.0  [出す先: 両方] [MCP: 入] [レベル A] [中身] [外す]         │
-//! │ 入れる: [name@marketplace        ] [確認を作る]                                          │
-//! │ marketplace を足す（ネットワークを使う）: [owner/repo か URL     ] [足す]                │
-//! │ /plugin で入れた plugin を ccc2 の管理に移す                                             │
+//! │ acme-bridge@acme-market 0.6.0  [出す先: 両方] [MCP: ON] [レベル A] [中身] [解除]         │
+//! │ プラグインを追加: [name@marketplace        ] [確認して追加]                                │
+//! │ marketplace を追加（ネットワークを使う）: [owner/repo か URL     ] [追加]                │
+//! │ /plugin で追加した plugin を ccc2 の管理に移す                                             │
 //! │ [✓] acme-notes@acme-market 1.0.0  MCP: http 1（同意し直し）・stdio 1                    │
 //! │ 移した後の出す先: [両方]  [選んだものを移す]                                              │
-//! │ MCP（gateway）  [gateway を使う: 入]                                                     │
-//! │ acme-bridge/acme-bridge-wiki  http  https://wiki.acme.example  道具 4                    │
+//! │ MCP（gateway）  [gateway を使う: ON]                                                     │
+//! │ acme-bridge/acme-bridge-wiki  http  https://wiki.acme.example  ツール 4                    │
 //! │   つながっています・同意待ち                     [つなぎ直す] [ブラウザで同意する]       │
-//! │ acme-tools/acme-local  stdio  node  プロセス 2  [共有: 切]  [つなぎ直す]                 │
-//! │ claude.ai のコネクタ  [読み込む: 入]                                                     │
+//! │ acme-tools/acme-local  stdio  node  プロセス 2  [共有: OFF]  [つなぎ直す]                 │
+//! │ claude.ai のコネクタ  [読み込む: ON]                                                     │
 //! └─────────────────────────────────────────────────────────────────────────┘
 //! ```
 //! - Main session の道具が作った依頼も、ここで「入れる」で作った依頼も、同じ確認（中身・hooks の全文）を通る
@@ -151,7 +151,7 @@ impl PluginsEditor {
             let n = match text.strip_prefix("MOVED\n") {
                 Some(t) => {
                     self.move_note = Some(t.to_string());
-                    (ok, "ccc2 の管理に移しました（下の「/plugin で入れた plugin を移す」に案内があります）".to_string())
+                    (ok, "ccc2 の管理に移しました（下の「/plugin で追加した plugin を ccc2 の管理に移す」に案内があります）".to_string())
                 }
                 None => (ok, text),
             };
@@ -363,7 +363,7 @@ impl PluginsEditor {
                 op: Some(PluginOp::Install),
                 plugin: c.key(),
                 target: Target::Both.as_str().into(),
-                reason: "人間が画面で入れる".into(),
+                reason: "人間が画面で追加".into(),
                 source: c.from.as_str().into(),
                 detail: source::install_detail(
                     &paths.dir,
@@ -371,7 +371,7 @@ impl PluginsEditor {
                     self.level,
                     &c,
                     Target::Both,
-                    "人間が画面で入れる",
+                    "人間が画面で追加",
                 ),
             })
             .map_err(|e| e.to_string())
@@ -379,7 +379,7 @@ impl PluginsEditor {
         match res {
             Ok(r) => {
                 self.ok(format!(
-                    "{} の確認を作りました。中身を見て承認してください",
+                    "{} の追加の確認を出しました。中身を見て承認してください",
                     r.label()
                 ));
                 self.open_detail = Some(r.label());
@@ -401,17 +401,19 @@ impl PluginsEditor {
             return;
         };
         let bg = self.bg.clone();
-        self.ok(format!("marketplace「{src}」を足しています…"));
+        self.ok(format!("marketplace「{src}」を追加しています…"));
         self.mkt_source.update(cx, |t, cx| t.clear(cx));
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(ccc2_board::plugins::store_dir(&root));
             let out = crate::plugins::store_marketplace_add_command(&root, &src).output();
             bg.lock().unwrap().push(match out {
-                Ok(o) if o.status.success() => (true, format!("marketplace「{src}」を足しました")),
+                Ok(o) if o.status.success() => {
+                    (true, format!("marketplace「{src}」を追加しました"))
+                }
                 Ok(o) => (
                     false,
                     format!(
-                        "marketplace「{src}」を足せません: {}",
+                        "marketplace「{src}」を追加できません: {}",
                         String::from_utf8_lossy(&o.stderr)
                             .chars()
                             .take(300)
@@ -447,7 +449,7 @@ impl PluginsEditor {
                 crate::gateway::enabled_id(&a),
             )
         {
-            self.err(format!("束を作り直せません: {e}"));
+            self.err(format!("プラグイン構成を再生成できません: {e}"));
         } else {
             self.ok(if on {
                 "gateway を使うようにしました。起動しています…（Main session・Epic Agent は起動し直すと効きます）"
@@ -534,7 +536,7 @@ impl PluginsEditor {
                             Err(e) => (
                                 false,
                                 format!(
-                                    "{server}: ブラウザを開けません（{e}）。下の URL を開き、戻った先の URL を貼り戻してください"
+                                    "{server}: ブラウザを開けません（{e}）。下の URL を開き、戻った先の URL を下の欄に貼り付けて「送信」を押してください"
                                 ),
                             ),
                         }
@@ -872,7 +874,7 @@ impl PluginsEditor {
                     ))
                     .child(button(
                         &format!("pl-reject-no-{id}"),
-                        "やめる",
+                        "キャンセル",
                         theme::dim(),
                         cx.listener(|this, _, _, cx| {
                             this.rejecting = None;
@@ -936,6 +938,7 @@ impl PluginsEditor {
         if let Some(why) = &row.reason {
             r = r.child(
                 div()
+                    .min_w_0()
                     .text_xs()
                     .text_color(theme::danger())
                     .child(why.clone()),
@@ -970,9 +973,9 @@ impl PluginsEditor {
             r = r.child(button(
                 &format!("pl-mcp-{i}"),
                 if on {
-                    "同梱の MCP: 入"
+                    "同梱の MCP: ON"
                 } else {
-                    "同梱の MCP: 切"
+                    "同梱の MCP: OFF"
                 },
                 theme::dim(),
                 cx.listener(move |this, _, _, cx| {
@@ -983,8 +986,8 @@ impl PluginsEditor {
                                 u.mcp = !on;
                             }
                             Ok(format!(
-                                "{a} の同梱の MCP を{}にしました",
-                                if on { "切" } else { "入" }
+                                "{a} の同梱の MCP を {} にしました",
+                                if on { "OFF" } else { "ON" }
                             ))
                         },
                         cx,
@@ -1009,10 +1012,10 @@ impl PluginsEditor {
                     let a = a.clone();
                     this.change(
                         move |_, c| {
-                            let e = c.plugins.get_mut(&a).ok_or("台帳にありません")?;
+                            let e = c.plugins.get_mut(&a).ok_or("登録一覧にありません")?;
                             e.level = next;
                             Ok(format!(
-                                "{a} のレベルを {} にしました（全アカウントに効きます。これより低いアカウントの束からは外れます）",
+                                "{a} のレベルを {} にしました（全アカウントに効きます。これより低いアカウントのプラグイン構成からは外れます）",
                                 next.label()
                             ))
                         },
@@ -1043,11 +1046,11 @@ impl PluginsEditor {
                     div()
                         .text_xs()
                         .text_color(theme::danger())
-                        .child("外しますか？"),
+                        .child("このアカウントでの使用を解除しますか？"),
                 )
                 .child(button(
                     &format!("pl-rm-yes-{i}"),
-                    "外す",
+                    "解除",
                     theme::danger(),
                     cx.listener(move |this, _, _, cx| {
                         this.confirm_remove = None;
@@ -1055,7 +1058,7 @@ impl PluginsEditor {
                         this.change(
                             move |s, _| {
                                 s.remove(&a);
-                                Ok(format!("{a} を外しました"))
+                                Ok(format!("{a} の使用を解除しました"))
                             },
                             cx,
                         );
@@ -1063,7 +1066,7 @@ impl PluginsEditor {
                 ))
                 .child(button(
                     &format!("pl-rm-no-{i}"),
-                    "やめる",
+                    "キャンセル",
                     theme::dim(),
                     cx.listener(|this, _, _, cx| {
                         this.confirm_remove = None;
@@ -1074,7 +1077,7 @@ impl PluginsEditor {
             let a = id.clone();
             r = r.child(button(
                 &format!("pl-rm-{i}"),
-                "外す",
+                "解除",
                 theme::danger(),
                 cx.listener(move |this, _, _, cx| {
                     this.confirm_remove = Some(a.clone());
@@ -1088,7 +1091,7 @@ impl PluginsEditor {
         {
             let text = match inspect(&e.path) {
                 Ok(c) => format!(
-                    "- 本体: {}\n- 最初に入れたアカウント: {}\n{}",
+                    "- 本体: {}\n- 最初に追加したアカウント: {}\n{}",
                     e.path.display(),
                     e.first_account,
                     c.markdown()
@@ -1112,7 +1115,7 @@ impl PluginsEditor {
                 .child("MCP（gateway）")
                 .into_any_element(),
             hint(
-                "使うと、plugin の同梱と profile/mcp.json の MCP（http・sse・stdio）を ccc2 の gateway 経由でつなぎます（トークンは ccc2 が Keychain に持ち、stdio は gateway が子のプロセスとして起動します）。Main session・Epic Agent は起動し直すと効きます。切ると元の形（claude が直接つなぐ）に戻ります",
+                "使うと、plugin の同梱と profile/mcp.json の MCP（http・sse・stdio）を ccc2 の gateway 経由でつなぎます（トークンは ccc2 が Keychain に持ち、stdio は gateway が子のプロセスとして起動します）。Main session・Epic Agent は起動し直すと効きます。OFF にすると元の形（claude が直接つなぐ）に戻ります",
             ),
             div()
                 .flex()
@@ -1121,9 +1124,9 @@ impl PluginsEditor {
                 .child(button(
                     "pl-gw-toggle",
                     if on {
-                        "gateway を使う: 入"
+                        "gateway を使う: ON"
                     } else {
-                        "gateway を使う: 切"
+                        "gateway を使う: OFF"
                     },
                     if on { theme::accent() } else { theme::dim() },
                     cx.listener(|this, _, _, cx| this.toggle_gateway(cx)),
@@ -1215,14 +1218,14 @@ impl PluginsEditor {
                 }
                 if st.servers.iter().any(|s| s.kind == "stdio") {
                     out.push(hint(
-                        "stdio: 既定はエージェントのセッションごとに 1 つのプロセスを起動します（状態が混ざらないように）。状態を持たない軽いものだけ「共有」を入れると 1 つのプロセスを使い回します",
+                        "stdio: 既定はエージェントのセッションごとに 1 つのプロセスを起動します（状態が混ざらないように）。状態を持たない軽いものだけ「共有」を ON にすると 1 つのプロセスを使い回します",
                     ));
                 }
             }
         }
         if let Some(url) = self.consent_url.lock().unwrap().clone() {
             out.push(hint(
-                "ブラウザが開かないときは、次の URL を開いて同意し、戻った先の URL（つながらない画面になっても、アドレスの欄の URL）を貼り戻してください。",
+                "ブラウザが開かないときは、次の URL を開いて同意し、戻った先の URL（つながらない画面になっても、アドレスの欄の URL）を下の欄に貼り付けて「送信」を押してください。",
             ));
             out.push(detail_box(&url));
             out.push(
@@ -1233,7 +1236,7 @@ impl PluginsEditor {
                     .child(div().w(px(360.)).child(self.finish_url.clone()))
                     .child(button(
                         "pl-gw-finish",
-                        "貼り戻す",
+                        "送信",
                         theme::accent(),
                         cx.listener(|this, _, _, cx| this.finish_consent(cx)),
                     ))
@@ -1253,7 +1256,7 @@ impl PluginsEditor {
                 .child("claude.ai のコネクタ")
                 .into_any_element(),
             hint(
-                "claude.ai で接続したコネクタ（claude.ai のログインに付く MCP）を、このアカウントの Main session・Epic Agent に読み込むか。既定は入（今までどおり）。切ると読み込みません（トークンを ccc2 だけが持つ方針を徹底するとき）。起動し直すと効きます",
+                "claude.ai で接続したコネクタ（claude.ai のログインに付く MCP）を、このアカウントの Main session・Epic Agent に読み込むか。既定は ON（今までどおり）。OFF にすると読み込みません（トークンを ccc2 だけが持つ方針を徹底するとき）。起動し直すと効きます",
             ),
             div()
                 .flex()
@@ -1262,9 +1265,9 @@ impl PluginsEditor {
                 .child(button(
                     "pl-connectors-toggle",
                     if on {
-                        "読み込む: 入"
+                        "読み込む: ON"
                     } else {
-                        "読み込む: 切"
+                        "読み込む: OFF"
                     },
                     if on { theme::accent() } else { theme::dim() },
                     cx.listener(|this, _, _, cx| this.toggle_connectors(cx)),
@@ -1273,7 +1276,7 @@ impl PluginsEditor {
         ]
     }
 
-    /// 「/plugin で入れた plugin を移す」の小見出しの中身（候補が無く、結果も無ければ出さない）。
+    /// 「/plugin で追加した plugin を ccc2 の管理に移す」の小見出しの中身（候補が無く、結果も無ければ出さない）。
     fn migrate_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.moves.is_empty() && self.move_note.is_none() {
             return vec![];
@@ -1283,10 +1286,10 @@ impl PluginsEditor {
             div()
                 .mt_2()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("/plugin で入れた plugin を ccc2 の管理に移す")
+                .child("/plugin で追加した plugin を ccc2 の管理に移す")
                 .into_any_element(),
             hint(
-                "claude の /plugin で入れて有効になっている plugin です。移すと ccc2 の台帳に載せ（このアカウントの claude の本体を写す。ネットワークを使わない）、このアカウントの選びに足し、profile の settings.json の enabledPlugins から外します（二重に読ませない）。レベルでの出し分けと gateway が効くようになります",
+                "claude の /plugin で追加して有効になっている plugin です。移すと ccc2 の登録一覧に載せ（このアカウントの claude の本体をコピーする。ネットワークを使わない）、このアカウントで有効にし、profile の settings.json の enabledPlugins から削除します（二重に読ませない）。レベルでの出し分けと gateway が効くようになります",
             ),
             hint(if gw_on {
                 "注意: claude が持っていた MCP のトークンは移せません（ccc2 は読みません）。移した後、http・sse の MCP は下の「MCP（gateway）」で同意し直しが要ります"
@@ -1338,9 +1341,15 @@ impl PluginsEditor {
                 ));
             }
             row = row
-                .child(div().font_family(theme::mono()).child(c.key.clone()))
                 .child(
                     div()
+                        .min_w_0()
+                        .font_family(theme::mono())
+                        .child(c.key.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
                         .text_xs()
                         .text_color(theme::dim())
                         .child(format!("{}  {mcp}", c.version)),
@@ -1350,7 +1359,7 @@ impl PluginsEditor {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child("（ccc2 の選びにもあります）"),
+                        .child("（ccc2 の有効リストにもあります）"),
                 );
             }
             let mut col = div()
@@ -1431,7 +1440,12 @@ impl PluginsEditor {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().font_family(theme::mono()).child(label.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .font_family(theme::mono())
+                    .child(label.clone()),
+            )
             .when(!s.kind.is_empty(), |d| d.child(chip(&s.kind, theme::dim())))
             .child(
                 div()
@@ -1446,7 +1460,7 @@ impl PluginsEditor {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(format!("道具 {n}")),
+                        .child(format!("ツール {n}")),
                 )
             })
             .when_some(s.processes, |d, n| {
@@ -1462,9 +1476,9 @@ impl PluginsEditor {
             r = r.child(button(
                 &format!("pl-gw-share-{i}"),
                 if s.shared {
-                    "共有: 入"
+                    "共有: ON"
                 } else {
-                    "共有: 切"
+                    "共有: OFF"
                 },
                 if s.shared {
                     theme::accent()
@@ -1538,7 +1552,7 @@ impl Render for PluginsEditor {
                 self.level.label()
             )))
             .child(hint(
-                "Main session に「X の plugin を入れて・外して・一覧を見せて」と頼むと、ここに確認が出ます。承認すると ccc2 が入れ、束（写し）を作り直します。",
+                "Main session に「X の plugin を追加して・削除して・一覧を見せて」と頼むと、ここに確認が出ます。承認すると ccc2 が追加し、プラグイン構成を再生成します。",
             ))
             .child(hint(
                 "いつ効くか: Epic Agent は次に起動するときから。動いている Main session は起動し直すと効きます（済んだ後に聞きます）。同梱の MCP は、下の「MCP（gateway）」で gateway を使うと ccc2 が中継します。",
@@ -1600,9 +1614,9 @@ impl Render for PluginsEditor {
                 )));
             }
         }
-        body.child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("入れる"))
+        body.child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("プラグインを追加"))
             .child(hint(
-                "手元にある候補（ccc2 の台帳・このアカウントの claude に入っているもの・store の marketplace）から選びます。確認を作り、中身を見てから承認します。",
+                "手元にある候補（ccc2 の登録一覧・このアカウントの claude に入っているもの・store の marketplace）から選びます。「確認して追加」を押すと確認が出るので、中身を見てから承認します。",
             ))
             .child(
                 div()
@@ -1612,14 +1626,14 @@ impl Render for PluginsEditor {
                     .child(div().w(px(360.)).child(self.add_name.clone()))
                     .child(button(
                         "pl-add",
-                        "確認を作る",
+                        "確認して追加",
                         theme::accent(),
                         cx.listener(|this, _, _, cx| this.add(cx)),
                     )),
             )
-            .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("marketplace を足す"))
+            .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("marketplace を追加"))
             .child(hint(
-                "store（~/.ccc2/plugins/store）に marketplace を足します。押したときだけネットワークを使います（claude plugin marketplace add）。",
+                "store（~/.ccc2/plugins/store）に marketplace を追加します。押したときだけネットワークを使います（claude plugin marketplace add）。",
             ))
             .child(
                 div()
@@ -1629,7 +1643,7 @@ impl Render for PluginsEditor {
                     .child(div().w(px(360.)).child(self.mkt_source.clone()))
                     .child(button(
                         "pl-mkt-add",
-                        "足す",
+                        "追加",
                         theme::accent(),
                         cx.listener(|this, _, _, cx| this.add_marketplace(cx)),
                     )),

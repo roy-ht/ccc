@@ -746,7 +746,7 @@ impl BoardApp {
                         "{p} の会話はまだありません（ここで書くと {p} の話として Main session に送ります）"
                     ),
                     (ChatFilter::Other, true) => {
-                        "どの Project の札も無い会話はまだありません".to_string()
+                        "Project 未指定の会話はまだありません".to_string()
                     }
                     _ => "まだ会話がありません（claude が話し始めると、ここに並びます）".to_string(),
                 })
@@ -1272,20 +1272,22 @@ fn ccc_fold_title(text: &str) -> String {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let first = lines.next().unwrap_or("");
     let first = first.strip_prefix("[ccc]").unwrap_or(first).trim();
-    let title = if first.contains("Task Board からの知らせ") {
+    let title = if first.contains("Task Board からの知らせ")
+        || first.contains("Task Board からの通知")
+    {
         let items: Vec<String> = lines
             .filter_map(|l| l.strip_prefix("- ").or_else(|| l.strip_prefix("-")))
             .map(ccc_item_label)
             .collect();
         let count = count_in(first).unwrap_or(items.len());
-        let head = format!("Task Board からの知らせ（{count} 件）");
+        let head = format!("Task Board からの通知（{count} 件）");
         if items.is_empty() {
             head
         } else {
             format!("{head}: {}", items.join("・"))
         }
     } else if first.is_empty() {
-        "Task Board からの知らせ".to_string()
+        "Task Board からの通知".to_string()
     } else {
         first.to_string()
     };
@@ -1305,7 +1307,7 @@ fn ccc_item_label(line: &str) -> String {
         (Some(k), Some(n)) => format!("{k} #{n}"),
         (Some(k), None) => k.to_string(),
         (None, Some(n)) => format!("#{n}"),
-        (None, None) => "知らせ".to_string(),
+        (None, None) => "通知".to_string(),
     }
 }
 
@@ -1386,10 +1388,19 @@ fn is_reply_key(key: i64, role_of: &dyn Fn(i64) -> Option<ChatRole>) -> bool {
 }
 
 fn tool_line(tools: &[String]) -> AnyElement {
+    // フォームを出すツールは、会話にフォームそのものが出るので名前を並べない
+    let shown: Vec<&str> = tools
+        .iter()
+        .map(String::as_str)
+        .filter(|t| *t != "mcp__ccc2__form")
+        .collect();
+    if shown.is_empty() {
+        return div().into_any_element();
+    }
     div()
         .text_xs()
         .text_color(theme::muted())
-        .child(format!("🔧 {}", tools.join(" · ")))
+        .child(format!("🔧 {}", shown.join(" · ")))
         .into_any_element()
 }
 
@@ -1409,7 +1420,7 @@ fn bubble(
         ChatRole::Human => ("あなた", theme::accent(), true),
         ChatRole::Ccc => ("ccc2", theme::dim(), true),
         ChatRole::Assistant => ("claude", theme::ok(), false),
-        ChatRole::Tool => ("道具", theme::dim(), false),
+        ChatRole::Tool => ("ツール", theme::dim(), false),
         ChatRole::System(_) => ("システム", theme::violet(), false),
     };
     let mut bg = color;
@@ -1486,7 +1497,8 @@ fn topic_chip(label: String, color: Option<Rgba>) -> gpui::Div {
         .flex()
         .items_center()
         .gap(px(4.))
-        .flex_shrink_0()
+        // 長い Project の名前は … で切り、見出しの行の幅を超えない
+        .min_w_0()
         .px(px(5.))
         .rounded_md()
         .border_1()
@@ -1494,8 +1506,8 @@ fn topic_chip(label: String, color: Option<Rgba>) -> gpui::Div {
         .bg(bg)
         .text_size(px(10.5))
         .text_color(theme::dim())
-        .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(c))
-        .child(label)
+        .child(div().flex_none().w(px(6.)).h(px(6.)).rounded_full().bg(c))
+        .child(div().min_w_0().truncate().child(label))
 }
 
 /// Main session の claude の応答。見出しに話題のラベル（Project と Epic。Epic は押すと詳細を開く）を出し、
@@ -2042,7 +2054,7 @@ mod tests {
             - Epic #9「y」が失敗: ビルドが通らない";
         assert_eq!(
             ccc_fold_title(text),
-            "Task Board からの知らせ（3 件）: 完了の報告 #12・相談 #14・失敗 #9"
+            "Task Board からの通知（3 件）: 完了の報告 #12・相談 #14・失敗 #9"
         );
     }
 
@@ -2052,22 +2064,22 @@ mod tests {
         let text = "[ccc] Task Board からの知らせ\n- 人間からの質問 msg #7（対象 全体）: なぜ？\n- Change #3 の確認\n- 何かあった";
         assert_eq!(
             ccc_fold_title(text),
-            "Task Board からの知らせ（3 件）: 質問 #7・Change #3・知らせ"
+            "Task Board からの通知（3 件）: 質問 #7・Change #3・通知"
         );
         let text = "[ccc] Task Board からの知らせ（2 件）\n- 要判断（Epic #5「z」）: 選んで\n- 人間の判断（Epic #6「w」）: A にする";
         assert_eq!(
             ccc_fold_title(text),
-            "Task Board からの知らせ（2 件）: 要判断 #5・人間の判断 #6"
+            "Task Board からの通知（2 件）: 要判断 #5・人間の判断 #6"
         );
         let text = "[ccc] Task Board からの知らせ（1 件）\n- ccc の Epic #8「z」の成果のマージ: Change #3「z」を main にマージしました（0123456789）";
         assert_eq!(
             ccc_fold_title(text),
-            "Task Board からの知らせ（1 件）: マージ #8"
+            "Task Board からの通知（1 件）: マージ #8"
         );
         // 一覧の行が無くても件数だけは出す
         assert_eq!(
             ccc_fold_title("[ccc] Task Board からの知らせ（1 件）"),
-            "Task Board からの知らせ（1 件）"
+            "Task Board からの通知（1 件）"
         );
     }
 
@@ -2082,7 +2094,7 @@ mod tests {
         assert_eq!(t.chars().count(), CCC_TITLE_MAX);
         assert!(t.starts_with("人間が ccc2 の画面で決まりごとを変えました。"));
         assert!(t.ends_with('…'));
-        assert_eq!(ccc_fold_title("[ccc]"), "Task Board からの知らせ");
+        assert_eq!(ccc_fold_title("[ccc]"), "Task Board からの通知");
     }
 
     #[test]
@@ -2094,6 +2106,6 @@ mod tests {
         let t = ccc_fold_title(&text);
         assert_eq!(t.chars().count(), CCC_TITLE_MAX);
         // 題名の中の語（「相談」）は種類にしない
-        assert!(t.starts_with("Task Board からの知らせ（20 件）: 失敗 #0・失敗 #1"));
+        assert!(t.starts_with("Task Board からの通知（20 件）: 失敗 #0・失敗 #1"));
     }
 }

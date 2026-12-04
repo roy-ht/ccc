@@ -1424,7 +1424,7 @@ pub fn adopt_features(board: &Board) -> Vec<String> {
             .map(|c| format!("#{}", c.id))
             .collect();
         let t = format!(
-            "フィーチャーブランチの管理に移りました（Bundle は外し、閉じた Epic は当て先へ自動でマージします）。{}。{}Bundle の提案などは却下にしました。手元に残った PR 用ブランチ（ccc/<board-id>/pr-*）と統合ツリーの参照は消していません。default ブランチへの直接のマージは、どの Project も「許す」にしてあります。PR を通してだけ入れる Project（例: main へ squash マージするもの）は、人間に画面の Project の編集で「許さない」にしてもらってください",
+            "フィーチャーブランチ管理に切り替えました（完了した Epic は対象ブランチへ自動マージされます）。{}。{}Bundle の提案などは却下にしました。手元に残った PR 用ブランチ（ccc/<board-id>/pr-*）と統合ツリーの参照は消していません。default ブランチへの直接のマージは、どの Project も「許可」にしてあります。PR を通してだけ入れる Project（例: main へ squash マージするもの）は、人間に画面の Project の編集で「禁止」にしてもらってください",
             if summary.is_empty() {
                 "Project はありません".to_string()
             } else {
@@ -3309,7 +3309,7 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|t| t.contains("フィーチャーブランチの管理に移りました")),
+                .any(|t| t.contains("フィーチャーブランチ管理に切り替えました")),
             "{texts:?}"
         );
         let p = board.get_project(p.id).unwrap();

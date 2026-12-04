@@ -530,7 +530,7 @@ fn unauthorized_twice_marks_login_needed() {
             .unwrap()
             .contains("認証")
     );
-    // 人間が「トークンを取り直す」を押すと印が消える
+    // 人間が「トークンを再取得」を押すと印が消える
     t.hub
         .shared
         .lock()
@@ -1384,7 +1384,7 @@ fn relogin_is_not_repeated_automatically_within_thirty_minutes() {
     t.hub.env.relogin = slow.clone();
     for (i, now) in [1_000_000i64, 1_100_000].into_iter().enumerate() {
         saml_403(&t.rec);
-        // 人間が「トークンを取り直す」を押して、また 403 になった
+        // 人間が「トークンを再取得」を押して、また 403 になった
         if i > 0 {
             t.hub
                 .shared
@@ -1442,7 +1442,7 @@ fn saml_403_on_non_ghtkn_source_only_tells_human() {
     let told: Vec<String> = messages(&t.hub).into_iter().map(|m| m.body).collect();
     let hint = told.iter().find(|b| b.contains("人間に頼むこと")).unwrap();
     assert!(
-        hint.contains(SSO) && hint.contains("トークンを取り直す"),
+        hint.contains(SSO) && hint.contains("トークンを再取得"),
         "{hint}"
     );
     assert!(!hint.contains("revoke"), "{hint}");

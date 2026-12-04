@@ -420,7 +420,7 @@ impl BoardApp {
         let feature_name = input(cx, "ブランチの名前（例: feat/chat-ui。Enter で作る）");
         let review_input = multiline_input(
             cx,
-            "レビューのコメント（Shift+Enter で「直してほしい」として送る）",
+            "レビューのコメント（Shift+Enter で「修正を依頼」として送る）",
         );
         let pf_name = input(cx, "名前（例: web）。「web の #11」のように呼ぶ");
         let pf_host = input(cx, "接続先（~/.ssh/config の Host 名）。空ならローカル");
@@ -1113,13 +1113,9 @@ impl BoardApp {
 
     /// 止めた状態を解く（保留していた送信待ちを送る）。
     fn release_agent(&mut self, agent: &str, cx: &mut Context<Self>) {
-        match stop::release(&self.board, agent, "人間が「止めた状態を解く」を押した")
-        {
-            Ok(_) => self.flash(format!(
-                "{} を止めた状態を解きました",
-                stop::agent_label(agent)
-            )),
-            Err(e) => self.flash(format!("解けませんでした: {e}")),
+        match stop::release(&self.board, agent, "人間が「再開する」を押した") {
+            Ok(_) => self.flash(format!("{} を再開しました", stop::agent_label(agent))),
+            Err(e) => self.flash(format!("再開できませんでした: {e}")),
         }
         self.reload();
         cx.notify();
@@ -1220,9 +1216,9 @@ impl BoardApp {
     /// 終わった Epic の worktree を片付けるよう頼む（コミットされていないファイルが残っていても消す）。
     fn cleanup_worktree(&mut self, id: i64, cx: &mut Context<Self>) {
         match self.board.set_cleanup_requested(id, true) {
-            Ok(_) => self.flash(format!("Epic #{id} の worktree を片付けます")),
+            Ok(_) => self.flash(format!("Epic #{id} の worktree を削除します")),
             Err(e) => self.flash(format!(
-                "Epic #{id} の worktree の片付けを頼めませんでした: {e}"
+                "Epic #{id} の worktree の削除を依頼できませんでした: {e}"
             )),
         }
         cx.notify();
@@ -1419,13 +1415,16 @@ impl BoardApp {
                     .py_2()
                     .border_b_1()
                     .border_color(theme::border())
+                    // 長いタイトルは … で切り、右のボタンを押し出さない
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(theme::dim())
                             .child(self.sel_label(sel)),
                     )
-                    .child(div().flex_1())
                     .child(button(
                         "detail-ask",
                         "Main session に質問",
@@ -1488,7 +1487,7 @@ fn key_row(agent: &str, prefix: &str, cx: &mut Context<BoardApp>) -> impl IntoEl
 }
 
 /// 人間が止めたエージェントの状態の表示（入力待ち・確認待ちなどと並べて出す）。
-const STOPPED_LABEL: &str = "止めた（指示待ち）";
+const STOPPED_LABEL: &str = "一時停止中";
 
 fn agent_activity(agent: Option<&AgentView>, t: &Epic, held: bool) -> Option<String> {
     let a = agent?;
@@ -1515,7 +1514,7 @@ fn agent_activity(agent: Option<&AgentView>, t: &Epic, held: bool) -> Option<Str
 }
 
 /// 裏の作業を待っている状態の名前（入力待ちと分ける）。
-pub(super) const BG_WAIT: &str = "裏の作業待ち";
+pub(super) const BG_WAIT: &str = "バックグラウンド処理待ち";
 
 /// 動いているエージェントの状態の名前と色（一覧・詳細・会話欄の見出しで同じものを使う）。
 /// ターンを終えていても、裏の作業（shell・サブエージェント・Monitor・起き直しの予定など）が残っていれば
@@ -1538,7 +1537,7 @@ pub(super) fn agent_state(a: &AgentView, held: bool) -> (&'static str, Rgba) {
 fn background_count(a: &AgentView) -> String {
     match a.background.len() {
         0 => String::new(),
-        n => format!("（裏の作業 {n} 件）"),
+        n => format!("（バックグラウンド処理 {n} 件）"),
     }
 }
 
@@ -1551,7 +1550,7 @@ pub(super) fn background_summary(bg: &[BgTask], now: i64) -> Option<String> {
     }
     s.push_str(&format!(" · {}から", super::ago_at(now, first.started_at)));
     if let Some(w) = bg.iter().filter_map(|t| t.wake_at).min() {
-        s.push_str(&format!(" · 起き直し {}", super::until_at(now, w)));
+        s.push_str(&format!(" · 自動再開 {}", super::until_at(now, w)));
     }
     Some(s)
 }
@@ -1573,13 +1572,13 @@ pub(super) fn background_line(t: &BgTask, now: i64) -> String {
         super::ago_at(now, t.started_at)
     );
     if let Some(w) = t.wake_at {
-        s.push_str(&format!(" · 起き直し {}", super::until_at(now, w)));
+        s.push_str(&format!(" · 自動再開 {}", super::until_at(now, w)));
     }
     if t.recurring {
         s.push_str(" · 繰り返し");
     }
     if let Some(e) = t.last_event_at {
-        s.push_str(&format!(" · 最後の知らせ {}", super::ago_at(now, e)));
+        s.push_str(&format!(" · 最後の通知 {}", super::ago_at(now, e)));
     }
     if let Some(n) = &t.note {
         s.push_str(&format!(" · {n}"));
@@ -1719,18 +1718,18 @@ mod tests {
         assert_eq!(
             agent_activity(Some(&a), &running, false).as_deref(),
             Some(
-                "裏の作業待ち: コマンド「テストを流す」 ほか 1 件 · 5 分前から · 起き直し あと 20 分"
+                "バックグラウンド処理待ち: コマンド「テストを流す」 ほか 1 件 · 5 分前から · 自動再開 あと 20 分"
             )
         );
         assert_eq!(
             background_line(&a.background[1], now),
-            "起き直し（ScheduleWakeup）「結果を見に戻る」 · 1 分前から · 起き直し あと 20 分"
+            "自動再開（ScheduleWakeup）「結果を見に戻る」 · 1 分前から · 自動再開 あと 20 分"
         );
         // 作業中は「作業中」のまま、残りの数を添える
         a.status.as_mut().unwrap().state = "working".into();
         assert_eq!(
             agent_activity(Some(&a), &running, false).as_deref(),
-            Some("作業中（裏の作業 2 件）")
+            Some("作業中（バックグラウンド処理 2 件）")
         );
         // 人間の確認が要るときは、裏の作業があっても確認待ち
         a.status.as_mut().unwrap().state = "blocked".into();
@@ -1740,7 +1739,7 @@ mod tests {
         assert_eq!(agent_state(&a, true).0, STOPPED_LABEL);
         assert_eq!(
             agent_activity(Some(&a), &running, true).as_deref(),
-            Some("止めた（指示待ち）（裏の作業 2 件）")
+            Some("一時停止中（バックグラウンド処理 2 件）")
         );
     }
 }

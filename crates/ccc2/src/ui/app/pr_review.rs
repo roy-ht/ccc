@@ -71,7 +71,7 @@ impl BoardApp {
                     draft
                         .revisions
                         .last()
-                        .map(|r| format!("・第 {} 版（{}）", r.n, short_rev(&r.sha)))
+                        .map(|r| format!("・バージョン {}（{}）", r.n, short_rev(&r.sha)))
                         .unwrap_or_default()
                 ))),
             );
@@ -87,7 +87,7 @@ impl BoardApp {
         if target.state == FetchState::Ready || target.state == FetchState::Cleaned {
             row = row.child(button(
                 "pr-review-open",
-                "Diff の窓で開く",
+                "Diff のウィンドウで開く",
                 theme::accent(),
                 cx.listener(move |this, _, _, cx| this.open_pr_review(id, cx)),
             ));
@@ -248,7 +248,7 @@ impl BoardApp {
                 }
                 Action::Ask(text) => {
                     let body = format!(
-                        "人間が PR #{number} のレビューの下書きに直しを求めました: {}",
+                        "人間が PR #{number} のレビューの下書きの修正を依頼しました: {}",
                         text.trim()
                     );
                     let live = self.epic(epic_id).is_some_and(|e| !e.state.is_finished());
@@ -264,7 +264,7 @@ impl BoardApp {
                             MessageKind::Instruction,
                             body,
                         ));
-                        Ok("Epic Agent に直しを求めました（画面の下書きも保存しました）".into())
+                        Ok("Epic Agent に修正を依頼しました（画面の下書きも保存しました）".into())
                     } else {
                         self.tell_main(
                             Some(epic_id),

@@ -303,7 +303,7 @@ impl Usable<'_> {
     pub fn reason(&self) -> Option<String> {
         match self {
             Usable::Yes(_) => None,
-            Usable::Missing => Some("台帳にありません（画面で入れ直してください）".into()),
+            Usable::Missing => Some("登録一覧にありません（画面で追加し直してください）".into()),
             Usable::LevelTooHigh { plugin, account } => Some(format!(
                 "plugin のレベル {} がアカウントのレベル {} より高いので出しません",
                 plugin.label(),

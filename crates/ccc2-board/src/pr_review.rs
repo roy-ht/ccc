@@ -581,7 +581,7 @@ impl Board {
         if d.is_stale(&head) {
             if d.reviewed_sha.is_some() && changes.is_empty() {
                 return Err(Error::Invalid(format!(
-                    "PR の先頭が {} から {} に進んでいます。前の版からの変化（changes）を書いてください",
+                    "PR の先頭が {} から {} に進んでいます。前のバージョンからの変化（changes）を書いてください",
                     short_rev(d.reviewed_sha.as_deref().unwrap_or("")),
                     short_rev(&head)
                 )));

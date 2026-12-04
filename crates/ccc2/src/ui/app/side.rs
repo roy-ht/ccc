@@ -21,6 +21,7 @@ impl BoardApp {
                 div()
                     .id(("recent", m.id as u64))
                     .flex()
+                    .items_start()
                     .gap_2()
                     .p_1()
                     .rounded_md()
@@ -46,11 +47,15 @@ impl BoardApp {
                     )
                     .child(chip(m.kind.label(), kind_color(m.kind)))
                     .child(
+                        // 3 行までを高さで切る（gpui の line_clamp は最後の行に残りを詰めて右端で切れる。
+                        // components.rs の知らせと同じやり方）
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_xs()
-                            .line_clamp(3)
+                            .line_height(px(18.))
+                            .max_h(px(18. * 3.))
+                            .overflow_hidden()
                             .child(self.side_text(&m.body, CELL, true)),
                     )
                     .child(
@@ -62,7 +67,7 @@ impl BoardApp {
                     ),
             );
         }
-        self.side_frame("最近の動き", d.into_any_element(), cx)
+        self.side_frame("作業履歴", d.into_any_element(), cx)
     }
 
     /// 左のパネル: ccc2 自身の記録（エージェントの起動・送信など）。
@@ -97,7 +102,7 @@ impl BoardApp {
                     ),
             );
         }
-        self.side_frame("ccc2 の記録", d.into_any_element(), cx)
+        self.side_frame("アプリログ", d.into_any_element(), cx)
     }
 
     /// 左のパネル: Epic Agent に直接話す（その Epic Agent の画面と入力欄）。
@@ -209,7 +214,7 @@ impl BoardApp {
                                 .child(div().flex_1())
                                 .child(button(
                                     "agent-task-clear",
-                                    "対象を外す",
+                                    "対象を解除",
                                     theme::dim(),
                                     cx.listener(|this, _, _, cx| {
                                         this.agent_task = None;
@@ -236,22 +241,21 @@ impl BoardApp {
         if self.held.contains_key(agent) {
             return button(
                 &format!("{prefix}-release"),
-                "止めた状態を解く",
+                "再開する",
                 theme::accent(),
                 cx.listener(move |this, _, _, cx| this.release_agent(&name, cx)),
             )
             .into_any_element();
         }
-        let live = view.is_some_and(|a| a.live);
+        // 止まっているときは押しても何も起きないので、「止める」を出さない
+        if !view.is_some_and(|a| a.live) {
+            return div().into_any_element();
+        }
         button(
             &format!("{prefix}-stop"),
             "止める",
-            if live { theme::warn() } else { theme::dim() },
-            cx.listener(move |this, _, _, cx| {
-                if live {
-                    this.stop_agent(&name, cx)
-                }
-            }),
+            theme::warn(),
+            cx.listener(move |this, _, _, cx| this.stop_agent(&name, cx)),
         )
         .into_any_element()
     }
@@ -266,7 +270,7 @@ impl BoardApp {
         }
         let head = match held {
             Some(at) => format!(
-                "止めています（{}）。次の指示を送るか「止めた状態を解く」を押すまで、送信待ちは送りません。裏で動いている作業は止めていません",
+                "止めています（{}）。次の指示を送るか「再開する」を押すまで、送信待ちは送りません。バックグラウンド処理は止めていません",
                 ago(at)
             ),
             None => {
@@ -452,10 +456,11 @@ impl BoardApp {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(chip(
+                                // 対象の名前（Epic のタイトルなど）が長くても、ボタンを押し出さず折り返す
+                                .child(div().min_w_0().child(chip(
                                     &format!("質問の対象: {}", self.sel_label(target)),
                                     theme::violet(),
-                                ))
+                                )))
                                 .child(
                                     div()
                                         .flex_1()
@@ -467,7 +472,7 @@ impl BoardApp {
                                 )
                                 .child(button(
                                     "ask-clear",
-                                    "対象を外す",
+                                    "対象を解除",
                                     theme::dim(),
                                     cx.listener(|this, _, _, cx| {
                                         this.ask = None;
@@ -516,7 +521,8 @@ pub(super) fn focus_chip(focus: Option<&(Project, i64)>) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap_1()
-                .flex_shrink_0()
+                // Project の名前が長いときは名前を … で切り、欄の幅を超えない
+                .min_w_0()
                 .px(px(6.))
                 .py(px(1.))
                 .rounded_md()
@@ -524,14 +530,16 @@ pub(super) fn focus_chip(focus: Option<&(Project, i64)>) -> AnyElement {
                 .bg(c)
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_color(fg)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!("対象: {}", p.name)),
                 )
-                .child(div().text_color(sub).child(ago(*at)))
+                .child(div().flex_none().text_color(sub).child(ago(*at)))
                 .into_any_element()
         }
-        None => chip("対象: 未宣言", theme::dim()).into_any_element(),
+        None => chip("対象: 未指定", theme::dim()).into_any_element(),
     }
 }
 
@@ -655,7 +663,7 @@ impl BoardApp {
                                 },
                             )))
                             .child(
-                                entry("main-menu-clear-recall", "直近の会話の記憶を消す…")
+                                entry("main-menu-clear-recall", "直近の会話の記憶を削除…")
                                     .text_color(theme::danger())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_clear_recall(window, cx)
@@ -681,11 +689,11 @@ fn background_box(id: &'static str, agent: Option<&AgentView>, held: bool) -> Op
     let now = ccc2_board::now_ms();
     let title = if waiting {
         format!(
-            "{BG_WAIT}（{} 件。終われば Claude Code が起こし直すので、入力は要りません）",
+            "{BG_WAIT}（{} 件。終われば Claude Code が自動で再開するので、入力は要りません）",
             a.background.len()
         )
     } else {
-        format!("残っている裏の作業 {} 件", a.background.len())
+        format!("残っているバックグラウンド処理 {} 件", a.background.len())
     };
     let mut d = div()
         .id(id)

@@ -317,11 +317,11 @@ impl BoardApp {
             .text_color(theme::dim())
             .hover(|d| d.text_color(theme::text()).bg(theme::card_hover()))
             .child(div().text_size(px(16.)).child(arrow))
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .child(if collapsed { "開く" } else { "畳む" }),
-            )
+            .child(div().text_size(px(10.)).child(if collapsed {
+                "開く"
+            } else {
+                "折りたたむ"
+            }))
             .on_click(cx.listener(move |this, _, _, cx| match edge {
                 Edge::Left => this.toggle_left(cx),
                 Edge::Right => this.toggle_right(cx),

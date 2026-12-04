@@ -139,7 +139,7 @@ impl BoardApp {
         match self.board.delete_project(id) {
             Ok(()) => {
                 self.project_form = None;
-                self.flash("Project を消しました（終わった Epic は「Project なし」に移ります）");
+                self.flash("Project を削除しました（終わった Epic は「Project なし」に移ります）");
                 self.scope = Scope::Summary;
                 self.reload();
             }
@@ -215,9 +215,10 @@ impl BoardApp {
                     )
                 })
                 .child(div().w(px(4.)).h(px(18.)).rounded_sm().bg(color))
+                // 長い Project の名前は、欄の幅を超えずに折り返す（折り返す行なので、縮むのを許す）
                 .child(
                     div()
-                        .flex_shrink_0()
+                        .min_w_0()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(15.))
                         .child(title),
@@ -535,22 +536,22 @@ impl BoardApp {
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
                         ".env などの設定。worktree を作るときに複製する（Epic の中で書き換えても元は変わらない）",
                     ))
-                    .child(field("片付けで\n消してよい", self.pf_cleanup.clone()))
+                    .child(field("クリーンアップで\n削除してよい", self.pf_cleanup.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                        "target/・node_modules/ などの再生成できる生成物（worktree の中のパターン。/ で終わるとディレクトリ、*.log のような * も使える）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を片付ける",
+                        "target/・node_modules/ などの再生成できる生成物（worktree の中のパターン。/ で終わるとディレクトリ、*.log のような * も使える）。Epic が終わったとき worktree に残ったファイルがすべてこれに当たれば、知らせずに worktree を削除する",
                     ))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("自動の片付け"))
+                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("自動クリーンアップ"))
                             .child(button(
                                 "pf-auto-cleanup",
                                 if f.auto_cleanup {
-                                    "☑ マージが済んだ Epic のブランチと worktree を自動で片付ける"
+                                    "☑ マージが済んだ Epic のブランチと worktree を自動で削除する"
                                 } else {
-                                    "☐ マージが済んだ Epic のブランチと worktree を自動で片付ける"
+                                    "☐ マージが済んだ Epic のブランチと worktree を自動で削除する"
                                 },
                                 theme::dim(),
                                 cx.listener(|this, _, _, cx| {
@@ -562,7 +563,7 @@ impl BoardApp {
                             )),
                     )
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                        "Epic の Change がマージ済み（または取り下げ）になってから 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を消し、名前と先頭のコミットを Main session に知らせる。消した後は開き直し・やり直しはできない。コミットされていない変更などがあれば消さずに知らせる",
+                        "Epic の Change がマージ済み（または取り下げ）になってから 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を削除し、名前と先頭のコミットを Main session に知らせる。削除した後は開き直し・やり直しはできない。コミットされていない変更などがあれば削除せずに知らせる",
                     ))
                     .child(div().text_xs().text_color(theme::dim()).child(
                         "ブランチ: Epic は default ブランチかフィーチャーブランチのどれかを対象ブランチにし、閉じると ccc2 がそこへ自動でマージします。",
@@ -577,10 +578,10 @@ impl BoardApp {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("default への\n直接のマージ"))
+                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("default への\n直接マージ"))
                             .child(button(
                                 "pf-trunk-merge-on",
-                                if f.trunk_merge { "● 許す" } else { "○ 許す" },
+                                if f.trunk_merge { "● 許可" } else { "○ 許可" },
                                 if f.trunk_merge { theme::ok() } else { theme::dim() },
                                 cx.listener(|this, _, _, cx| {
                                     if let Some(f) = this.project_form.as_mut() {
@@ -591,7 +592,7 @@ impl BoardApp {
                             ))
                             .child(button(
                                 "pf-trunk-merge-off",
-                                if f.trunk_merge { "○ 許さない" } else { "● 許さない" },
+                                if f.trunk_merge { "○ 禁止" } else { "● 禁止" },
                                 if f.trunk_merge { theme::dim() } else { theme::ok() },
                                 cx.listener(|this, _, _, cx| {
                                     if let Some(f) = this.project_form.as_mut() {
@@ -602,7 +603,7 @@ impl BoardApp {
                             )),
                     )
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                        "許さないと、Epic の対象ブランチは必ずフィーチャーブランチになり、default ブランチには PR を通してだけ入る（ccc2 は default ブランチに直接マージしない）",
+                        "禁止すると、Epic の対象ブランチは必ずフィーチャーブランチになり、default ブランチには PR を通してだけ入る（ccc2 は default ブランチに直接マージしない）",
                     ))
                     .child({
                         let mut row = div()
@@ -632,12 +633,12 @@ impl BoardApp {
                     ))
                     .child(field("マージの前の\nテスト", self.pf_merge_test.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                        "対象ブランチへマージする前に、積み直した結果で動かすコマンド（任意。CI の代わり）。空白で区切って、シェルを介さずに動かす（| や && などは使えない）。落ちたらマージせず、直しの Epic を自動で起こす",
+                        "対象ブランチへマージする前に、積み直した結果で動かすコマンド（任意。CI の代わり）。空白で区切って、シェルを介さずに動かす（| や && などは使えない）。落ちたらマージせず、修正の Epic を自動作成する",
                     ))
                     .child(self.github_form_section(cx))
                     .child(field("追加の指示", self.pf_instructions.clone()))
                     .child(div().pl(px(108.)).text_xs().text_color(theme::muted()).child(
-                        "この Project の Epic Agent だけに渡す指示（Markdown）。役割の説明（--append-system-prompt）の後ろに足すので、worktree にファイルは作らない。直すと次に起動する（やり直す・開き直す）Epic Agent から効き、動いている Epic Agent には効かない。Main session には project_focus の結果で見える",
+                        "この Project の Epic Agent だけに渡す指示（Markdown）。役割の説明（--append-system-prompt）の後ろに追加するので、worktree にファイルは作らない。編集すると次に起動する（やり直す・開き直す）Epic Agent から効き、動いている Epic Agent には効かない。Main session には project_focus の結果で見える",
                     ))
             );
         let card = div()
@@ -685,7 +686,7 @@ impl BoardApp {
                     ))
                     .child(button(
                         "pf-cancel",
-                        "やめる",
+                        "キャンセル",
                         theme::dim(),
                         cx.listener(|this, _, _, cx| {
                             this.project_form = None;
@@ -697,9 +698,9 @@ impl BoardApp {
                         d.child(button(
                             "pf-delete",
                             if f.confirm_delete {
-                                "もう一度押すと消します"
+                                "もう一度押すと削除します"
                             } else {
-                                "この Project を消す"
+                                "この Project を削除"
                             },
                             theme::danger(),
                             cx.listener(|this, _, _, cx| this.delete_project(cx)),

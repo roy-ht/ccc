@@ -1,16 +1,16 @@
-//! 設定ウィンドウの「GitHub のトークンの取り方」（設定ファイルの `accounts[].github.token_sources`。アカウントごと）。
+//! 設定ウィンドウの「GitHub のトークンの取得方法」（設定ファイルの `accounts[].github.token_sources`。アカウントごと）。
 //!
 //! ```text
-//! ┌ トークンの取り方（アカウント: 会社）                                          ┐
+//! ┌ トークンの取得方法（アカウント: 会社）                                          ┐
 //! │ 説明（値は書かない・いつ効くか）                                              │
-//! │ default  gh                                       [↑] [↓] [直す] [消す]     │
-//! │ bot      ghtkn・app org/write・期限 30m 以上         [↑] [↓] [直す] [消す]     │
-//! │ ┌ 直す: bot ───────────────────────────────────────────────────────┐   │
+//! │ default  gh                                       [↑] [↓] [編集] [削除]     │
+//! │ bot      ghtkn・app org/write・期限 30m 以上         [↑] [↓] [編集] [削除]     │
+//! │ ┌ 編集: bot ───────────────────────────────────────────────────────┐   │
 //! │ │ 名前 [bot      ]  種類 (gh) (●ghtkn) (command) …                       │   │
 //! │ │ host [github.com]  app (● org/write) (○ org/read) [手で入れる   ]        │   │
-//! │ │ [保存] [やめる]                                                         │   │
+//! │ │ [保存] [キャンセル]                                                         │   │
 //! │ └──────────────────────────────────────────────────────────────┘   │
-//! │ [取り方を足す]                                                               │
+//! │ [取得方法を追加]                                                               │
 //! └─────────────────────────────────────────────────────────────────┘
 //! ```
 //! 変えるたびに設定ファイルへ保存する（token_sources.rs。ほかの項目を保つ）。トークンの値は扱わない。
@@ -143,7 +143,7 @@ impl TokenSourcesEditor {
                     .push(crate::github::HubCmd::Retry(name.to_string()));
                 (
                     true,
-                    format!("{name}: 覚えたトークンを捨てました。次に GitHub を読むときに取り直します"),
+                    format!("{name}: 覚えたトークンを捨てました。次に GitHub から取得するときに再取得します"),
                 )
             }
             None => (
@@ -165,7 +165,7 @@ impl TokenSourcesEditor {
                 crate::github::ghtkn::show_login();
                 (
                     true,
-                    format!("{name}: 古いトークンを取り消して（ghtkn revoke）、取り直します（ghtkn auth）。下とアカウントの画面に出るコードを GitHub に入れてください"),
+                    format!("{name}: 古いトークンを取り消して（ghtkn revoke）、再取得します（ghtkn auth）。下とアカウントの画面に出るコードを GitHub に入れてください"),
                 )
             }
             None => (
@@ -200,7 +200,7 @@ impl TokenSourcesEditor {
         if a.relogin {
             col = col.child(div().child(match a.revoked {
                 None => "古いトークンを取り消しています（ghtkn revoke）…",
-                Some(true) => "古いトークンを取り消しました（ghtkn revoke）。同じ App を使うほかの道具（コンソールの gh など）も取り直しになります",
+                Some(true) => "古いトークンを取り消しました（ghtkn revoke）。同じ App を使うほかのツール（コンソールの gh など）もトークンの再取得が必要になります",
                 Some(false) => "古いトークンを取り消せませんでした（ghtkn revoke）",
             }));
         }
@@ -208,7 +208,7 @@ impl TokenSourcesEditor {
             (_, Some((true, _))) => col.child(
                 div()
                     .text_color(theme::ok())
-                    .child("ログインできました。PR を読み直します"),
+                    .child("ログインできました。PR を再取得します"),
             ),
             (_, Some((false, m))) => col.child(
                 div()
@@ -444,9 +444,11 @@ impl TokenSourcesEditor {
             .rounded_md()
             .bg(theme::card())
             .child(
+                // 長い名前は枠の幅で … で切る（隣の説明に重ならない）
                 div()
                     .w(px(110.))
                     .flex_shrink_0()
+                    .truncate()
                     .font_family(theme::mono())
                     .child(n.clone()),
             )
@@ -458,11 +460,11 @@ impl TokenSourcesEditor {
                     div()
                         .text_xs()
                         .text_color(theme::danger())
-                        .child("消しますか？"),
+                        .child("削除しますか？"),
                 )
                 .child(button(
                     &format!("tok-del-yes-{i}"),
-                    "消す",
+                    "削除",
                     theme::danger(),
                     cx.listener(move |this, _, _, cx| {
                         this.confirm_remove = None;
@@ -471,7 +473,7 @@ impl TokenSourcesEditor {
                 ))
                 .child(button(
                     &format!("tok-del-no-{i}"),
-                    "やめる",
+                    "キャンセル",
                     theme::dim(),
                     cx.listener(|this, _, _, cx| {
                         this.confirm_remove = None;
@@ -518,19 +520,19 @@ impl TokenSourcesEditor {
         // （外でトークンを取り消した・取り直したとき。SAML で取り消されたトークンは 403 になる）
         r.child(button(
             &format!("tok-retry-{i}"),
-            "トークンを取り直す",
+            "トークンを再取得",
             theme::dim(),
             cx.listener(move |this, _, _, cx| this.retry(&c, cx)),
         ))
         .child(button(
             &format!("tok-edit-{i}"),
-            "直す",
+            "編集",
             theme::dim(),
             cx.listener(move |this, _, _, cx| this.open(Some(a.clone()), cx)),
         ))
         .child(button(
             &format!("tok-del-{i}"),
-            "消す",
+            "削除",
             theme::danger(),
             cx.listener(move |this, _, _, cx| {
                 this.confirm_remove = Some(b.clone());
@@ -595,8 +597,8 @@ impl TokenSourcesEditor {
             ));
         }
         let title = match &e.original {
-            Some(n) => format!("直す: {n}"),
-            None => "取り方を足す".to_string(),
+            Some(n) => format!("編集: {n}"),
+            None => "取得方法を追加".to_string(),
         };
         let mut body = div()
             .flex()
@@ -723,7 +725,7 @@ impl TokenSourcesEditor {
                 ))
                 .child(button(
                     "tok-cancel",
-                    "やめる",
+                    "キャンセル",
                     theme::dim(),
                     cx.listener(|this, _, _, cx| {
                         this.editing = None;
@@ -787,14 +789,14 @@ impl Render for TokenSourcesEditor {
             .flex_col()
             .gap_2()
             .child(section_title(&format!(
-                "トークンの取り方（アカウント: {}）",
+                "トークンの取得方法（アカウント: {}）",
                 self.label
             )))
             .child(hint(
-                "GitHub 連携でトークンを取る方法に名前を付けます。Project の編集の「トークンの取り方」で、この名前を選びます。ここに書くのは取り方だけで、トークンの値は書きません。",
+                "GitHub 連携でトークンを取る方法に名前を付けます。Project の編集の「トークンの取得方法」で、この名前を選びます。ここに書くのは取得方法だけで、トークンの値は書きません。",
             ))
             .child(hint(
-                "いつ効くか: 保存するとすぐ（GitHub 連携は設定ファイルの変化を読み直し、変えた取り方のトークンは取り直します）。ccc2 の再起動は要りません。開いている Project の編集の選択肢は、開き直すと新しくなります。",
+                "いつ効くか: 保存するとすぐ（GitHub 連携は設定ファイルの変化を読み直し、変えた取得方法のトークンは再取得します）。ccc2 の再起動は要りません。開いている Project の編集の選択肢は、開き直すと新しくなります。",
             ))
             .when_some(self.note.clone(), |d, (ok, s)| {
                 d.child(
@@ -810,7 +812,7 @@ impl Render for TokenSourcesEditor {
             .when(self.editing.is_none(), |d| {
                 d.child(div().flex().child(button(
                     "tok-add",
-                    "取り方を足す",
+                    "取得方法を追加",
                     theme::accent(),
                     cx.listener(|this, _, _, cx| this.open(None, cx)),
                 )))

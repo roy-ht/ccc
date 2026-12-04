@@ -30,7 +30,7 @@ Main session が完了条件だけを見て人間に聞かずに閉じてしま�
 | 列 | 中身 |
 |---|---|
 | kind | choice / unverified |
-| text・options・recommend・refs | 何を決めるか・選択肢・推し・関わるもの |
+| text・options・recommend・refs | 何を決めるか・選択肢・推奨・関わるもの |
 | state | open（未決）/ answered（人間が答えた）/ waived（見送り） |
 | resolution | 人間の答え、または見送る理由 |
 
@@ -60,7 +60,7 @@ Main session へは `MAIN_PROMPT`（`--append-system-prompt`）の「確認待�
 ## 5. 画面
 
 - 一覧の Epic の行: 終わっていない Epic に未決のものがあれば「決めること N」の印（警告の色）。
-- Epic の詳細: 完了条件の下に「人間が決めること（残り N/M）」の節。未決は「?」、答えは「✓」、見送りは「−」。試し直していない直しには「未確認の直し」の印。
+- Epic の詳細: 完了条件の下に「要判断事項（残り N/M）」の節。未決は「?」、答えは「✓」、見送りは「−」。試し直していない直しには「未確認の直し」の印。
 
 ## 6. 確かめ方
 

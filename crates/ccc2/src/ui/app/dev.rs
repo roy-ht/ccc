@@ -388,6 +388,10 @@ impl BoardApp {
                 .layout
                 .set_width(layout::Edge::Right, b.parse().unwrap_or(0.)),
             ("detail-bottom", _) => self.detail_scroll.scroll_to_bottom(),
+            // detail-scroll <px>: 詳細の欄を頭から px だけ下へ送る（長い詳細の途中の見た目の確かめ用）
+            ("detail-scroll", _) => self
+                .detail_scroll
+                .set_offset(gpui::point(px(0.), -px(b.parse().unwrap_or(0.)))),
             // pf-bottom: Project の作成・編集の欄を下まで送る
             ("pf-bottom", _) => self.pf_scroll.scroll_to_bottom(),
             ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),

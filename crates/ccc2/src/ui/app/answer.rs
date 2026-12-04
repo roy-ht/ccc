@@ -308,7 +308,7 @@ impl BoardApp {
         };
         let title = match &v.found {
             Found::Questions(_) => "claude が質問しています",
-            Found::Permission(_) => "claude が道具を使ってよいか確認しています",
+            Found::Permission(_) => "Claude がツールの使用許可を求めています",
             Found::Terminal(_) => "claude が確認か選択を待っています",
         };
         let card = card.child(
@@ -461,7 +461,12 @@ impl BoardApp {
                 .items_center()
                 .gap_2()
                 .when(!q.header.is_empty(), |d| {
-                    d.child(chip(&q.header, theme::accent()))
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(160.))
+                            .child(chip(&q.header, theme::accent())),
+                    )
                 })
                 .when(q.multi_select, |d| {
                     d.child(chip("複数選べます", theme::dim()))
@@ -494,12 +499,18 @@ impl BoardApp {
                     .flex()
                     .items_start()
                     .gap_2()
-                    .child(button(
-                        &format!("{prefix}-q{k}-o{i}"),
-                        &format!("{} {label}", mark(on)),
-                        color,
-                        cx.listener(move |this, _, _, cx| this.pick(&a, k, i, cx)),
-                    ))
+                    // 長い選択肢の名前（パス・URL など）も枠の中で折り返す。説明があるときは名前を幅の半分までにして説明の幅を残す
+                    .child(
+                        div()
+                            .min_w_0()
+                            .when(!desc.is_empty(), |d| d.max_w(gpui::relative(0.5)))
+                            .child(button(
+                                &format!("{prefix}-q{k}-o{i}"),
+                                &format!("{} {label}", mark(on)),
+                                color,
+                                cx.listener(move |this, _, _, cx| this.pick(&a, k, i, cx)),
+                            )),
+                    )
                     .when(!desc.is_empty(), |d| {
                         d.child(
                             div()

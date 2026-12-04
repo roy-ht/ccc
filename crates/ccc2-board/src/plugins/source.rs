@@ -24,9 +24,9 @@ pub enum From {
 impl From {
     pub fn label(&self) -> &'static str {
         match self {
-            From::Catalog => "ccc2 の台帳（入れ済み）",
+            From::Catalog => "ccc2 の登録一覧（追加済み）",
             From::Account { .. } => {
-                "このアカウントの claude に入っているもの（写して取り込む。ネットワークを使わない）"
+                "このアカウントの claude に入っているもの（コピーして取り込む。ネットワークを使わない）"
             }
             From::Marketplace => "store の marketplace（承認の後に取得する）",
         }
@@ -252,10 +252,10 @@ pub fn install_detail(
         From::Catalog => catalog
             .plugins
             .get(&c.key())
-            .map(|e| format!("{}（台帳のレベル）", e.level.label()))
+            .map(|e| format!("{}（登録一覧のレベル）", e.level.label()))
             .unwrap_or_default(),
         _ => format!(
-            "{}（初めて入れる plugin なので、このアカウントのレベル。画面で変えられます）",
+            "{}（初めて追加する plugin なので、このアカウントのレベル。画面で変えられます）",
             level.label()
         ),
     };
@@ -268,12 +268,12 @@ pub fn install_detail(
             .into(),
     };
     let twice = if super::bundle::enabled_by_claude(account_dir).contains(&c.key()) {
-        "- **注意**: この plugin は claude の /plugin でも有効になっています。二重に読ませないよう、profile の settings.json の enabledPlugins から外すまで束に入れません\n"
+        "- **注意**: この plugin は claude の /plugin でも有効になっています。二重に読ませないよう、profile の settings.json の enabledPlugins から外すまでプラグイン構成に含めません\n"
     } else {
         ""
     };
     format!(
-        "### {} を入れる\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {lv}\n\
+        "### {} を追加\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {lv}\n\
          - 起動し直し: Main session に効かせるには起動し直しが要ります（済んだ後に聞きます）。Epic Agent は次に起動するときから\n\
          - 同梱の MCP: gateway を使うアカウントでは ccc2 が中継します（認証は ccc2 が持ち、同意は設定 → plugin の MCP の欄で行う）。使わないアカウントでは claude が直接つなぎます（認証は claude がこのアカウントで持つ）\n{twice}\n{contents}",
         c.key(),

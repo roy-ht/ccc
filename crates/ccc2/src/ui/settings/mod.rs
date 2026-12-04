@@ -84,8 +84,8 @@ impl Section {
             Section::Secrets => "Keychain・割り当て",
             Section::Notify => "macOS・Slack",
             Section::Environment => "PATH・追加の CA",
-            Section::Github => "トークンの取り方",
-            Section::Plugins => "入れる・外す・確認",
+            Section::Github => "トークンの取得方法",
+            Section::Plugins => "追加・削除・確認",
         }
     }
 
@@ -421,10 +421,10 @@ impl Settings {
         match crate::config::delete_secret_at(&Config::path(), &self.store, &name) {
             Ok(gone) => {
                 self.ok(if gone.is_empty() {
-                    format!("secret「{name}」を消しました")
+                    format!("secret「{name}」を削除しました")
                 } else {
                     format!(
-                        "secret「{name}」を消し、割り当て（{}）も外しました",
+                        "secret「{name}」を削除し、割り当て（{}）も解除しました",
                         crate::config::describe_uses(&gone)
                     )
                 });
@@ -476,7 +476,7 @@ impl Settings {
             .collect();
         if !clash.is_empty() {
             self.err(format!(
-                "{} では {env} を環境変数として設定済みです。先に外してください",
+                "{} では {env} を環境変数として設定済みです。先に削除してください",
                 clash.join(", ")
             ));
             cx.notify();
@@ -507,7 +507,7 @@ impl Settings {
             a.secrets.remove(&e2);
         }) {
             self.ok(format!(
-                "{} の {env} への割り当てを外しました",
+                "{} の {env} への割り当てを解除しました",
                 self.label_of(&id)
             ));
         }
@@ -521,7 +521,7 @@ impl Settings {
             self.err("環境変数の名前は英数字と _ だけで、先頭は数字以外です");
         } else if self.sel().secrets.contains_key(&key) {
             self.err(format!(
-                "{key} には secret を割り当て済みです。先に外してください"
+                "{key} には secret を割り当て済みです。先に割り当てを解除してください"
             ));
         } else {
             let (k2, v2) = (key.clone(), value);
@@ -543,7 +543,7 @@ impl Settings {
         if self.update_account(move |a| {
             a.env.remove(&k2);
         }) {
-            self.ok(format!("環境変数 {key} を外しました"));
+            self.ok(format!("環境変数 {key} を削除しました"));
         }
         cx.notify();
     }
@@ -581,7 +581,7 @@ impl Settings {
             Ok(c) => {
                 self.extra_ca = c.extra_ca_certs;
                 self.ok(format!(
-                    "{path} を外しました（次に起動するエージェントから）"
+                    "{path} を削除しました（次に起動するエージェントから）"
                 ));
             }
             Err(e) => self.err(format!("設定を保存できません: {e}")),
@@ -602,7 +602,7 @@ impl Settings {
             "pick" => self.picked = Some(arg.to_string()),
             "all" => self.targets = self.accounts.iter().map(|a| a.id.clone()).collect(),
             "assign" => self.assign(Some(arg.to_string()), cx),
-            // secret の「消す」「本当に消す」を押したのと同じ（画面確認は CCC2_SECRETS=memory で）
+            // secret の「削除」「本当に削除」を押したのと同じ（画面確認は CCC2_SECRETS=memory で）
             "secret-del" => self.delete_secret(arg.trim().to_string(), cx),
             // 偽の保存先（CCC2_SECRETS=memory）にだけ、仮の値で secret を入れる
             "secret-add" if std::env::var("CCC2_SECRETS").as_deref() == Ok("memory") => {
@@ -683,22 +683,12 @@ impl Settings {
             .border_color(theme::border())
             .bg(theme::card())
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .px_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(15.))
-                            .child("ccc2 の設定"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::dim())
-                            .child("すべてのアカウントで共通"),
-                    ),
+                div().flex().flex_col().px_1().child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(15.))
+                        .child("ccc2 の設定"),
+                ),
             )
             .child(list)
             .child(div().flex_1())
@@ -735,7 +725,7 @@ impl Settings {
             ],
             Section::Github => vec![
                 self.account_picker(
-                    "トークンの取り方はアカウントごとです。ここで選んだアカウントのものを出します",
+                    "トークンの取得方法はアカウントごとです。ここで選んだアカウントのものを出します",
                     cx,
                 ),
                 self.tokens.clone().into_any_element(),

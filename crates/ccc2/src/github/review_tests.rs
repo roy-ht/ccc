@@ -351,10 +351,10 @@ fn a_review_epic_fetches_drafts_follows_the_head_and_sends_only_after_approval()
         json!({"changes": "15 行目の指摘を消し、8 行目の指摘を足した"}),
     )
     .unwrap();
-    assert!(r.contains("第 2 版"), "{r}");
+    assert!(r.contains("バージョン 2"), "{r}");
     let draft = tool(&env, "pr_review_draft", json!({})).unwrap();
     assert!(
-        draft.contains("第 1 版") && draft.contains("15 行目の指摘を消し"),
+        draft.contains("バージョン 1") && draft.contains("15 行目の指摘を消し"),
         "{draft}"
     );
 

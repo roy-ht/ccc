@@ -118,7 +118,10 @@ impl Chooser {
                     .when(elsewhere, |d| {
                         d.child(chip("別の ccc2 で開いています", theme::warn()))
                     })
-                    .child(chip(&format!("レベル {}", a.level.label()), rgb(a.color)))
+                    .child(chip(
+                        &format!("権限レベル {}", a.level.label()),
+                        rgb(a.color),
+                    ))
                     .on_click(cx.listener(move |this, _, window, cx| this.open(&id, window, cx))),
             );
         }

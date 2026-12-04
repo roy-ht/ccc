@@ -126,7 +126,7 @@ impl Board {
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if v < schema::VERSION {
             return Err(Error::Invalid(
-                "Task Board の版が古いため読めません（そのアカウントを一度 ccc2 で開くと新しくなります）".into(),
+                "Task Board のバージョンが古いため読めません（そのアカウントを一度 ccc2 で開くと新しくなります）".into(),
             ));
         }
         Ok(Board { conn })

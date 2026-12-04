@@ -89,7 +89,7 @@ SOFTWARE.
 | 補足 dim / muted | Subtext 1 / Subtext 0 | 副見出し・ラベル |
 | リンク accent | Blue | リンク |
 | 済み ok / 注意 warn / 失敗 danger | Green / Yellow / Red | 成功 / 警告 / エラー |
-| 紫 violet / 青緑 teal | Mauve / Teal | （ccc2 の状態の色: 確認待ち / 裏の作業待ち） |
+| 紫 violet / 青緑 teal | Mauve / Teal | （ccc2 の状態の色: 確認待ち / バックグラウンド処理待ち） |
 | 注意の枠の背景 | Yellow を Base に 18% 重ねた色 | 警告 |
 | Diff の足した行 / 消した行 | Green / Red を Base に 18% 重ねた色 | Diff |
 | コード | キーワード Mauve・文字列 Green・コメント Overlay 2・数 Peach・型 Yellow・キー Blue・属性など Pink | コードの指針 |

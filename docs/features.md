@@ -66,7 +66,7 @@ ccc (Claude Code Conductor) は、Claude Code などのコーディングエー�
 
 - **契機**: 起動時フルスキャン / `SessionEnd` / リモート pull 後
 - **CLI 復元**: `ccc-sessions memory list` / `show` / `diff` / `restore`
-  で過去版に戻せる（上書き前に現状を自動スナップショット）
+  で過去のバージョンに戻せる（上書き前に現状を自動スナップショット）
 - **リモート**: 同じフォーマットで pull → 保存され、揮発マシンでの
   メモリ蓄積を失わない
 
@@ -146,7 +146,7 @@ ccc GUI の外（ターミナルからの素の ssh 利用）でも同じ運用�
 
 - `list` / `search` / `show` / `recent` / `stats` の閲覧系
 - `sync` で手動取り込み（ccc GUI 未起動時に使う）
-- `memory list/show/diff/restore` でメモリの版管理
+- `memory list/show/diff/restore` でメモリのバージョン管理
 - ANSI 整形出力（人間向け）と `--json` 出力（機械可読）
 
 ---

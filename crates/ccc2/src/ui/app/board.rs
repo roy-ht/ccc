@@ -68,10 +68,11 @@ impl BoardApp {
             ((page + 1) * BOARD_PAGE_SIZE).min(total),
         );
         let meta = [
-            ("要判断・確認・レビュー", theme::warn(), "decide"),
+            ("要対応", theme::warn(), "decide"),
             ("実行中", theme::accent(), "running"),
             ("待機", theme::dim(), "pending"),
-            ("終わったもの", theme::ok(), "finished"),
+            // 失敗・中止も入るので、成功の色（緑）にしない
+            ("終了済み", theme::muted().into(), "finished"),
         ];
         let mut sections: Vec<AnyElement> = vec![];
         let mut at = 0;
@@ -268,8 +269,9 @@ impl BoardApp {
                             .child(chip(t.state.label(), task_color(t.state))),
                     )
                     .child(
+                        // 欄が狭いときはタイトルも縮める（縮めないと担当が右へはみ出す）
                         div()
-                            .flex_shrink_0()
+                            .flex_shrink(1.)
                             .max_w(px(320.))
                             .min_w(px(60.))
                             .truncate()
@@ -299,7 +301,10 @@ impl BoardApp {
                     .when(!t.assignee.is_empty(), |d| {
                         d.child(
                             div()
-                                .flex_shrink_0()
+                                .flex_shrink(1.)
+                                .min_w(px(40.))
+                                .max_w(px(140.))
+                                .truncate()
                                 .text_xs()
                                 .text_color(theme::muted())
                                 .child(t.assignee.clone()),
@@ -618,6 +623,8 @@ impl BoardApp {
                 .child(
                     div()
                         .flex_shrink_0()
+                        .max_w(px(240.))
+                        .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(p.map_or("Project なし".to_string(), |p| p.name.clone())),
                 )
@@ -802,6 +809,21 @@ impl BoardApp {
                 .gap_1()
                 .overflow_y_scroll(),
             cx,
+        )
+        // 見出し: 何の一覧か（今の範囲の Epic を、新しく作ったものから）
+        .child(
+            div()
+                .px_3()
+                .pt_1()
+                .pb_1()
+                .flex()
+                .items_baseline()
+                .gap_2()
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("履歴"))
+                .child(div().text_xs().text_color(theme::dim()).child(format!(
+                    "Epic {} 件（作った順の新しいものから。閉じたものも含む）",
+                    rows.len()
+                ))),
         )
         .when(rows.is_empty(), |d| {
             d.child(

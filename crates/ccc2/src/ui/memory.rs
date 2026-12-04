@@ -49,11 +49,11 @@ impl MemoryEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let new_common = multiline_input(
             cx,
-            "全アカウントで守る約束（渡す先は右で選ぶ。Shift+Enter で追加）",
+            "全アカウントの決まりごと（渡す先は右で選ぶ。Shift+Enter で追加）",
         );
         let new_rule = multiline_input(
             cx,
-            "このアカウントの Main session が守る約束（Shift+Enter で追加）",
+            "このアカウントの Main session の決まりごと（Shift+Enter で追加）",
         );
         let edit_text = multiline_input(cx, "決まりごと（Shift+Enter で保存）");
         let recall = input(cx, "文字数（Enter で保存）");
@@ -165,7 +165,7 @@ impl MemoryEditor {
         let ok = r.is_ok();
         self.result(
             r,
-            "決まりごとを足しました（起動中の Main session に知らせます）",
+            "決まりごとを追加しました（起動中の Main session に知らせます）",
         );
         if ok {
             input.update(cx, |i, cx| i.clear(cx));
@@ -201,7 +201,7 @@ impl MemoryEditor {
         }
         self.result(
             r,
-            "決まりごとを直しました（起動中の Main session に知らせます）",
+            "決まりごとを編集しました（起動中の Main session に知らせます）",
         );
         self.reload(cx);
         cx.notify();
@@ -215,7 +215,7 @@ impl MemoryEditor {
         };
         self.result(
             r,
-            "決まりごとを消しました（起動中の Main session に知らせます）",
+            "決まりごとを削除しました（起動中の Main session に知らせます）",
         );
         if self.editing == Some((scope, id)) {
             self.editing = None;
@@ -246,7 +246,7 @@ impl MemoryEditor {
             Some(b) => b.remove_memo(id).map_err(|e| e.to_string()),
             None => Err("短期の記憶の保存場所を開けません".to_string()),
         };
-        self.result(r, "短期の記憶を消しました");
+        self.result(r, "短期の記憶を削除しました");
         self.reload(cx);
         cx.notify();
     }
@@ -359,7 +359,7 @@ impl MemoryEditor {
                         ))
                         .child(button(
                             &format!("rule-cancel-{tag}{id}"),
-                            "やめる",
+                            "キャンセル",
                             theme::dim(),
                             cx.listener(|this, _, _, cx| {
                                 this.editing = None;
@@ -397,13 +397,13 @@ impl MemoryEditor {
                     })
                     .child(button(
                         &format!("rule-edit-{tag}{id}"),
-                        "直す",
+                        "編集",
                         theme::dim(),
                         cx.listener(move |this, _, _, cx| this.start_edit(scope, &it, cx)),
                     ))
                     .child(button(
                         &format!("rule-del-{tag}{id}"),
-                        "消す",
+                        "削除",
                         theme::danger(),
                         cx.listener(move |this, _, _, cx| this.remove(scope, id, cx)),
                     )),
@@ -502,7 +502,7 @@ impl MemoryEditor {
                     .child(div().flex_1().min_w_0().child(m.text.clone()))
                     .child(button(
                         &format!("memo-del-{id}"),
-                        "消す",
+                        "削除",
                         theme::danger(),
                         cx.listener(move |this, _, _, cx| this.remove_memo(id, cx)),
                     )),
@@ -557,7 +557,7 @@ impl Render for MemoryEditor {
                 common.len()
             )))
             .child(hint(
-                "すべてのアカウントで使います。1 件ごとに渡す先を選びます（Main: Main session だけ／Epic Agent: 普通の Epic と手動の Epic の Epic Agent だけ／両方）。Epic Agent には起動・起こし直し・開き直しのたびに、そのときの一覧を役割の説明に足して渡します。上のレベルのアカウントで知った内容は書かないでください（下のレベルのアカウントにも見えます）。Main session からは書けません。",
+                "すべてのアカウントで使います。1 件ごとに渡す先を選びます（Main: Main session だけ／Epic Agent: 普通の Epic と手動の Epic の Epic Agent だけ／両方）。Epic Agent には起動・再起動・開き直しのたびに、そのときの一覧を役割の説明に追加して渡します。上のレベルのアカウントで知った内容は書かないでください（下のレベルのアカウントにも見えます）。Main session からは書けません。",
             ))
             .child(self.rule_list(RuleScope::Common, &common, cx))
             .child(section_title(&format!(
@@ -575,7 +575,7 @@ impl Render for MemoryEditor {
                 self.memos.len()
             )))
             .child(hint(
-                "Main session がまだ終わっていないことを書き、終わったら自分で消します。",
+                "Main session がまだ終わっていないことを書き、終わったら自分で削除します。",
             ))
             .child(self.memo_list(cx))
             .child(section_title("起動のときに渡す直近の会話"))
@@ -585,7 +585,7 @@ impl Render for MemoryEditor {
                     .items_center()
                     .gap_2()
                     .child(div().w(px(140.)).child(self.recall.clone()))
-                    .child(div().text_xs().text_color(theme::dim()).child(format!(
+                    .child(div().min_w_0().text_xs().text_color(theme::dim()).child(format!(
                         "文字まで（新しい方から。今は {}・既定は {DEFAULT_RECALL_CHARS}）",
                         self.recall_chars
                     )))

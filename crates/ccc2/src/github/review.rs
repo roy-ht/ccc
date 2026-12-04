@@ -282,7 +282,7 @@ impl Hub {
                 &format!(
                     "[ccc] {body}\n見直してください: `git diff {old}..{new}` で前に見た先頭からの差分を読み、要るなら動作確認をし直し、\
                      行が動いたコメントの位置を pr_review_comment(id=…) で付け直し、直されて要らなくなったコメントは消し（delete=true）、\
-                     新しい指摘を足し、判定の案と動作確認の結果も見直してから、pr_review_summary(changes=前の版からの変化) を呼んでください。\
+                     新しい指摘を足し、判定の案と動作確認の結果も見直してから、pr_review_summary(changes=前のバージョンからの変化) を呼んでください。\
                      差分の起点は {mb} のままです（{base} の merge-base）。",
                     old = old,
                     new = data.head_sha,

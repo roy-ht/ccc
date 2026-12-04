@@ -267,7 +267,7 @@ impl BoardApp {
                     ))
                     .child(button(
                         &format!("review-{id}-changes"),
-                        "直してほしい",
+                        "修正を依頼",
                         theme::danger(),
                         cx.listener(move |this, _, _, cx| this.answer_review(id, false, cx)),
                     )),

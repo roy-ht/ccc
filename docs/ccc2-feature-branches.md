@@ -19,7 +19,7 @@ DB の移行の手順 21・22（`crates/ccc2-board/src/schema.rs`）で足した
 | `features.merged_hint` | マージされたと気づいたときの先頭（同じ先頭では 2 度確かめない） |
 | `features.canceled_from` | 削除したときの元の名前（手順 22。削除で手元のブランチを `canceled/<元の名前>` に付け替える。戻すと消す） |
 | `projects.trunk` | 幹の名前 |
-| `projects.trunk_merge` | 幹への直接のマージ（1 = 許す。既定 1） |
+| `projects.trunk_merge` | 幹への直接のマージ（1 = 許可。既定 1） |
 | `projects.pr_merge_method` | PR のマージの方式（`squash` / `merge` / `rebase`。既定 `squash`） |
 | `projects.merge_test` | マージの前のテストのコマンド（空なら流さない） |
 | `projects.default_feature` | 使わない（既定の当て先は、レビュー #21 でやめた。列だけ残る） |
@@ -76,7 +76,7 @@ git を読む部分は、ccc2 の起動の処理の `stack::adopt_features`（�
 `merge_one` の流れ:
 
 1. 当て先が `HEAD`・無い・取り下げかマージ済みなら、理由を `blocked` に書いて知らせる。
-   直接のマージを許さない Project で当て先が幹なら、`held` にする
+   直接のマージを禁止した Project で当て先が幹なら、`held` にする
 2. `Repo::prepare_merge` で当て先の今の先頭の上に積み直す（参照は動かさない）。衝突したら印を付け、直しの Epic を起こす
    積み直しの起点は Change の分岐の時点（`base_rev`）だが、Epic のブランチが当て先を取り込んで実際の分かれ目
    （`git merge-base <当て先> <先頭>`）が先へ進んでいれば、進んだ方を使う（`Repo::change_base`。ふつうの `git merge` と同じ判定。
@@ -203,4 +203,4 @@ ccc2 の外で当て先に入った Change（人間が手でマージしたな�
 - `features::restore`（Main の `feature_update(state=open)`。削除したブランチだけ）: 元の名前がほかの記録・手元のブランチで使われていれば断る。
   名前を戻し、`canceled_from` を消して作業中にする
 - 凍結（`in_review`）への切り替え（`features::mark_in_review`）は、画面と道具からは呼べない。GitHub 連携で、ccc2 が PR を作ったときに呼ぶ
-  （`crates/ccc2/src/github/mod.rs` の `Hub::create_pr`。画面の「PR にする」・Main session の `pr_create` から。`docs/ccc2-github-pr.md` 5 章）
+  （`crates/ccc2/src/github/mod.rs` の `Hub::create_pr`。画面の「PR を作成」・Main session の `pr_create` から。`docs/ccc2-github-pr.md` 5 章）

@@ -1,10 +1,10 @@
-//! 設定ウィンドウの「PATH に足すディレクトリ」（設定ファイルの `extra_path`。ccc2 全体で 1 つ）。
+//! 設定ウィンドウの「PATH に追加するディレクトリ」（設定ファイルの `extra_path`。ccc2 全体で 1 つ）。
 //!
 //! ```text
-//! ┌ PATH に足すディレクトリ（すべてのアカウントで共通）                          ┐
+//! ┌ PATH に追加するディレクトリ（すべてのアカウントで共通）                          ┐
 //! │ 説明（前に置く・いつ効くか）                                                │
-//! │ 1 ~/tools/bin  /Users/user/tools/bin            [↑] [↓] [直す] [外す]    │
-//! │ 2 /opt/x/bin   見つかりません                    [↑] [↓] [直す] [外す]    │
+//! │ 1 ~/tools/bin  /Users/user/tools/bin            [↑] [↓] [編集] [削除]    │
+//! │ 2 /opt/x/bin   見つかりません                    [↑] [↓] [編集] [削除]    │
 //! │ [ディレクトリ（例: ~/.local/bin）                 ] [追加]                  │
 //! └───────────────────────────────────────────────────────────────────┘
 //! ```
@@ -124,9 +124,9 @@ impl PathEditor {
                     self.new_dir.update(cx, |i, cx| i.clear(cx));
                 }
                 let what = match op {
-                    Op::Add(_) => "足しました",
-                    Op::Edit(..) => "直しました",
-                    Op::Remove(_) => "外しました",
+                    Op::Add(_) => "追加しました",
+                    Op::Edit(..) => "編集しました",
+                    Op::Remove(_) => "削除しました",
                     Op::Move(..) => "並べ替えました",
                 };
                 self.note = Some((
@@ -195,7 +195,7 @@ impl PathEditor {
                 ))
                 .child(button(
                     &format!("path-cancel-{i}"),
-                    "やめる",
+                    "キャンセル",
                     theme::dim(),
                     cx.listener(|this, _, _, cx| {
                         this.editing = None;
@@ -229,8 +229,14 @@ impl PathEditor {
                     .text_color(theme::muted())
                     .child(format!("{}", i + 1)),
             )
-            .child(div().font_family(theme::mono()).child(d.to_string()))
-            .child(div().text_xs().text_color(color).child(info))
+            // 長いパスも行の幅の中で折り返し、右のボタンを押し出さない
+            .child(
+                div()
+                    .min_w_0()
+                    .font_family(theme::mono())
+                    .child(d.to_string()),
+            )
+            .child(div().min_w_0().text_xs().text_color(color).child(info))
             .child(div().flex_1())
             .when(i > 0, |r| {
                 r.child(button(
@@ -250,13 +256,13 @@ impl PathEditor {
             })
             .child(button(
                 &format!("path-edit-{i}"),
-                "直す",
+                "編集",
                 theme::dim(),
                 cx.listener(move |this, _, _, cx| this.start_edit(i, cx)),
             ))
             .child(button(
                 &format!("path-del-{i}"),
-                "外す",
+                "削除",
                 theme::danger(),
                 cx.listener(move |this, _, _, cx| this.run(Op::Remove(i), cx)),
             ))
@@ -288,7 +294,7 @@ impl Render for PathEditor {
             .flex()
             .flex_col()
             .gap_2()
-            .child(section_title("PATH に足すディレクトリ"))
+            .child(section_title("PATH に追加するディレクトリ"))
             .child(hint(
                 "Main session・Epic Agent とその中で走るコマンド、ccc2 が走らせる git などが、ここのコマンドを見つけられるようにします。取り込んだ PATH の前に上から順に置きます（同じ名前のコマンドはこちらが使われます）。",
             ))

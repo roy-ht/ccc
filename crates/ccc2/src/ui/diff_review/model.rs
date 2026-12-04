@@ -190,7 +190,7 @@ pub fn load_file(dir: &Path, base: &str, head: Option<&str>, rel: &str) -> FileD
                         old: None,
                         new: None,
                         text: format!(
-                            "@@ -0,0 +1,{n} @@ 新しいファイル（まだ git に入れていません）"
+                            "@@ -0,0 +1,{n} @@ 新しいファイル（まだ git に追加していません）"
                         ),
                     });
                     f.lines.extend(s.lines().enumerate().map(|(i, l)| DiffLine {

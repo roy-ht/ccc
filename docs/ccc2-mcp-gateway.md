@@ -7,11 +7,11 @@ ccc2 がアカウントごとに常駐の中継（gateway）を動かし、plugi
 設計は `docs/ccc2-plugin-mcp-gateway-design.md`（7・8・13 章）、plugin の導入の管理（段階 ①）は `docs/ccc2-plugins.md`。
 文中の plugin・サーバーの名前は架空（`acme-bridge` など）。
 
-## 1. 入れ方・切り方
+## 1. ON・OFF の切り替え方
 
-- アカウントの設定 `mcp_gateway`（既定は**切**）。設定 → plugin の欄の「MCP（gateway）」で入り切りする（`config.json` のアカウントに `"mcp_gateway": true` と書いても同じ）
-- 入れると、ccc2（GUI）が gateway を起動し、束を作り直す。**Main session・Epic Agent は起動し直すと効く**（動いているエージェントは元の形のまま）
-- 切ると gateway を止め、束を段階 ① の形（claude が先へ直接つなぐ）に戻す。これが**戻し方**（10 章）
+- アカウントの設定 `mcp_gateway`（既定は **OFF**）。設定 → plugin の欄の「MCP（gateway）」の「gateway を使う: ON / OFF」で切り替える（`config.json` のアカウントに `"mcp_gateway": true` と書いても同じ）
+- ON にすると、ccc2（GUI）が gateway を起動し、プラグイン構成を再生成する。**Main session・Epic Agent は起動し直すと効く**（動いているエージェントは元の形のまま）
+- OFF にすると gateway を止め、プラグイン構成を段階 ① の形（claude が先へ直接つなぐ）に戻す。これが**戻し方**（10 章）
 
 | 入れたとき | 切ったとき（段階 ① の形） |
 |---|---|
@@ -45,7 +45,7 @@ ccc2 がアカウントごとに常駐の中継（gateway）を動かし、plugi
   - 鍵とパスのアカウントが合わなければ 403（401 にしない。claude が gateway に OAuth を始めないように）。`${` が残った要求は 400
   - ポート・鍵・エージェント名は `ccc2 exec --gateway` が起動の瞬間に `CCC2_GW_PORT`・`CCC2_GW_KEY`・`CCC2_AGENT`・`CCC2_AGENT_CWD` で渡す（コマンドラインに載せない）
   - `X-Ccc2-*` の見出しは先へ渡さない
-- gateway に載るのは、**このアカウントの**束に入る plugin（レベルで出せないものは入らない）と profile/mcp.json の http のサーバーだけ
+- gateway に載るのは、**このアカウントの**プラグイン構成に入る plugin（レベルで出せないものは入らない）と profile/mcp.json の http のサーバーだけ
 - セッション: claude のセッション 1 つに先のセッション 1 つ。gateway が自分のセッション ID を出し、先のセッションは後から張り直せる
   （先が起動し直した・トークンが切れた・同意が済んだ）。先の `initialize` の応答は `capabilities.tools.listChanged` を true にして返す
 - 先へつなげないとき（同意待ち・つながらない・外した・使えない）は gateway が自分で答える: 道具の一覧は最後に知ったもの
@@ -172,22 +172,22 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
 設定 → plugin の欄の「/plugin で入れた plugin を ccc2 の管理に移す」（profile の settings.json の `enabledPlugins` で有効なものがあるときだけ出る）。
 
 1. 並んだ plugin（バージョン・同梱の MCP の種類と数・同意し直しが要る数）から、移すものを人間が選び（`[✓]`）、移した後の出す先を選んで「選んだものを移す」
-   - このアカウントの claude に本体が無いもの、台帳のレベルがアカウントより高いものは、理由を出して選べない
-2. ccc2 が行う（ネットワークを使わない）: 本体を `~/.ccc2/plugins/imported/` へ写して台帳に載せる（レベルの初めの値はこのアカウントのレベル。D3）→
-   このアカウントの選びに足す → `/plugin` のときの plugin のデータ（`claude/plugins/data/<plugin>-<marketplace>`）があれば写しの場所（`<plugin>-inline`）へ写す →
-   **profile の settings.json の `enabledPlugins` から外す**（二重に読ませない）→ 束を作り直す → gateway に読み直させる
+   - このアカウントの claude に本体が無いもの、登録一覧のレベルがアカウントより高いものは、理由を出して選べない
+2. ccc2 が行う（ネットワークを使わない）: 本体を `~/.ccc2/plugins/imported/` へ写して登録一覧に載せる（レベルの初めの値はこのアカウントのレベル。D3）→
+   このアカウントの有効リストに追加する → `/plugin` のときの plugin のデータ（`claude/plugins/data/<plugin>-<marketplace>`）があれば写しの場所（`<plugin>-inline`）へ写す →
+   **profile の settings.json の `enabledPlugins` から外す**（二重に読ませない）→ プラグイン構成を再生成する → gateway に読み直させる
 3. 欄の下に結果と、この後にすることが出る
    - **同意し直しが要る**: claude が持っていた MCP のトークンは移せない（ccc2 は claude の Keychain の項目を読まない）。gateway を使うアカウントでは、
      http・sse のサーバーを「MCP（gateway）」の欄で「ブラウザで同意する」。stdio は同意が要らない
-   - Main session は起動し直すと ccc2 の束から読む（Epic Agent は次に起動するときから）
+   - Main session は起動し直すと ccc2 のプラグイン構成から読む（Epic Agent は次に起動するときから）
    - **claude の側の重複を残さない**（任意）: 本体は `CLAUDE_CONFIG_DIR=~/.ccc2/accounts/<ID>/claude claude plugin uninstall <name@marketplace>` で消せる。
      claude が持っていた MCP のトークンは Main session の `/mcp` の画面でそのサーバーの認証を消すか、同じ `CLAUDE_CONFIG_DIR` で `claude mcp logout <サーバーの名前>`
      （`enabledPlugins` から外した時点で claude は読み込まないので、消さなくても二重には動かない）
 
 ### 7.4 claude.ai のコネクタ（アカウントごとの入り切り。F68 の D7・F75 の D3）
 
-- 設定 → plugin の欄の「claude.ai のコネクタ」の「読み込む: 入 / 切」。既定は**入**（今までどおり。`config.json` には書かない）。
-  切ると `config.json` のアカウントに `"claude_ai_connectors": false` が入る
+- 設定 → plugin の欄の「claude.ai のコネクタ」の「読み込む: ON / OFF」。既定は **ON**（今までどおり。`config.json` には書かない）。
+  OFF にすると `config.json` のアカウントに `"claude_ai_connectors": false` が入る
 - 切ったアカウントの Main session・Epic Agent は、環境変数 `ENABLE_CLAUDEAI_MCP_SERVERS=false` で起動する（claude 2.1.333 の実行ファイルの説明では
   `disableClaudeAiConnectors` の設定と同じく、claude.ai のコネクタの一覧を取らず、つながない）。人間がアカウントの env に同じ名前を書いていても設定を優先する
 - 起動し直すと効く（動いているエージェントは元のまま）。gateway とは独立に使える
@@ -200,11 +200,11 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
 | 命令 | 中身 |
 |---|---|
 | `ccc2 gateway status` | 状態の一覧（種類・先かコマンドの名前・状態・道具の数・stdio のプロセスの数と共有） |
-| `ccc2 gateway start` / `stop` | 起動する・止める（設定が入りなら GUI が 5 秒ほどで起動し直す。止めたままにするなら設定で切る） |
+| `ccc2 gateway start` / `stop` | 起動する・止める（設定が ON なら GUI が 5 秒ほどで起動し直す。止めたままにするなら設定で OFF にする） |
 | `ccc2 gateway reconnect <plugin>/<サーバー>` | つなぎ直す |
 | `ccc2 gateway consent <plugin>/<サーバー>` | 同意の URL を出す（ブラウザで開く） |
-| `ccc2 gateway reload` | 台帳・選びを読み直す（GUI も 30 秒ごとに読み直させる） |
-| `ccc2 gateway args [worker]` | 束を作り、claude に渡す `--plugin-dir` を出す（確かめ用） |
+| `ccc2 gateway reload` | 登録一覧・有効リストを読み直す（GUI も 30 秒ごとに読み直させる） |
+| `ccc2 gateway args [worker]` | プラグイン構成を作り、claude に渡す `--plugin-dir` を出す（確かめ用） |
 
 ## 9. 人間が ① と ② をまとめて本物で試す手順
 
@@ -216,10 +216,10 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
    - 確かめる: 欄に「gateway が動いています」とポートが出る。端末で `ccc2 gateway status --account <ID>` も同じ
 3. Main session に「<plugin> を入れて」と頼む → 設定 → plugin の欄で確認の中身（出どころ・hooks の全文・同梱の MCP）を見て承認 →
    「動いている Main session を起動し直しますか？」で「いま起動し直す」
-   - 確かめる（①）: 欄の一覧に plugin が出る。Main session の `/plugin` の画面ではなく、ccc2 の束で読まれている（Main に「使える skill と MCP の道具の名前を教えて」と聞く）
+   - 確かめる（①）: 欄の一覧に plugin が出る。Main session の `/plugin` の画面ではなく、ccc2 のプラグイン構成で読まれている（Main に「使える skill と MCP の道具の名前を教えて」と聞く）
 4. MCP の欄に plugin のサーバーが並ぶ。認証の要るサーバーは「同意待ち」になり、Main session に `[ccc]` で「同意が要ります」が届き、macOS の通知が出る
 5. 「ブラウザで同意する」を押し、ブラウザで同意する
-   - 確かめる（②）: 行が「つながっています・認証済み・道具 N」になる。Main session に「同意が済みました」が届く
+   - 確かめる（②）: 行が「つながっています・認証済み・ツール N」になる。Main session に「同意が済みました」が届く
 6. Main session に、その plugin の MCP の道具を 1 つ呼ばせる（読むだけの道具を選ぶ）
    - 確かめる: 呼べる。道具の名前が `mcp__plugin_<plugin>_<サーバー>__<道具>`（`/plugin` で入れたときと同じ）。
      plugin の hooks（道具の名前の matcher を持つもの）が今までどおり動く。`/mcp` で `plugin:<plugin>:<サーバー>` が connected。
@@ -233,12 +233,12 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
 
 ## 10. 戻し方
 
-1. 設定 → plugin の欄の「MCP（gateway）」で「gateway を使う」を切る（`config.json` の `mcp_gateway` を消しても同じ）。gateway は止まる（stdio の子のプロセスも止める）
-2. Main session を起動し直す（Epic Agent は次に起動するものから）。束が段階 ① の形（claude が先へ直接つなぐ・stdio を claude が起動する）に戻る
-3. plugin そのものを外すなら、Main session に `plugin_remove_request` を頼むか、欄の「外す」
+1. 設定 → plugin の欄の「MCP（gateway）」で「gateway を使う」を OFF にする（`config.json` の `mcp_gateway` を消しても同じ）。gateway は止まる（stdio の子のプロセスも止める）
+2. Main session を起動し直す（Epic Agent は次に起動するものから）。プラグイン構成が段階 ① の形（claude が先へ直接つなぐ・stdio を claude が起動する）に戻る
+3. plugin そのものを外すなら、Main session に `plugin_remove_request` を頼むか、欄の「解除」
 4. gateway が持っていたトークンを消すなら、「キーチェーンアクセス」で種類「ccc2」・アカウント「mcp:<ID>」の項目を消す（ccc2 の secret の項目 `vault` は消さない）
-5. stdio の共有だけをやめるなら、その行の「共有」を切る（セッションごとの起動に戻る。動いているセッションは次の呼び出しから）
-6. 移した plugin を `/plugin` の管理に戻すなら: 欄で「外す」（ccc2 の選びから外す）→ profile の settings.json の `enabledPlugins` に
+5. stdio の共有だけをやめるなら、その行の「共有」を OFF にする（セッションごとの起動に戻る。動いているセッションは次の呼び出しから）
+6. 移した plugin を `/plugin` の管理に戻すなら: 欄で「解除」（ccc2 の有効リストから外す）→ profile の settings.json の `enabledPlugins` に
    `"<name@marketplace>": true` を書き戻す → Main session を起動し直す（claude の本体を消していなければそのまま読む）
 7. claude.ai のコネクタを戻すなら、「読み込む」を入にして起動し直す
 
@@ -258,7 +258,7 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
 ## 12. まだ無いもの
 
 - `headersHelper`・固定の OAuth client（`oauth.clientId`）・`.mcpb` の先・`ws` の先（claude が直接つなぐ）
-- 移した plugin を marketplace から更新すること（台帳の更新・`plugin_update_request`。今は写した本体のまま）
+- 移した plugin を marketplace から更新すること（登録一覧の更新・`plugin_update_request`。今は写した本体のまま）
 - 呼び出しの時間の上限（先が遅いとき）は claude の側の上限（`MCP_TOOL_TIMEOUT`）に任せている。gateway は中継する要求の応答の見出しを 30 分待ち、
   時間切れはその呼び出しのエラーだけにする（サーバーを「つながらない」にしない）
 
@@ -270,7 +270,7 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
    Main session を起動し直す
    - 確かめる: 設定 → plugin の MCP の欄に `stdio` の札の行が出て、コマンドの名前・道具の数・「プロセス N」が見える。
      Main session に読むだけの道具を 1 つ呼ばせると呼べる（道具の名前は今までと同じ）。「プロセス 1」になる
-   - Epic Agent を 1 つ起こして同じ道具を呼ばせると「プロセス 2」（セッションごと）。「共有」を入れて両方を起動し直すと「プロセス 1」
+   - Epic Agent を 1 つ起こして同じ道具を呼ばせると「プロセス 2」（セッションごと）。「共有」を ON にして両方を起動し直すと「プロセス 1」
      （状態を持つサーバーでは共有を入れない）
    - 子のプロセスが落ちたとき: 端末で `pgrep -f <コマンドの名前>` で pid を見て `kill <pid>` → 欄の行が「つながりません（子のプロセスが終わりました…）」→
      もう一度道具を呼ばせると呼べる（起動し直す）

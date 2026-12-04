@@ -64,7 +64,7 @@ impl GhInputs {
             body: multiline_input(cx, "PR の説明（Markdown）"),
             comment: multiline_input(
                 cx,
-                "直してほしいこと（下書きを作った Epic Agent か Main session に渡します）",
+                "修正の依頼内容（下書きを作った Epic Agent か Main session に渡します）",
             ),
             pass: cx.new(|cx| TextInput::new(cx, "パスフレーズ").masked()),
             pass2: cx.new(|cx| TextInput::new(cx, "もう一度（確認）").masked()),
@@ -88,15 +88,17 @@ fn row() -> gpui::Div {
 }
 
 fn note(s: &str) -> gpui::Div {
+    // row() の横並びに置いても、文の幅で枠をはみ出さず折り返すよう、最小の幅を 0 にする
     div()
+        .min_w_0()
         .text_xs()
         .text_color(theme::muted())
         .child(s.to_string())
 }
 
-/// 画像の「コピー」「Finder」の並び。
+/// 画像の「コピー」「Finder」「プレビュー」の並び（名前が長くても縮めない）。
 fn row_buttons() -> gpui::Div {
-    div().flex().flex_wrap().gap_1()
+    div().flex().flex_none().gap_1()
 }
 
 /// 添付の写しを読み直し（承認したときの中身か確かめる）、クリップボードに置く形にする。
@@ -173,7 +175,7 @@ impl BoardApp {
                 cx.notify();
             }
             _ => self.flash(format!(
-                "{} の Project は GitHub 連携の「PR の作成」を入れていません（Project の編集の GitHub の欄で入れると、ここから PR を作れます）",
+                "{} の Project は GitHub 連携の「PR の作成」を ON にしていません（Project の編集の GitHub の欄で ON にすると、ここから PR を作成できます）",
                 f.name
             )),
         }
@@ -246,7 +248,7 @@ impl BoardApp {
                 Some(r) if r.merged => "マージ済み".to_string(),
                 Some(r) if r.state == "closed" => "閉じた".to_string(),
                 Some(r) if r.read_at.is_some() => "開いている".to_string(),
-                _ => "まだ読んでいません".to_string(),
+                _ => "まだ取得していません".to_string(),
             };
             let waiting = self
                 .board
@@ -322,22 +324,22 @@ impl BoardApp {
                     )
                     .into_any_element()
                 }))
-                .child(div().text_color(theme::dim()).child(format!(
-                    "最後に読んだ {}・取り方 {}（{src}）",
+                .child(div().min_w_0().text_color(theme::dim()).child(format!(
+                    "最終取得: {}・取得方法 {}（{src}）",
                     ccc2_mcp::github::ago(read.as_ref().and_then(|r| r.read_at)),
                     g.source()
                 )));
             let src = g.source().to_string();
             r = r.child(div().flex_1()).child(button(
                 &format!("gh-token-retry-{id}"),
-                "トークンを取り直す",
+                "トークンを再取得",
                 theme::dim(),
                 // 取り方が「使えます」のままでも押せる（外でトークンを取り消した・SSO の認可を済ませたとき）
                 cx.listener(move |this, _, _, cx| {
                     if let Some(h) = hub_of(&this.account.id) {
                         h.lock().unwrap().cmds.push(HubCmd::Retry(src.clone()));
                     }
-                    this.flash("覚えたトークンを捨てました。次に読むときに取り直します");
+                    this.flash("覚えたトークンを捨てました。次に取得するときに取り直します");
                     cx.notify();
                 }),
             ));
@@ -345,9 +347,9 @@ impl BoardApp {
             r = r.child(button(
                 &format!("gh-refresh-{id}"),
                 if waiting {
-                    "読み直しを待っています"
+                    "再取得を待っています"
                 } else {
-                    "読み直す"
+                    "再取得"
                 },
                 theme::dim(),
                 cx.listener(move |this, _, _, cx| {
@@ -390,7 +392,7 @@ impl BoardApp {
                     ccc2_mcp::github::short_sha(&rd.head_sha)
                 );
                 if !rd.relation.is_empty() {
-                    head.push_str(&format!("（読んだ時点で{}）", rd.relation));
+                    head.push_str(&format!("（取得した時点で{}）", rd.relation));
                 }
                 if rd.prev_head_sha.is_some() {
                     head.push_str(&format!(
@@ -409,6 +411,7 @@ impl BoardApp {
                         .when(!conflict.is_empty(), |d| d.child(chip(&conflict, color)))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_color(theme::dim())
                                 .child(self.main_text(head, CELL)),
                         ),
@@ -429,7 +432,7 @@ impl BoardApp {
                     .child(chip(&format!("承認待ちの下書き {pending}"), theme::warn()))
                     .child(button(
                         &format!("gh-approve-open-{id}"),
-                        "承認の窓を開く…",
+                        "下書きを確認・承認",
                         theme::accent(),
                         cx.listener(move |this, _, _, cx| {
                             this.gh.approve_for = Some(id);
@@ -501,8 +504,8 @@ impl BoardApp {
             .border_1()
             .border_color(theme::accent())
             .bg(theme::panel())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("PR を作る: {} → {base}", f.name)))
-            .child(note("「PR を作る」を押すと、ccc2 がブランチを origin へ push して PR を作り、このブランチをレビュー待ち（凍結）にします。新しい作業は子のブランチへ積みます"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("PR を作成: {} → {base}", f.name)))
+            .child(note("「PR を作成」を押すと、ccc2 がブランチを origin へ push して PR を作り、このブランチをレビュー待ち（凍結）にします。新しい作業は子のブランチへ積みます"))
             .child(div().flex().child(self.gh_in.title.clone()))
             .child(div().flex().min_h(px(80.)).child(self.gh_in.body.clone()))
             .child(
@@ -519,13 +522,13 @@ impl BoardApp {
                     .child(div().flex_1())
                     .child(button(
                         &format!("gh-prcreate-{id}"),
-                        "PR を作る",
+                        "PR を作成",
                         theme::accent(),
                         cx.listener(move |this, _, _, cx| this.submit_pr_form(id, cx)),
                     ))
                     .child(button(
                         &format!("gh-prcancel-{id}"),
-                        "やめる",
+                        "キャンセル",
                         theme::dim(),
                         cx.listener(|this, _, _, cx| {
                             this.gh.pr_form_for = None;
@@ -577,7 +580,7 @@ impl BoardApp {
                     row()
                         .child(button(
                             &format!("gh-create-ok-{did}"),
-                            "承認して作る",
+                            "承認して作成",
                             theme::accent(),
                             cx.listener(move |this, _, _, cx| {
                                 match this.board.approve_pr_drafts(id, &[did], false) {
@@ -592,7 +595,7 @@ impl BoardApp {
                         ))
                         .child(button(
                             &format!("gh-create-fix-{did}"),
-                            "直しを求める…",
+                            "修正を依頼…",
                             theme::dim(),
                             cx.listener(move |this, _, _, cx| {
                                 this.gh.ask_fix_for = Some(id);
@@ -687,7 +690,12 @@ impl BoardApp {
                                     }),
                                 ))
                                 .child(chip(&format!("#{did}"), theme::dim()))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(head))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(head),
+                                )
                                 .when(d.resolve, |r| {
                                     r.child(chip("送った後に解決済みにする", theme::accent()))
                                 })
@@ -740,7 +748,7 @@ impl BoardApp {
                 ));
             } else if need_push {
                 card = card.child(div().text_color(theme::warn()).child(format!(
-                    "手元の {} の先頭（{}）が PR の先頭（{}）と違います。push してから承認してください（Project の設定で「push も ccc2 が」を入れると、ここで push できます）",
+                    "手元の {} の先頭（{}）が PR の先頭（{}）と違います。push してから承認してください（Project の設定で「push も ccc2 が」を ON にすると、ここで push できます）",
                     f.name,
                     local.as_deref().map(|s| &s[..s.len().min(10)]).unwrap_or("-"),
                     &pr_head[..pr_head.len().min(10)]
@@ -770,7 +778,7 @@ impl BoardApp {
                     ))
                     .child(button(
                         &format!("gh-fix-{id}"),
-                        "直しを求める…",
+                        "修正を依頼…",
                         theme::dim(),
                         cx.listener(move |this, _, _, cx| {
                             this.gh.ask_fix_for = Some(id);
@@ -808,7 +816,7 @@ impl BoardApp {
                 )
                 .child(row().child(button(
                     &format!("gh-fix-send-{id}"),
-                    "直しを求める",
+                    "修正を依頼",
                     theme::accent(),
                     cx.listener(move |this, _, _, cx| this.ask_fix(id, cx)),
                 )));
@@ -830,8 +838,9 @@ impl BoardApp {
         card.into_any_element()
     }
 
-    /// 下書きに添付した画像（承認の窓・送った後の PR の欄）。縮小の画像（押すと原寸）・名前・大きさと、
-    /// 「コピー」（画像をクリップボードへ。GitHub の画面に貼れる）・「Finder」（写しの場所を示す。そこから GitHub の画面へドラッグできる）を出す。
+    /// 下書きに添付した画像（承認の窓・送った後の PR の欄）。画像ごとに 1 行で、名前・大きさと、
+    /// 「コピー」（画像をクリップボードへ。GitHub の画面に貼れる）・「Finder」（写しの場所を示す。そこから GitHub の画面へドラッグできる）・
+    /// 「プレビュー」（原寸の窓で開く）を出す。縮小の画像は出さない（欄に大きな余白ができるため）。
     /// 画像は GitHub に上げない（`sent` なら貼る案内、そうでなければ送るときの説明を出す）。添付が無ければ None。
     fn attachments_view(
         &self,
@@ -842,7 +851,8 @@ impl BoardApp {
         if d.attachments.is_empty() {
             return None;
         }
-        let mut row = div().flex().flex_wrap().items_start().gap_2();
+        // 縮小の画像は出さず、画像ごとに 1 行（名前・大きさは長くても行の中で切り、ボタンは縮めない）
+        let mut list = div().flex().flex_col().gap_1();
         for (i, a) in d.attachments.iter().enumerate() {
             let label = format!("{}. {}", i + 1, a.label());
             let item: AnyElement = match self.board.asset_path(a) {
@@ -851,14 +861,16 @@ impl BoardApp {
                     let reveal = path.clone();
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(crate::ui::image_view::thumb(
-                            SharedString::from(format!("gh-att-{}-{i}", d.id)),
-                            &path,
-                            &label,
-                            120.,
-                        ))
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .truncate()
+                                .child(label),
+                        )
                         .child(
                             row_buttons()
                                 .child(button(
@@ -870,7 +882,7 @@ impl BoardApp {
                                             Ok(item) => {
                                                 cx.write_to_clipboard(item);
                                                 this.flash(format!(
-                                                    "画像「{}」をクリップボードに写しました。GitHub の画面の印の位置に貼ってください",
+                                                    "画像「{}」をクリップボードにコピーしました。GitHub の画面の印の位置に貼ってください",
                                                     a2.name
                                                 ));
                                             }
@@ -889,21 +901,28 @@ impl BoardApp {
                                             .arg(&reveal)
                                             .spawn();
                                     },
+                                ))
+                                .child(button(
+                                    &format!("gh-att-preview-{}-{i}", d.id),
+                                    "プレビュー",
+                                    theme::dim(),
+                                    move |_, _, cx| crate::ui::image_view::open(path.clone(), cx),
                                 )),
                         )
                         .into_any_element()
                 }
                 Err(e) => div()
+                    .min_w_0()
                     .text_xs()
                     .text_color(theme::warn())
                     .child(format!("{label}: {e}"))
                     .into_any_element(),
             };
-            row = row.child(div().w(px(180.)).min_w_0().child(item));
+            list = list.child(item);
         }
         let head = if sent {
             format!(
-                "手で貼る画像 {} 枚: GitHub の画面でコメント・説明を編集し、「（画像 n「名前」: …ここに貼ってください）」の印を、「コピー」で写した画像の貼り付け（⌘V）に置き換えてください（「Finder」で示した写しをドラッグしても貼れます）",
+                "手動で貼り付ける画像 {} 枚: GitHub の画面でコメント・説明を編集し、「（画像 n「名前」: …ここに貼ってください）」の印を、「コピー」でコピーした画像の貼り付け（⌘V）に置き換えてください（「Finder」で示したコピーをドラッグしても貼れます）",
                 d.attachments.len()
             )
         } else {
@@ -918,7 +937,7 @@ impl BoardApp {
                 .flex_col()
                 .gap_1()
                 .child(div().text_xs().text_color(theme::dim()).child(head))
-                .child(row)
+                .child(list)
                 .when_some(d.assets.as_ref().filter(|u| u.has_ref()), |c, u| {
                     c.child(div().text_xs().text_color(theme::dim()).child(u.label()))
                 })
@@ -969,7 +988,7 @@ impl BoardApp {
     fn ask_fix(&mut self, fid: i64, cx: &mut Context<Self>) {
         let text = self.gh_in.comment.read(cx).text();
         if text.trim().is_empty() {
-            self.gh.error = Some("直してほしいことを書いてください".into());
+            self.gh.error = Some("修正の依頼内容を書いてください".into());
             cx.notify();
             return;
         }
@@ -985,11 +1004,11 @@ impl BoardApp {
             let _ = self.board.set_pr_draft_state(
                 d.id,
                 d.state,
-                Some(&format!("直しを求められました: {}", text.trim())),
+                Some(&format!("修正を依頼されました: {}", text.trim())),
             );
         }
         let body = format!(
-            "人間が PR の下書き（{}）に直しを求めました: {}",
+            "人間が PR の下書き（{}）の修正を依頼しました: {}",
             ids.join("・"),
             text.trim()
         );
@@ -1000,7 +1019,7 @@ impl BoardApp {
         });
         match epic {
             Some(e) => {
-                let _ = self.board.enqueue(&format!("epic-{e}"), &format!("[ccc] {body}。直して同じ道具（pr_reply_draft・pr_comment_draft）で書き直してください"));
+                let _ = self.board.enqueue(&format!("epic-{e}"), &format!("[ccc] {body}。修正して同じツール（pr_reply_draft・pr_comment_draft）で書き直してください"));
                 let _ = self
                     .board
                     .add_message(&human_msg(Some(e), MessageKind::Instruction, body));
@@ -1016,7 +1035,7 @@ impl BoardApp {
         self.gh_in.comment.update(cx, |i, cx| i.clear(cx));
         self.gh.ask_fix_for = None;
         self.gh.approve_for = None;
-        self.flash("直しを求めました");
+        self.flash("修正を依頼しました");
         cx.notify();
     }
 
@@ -1069,7 +1088,7 @@ impl BoardApp {
                 .w(px(100.))
                 .flex_shrink_0()
                 .text_color(theme::dim())
-                .child("トークンの\n取り方"),
+                .child("トークンの\n取得方法"),
         );
         for n in names {
             let on = g.source() == n;
@@ -1114,23 +1133,23 @@ impl BoardApp {
             .rounded_md()
             .border_1()
             .border_color(theme::border())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("GitHub 連携（既定はすべて切る）"))
-            .child(note("入れたときだけ、ccc2（このアプリ）が GitHub と話します。エージェントにはトークンを渡さず、読んだ中身と下書きの道具だけを渡します。外に出る操作（返信・解決・push・PR の作成・レビューの送信）は、画面で承認したときだけ ccc2 が送ります"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("GitHub 連携（既定はすべて OFF）"))
+            .child(note("ON にしたときだけ、ccc2（このアプリ）が GitHub と話します。エージェントにはトークンを渡さず、取得した中身と下書きのツールだけを渡します。外に出る操作（返信・解決・push・PR の作成・レビューの送信）は、画面で承認したときだけ ccc2 が送ります"))
             .child(row()
-                .child(set("PR を読む（道具・PR の欄）", g.enabled, "enabled", |g| g.enabled = !g.enabled))
-                .child(set("定期に読む（polling）", g.polling, "polling", |g| g.polling = !g.polling))
-                .child(set("新しいレビューで review_fix の Epic を自動で起こす", g.auto_review_fix, "auto", |g| g.auto_review_fix = !g.auto_review_fix)))
+                .child(set("PR を取得（ツール・PR の欄）", g.enabled, "enabled", |g| g.enabled = !g.enabled))
+                .child(set("定期的に取得（polling）", g.polling, "polling", |g| g.polling = !g.polling))
+                .child(set("新しいレビューで review_fix の Epic を自動作成", g.auto_review_fix, "auto", |g| g.auto_review_fix = !g.auto_review_fix)))
             .child(row()
                 .child(set("返信の下書きと送信", g.replies, "replies", |g| g.replies = !g.replies))
                 .child(set("push も ccc2 が", g.push, "push", |g| g.push = !g.push))
                 .child(set("PR の作成", g.create_pr, "create", |g| g.create_pr = !g.create_pr))
                 .child(set("他の人の PR のレビュー", g.review_prs, "review_prs", |g| g.review_prs = !g.review_prs)))
             .child(sources)
-            .child(note(&format!("取り方は設定の「GitHub 連携」で足す・直す・消すことができます（書いていなければ default = gh）。今の状態: {state}")))
+            .child(note(&format!("取得方法は設定の「GitHub 連携」で追加・編集・削除できます（書いていなければ default = gh）。今の状態: {state}")))
             .child(row()
                 .child(button(
                     "pf-gh-sources",
-                    "取り方を設定で直す",
+                    "取得方法を設定で編集",
                     theme::dim(),
                     cx.listener(|this, _, _, cx| {
                         crate::ui::workspace::open_settings_section(
@@ -1144,7 +1163,7 @@ impl BoardApp {
                 .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("リポジトリ"))
                 .child(div().flex_1().flex().child(self.gh_in.repo.clone())))
             .child(row()
-                .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("読む間隔（秒）"))
+                .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("取得の間隔（秒）"))
                 .child(div().w(px(80.)).flex().child(self.gh_in.interval.clone()))
                 .child(note("下限 30 秒。変わっていなければ 304 で rate limit に数えない")))
             .child(row()
@@ -1164,7 +1183,7 @@ impl BoardApp {
                 })
                 .child(button(
                     "pf-gh-retry",
-                    "トークンを取り直す",
+                    "トークンを再取得",
                     theme::dim(),
                     cx.listener(move |this, _, _, cx| {
                         if let Some(h) = hub_of(&this.account.id) {
@@ -1231,8 +1250,8 @@ impl BoardApp {
             .py_1()
             .text_xs()
             .child(chip("ghtkn の agent", color))
-            .child(div().child(v.agent.label()))
-            .child(div().text_color(theme::dim()).child(format!(
+            .child(div().min_w_0().child(v.agent.label()))
+            .child(div().min_w_0().text_color(theme::dim()).child(format!(
                 "agent {}・CLI {}{}",
                 v.agent_version.clone().filter(|s| !s.is_empty()).unwrap_or("-".into()),
                 v.cli_version.clone().unwrap_or("-".into()),
@@ -1240,10 +1259,10 @@ impl BoardApp {
             )));
         if v.version_mismatch() {
             r = r
-                .child(chip("agent の起動し直しが要ります", theme::warn()))
+                .child(chip("agent の再起動が要ります", theme::warn()))
                 .child(button(
                     "gh-agent-restart",
-                    "起動し直す",
+                    "再起動",
                     theme::warn(),
                     cx.listener(|_, _, _, cx| {
                         gh_agent::restart_by_human();
@@ -1304,7 +1323,7 @@ impl BoardApp {
         {
             r = r.child(button(
                 "gh-agent-auth-show",
-                "ログインの窓を開く（コードを待っています）",
+                "ログインのダイアログを開く（コードを待っています）",
                 theme::warn(),
                 cx.listener(|_, _, _, cx| {
                     gh_agent::show_login();
@@ -1364,10 +1383,10 @@ impl BoardApp {
             });
             if a.relogin {
                 p = p.child(note(&format!(
-                    "{}GitHub が組織の SSO（SAML）を理由にトークンを断り続けたため、古いトークンを ghtkn revoke で取り消して捨て、ghtkn auth で取り直します。revoke は GitHub の側でも取り消すので、同じ App のトークンを使うほかの道具（コンソールの gh など）も取り直しになります",
+                    "{}GitHub が組織の SSO（SAML）を理由にトークンを断り続けたため、古いトークンを ghtkn revoke で取り消して捨て、ghtkn auth で取り直します。revoke は GitHub の側でも取り消すので、同じ App のトークンを使うほかのツール（コンソールの gh など）も取り直しになります",
                     a.source
                         .as_deref()
-                        .map(|s| format!("取り方 {s}: "))
+                        .map(|s| format!("取得方法 {s}: "))
                         .unwrap_or_default()
                 )));
                 p = p.child(
@@ -1390,7 +1409,7 @@ impl BoardApp {
                         div()
                             .text_color(if *ok { theme::ok() } else { theme::danger() })
                             .child(if *ok {
-                                "ログインできました。止まっていた読みを再開し、PR を読み直します"
+                                "ログインできました。止まっていた取得を再開し、PR を再取得します"
                                     .to_string()
                             } else {
                                 format!("ログインできませんでした: {msg}")
@@ -1403,7 +1422,7 @@ impl BoardApp {
                     let left = c.expires_at.map(|e| ((e - now_ms()) / 1000).max(0));
                     p = p
                         .child(note(if a.relogin {
-                            "2. ブラウザで GitHub を開き、次のコードを入れて認可してください。ccc2 はブラウザを自動では開きません。通ったら自動で読み直します"
+                            "2. ブラウザで GitHub を開き、次のコードを入れて認可してください。ccc2 はブラウザを自動では開きません。通ったら自動で再取得します"
                         } else {
                             "ブラウザで GitHub を開き、次のコードを入れてください。ccc2 はブラウザを自動では開きません"
                         }))
@@ -1461,7 +1480,11 @@ impl BoardApp {
                     })
                     .child(button(
                         "gh-auth-close",
-                        if running { "やめる" } else { "閉じる" },
+                        if running {
+                            "キャンセル"
+                        } else {
+                            "閉じる"
+                        },
                         theme::dim(),
                         cx.listener(|_, _, _, cx| {
                             gh_agent::cancel_login();

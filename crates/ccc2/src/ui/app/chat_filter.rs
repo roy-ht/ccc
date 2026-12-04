@@ -392,8 +392,12 @@ impl BoardApp {
             .cursor_pointer()
             .hover(|d| d.bg(theme::card_hover()))
             .when_some(dot, |d, c| d.child(div().size(px(7.)).rounded_full().bg(c)))
+            // 長い Project の名前は幅を限って … で切る（チップが行の幅を超えない）
             .child(
                 div()
+                    .min_w_0()
+                    .max_w(px(200.))
+                    .truncate()
                     .when(unread > 0, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .text_color(if on { theme::text() } else { theme::dim() })
                     .child(label.to_string()),
@@ -470,7 +474,7 @@ impl BoardApp {
     pub(super) fn chat_send_hint(&self) -> Option<String> {
         match &self.chat_filter {
             ChatFilter::Project(p) => Some(format!(
-                "{p} の話として送ります（札 [Project: {p}] を付けます）"
+                "{p} の話題として送信します（タグ [Project: {p}] を付与）"
             )),
             _ => None,
         }

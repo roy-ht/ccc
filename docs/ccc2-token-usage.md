@@ -377,7 +377,7 @@ Epic Agent（129 回・45k 文字）:
 | P13 | 入れた | `board_overview` の終わった Epic は既定 5 件（`finished` で増やせる）。ほかのアカウントの `peer_overview` は今までどおり 20 件 | `board_overview_limits_finished_epics` |
 
 あわせて、人間の追加の依頼で、ccc2 の画面の Main session の会話欄の `[ccc]` の知らせを最初から 1 行の見出し
-（例「Task Board からの知らせ（3 件）: 完了の報告 #12・相談 #14・失敗 #9」）にたたむようにした（画面の表示だけで、Main に渡る中身は変えない）。
+（例「Task Board からの通知（3 件）: 完了の報告 #12・相談 #14・失敗 #9」）にたたむようにした（画面の表示だけで、Main に渡る中身は変えない）。
 
 ### 6.2 前後の大きさ（測れる範囲）
 

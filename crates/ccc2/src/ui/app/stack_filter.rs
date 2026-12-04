@@ -25,7 +25,8 @@ impl Kind {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Kind::Open => "片付いていない",
+            Kind::Open => "未完了",
+
             Kind::Merged => "マージ済み",
             Kind::Dropped => "取り下げ・削除",
         }

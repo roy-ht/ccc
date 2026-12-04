@@ -31,8 +31,8 @@ impl PluginOp {
     }
     pub fn label(self) -> &'static str {
         match self {
-            PluginOp::Install => "入れる",
-            PluginOp::Remove => "外す",
+            PluginOp::Install => "追加",
+            PluginOp::Remove => "解除",
         }
     }
 }

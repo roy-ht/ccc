@@ -434,14 +434,18 @@ impl BoardApp {
             card = card.child(div().text_sm().child(md(&f.spec.intro, cx)));
         }
         if let Some(d) = draft {
+            // 一括で送るボタンと、下の質問の間に区切りの線を引く（押し間違えを防ぐ）
             card = card.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(theme::border())
                     .child(button(
                         &format!("form-{id}-allok"),
-                        "✓ 推しのまま全部 OK",
+                        "✓ 推奨案でまとめて送信",
                         theme::ok(),
                         cx.listener(move |this, _, _, cx| this.submit_form(id, true, cx)),
                     ))
@@ -644,7 +648,7 @@ impl BoardApp {
                             .pt(px(2.))
                             .text_xs()
                             .text_color(theme::warn())
-                            .child("★推し"),
+                            .child("★推奨"),
                     )
                 })
         };
@@ -772,7 +776,7 @@ impl BoardApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme::warn())
-                                    .child(format!("★推し: {}", pick_short(q, &rec))),
+                                    .child(format!("★推奨: {}", pick_short(q, &rec))),
                             );
                         }
                     }
@@ -821,9 +825,9 @@ impl BoardApp {
                         .text_color(theme::dim())
                         .cursor_pointer()
                         .child(if opened {
-                            "▾ 推しの理由"
+                            "▾ 推奨の理由"
                         } else {
-                            "▸ 推しの理由"
+                            "▸ 推奨の理由"
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_form_open(id, key.clone(), cx)

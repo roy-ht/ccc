@@ -47,7 +47,7 @@ impl Layout {
         if current < self.base_version {
             // 使い始める前の版（開く前に退避するので、ふつうは来ない）
             return Err(Error::Invalid(format!(
-                "{} の版 {current} は古すぎて移行できません",
+                "{} のバージョン {current} は古すぎて移行できません",
                 self.name
             )));
         }
@@ -66,7 +66,7 @@ impl Layout {
     fn check_newer(&self, current: i64) -> Result<()> {
         if current > self.latest() {
             return Err(Error::Invalid(format!(
-                "{} は新しい版の ccc2 で作られています（版 {current}、この ccc2 は版 {}）。ccc2 を新しくしてください",
+                "{} は新しいバージョンの ccc2 で作られています（バージョン {current}、この ccc2 はバージョン {}）。ccc2 を新しくしてください",
                 self.name,
                 self.latest()
             )));
@@ -246,6 +246,6 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         NEW.apply(&c).unwrap();
         let e = OLD.apply(&c).unwrap_err().to_string();
-        assert!(e.contains("新しい版"), "{e}");
+        assert!(e.contains("新しいバージョン"), "{e}");
     }
 }

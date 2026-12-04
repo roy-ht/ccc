@@ -294,7 +294,9 @@ impl std::fmt::Display for SourceError {
                     GhtknIssue::NotRunning => "ghtkn の agent が動いていません",
                     GhtknIssue::Locked => "ghtkn の agent の unlock が要ります",
                     GhtknIssue::NeedsAuth => "GitHub へのログインが要ります（ghtkn）",
-                    GhtknIssue::Obsolete => "ghtkn の agent の起動し直しが要ります（版が違います）",
+                    GhtknIssue::Obsolete => {
+                        "ghtkn の agent の起動し直しが要ります（バージョンが違います）"
+                    }
                 };
                 if m.is_empty() {
                     write!(f, "{s}")

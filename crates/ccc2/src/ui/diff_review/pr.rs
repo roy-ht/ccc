@@ -34,7 +34,7 @@ impl PrMode {
 #[derive(Debug, Clone)]
 pub struct PrMeta {
     pub author: String,
-    /// 最後に書いた版（この窓で足したものは None）
+    /// 最後に書いたバージョン（この窓で足したものは None）
     pub rev: Option<i64>,
     pub start_line: Option<i64>,
 }
@@ -44,7 +44,7 @@ pub struct PrState {
     pub meta: Vec<PrMeta>,
     pub event: Option<ReviewEvent>,
     pub append: bool,
-    /// Epic Agent への直しの求め
+    /// Epic Agent への修正依頼
     pub ask: Entity<TextInput>,
 }
 
@@ -52,7 +52,7 @@ impl PrState {
     pub(super) fn new(mode: PrMode, cx: &mut Context<DiffReview>) -> PrState {
         let ask = multiline_input(
             cx,
-            "Epic Agent への直しの求め（Shift+Enter で送る。画面で直した下書きも保存します）",
+            "Epic Agent への修正依頼（Shift+Enter で送る。画面で編集した下書きも保存します）",
         );
         PrState {
             meta: mode
@@ -93,13 +93,13 @@ impl PrState {
         }
     }
 
-    /// 今の版の番号。
+    /// 今のバージョンの番号。
     fn working_rev(&self) -> i64 {
         self.mode.draft.working_rev(&self.mode.head_sha)
     }
 }
 
-/// コメントの見出しに足す文（書いた人・複数行・この版で足した・直したか）。
+/// コメントの見出しに足す文（書いた人・複数行・このバージョンで追加・編集したか）。
 pub(super) fn p_label(m: &PrMeta, pr: Option<&PrState>) -> String {
     let who = if m.author == "human" {
         "人間"
@@ -111,9 +111,9 @@ pub(super) fn p_label(m: &PrMeta, pr: Option<&PrState>) -> String {
         .map(|s| format!("・{s} 行目から"))
         .unwrap_or_default();
     let rev = match (m.rev, pr) {
-        (None, _) => "・この窓で足した・直した".to_string(),
+        (None, _) => "・このウィンドウで追加・編集".to_string(),
         (Some(r), Some(p)) if r > 1 && r == p.working_rev() => {
-            format!("・第 {r} 版で足した・直した")
+            format!("・バージョン {r} で追加・編集")
         }
         _ => String::new(),
     };
@@ -196,7 +196,7 @@ impl DiffReview {
                     }
                     Action::Save => self.flash(msg),
                 }
-                // 保存した後は、この窓で足したものも保存済みの版として扱う
+                // 保存した後は、この窓で足したものも保存済みのバージョンとして扱う
                 if let Some(p) = &mut self.pr {
                     let rev = p.working_rev();
                     for m in &mut p.meta {
@@ -211,7 +211,7 @@ impl DiffReview {
 
     pub(super) fn pr_ask(&mut self, text: String, cx: &mut Context<Self>) {
         if text.trim().is_empty() {
-            self.flash("直しの求めを書いてください");
+            self.flash("修正依頼を書いてください");
             cx.notify();
             return;
         }
@@ -247,7 +247,7 @@ impl DiffReview {
             .update(cx, |inp, cx| inp.set_text(&c.text, cx));
     }
 
-    /// 見出しの下の PR の欄（作者・先頭・版・見直し待ちの知らせ）。
+    /// 見出しの下の PR の欄（作者・先頭・バージョン・見直し待ちの知らせ）。
     pub(super) fn pr_header(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.pr.as_ref()?;
         let m = &p.mode;
@@ -257,30 +257,41 @@ impl DiffReview {
                 .flex()
                 .gap_2()
                 .flex_wrap()
-                .child(div().text_color(theme::text()).child(m.title.clone()))
-                .child(div().text_color(theme::dim()).child(format!(
+                // 長いタイトル・URL も欄の幅で折り返す
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(theme::text())
+                        .child(m.title.clone()),
+                )
+                .child(div().min_w_0().text_color(theme::dim()).child(format!(
                     "作者 {}・{} ← 先頭 {}・差分の起点 {}",
                     m.author,
                     m.base_ref,
                     short_rev(&m.head_sha),
                     short_rev(&m.merge_base)
                 )))
-                .child(div().text_color(theme::muted()).child(m.url.clone())),
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(theme::muted())
+                        .child(m.url.clone()),
+                ),
         );
         let ver = match (d.revisions.last(), d.reviewed_sha.as_deref()) {
             (Some(r), Some(sha)) => {
                 let prev = d
                     .previous_sha(&m.head_sha)
                     .filter(|_| !m.stale())
-                    .map(|s| format!("・前の版 {}", short_rev(s)))
+                    .map(|s| format!("・前のバージョン {}", short_rev(s)))
                     .unwrap_or_default();
                 let changes = if r.changes.is_empty() {
                     String::new()
                 } else {
-                    format!("。前の版からの変化: {}", r.changes)
+                    format!("。前のバージョンからの変化: {}", r.changes)
                 };
                 format!(
-                    "下書き: 第 {} 版（先頭 {} に対するもの{prev}）{changes}",
+                    "下書き: バージョン {}（先頭 {} に対するもの{prev}）{changes}",
                     r.n,
                     short_rev(sha)
                 )
@@ -292,7 +303,7 @@ impl DiffReview {
         col = col.child(div().text_color(theme::dim()).child(ver));
         if m.stale() && d.reviewed_sha.is_some() {
             col = col.child(div().text_color(theme::warn()).child(format!(
-                "PR の先頭が {} から {} に進みました。Epic Agent が見直して出し直すまで承認できません（窓を開き直すと最新の下書きを読みます）",
+                "PR の先頭が {} から {} に進みました。Epic Agent が見直して出し直すまで承認できません（ウィンドウを開き直すと最新の下書きを読み込みます）",
                 short_rev(d.reviewed_sha.as_deref().unwrap_or("")),
                 short_rev(&m.head_sha)
             )));
@@ -303,7 +314,7 @@ impl DiffReview {
         Some(col.into_any_element())
     }
 
-    /// 下の欄: 全体のコメント・判定・動作確認を付けるか・ボタン・直しの求め。
+    /// 下の欄: 全体のコメント・判定・動作確認を付けるか・ボタン・修正依頼。
     pub(super) fn pr_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(p) = &self.pr else {
             return div().into_any_element();
@@ -332,7 +343,7 @@ impl DiffReview {
                 div()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("全体のコメント（送る本文。直せます）"),
+                    .child("全体のコメント（送る本文。編集できます）"),
             )
             .child(div().flex().child(self.overall.clone()))
             .child(
@@ -405,16 +416,18 @@ impl DiffReview {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().flex().child(p.ask.clone()))
-                    .child(button("pr-ask", "直しを求める", theme::accent()).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            let t = this
-                                .pr
-                                .as_ref()
-                                .map(|p| p.ask.read(cx).text())
-                                .unwrap_or_default();
-                            this.pr_ask(t, cx)
-                        }),
-                    )),
+                    .child(
+                        button("pr-ask", "修正を依頼", theme::accent()).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let t = this
+                                    .pr
+                                    .as_ref()
+                                    .map(|p| p.ask.read(cx).text())
+                                    .unwrap_or_default();
+                                this.pr_ask(t, cx)
+                            },
+                        )),
+                    ),
             )
             .into_any_element()
     }

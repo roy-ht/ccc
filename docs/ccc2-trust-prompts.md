@@ -75,4 +75,4 @@ Epic Agent を起動する前に、次のものだけを信頼済みとして記
   3. `CCC2_TRUST_SELFTEST=<T> cargo test -p ccc2 --bin ccc2 -- --ignored launch::tests::trust_selftest_prepare` で、
      起動の前と同じ記録を書く
   4. もう一度起動すると、確認が出ずに入力欄になる
-- Claude Code の版が上がって確認の文が変わったら、`orchestrator::screen_prompt` と上のテストの文を合わせる
+- Claude Code のバージョンが上がって確認の文が変わったら、`orchestrator::screen_prompt` と上のテストの文を合わせる

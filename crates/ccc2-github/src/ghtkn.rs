@@ -110,7 +110,7 @@ impl std::fmt::Display for StatusError {
             StatusError::NotRunning => write!(f, "ghtkn の agent が動いていません"),
             StatusError::Unsupported(v) => write!(
                 f,
-                "ghtkn の版に未対応です（agent のやり取りの版 {v}。ccc2 は {PROTOCOL_VERSION} だけ読めます）。ghtkn の支えを止めます"
+                "ghtkn のバージョンに未対応です（agent のやり取りのバージョン {v}。ccc2 は {PROTOCOL_VERSION} だけ読めます）。ghtkn の支えを止めます"
             ),
             StatusError::Bad(m) => write!(f, "ghtkn の agent の答えを読めません（{m}）"),
         }

@@ -34,18 +34,18 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "pr_review_summary",
-            "全体のコメント・判定の案・動作確認の結果を書く（省いたものは前のまま）。呼ぶと下書きは PR の今の先頭（head の sha）に対するものになる。先頭が進んだ後の見直しでは changes（前の版からの変化）が要る。",
+            "全体のコメント・判定の案・動作確認の結果を書く（省いたものは前のまま）。呼ぶと下書きは PR の今の先頭（head の sha）に対するものになる。先頭が進んだ後の見直しでは changes（前のバージョンからの変化）が要る。",
             json!({
                 "body": s("全体のコメント（Markdown）"),
                 "event": {"type": "string", "enum": ["approve", "request_changes", "comment"], "description": "判定の案（人間が画面で選び直せる）"},
                 "verification": s("動作確認の結果（Markdown。確かめたこと・確かめられなかったことと理由を分けて書く）"),
-                "changes": s("前の版からの変化（先頭が進んで見直したとき。付け直した・消した・足したコメント、判定・動作確認の見直し）"),
+                "changes": s("前のバージョンからの変化（先頭が進んで見直したとき。付け直した・消した・足したコメント、判定・動作確認の見直し）"),
             }),
             &[],
         ),
         tool(
             "pr_review_draft",
-            "今のレビューの下書き: 状態・どの先頭に対するものか・版の記録・行ごとのコメント・全体のコメント・判定の案・動作確認の結果・人間の直しの求め・送った結果。",
+            "今のレビューの下書き: 状態・どの先頭に対するものか・バージョンの記録・行ごとのコメント・全体のコメント・判定の案・動作確認の結果・人間の直しの求め・送った結果。",
             json!({}),
             &[],
         ),
@@ -371,7 +371,7 @@ fn summary(board: &Board, t: &PrReviewTarget, args: &Value) -> Result<String, St
         .map_err(e)?;
     let n = board.review_comments(t.epic_id).map_err(e)?.len();
     Ok(format!(
-        "レビューの下書き（第 {} 版・先頭 {} に対するもの）を置きました: 判定の案 {}・行ごとのコメント {n} 件。人間が画面で確かめて承認すると ccc2 が送ります。",
+        "レビューの下書き（バージョン {}・先頭 {} に対するもの）を置きました: 判定の案 {}・行ごとのコメント {n} 件。人間が画面で確かめて承認すると ccc2 が送ります。",
         d.revisions.len(),
         short_rev(d.reviewed_sha.as_deref().unwrap_or("")),
         d.event.map(|e| e.label()).unwrap_or("（未定）"),
@@ -402,10 +402,10 @@ fn draft_text(board: &Board, t: &PrReviewTarget) -> Result<String, String> {
         out.push_str(&format!("結果・知らせ: {r}\n"));
     }
     if !d.revisions.is_empty() {
-        out.push_str("\n## 版\n");
+        out.push_str("\n## バージョン\n");
         for r in &d.revisions {
             out.push_str(&format!(
-                "- 第 {} 版（{}）{}\n",
+                "- バージョン {}（{}）{}\n",
                 r.n,
                 short_rev(&r.sha),
                 if r.changes.is_empty() {
@@ -419,7 +419,7 @@ fn draft_text(board: &Board, t: &PrReviewTarget) -> Result<String, String> {
     out.push_str(&format!("\n## 行ごとのコメント（{} 件）\n", cs.len()));
     for c in &cs {
         out.push_str(&format!(
-            "- #{} {}（第 {} 版・{}）: {}\n",
+            "- #{} {}（バージョン {}・{}）: {}\n",
             c.id,
             c.place(),
             c.rev,

@@ -17,7 +17,7 @@
 | 1 | loopback の http の MCP | つながる・道具が出る・呼べる | 前提どおり。7.2 の「だめなら sse か stdio の橋渡し」は要らない |
 | 2 | 写し（リンク）で plugin が読めるか・道具の名前・hooks・`${CLAUDE_PLUGIN_ROOT}` | 読める。名前は `mcp__plugin_<plugin>_<server>__<tool>`。hooks（PreToolUse の matcher・SessionStart）が効く。`${CLAUDE_PLUGIN_ROOT}` は**写しのパス**（リンクを辿らない） | 前提どおり。**子のディレクトリごとのリンクで足りる**（ファイルごとでもよい）。`CLAUDE_PLUGIN_DATA` の名前だけ違う（後述） |
 | 3 | `.mcp.json` の `${ENV}` の展開 | url・headers とも展開される。`${X:-既定}` も効く。決まっていない変数は**そのまま `${X}` の文字で送られる**（警告のみでつなぐ） | 前提どおり。4.3 の「だめなら URL に鍵を書く」は要らない。ただし変数が無いときの守りが要る |
-| 4 | `--plugin-dir` の渡し方 | 「plugin 1 つ」か「plugin を並べた親（子 1 段だけ）」。`<marketplace>/` や束の一番上を渡すと**何も読まない**。繰り返せる | **設計と違う**。`<束>/<marketplace>/<plugin>/<版>/` を plugin ごとに `--plugin-dir` で並べて渡す |
+| 4 | `--plugin-dir` の渡し方 | 「plugin 1 つ」か「plugin を並べた親（子 1 段だけ）」。`<marketplace>/` や束の一番上を渡すと**何も読まない**。繰り返せる | **設計と違う**。`<束>/<marketplace>/<plugin>/<バージョン>/` を plugin ごとに `--plugin-dir` で並べて渡す |
 | 5 | `/reload-plugins` | MCP が変わるときは `/reload-plugins` だけでは**断られ**、`/reload-plugins --force` で新しい plugin・サーバー・hooks が使える | **設計より良い**。6 章の「起動し直しが要る」の一部は `--force` の読み直しで済む（条件つき） |
 | 6 | `--strict-mcp-config` | plugin の MCP も外れる（skill・hooks は残る） | 確かめた。ccc2 は plugin の MCP を使うなら付けてはいけない |
 
@@ -32,7 +32,7 @@
   - `--debug-file` の中で、見出しの `Authorization`・`X-Ccc2-Agent` の値は `[REDACTED]` になっていた（鍵がログに出ない）
 - 設計への意味
   - 前提どおり。7.2 の代わりの手（sse・stdio の橋渡し）は要らない
-  - gateway は `server/discover` を知らなければ -32601 を返せばよい（新しい版の手順に対応するなら別途）。`GET` は 405 でよい
+  - gateway は `server/discover` を知らなければ -32601 を返せばよい（新しいバージョンの手順に対応するなら別途）。`GET` は 405 でよい
 
 ## 2. 写し（シンボリックリンク）で plugin が読めるか
 
@@ -40,9 +40,9 @@
 
 | 作り方 | 中身 | 読めたか | 使った `.mcp.json` | `${CLAUDE_PLUGIN_ROOT}` |
 |---|---|---|---|---|
-| dirlink | 版のディレクトリは本物。子の `.claude-plugin/`・`hooks/`・`skills/` は**ディレクトリごとのリンク**。`.mcp.json` は本物 | 読めた | 写しのもの（gateway） | 写しのパス |
+| dirlink | バージョンのディレクトリは本物。子の `.claude-plugin/`・`hooks/`・`skills/` は**ディレクトリごとのリンク**。`.mcp.json` は本物 | 読めた | 写しのもの（gateway） | 写しのパス |
 | filelink | ディレクトリは全部本物、**ファイルを 1 つずつリンク**。`.mcp.json` は本物 | 読めた | 写しのもの（gateway） | 写しのパス |
-| rootlink | 版のディレクトリそのものが元へのリンク | 読めた | **元のもの**（差し替えられない） | リンクのパス（辿らない） |
+| rootlink | バージョンのディレクトリそのものが元へのリンク | 読めた | **元のもの**（差し替えられない） | リンクのパス（辿らない） |
 
 - 道具の名前: `mcp__plugin_acme-bridge_acme-bridge-wiki__ping`（前提どおり）。skill は `acme-bridge:acme-bridge-hello`
 - hooks: `hooks/hooks.json` の
@@ -52,11 +52,11 @@
 - `CLAUDE_PLUGIN_DATA` は `<CLAUDE_CONFIG_DIR>/plugins/data/acme-bridge-inline`。`--plugin-dir` の plugin の出どころは `acme-bridge@inline` と出る
 - 権限のルール `mcp__plugin_acme-bridge_acme-bridge-wiki`（settings.json の `permissions.allow`）が写しの道具に効いた
 - 設計への意味
-  - 4.1 案 2 の前提どおり。**写しは「版のディレクトリは本物・子をディレクトリごとリンク・`.mcp.json` だけ本物」で足りる**
+  - 4.1 案 2 の前提どおり。**写しは「バージョンのディレクトリは本物・子をディレクトリごとリンク・`.mcp.json` だけ本物」で足りる**
     （作るのが簡単で、元に増えたファイルにも追いつく）。ファイルごとのリンクも動くが、得はない
   - ただし `plugin.json` に `mcpServers` が書いてある plugin は、写しの `plugin.json` を作り直すので、`.claude-plugin/` は本物のディレクトリにし、
     `plugin.json` 以外をリンクにする（この形は試していない。filelink と同じ形なので動く見込み）
-  - 版のディレクトリそのものをリンクにする形（rootlink）は `.mcp.json` を差し替えられないので使えない
+  - バージョンのディレクトリそのものをリンクにする形（rootlink）は `.mcp.json` を差し替えられないので使えない
   - **`CLAUDE_PLUGIN_DATA` の名前が `<plugin>-inline` になる**。marketplace から入れたときは `<plugin>-<marketplace>` の見込みなので、
     今まで人間が `/plugin` で入れて使っていた plugin のデータは引き継がれない。10 章（移る方法）に「`plugins/data/<plugin>-<marketplace>/` を
     `<plugin>-inline/` に写す」を足す。また名前に marketplace が入らないので、同じ名前の plugin を 2 つの marketplace から同時には出せない（4.4 に足す）
@@ -86,27 +86,27 @@
 
 | 渡したもの | 結果 |
 |---|---|
-| `<束>/acme-market/acme-bridge/1.0.0`（版） | 1 つの plugin として読む（`.mcp.json at its top marks it` とログに出る） |
+| `<束>/acme-market/acme-bridge/1.0.0`（バージョン） | 1 つの plugin として読む（`.mcp.json at its top marks it` とログに出る） |
 | `<束>/acme-market/acme-bridge`（plugin） | 「plugin を並べた親」として子の `1.0.0` を読む |
 | `<束>/acme-market`（marketplace） | **何も読まない**（`no manifest in acme-bridge, acme-tools`） |
 | `<束>`（一番上） | **何も読まない** |
 | `flat/`（`acme-bridge/`・`acme-tools/` を並べた親） | 子を両方読む。`plugin.json` の無い子（`acme-noman`）は**飛ばす** |
 | `flat/acme-noman`（`plugin.json` が無い plugin を直接） | 読む。名前はディレクトリの名前。`.mcp.json`・`hooks/`・`skills/` があれば plugin とみなす |
-| `--plugin-dir` を 2 回（版を 2 つ） | 両方読む（繰り返せる） |
+| `--plugin-dir` を 2 回（バージョンを 2 つ） | 両方読む（繰り返せる） |
 | `multiver/acme-bridge`（子に `0.9.0`・`1.0.0`） | **両方を読む**。hooks は先の `0.9.0` だけが登録され（`Skipping duplicate hook registration`）、skill は 2 つになる |
-| `view/`（子が版のディレクトリへのリンク） | 読む。ただし `${CLAUDE_PLUGIN_ROOT}` は `view/acme-bridge`（リンクを辿らない） |
+| `view/`（子がバージョンのディレクトリへのリンク） | 読む。ただし `${CLAUDE_PLUGIN_ROOT}` は `view/acme-bridge`（リンクを辿らない） |
 
 - 決まり（2.1.333）: 渡したディレクトリの一番上に plugin の印（`.claude-plugin/plugin.json`・`.mcp.json`・`hooks/`・`skills/` など）があれば
   plugin 1 つ。無ければ「並べた親」とみなし、**子 1 段だけ**を、子に `.claude-plugin/plugin.json` があるときだけ読む。孫は見ない
-- plugin の名前は `plugin.json` の `name`（版のディレクトリ名 `1.0.0` ではない）
+- plugin の名前は `plugin.json` の `name`（バージョンのディレクトリ名 `1.0.0` ではない）
 - 設計への意味（**設計と違う点**）
-  - 1.5 の「plugin を並べたフォルダを渡すと子をそれぞれ読む」は 1 段だけ。`<marketplace>/<plugin>/<版>/` の束を丸ごと 1 つ渡しても読めない
-  - **渡し方の推し: plugin ごとに `--plugin-dir <束>/<marketplace>/<plugin>/<版>` を並べる**
-    - 束の並び（隣の plugin を `<marketplace>/<別の plugin>/<版>/` で探すスクリプトのため）を保てる
-    - 古い版の写しを同じ `<plugin>/` の下に残しても、渡すのは今の版だけなので二重に読まない
-  - `<束>/<marketplace>/<plugin>` を渡す形は、下に版が 2 つ以上あると両方読み、しかも**古い版の hooks が勝つ**ので使わない
+  - 1.5 の「plugin を並べたフォルダを渡すと子をそれぞれ読む」は 1 段だけ。`<marketplace>/<plugin>/<バージョン>/` の束を丸ごと 1 つ渡しても読めない
+  - **渡し方の推し: plugin ごとに `--plugin-dir <束>/<marketplace>/<plugin>/<バージョン>` を並べる**
+    - 束の並び（隣の plugin を `<marketplace>/<別の plugin>/<バージョン>/` で探すスクリプトのため）を保てる
+    - 古いバージョンの写しを同じ `<plugin>/` の下に残しても、渡すのは今のバージョンだけなので二重に読まない
+  - `<束>/<marketplace>/<plugin>` を渡す形は、下にバージョンが 2 つ以上あると両方読み、しかも**古いバージョンの hooks が勝つ**ので使わない
   - 子をリンクにした平らな `view/` を渡す形は、`${CLAUDE_PLUGIN_ROOT}` が `view/<plugin>` になり、隣の plugin を探すスクリプトが壊れるので使わない
-  - 写しの plugin には `.claude-plugin/plugin.json` を必ず置く（元に無いときは ccc2 が名前だけで作るか、版のディレクトリを直接渡す）
+  - 写しの plugin には `.claude-plugin/plugin.json` を必ず置く（元に無いときは ccc2 が名前だけで作るか、バージョンのディレクトリを直接渡す）
 
 ## 5. `/reload-plugins`
 
@@ -127,9 +127,9 @@
   - `--force` はプロンプトのキャッシュを捨てる（次の発言で会話の全部を読み直す。費用が増える）
 - 設計への意味（6 章）
   - 「サーバーの数が増える」は、**既に渡している plugin の写しの `.mcp.json` を書き換えて `/reload-plugins --force`** で起動し直さずに済む
-  - 「plugin そのものの追加」は、起動時に渡したディレクトリの下に現れるときだけ `--force` で済む。4 章の推し（版のディレクトリを plugin ごとに渡す）では
+  - 「plugin そのものの追加」は、起動時に渡したディレクトリの下に現れるときだけ `--force` で済む。4 章の推し（バージョンのディレクトリを plugin ごとに渡す）では
     新しい plugin のパスを渡していないので、**起動し直しが要る**（6 章の今の書き方のまま）
-  - 「更新（新しい版）」も、版のディレクトリが変わるので起動し直しが要る。写しを版ごとに分けずに `.mcp.json` だけ書き換える形なら `--force` で済むが、
+  - 「更新（新しいバージョン）」も、バージョンのディレクトリが変わるので起動し直しが要る。写しをバージョンごとに分けずに `.mcp.json` だけ書き換える形なら `--force` で済むが、
     hooks・skill のファイルはリンクなので元の本体が入れ替わった時点で変わる点に注意（古い写しを残す設計の意図と合わない）
   - `--force` はキャッシュを捨てるので、ccc2 は勝手に打たず、6 章の「いま起動し直すか」と同じく人間に聞く（選択肢に「読み直す（`/reload-plugins --force`）」を足す）
 
@@ -166,7 +166,7 @@ python3 scripts/plugin-trial/setup_trial.py
 python3 scripts/plugin-trial/fake_api.py 18431 tmp/plugin-trial/logs &   # 別の端末でもよい
 python3 scripts/plugin-trial/fake_mcp.py 18432 tmp/plugin-trial/logs &
 T=$PWD/tmp/plugin-trial
-# 1〜3: 写し（版のディレクトリ）を 1 つ渡す
+# 1〜3: 写し（バージョンのディレクトリ）を 1 つ渡す
 python3 scripts/plugin-trial/run_p.py t1 'CALL:^mcp__.*__ping$' --plugin-dir $T/bundle-dirlink/acme-market/acme-bridge/1.0.0
 cat $T/logs/hooks.log; cat $T/logs/mcp.jsonl
 # 4: 深さを変える（acme-market・bundle-filelink・flat・multiver/acme-bridge など）

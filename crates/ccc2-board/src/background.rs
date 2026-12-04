@@ -83,7 +83,7 @@ impl BgKind {
             BgKind::Agent => "サブエージェント",
             BgKind::Monitor => "見張り（Monitor）",
             BgKind::Workflow => "Workflow",
-            BgKind::Wakeup => "起き直し（ScheduleWakeup）",
+            BgKind::Wakeup => "自動再開（ScheduleWakeup）",
             BgKind::Cron => "定時の実行（CronCreate）",
             BgKind::Other => "裏の作業",
         }
@@ -443,7 +443,7 @@ fn notices(text: &str, at: i64) -> Vec<Fact> {
                 out.push(Fact::Event {
                     task_id,
                     at,
-                    note: Some("サブエージェントが自分の裏の作業を待っています".into()),
+                    note: Some("サブエージェントが自分のバックグラウンド処理を待っています".into()),
                 })
             }
             Some(status) => out.push(Fact::End {
@@ -740,7 +740,12 @@ mod tests {
         f.until(|l| l.contains("is waiting on its own background work"));
         let p = f.pending();
         assert_eq!(p.len(), 1);
-        assert!(p[0].note.as_deref().unwrap().contains("自分の裏の作業"));
+        assert!(
+            p[0].note
+                .as_deref()
+                .unwrap()
+                .contains("自分のバックグラウンド処理")
+        );
         f.until(|l| l.contains("\\\" finished</summary>"));
         assert!(f.pending().is_empty(), "{:?}", f.pending());
     }

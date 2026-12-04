@@ -40,15 +40,15 @@ impl AuthState {
 
     pub fn label(&self) -> String {
         match self {
-            AuthState::Unknown => "認証: 確認中".into(),
-            AuthState::Ok { method, .. } => format!("認証: {method}"),
-            AuthState::External { method } => format!("認証: 外部（{method}）"),
+            AuthState::Unknown => "Claude 認証: 確認中".into(),
+            AuthState::Ok { method, .. } => format!("Claude 認証: {method}"),
+            AuthState::External { method } => format!("Claude 認証: 外部（{method}）"),
             AuthState::Expired {
                 can_login: true, ..
-            } => "認証: 切れています".into(),
-            AuthState::Expired { .. } => "認証: エラー".into(),
-            AuthState::LoggingIn => "認証: ログイン中".into(),
-            AuthState::Failed(_) => "認証: 確認できません".into(),
+            } => "Claude 認証: 切れています".into(),
+            AuthState::Expired { .. } => "Claude 認証: エラー".into(),
+            AuthState::LoggingIn => "Claude 認証: ログイン中".into(),
+            AuthState::Failed(_) => "Claude 認証: 確認できません".into(),
         }
     }
 }

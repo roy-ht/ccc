@@ -2,7 +2,7 @@
 //!
 //! - 左にファイルの一覧、右に Diff（基準のコミットと、先のコミットか作業ディレクトリの今の中身）
 //! - 行の番号のところを押すと、その行にコメントを付けられる（GitHub の PR のレビューのように）
-//! - 下で全体のコメントを書き、「承認する」か「修正を求める」で返す。結果は Task Board の
+//! - 下で全体のコメントを書き、「承認する」か「修正を依頼」で返す。結果は Task Board の
 //!   レビュー依頼（reviews）に残り、Epic Agent に届く（ccc2-board の resolve_review_with_lines）
 //!
 //! Diff は git で作る（`git diff <base> [<head>] -- <file>`）。基準・先の名前は Task Board で確かめてある。
@@ -96,7 +96,7 @@ impl DiffReview {
         );
         let overall = multiline_input(
             cx,
-            "全体のコメント（任意。修正を求めるときは、これか行のコメントが要ります）",
+            "全体のコメント（任意。修正を依頼するときは、これか行のコメントが要ります）",
         );
         let mut subs = vec![
             cx.subscribe(&line_input, |this, _, ev: &Submitted, cx| {
@@ -208,7 +208,7 @@ impl DiffReview {
         if self.done.is_some() {
             return;
         }
-        // PR のレビューで前の版からの差分を見ているときは、変更前の行に付けない（GitHub の差分の行ではないため）
+        // PR のレビューで前のバージョンからの差分を見ているときは、変更前の行に付けない（GitHub の差分の行ではないため）
         if self.pr.is_some()
             && self.full
             && self
@@ -314,11 +314,7 @@ impl DiffReview {
             Ok(()) => {
                 self.done = Some(format!(
                     "{}として Epic Agent に返しました（行ごとのコメント {} 件）",
-                    if approve {
-                        "承認"
-                    } else {
-                        "修正を求める"
-                    },
+                    if approve { "承認" } else { "修正の依頼" },
                     self.comments.len()
                 ));
                 self.editing = None;
@@ -451,9 +447,9 @@ impl DiffReview {
                             .text_color(theme::muted())
                             .child(match (open, lines > NOTE_MAX_LINES as usize) {
                                 (true, true) => {
-                                    format!("全 {lines} 行・欄の中でスクロール ／ たたむ")
+                                    format!("全 {lines} 行・欄の中でスクロール ／ 折りたたむ")
                                 }
-                                (true, false) => "たたむ".to_string(),
+                                (true, false) => "折りたたむ".to_string(),
                                 (false, _) => format!("開く（全 {lines} 行）"),
                             }),
                     )
@@ -516,7 +512,7 @@ impl DiffReview {
                         .text_color(theme::muted())
                         .cursor_pointer()
                         .hover(|d| d.text_color(theme::accent()))
-                        .child("直す")
+                        .child("編集")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.pr_edit_comment(i, window, cx)
@@ -531,7 +527,7 @@ impl DiffReview {
                         .text_color(theme::muted())
                         .cursor_pointer()
                         .hover(|d| d.text_color(theme::danger()))
-                        .child("消す")
+                        .child("削除")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_comment(i, cx))),
                 )
@@ -569,7 +565,7 @@ impl DiffReview {
                         ),
                     )
                     .child(
-                        button("cancel-comment", "やめる", theme::dim()).on_click(cx.listener(
+                        button("cancel-comment", "キャンセル", theme::dim()).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.editing = None;
                                 cx.notify();
@@ -600,8 +596,10 @@ impl DiffReview {
                 .border_b_1()
                 .border_color(theme::border())
                 .font_family(".SystemUIFont")
+                // 長いパスは欄の幅で折り返す
                 .child(
                     div()
+                        .min_w_0()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(f.path.clone()),
                 )
@@ -750,7 +748,7 @@ impl Render for DiffReview {
             end(
                 r.fork_base.as_deref(),
                 Some(if self.pr.is_some() {
-                    "前の版が見た先頭"
+                    "前のバージョンが見た先頭"
                 } else {
                     "Epic のブランチの分岐元からの全体"
                 }),
@@ -850,10 +848,19 @@ impl Render for DiffReview {
                                         None => format!("Diff のレビュー #{}", r.id),
                                     }),
                             )
-                            .child(div().text_color(theme::dim()).child(self.target.task.clone()))
+                            // Task の名前・作業ディレクトリは長ければ … で切り、右のボタンを押し出さない
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme::dim())
+                                    .child(self.target.task.clone()),
+                            )
                             .child(div().flex_1())
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_xs()
                                     .text_color(theme::dim())
                                     .child(short_path(&self.target.workdir)),
@@ -862,9 +869,9 @@ impl Render for DiffReview {
                                 button(
                                     "wrap",
                                     if self.wrap {
-                                        "折り返す: 入"
+                                        "折り返す: ON"
                                     } else {
-                                        "折り返す: 切"
+                                        "折り返す: OFF"
                                     },
                                     theme::dim(),
                                 )
@@ -898,7 +905,7 @@ impl Render for DiffReview {
                                         "full",
                                         match (self.pr.is_some(), self.full) {
                                             (true, true) => "PR の全体の差分に戻す",
-                                            (true, false) => "前の版からの差分を見る",
+                                            (true, false) => "前のバージョンからの差分を見る",
                                             (false, true) => "依頼の範囲に戻す",
                                             (false, false) => "分岐元からの全体を見る",
                                         },
@@ -916,7 +923,7 @@ impl Render for DiffReview {
                                 .text_xs()
                                 .text_color(theme::warn())
                                 .child(if self.pr.is_some() {
-                                    "前の版が見た先頭からの差分を見ています（作者が足した変更）。変更前の行へのコメントは、PR の全体の差分に戻して付けてください"
+                                    "前のバージョンが見た先頭からの差分を見ています（作者が追加した変更）。変更前の行へのコメントは、PR の全体の差分に戻して付けてください"
                                 } else {
                                     "分岐元からの全体の差分を見ています（依頼の範囲より広い）。ここで変更前の行に付けたコメントは、この差分の行として返します"
                                 }),
@@ -1033,7 +1040,7 @@ impl Render for DiffReview {
                                         cx.listener(|this, _, _, cx| this.submit(true, cx)),
                                     ))
                                     .child(
-                                        button("changes", "修正を求める", theme::danger())
+                                        button("changes", "修正を依頼", theme::danger())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.submit(false, cx)
                                             })),

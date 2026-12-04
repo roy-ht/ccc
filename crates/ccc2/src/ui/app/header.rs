@@ -7,7 +7,7 @@ impl BoardApp {
         let acct = &self.account;
         let (rt_label, rt_color) = match &self.runtime {
             RtState::Starting => ("実行基盤: 起動中".to_string(), theme::warn()),
-            RtState::Ready => ("実行基盤: 接続中".to_string(), theme::ok()),
+            RtState::Ready => ("実行基盤: 接続済み".to_string(), theme::ok()),
             RtState::Error(e) => (
                 format!("実行基盤: {}", ccc2_board::text::first_line(e, 60)),
                 theme::danger(),
@@ -64,7 +64,7 @@ impl BoardApp {
                     .hover(|d| d.bg(theme::card_hover()))
                     .child(acct.label().to_string())
                     .child(chip(
-                        &format!("レベル {}", acct.level.label()),
+                        &format!("権限レベル {}", acct.level.label()),
                         rgb(acct.color),
                     ))
                     .child(div().text_color(theme::dim()).child("▾"))
@@ -96,10 +96,20 @@ impl BoardApp {
             ))
             .child(tab(format!("履歴 {}", self.epics.len()), View::History, cx))
             .child(tab(
-                format!(
-                    "ブランチ {}",
-                    ccc2_board::count_open_changes(self.stacks.iter().flat_map(|s| &s.changes))
-                ),
+                {
+                    // ブランチの画面の「未完了」と同じ数え方（未完了のブランチと Change）
+                    let n = super::stack_filter::counts(
+                        self.stacks_in_view()
+                            .into_iter()
+                            .flat_map(|rs| rs.changes.iter()),
+                        self.features_in_view(),
+                    )[0];
+                    if n.changes > 0 {
+                        format!("ブランチ {}・Change {}", n.features, n.changes)
+                    } else {
+                        format!("ブランチ {}", n.features)
+                    }
+                },
                 View::Stack,
                 cx,
             ))
@@ -235,7 +245,7 @@ impl BoardApp {
                         div()
                             .text_color(theme::dim())
                             .text_xs()
-                            .child(format!("レベル {}", a.level.label())),
+                            .child(format!("権限レベル {}", a.level.label())),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_account(name.clone(), cx);
@@ -368,12 +378,12 @@ impl BoardApp {
                             .items_center()
                             .gap_2()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("ログイン中"))
-                            .child(div().flex_1().text_xs().child(
+                            .child(div().flex_1().min_w_0().text_xs().child(
                                 "ブラウザでログインしてください。ブラウザが開かないときは、下の画面の URL を開いてください",
                             ))
                             .child(button(
                                 "banner-cancel-login",
-                                "やめる",
+                                "キャンセル",
                                 theme::dim(),
                                 cx.listener(|this, _, _, _| {
                                     let _ = this.tx.send(Cmd::Interrupt {
@@ -414,8 +424,8 @@ impl BoardApp {
         bar_column(layout::Edge::Left)
             .child(self.bar_toggle(layout::Edge::Left, cx))
             .child(item("💬", "Main", Side::Main, cx))
-            .child(item("📋", "動き", Side::Activity, cx))
-            .child(item("🧾", "記録", Side::Log, cx))
+            .child(item("📋", "作業履歴", Side::Activity, cx))
+            .child(item("🧾", "アプリログ", Side::Log, cx))
             .child(item("🔗", "連携", Side::Links, cx))
     }
 
@@ -472,11 +482,13 @@ impl BoardApp {
                             Sel::Task(_, n) => Some(n),
                             _ => None,
                         };
-                        d.child(entry("menu-talk", "Epic Agent に直接言う".into()).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.talk_to_agent(e, n, window, cx)
-                            }),
-                        ))
+                        d.child(
+                            entry("menu-talk", "Epic Agent と直接チャット".into()).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.talk_to_agent(e, n, window, cx)
+                                }),
+                            ),
+                        )
                         .child(
                             entry("menu-open", "詳細を開く".into()).on_click(cx.listener(
                                 move |this, _, _, cx| {

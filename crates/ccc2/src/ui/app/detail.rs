@@ -94,7 +94,7 @@ impl BoardApp {
         d = self.artifacts_section(d, id);
         if !t.handoff.is_empty() {
             d = d
-                .child(self.sel_title("再開のための情報（Epic Agent が書き残したもの）"))
+                .child(self.sel_title("引き継ぎメモ（Epic Agent 記録）"))
                 .child(self.handoff_view(&t.handoff));
         }
         d = self.runs_section(d);
@@ -113,12 +113,24 @@ impl BoardApp {
         }
         if matches!(t.state, EpicState::Failed | EpicState::Cancelled) {
             d = d
+                .child(self.sel_title("やり直す（理由・追加の指示は任意）"))
+                // 入力欄のすぐ横にも「やり直す」を置く（先頭の行のボタンと同じ動き）
                 .child(
-                    self.sel_title(
-                        "やり直す（理由・追加の指示は任意。Shift+Enter か上のボタンで）",
-                    ),
-                )
-                .child(div().flex().child(self.retry_input.clone()));
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(self.retry_input.clone()))
+                        .child(div().flex_none().child(button(
+                            "retry-below",
+                            "やり直す",
+                            theme::accent(),
+                            cx.listener(move |this, _, _, cx| {
+                                let reason = this.retry_input.read(cx).text();
+                                this.retry_epic(id, reason, cx)
+                            }),
+                        ))),
+                );
         }
         if !t.state.is_finished() {
             d = d
@@ -130,7 +142,7 @@ impl BoardApp {
         if live || agent.as_ref().is_some_and(|a| a.screen.is_some()) {
             d = d.child(div().flex().child(button(
                 "talk-agent",
-                "Epic Agent に直接言う（画面を左に出す）",
+                "Epic Agent と直接チャット（画面を左に出す）",
                 theme::accent(),
                 cx.listener(move |this, _, window, cx| this.talk_to_agent(id, None, window, cx)),
             )));
@@ -247,13 +259,13 @@ impl BoardApp {
                         if exists {
                             short_path(&w)
                         } else {
-                            format!("{}（片付け済み）", short_path(&w))
+                            format!("{}（削除済み）", short_path(&w))
                         },
                     )))
                     .when(exists && finished, |d| {
                         d.child(button(
                             "worktree-cleanup",
-                            "worktree を片付ける",
+                            "worktree を削除",
                             theme::dim(),
                             cx.listener(move |this, _, _, cx| this.cleanup_worktree(id, cx)),
                         ))
@@ -311,9 +323,9 @@ impl BoardApp {
         })
         .when_some(t.branch_removed.clone(), |d, h| {
             d.child(self.meta_row(
-                "片付け",
+                "クリーンアップ",
                 format!(
-                    "取り込みが済んだので、ブランチと worktree を自動で片付けました（先頭 {}）",
+                    "取り込みが済んだので、ブランチと worktree を自動で削除しました（先頭 {}）",
                     &h[..h.len().min(12)]
                 ),
             ))
@@ -350,7 +362,7 @@ impl BoardApp {
             |mut d, a| {
                 let now = ccc2_board::now_ms();
                 for b in &a.background {
-                    d = d.child(self.meta_row("裏の作業", background_line(b, now)));
+                    d = d.child(self.meta_row("バックグラウンド処理", background_line(b, now)));
                 }
                 d
             },
@@ -372,32 +384,7 @@ impl BoardApp {
         if !self.sel_artifacts.is_empty() {
             d = d.child(self.sel_title(&format!("成果物（{}）", self.sel_artifacts.len())));
             for a in &self.sel_artifacts {
-                d = d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .child(chip(a.kind.label(), theme::dim()))
-                        .child(div().min_w_0().truncate().child(self.sel_text(&a.location)))
-                        .when_some(a.task_seq, |d, n| {
-                            d.child(
-                                div()
-                                    .text_color(theme::muted())
-                                    .child(self.sel_cell(format!("#{id}.{n}"))),
-                            )
-                        })
-                        .when(!a.note.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme::dim())
-                                    .child(self.sel_cell(&a.note)),
-                            )
-                        }),
-                );
+                d = d.child(self.artifact_row(a, Some(id)));
             }
         }
         d
@@ -500,13 +487,16 @@ impl BoardApp {
                             this.open_menu(Sel::Task(e_id, n), ev.position, cx)
                         }),
                     )
+                    // 番号・状態・タイトル・担当の行。タイトルは長くても折り返し、担当は長ければ幅を限って切る
                     .child(
                         div()
                             .flex()
-                            .items_center()
+                            .items_start()
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_none()
+                                    .pt(px(2.))
                                     .text_xs()
                                     .text_color(theme::dim())
                                     .child(self.sel_text(t.label())),
@@ -516,7 +506,6 @@ impl BoardApp {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
                                     .when(t.state == TaskState::Dropped, |d| {
                                         d.text_color(theme::dim())
                                     })
@@ -525,6 +514,10 @@ impl BoardApp {
                             .when(!t.assignee.is_empty(), |d| {
                                 d.child(
                                     div()
+                                        .flex_shrink_0()
+                                        .max_w(px(110.))
+                                        .pt(px(2.))
+                                        .truncate()
                                         .text_xs()
                                         .text_color(theme::muted())
                                         .child(self.sel_cell(&t.assignee)),
@@ -589,7 +582,7 @@ impl BoardApp {
                     .when(!e.state.is_finished(), |d| {
                         d.child(button(
                             "task-talk",
-                            "Epic Agent に言う",
+                            "Epic Agent に指示する",
                             theme::accent(),
                             cx.listener(move |this, _, window, cx| {
                                 this.talk_to_agent(eid, Some(n), window, cx)
@@ -629,8 +622,9 @@ impl BoardApp {
                 d = d.child(
                     div()
                         .flex()
+                        .items_start()
                         .gap_2()
-                        .child(div().flex_1().child(self.sel_text(format!(
+                        .child(div().flex_1().min_w_0().child(self.sel_text(format!(
                             "{seq}. {}",
                             c.map(|c| c.text.as_str()).unwrap_or("（見つかりません）")
                         ))))
@@ -667,7 +661,7 @@ impl BoardApp {
         }
         if !t.handoff.is_empty() {
             d = d
-                .child(self.sel_title("再開のための情報"))
+                .child(self.sel_title("引き継ぎメモ"))
                 .child(self.handoff_view(&t.handoff));
         }
         let arts: Vec<&Artifact> = self
@@ -678,25 +672,7 @@ impl BoardApp {
         if !arts.is_empty() {
             d = d.child(self.sel_title(&format!("成果物（{}）", arts.len())));
             for a in arts {
-                d = d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .child(chip(a.kind.label(), theme::dim()))
-                        .child(div().min_w_0().truncate().child(self.sel_text(&a.location)))
-                        .when(!a.note.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme::dim())
-                                    .child(self.sel_cell(&a.note)),
-                            )
-                        }),
-                );
+                d = d.child(self.artifact_row(a, None));
             }
         }
         let reviews: Vec<&Review> = self
@@ -714,7 +690,7 @@ impl BoardApp {
                         .gap_2()
                         .text_xs()
                         .child(chip(r.state.label(), theme::warn()))
-                        .child(div().min_w_0().truncate().child(self.sel_text(r.target())))
+                        .child(div().flex_1().min_w_0().child(self.sel_text(r.target())))
                         .child(
                             div()
                                 .text_color(theme::muted())
@@ -815,11 +791,18 @@ impl BoardApp {
                     .child(
                         div()
                             .flex()
+                            .items_start()
                             .gap_2()
-                            .child(div().text_color(color).child(self.sel_text(mark)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(color)
+                                    .child(self.sel_text(mark)),
+                            )
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .child(self.sel_cell(format!("{}. {}", c.seq, c.text))),
                             )
                             .when(c.state != CriterionState::Open, |d| {
@@ -848,14 +831,14 @@ impl BoardApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(self.sel_title(&format!("人間が決めること（残り {open}/{}）", list.len())));
+            .child(self.sel_title(&format!("要判断事項（残り {open}/{}）", list.len())));
         if open > 0 && !t.state.is_finished() {
             d = d.child(
                 div()
                     .text_xs()
                     .text_color(theme::warn())
                     .child(self.sel_text(
-                        "残っている間は閉じられません。Main session が form で確かめます（答えは Main session に話しても届きます）",
+                        "残っている間は閉じられません。Main session がフォームで確認します（答えは Main session に話しても届きます）",
                     )),
             );
         }
@@ -870,7 +853,7 @@ impl BoardApp {
                 sub.push(format!("選択肢: {}", x.options));
             }
             if !x.recommend.is_empty() {
-                sub.push(format!("推し: {}", x.recommend));
+                sub.push(format!("推奨: {}", x.recommend));
             }
             if !x.refs.is_empty() {
                 sub.push(format!("関わるもの: {}", x.refs));
@@ -885,8 +868,14 @@ impl BoardApp {
                     .child(
                         div()
                             .flex()
+                            .items_start()
                             .gap_2()
-                            .child(div().text_color(color).child(self.sel_text(mark)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(color)
+                                    .child(self.sel_text(mark)),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -973,6 +962,41 @@ impl BoardApp {
 }
 
 impl BoardApp {
+    /// 成果物の 1 行（種類・場所・Task の番号。説明は下の行）。場所はパス・URL が長くても折り返す。
+    /// `epic` を渡すと Task の番号（#<Epic>.<n>）を出す（Task の詳細では出さない）。
+    fn artifact_row(&self, a: &Artifact, epic: Option<i64>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_xs()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(chip(a.kind.label(), theme::dim()))
+                    .child(div().flex_1().min_w_0().child(self.sel_text(&a.location)))
+                    .when_some(epic.zip(a.task_seq), |d, (id, n)| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_color(theme::muted())
+                                .child(self.sel_cell(format!("#{id}.{n}"))),
+                        )
+                    }),
+            )
+            .when(!a.note.is_empty(), |d| {
+                d.child(
+                    div()
+                        .pl_2()
+                        .min_w_0()
+                        .text_color(theme::dim())
+                        .child(self.sel_ref(&a.note, LINE)),
+                )
+            })
+    }
+
     /// 再開の情報（書かれている欄だけ）。
     fn handoff_view(&self, h: &Handoff) -> AnyElement {
         let mut d = div().flex().flex_col().gap(px(2.)).text_xs();
@@ -994,6 +1018,7 @@ impl BoardApp {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_color(theme::dim())
                             .child(self.sel_ref(v.trim(), CELL)),
                     ),

@@ -90,9 +90,12 @@ impl Settings {
             ))
             .child(modes)
             .child(
-                div().text_xs().text_color(theme::muted()).child(
-                    "自動: claude.ai などのログインなら ccc2 がログインを管理し、token を渡す構成ならログインしません",
-                ),
+                // 選んでいる扱いの説明だけを出す
+                div().text_xs().text_color(theme::muted()).child(match sel.auth {
+                    AuthMode::Auto => "自動: claude.ai などのログインなら ccc2 がログインを管理し、token を渡す構成ならログインしません",
+                    AuthMode::Login => "ログイン: ccc2 が claude のログイン（claude auth login）を管理します。切れたら「ログインし直す」を出します",
+                    AuthMode::External => "外部の認証: token や proxy など、ログインの要らない構成です。ccc2 はログインしません",
+                }),
             )
             .when(running && !self.stalled.is_empty(), |d| {
                 d.child(div().text_xs().text_color(theme::warn()).child(format!(
@@ -166,9 +169,9 @@ impl Settings {
                     .child(button(
                         &format!("secret-del-{n}"),
                         if confirming {
-                            "本当に消す"
+                            "本当に削除"
                         } else {
-                            "消す"
+                            "削除"
                         },
                         theme::danger(),
                         cx.listener(move |this, _, _, cx| this.delete_secret(n1.clone(), cx)),
@@ -187,10 +190,10 @@ impl Settings {
                         .text_xs()
                         .text_color(theme::danger())
                         .child(if gone.is_empty() {
-                            format!("secret「{n}」を Keychain から消します（どのアカウントにも割り当てていません）。もう一度「本当に消す」で消します")
+                            format!("secret「{n}」を Keychain から削除します（どのアカウントにも割り当てていません）。もう一度「本当に削除」を押すと削除します")
                         } else {
                             format!(
-                                "secret「{n}」を Keychain から消し、次の割り当ても外します: {}。もう一度「本当に消す」で消します",
+                                "secret「{n}」を Keychain から削除し、次の割り当ても解除します: {}。もう一度「本当に削除」を押すと削除します",
                                 describe_uses(&gone)
                             )
                         }),
@@ -219,7 +222,7 @@ impl Settings {
                     .text_xs()
                     .text_color(theme::danger())
                     .child(format!(
-                        "Keychain に無い secret を割り当てています（このままではそのアカウントのエージェントを起動できません）: {items}。同じ名前で secret を保存するか、下の「エージェントに渡す secret」で外してください"
+                        "Keychain に無い secret を割り当てています（このままではそのアカウントのエージェントを起動できません）: {items}。同じ名前で secret を保存するか、下の「エージェントに渡す secret」で割り当てを解除してください"
                     )),
             );
         }
@@ -271,16 +274,26 @@ impl Settings {
                         .bg(theme::card())
                         .child(div().w(px(4.)).h(px(16.)).rounded_sm().bg(rgb(a.color)))
                         .child(div().w(px(110.)).text_xs().child(a.label().to_string()))
-                        .child(div().font_family(theme::mono()).child(env.clone()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_family(theme::mono())
+                                .child(env.clone()),
+                        )
                         .child(div().text_color(theme::dim()).child("←"))
-                        .child(div().font_family(theme::mono()).child(name.clone()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_family(theme::mono())
+                                .child(name.clone()),
+                        )
                         .when(missing, |d| {
                             d.child(chip("Keychain にありません", theme::danger()))
                         })
                         .child(div().flex_1())
                         .child(button(
                             &format!("unassign-{}-{env}", a.id),
-                            "外す",
+                            "解除",
                             theme::dim(),
                             cx.listener(move |this, _, _, cx| {
                                 this.unassign(id1.clone(), e1.clone(), cx)
@@ -346,7 +359,7 @@ impl Settings {
             .picked
             .clone()
             .map(|p| format!("secret「{p}」を"))
-            .unwrap_or_else(|| "（上の一覧で secret を選ぶ）".into());
+            .unwrap_or_else(|| "未選択（上の一覧から secret を選択）".into());
         div()
             .flex()
             .flex_col()
@@ -453,7 +466,7 @@ impl Settings {
                                     .child(sel.label().to_string()),
                             )
                             .child(div().text_xs().text_color(theme::dim()).child(format!(
-                                "ID: {}（変えられません）・レベル {}",
+                                "ID: {}（変えられません）・権限レベル {}",
                                 sel.id,
                                 sel.level.label()
                             )))
@@ -497,7 +510,7 @@ impl Settings {
                     .py_1()
                     .rounded_md()
                     .bg(theme::card())
-                    .child(div().font_family(theme::mono()).child(p.clone()))
+                    .child(div().min_w_0().font_family(theme::mono()).child(p.clone()))
                     .child(
                         div()
                             .text_xs()
@@ -515,7 +528,7 @@ impl Settings {
                     .child(div().flex_1())
                     .child(button(
                         &format!("ca-del-{i}"),
-                        "外す",
+                        "削除",
                         theme::dim(),
                         cx.listener(move |this, _, _, cx| this.remove_ca(p1.clone(), cx)),
                     )),
@@ -528,7 +541,7 @@ impl Settings {
             .child(section_title("API の中継が信頼する追加の CA 証明書"))
             .child(div().text_xs().text_color(theme::dim()).child(
                 "会社の TLS 検査の CA など。中継が API を確かめるときと、claude に渡すときに足す\
-                         （macOS のルート証明書に加えて使う。キーチェーンは読まない）",
+                         （macOS のルート証明書に加えて使う。Keychain は参照しません）",
             ))
             .child(rows)
             .child(
@@ -570,11 +583,11 @@ impl Settings {
                     .rounded_md()
                     .bg(theme::card())
                     .font_family(theme::mono())
-                    .child(format!("{k}={v}"))
-                    .child(div().flex_1())
+                    // 長い値（パス・URL）も行の幅で折り返し、「削除」を押し出さない
+                    .child(div().flex_1().min_w_0().child(format!("{k}={v}")))
                     .child(button(
                         &format!("env-del-{k}"),
-                        "外す",
+                        "削除",
                         theme::dim(),
                         cx.listener(move |this, _, _, cx| this.remove_env(k1.clone(), cx)),
                     )),

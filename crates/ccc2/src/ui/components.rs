@@ -31,6 +31,8 @@ pub(crate) fn toast(text: String, bottom: Pixels) -> Div {
         .absolute()
         .bottom(bottom)
         .right(px(16.))
+        // パスを含む長い知らせでも窓の幅を超えないよう、幅を限って折り返す
+        .max_w(px(560.))
         .px_3()
         .py_2()
         .rounded_md()
@@ -192,7 +194,11 @@ pub(crate) fn notice_text(
                     .text_color(theme::accent())
                     .cursor_pointer()
                     .hover(|d| d.underline())
-                    .child(if open { "たたむ" } else { "全文を見る" })
+                    .child(if open {
+                        "折りたたむ"
+                    } else {
+                        "全文を見る"
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(on_toggle),
             )

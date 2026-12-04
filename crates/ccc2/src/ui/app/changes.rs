@@ -94,7 +94,7 @@ impl BoardApp {
                         .items_center()
                         .gap_2()
                         .child(div().flex_1().min_w_0().text_xs().text_color(theme::dim()).child(
-                            "流れ: フィーチャーブランチを作る → Epic の対象ブランチにする（閉じると自動でマージ）→ PR を出す（「PR にする」。Project の編集で GitHub 連携の「PR の作成」を入れると、ccc2 が push して PR を作る）→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上に載せ替えます（すぐ確かめるなら「今すぐ確かめる」）",
+                            "流れ: フィーチャーブランチを作る → Epic の対象ブランチにする（閉じると自動でマージ）→ PR を出す（「PR を作成」。Project の編集で GitHub 連携の「PR の作成」を ON にすると、ccc2 が push して PR を作る）→ PR がマージされたら、手元の main を git pull する。ccc2 が 1 分ごとに気づいて自動で確定し、上に積んだブランチを main の上にリベースします（すぐ確かめるなら「今すぐ確かめる」）",
                         ))
                         .child(button(
                             "stack-refresh",
@@ -309,7 +309,7 @@ impl BoardApp {
     }
 
     /// 画面に出すリポジトリ（Project で絞り込んでいればその Project のものだけ）。
-    fn stacks_in_view(&self) -> Vec<&RepoStack> {
+    pub(super) fn stacks_in_view(&self) -> Vec<&RepoStack> {
         let Some(pid) = self.stack_project else {
             return self.stacks.iter().collect();
         };
@@ -322,7 +322,7 @@ impl BoardApp {
     }
 
     /// 画面に出すブランチ（Project で絞り込んでいればその Project のものだけ）。
-    fn features_in_view(&self) -> Vec<&Feature> {
+    pub(super) fn features_in_view(&self) -> Vec<&Feature> {
         self.features
             .iter()
             .filter(|f| {
@@ -446,6 +446,7 @@ impl BoardApp {
             .child(div().w(px(4.)).h(px(18.)).rounded_sm().bg(rgb(p.color)))
             .child(
                 div()
+                    .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(15.))
                     .child(self.main_text(&p.name, LINE)),
@@ -459,9 +460,9 @@ impl BoardApp {
             ))
             .child(chip(
                 if p.trunk_merge {
-                    "default ブランチへの直接のマージ: 許す"
+                    "default ブランチへの直接マージ: 許可"
                 } else {
-                    "default ブランチへの直接のマージ: 許さない"
+                    "default ブランチへの直接マージ: 禁止"
                 },
                 if p.trunk_merge {
                     theme::dim()
@@ -477,7 +478,7 @@ impl BoardApp {
             .child(button(
                 &format!("feature-form-{pid}"),
                 if form_open {
-                    "作るのをやめる"
+                    "作成をキャンセル"
                 } else {
                     "フィーチャーブランチを作る…"
                 },
@@ -593,6 +594,7 @@ impl BoardApp {
             })
             .child(
                 div()
+                    .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(f.state.is_finished(), |d| d.text_color(theme::dim()))
                     .child(self.main_text(&f.name, LINE)),
@@ -611,7 +613,7 @@ impl BoardApp {
                 ))
             })
             .when(f.conflict.is_some(), |d| {
-                d.child(chip("載せ替えの衝突", theme::danger()))
+                d.child(chip("リベースで衝突", theme::danger()))
             });
         for e in epics.iter().take(5).copied() {
             row = row.child(
@@ -638,7 +640,7 @@ impl BoardApp {
         }
         if open_changes > 0 {
             row = row.child(chip(
-                &format!("片付いていない成果 {open_changes}"),
+                &format!("未マージの Change {open_changes}"),
                 theme::accent(),
             ));
         }
@@ -657,7 +659,7 @@ impl BoardApp {
         if !trunk {
             if f.state == FeatureState::Open {
                 // GitHub 連携の「PR の作成」を入れた Project なら PR を作る欄を開く（入れていなければ案内だけ）
-                buttons.push(op("pr", "PR にする", theme::accent(), FeatureOp::Pr));
+                buttons.push(op("pr", "PR を作成", theme::accent(), FeatureOp::Pr));
             }
             // 自動で確定できなかった（後継が決まらない）ときだけ出す
             if hint {
@@ -700,7 +702,7 @@ impl BoardApp {
                 buttons.push(
                     button(
                         &key("abandon"),
-                        "削除…",
+                        "削除（アーカイブ）…",
                         theme::danger(),
                         cx.listener(move |this, _, _, cx| {
                             this.ask_feature(Some(FeatureAsk::Abandon(id)), cx)
@@ -714,7 +716,7 @@ impl BoardApp {
             buttons.push(
                 button(
                     &key("reparent"),
-                    "親を付け替える…",
+                    "ベースブランチを変更…",
                     theme::dim(),
                     cx.listener(move |this, _, _, cx| {
                         this.ask_feature(Some(FeatureAsk::Reparent { id, parent: None }), cx)
@@ -727,7 +729,7 @@ impl BoardApp {
             buttons.push(
                 button(
                     &key("forget"),
-                    "登録を外す…",
+                    "登録を解除…",
                     theme::warn(),
                     cx.listener(move |this, _, _, cx| {
                         this.ask_feature(Some(FeatureAsk::Forget(id)), cx)
@@ -747,7 +749,7 @@ impl BoardApp {
             block = block.child(div().pl_3().text_xs().text_color(theme::danger()).child(
                 self.notice(
                     &format!("feature-conflict-{id}"),
-                    &format!("載せ替えで衝突しました: {c}（ccc2 が解消の Epic を起こします）"),
+                    &format!("リベースで衝突しました: {c}（ccc2 が解消の Epic を自動作成します）"),
                     cx,
                 ),
             ));
@@ -796,18 +798,18 @@ impl BoardApp {
                         f.name
                     )))
                     .child(div().text_xs().text_color(theme::dim()).child(
-                        "手元の git のブランチは消さずに、canceled/<元の名前> に名前を変えます（同じ名前があれば末尾に番号を付けます）。当たっている終わっていない Epic か、片付いていない Change があると削除できません（先に付け替えるか、中止・取り下げしてください）。",
+                        "※ git ブランチ自体は消えず、canceled/<元の名前> にリネームされます（同じ名前があれば末尾に番号を付けます）。当たっている終わっていない Epic か、未完了の Change があると削除できません（先にベースブランチを変更するか、中止・取り下げしてください）。",
                     ));
             }
             FeatureAsk::Forget(_) => {
                 panel = panel
                     .border_color(theme::warn())
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                        "{} の登録を外します。よろしいですか？",
+                        "{} の登録を解除します。よろしいですか？",
                         f.name
                     )))
                     .child(div().text_xs().text_color(theme::dim()).child(
-                        "git に無いブランチの記録だけを外せます（git のブランチは触りません）。子のフィーチャーブランチは default ブランチの下に付け替えます。当たっている Epic・片付いていない Change があると外せません。ほかのアカウントの ccc2 にも、共有の印を通して伝わります。",
+                        "git に無いブランチの記録だけを解除できます（git のブランチは触りません）。子のフィーチャーブランチのベースブランチは default ブランチに変更します。当たっている Epic・未完了の Change があると解除できません。ほかのアカウントの ccc2 にも、共有の印を通して伝わります。",
                     ));
             }
             FeatureAsk::Reparent { parent: chosen, .. } => {
@@ -863,11 +865,11 @@ impl BoardApp {
                 panel = panel
                     .border_color(theme::accent())
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                        "{} の分岐元を付け替えます（今は {cur}）",
+                        "{} のベースブランチ（分岐元）を変更します（今は {cur}）",
                         f.name
                     )))
                     .child(div().text_xs().text_color(theme::dim()).child(
-                        "記録の分岐元と分岐の時点（新しい分岐元との merge-base）だけを変えます。ブランチの中身は変えません（載せ替えたいときは、付け替えた後に「最新を取り込む」）。ほかのアカウントの ccc2 にも、共有の印を通して伝わります。",
+                        "記録の分岐元と分岐の時点（新しい分岐元との merge-base）だけを変えます。ブランチの中身は変えません（リベースしたいときは、変更した後に「最新を取り込む」）。ほかのアカウントの ccc2 にも、共有の印を通して伝わります。",
                     ))
                     .child(pick);
             }
@@ -952,10 +954,10 @@ impl BoardApp {
                         f.name
                     )))
                     .child(div().text_xs().text_color(theme::dim()).child(format!(
-                        "分岐元 {parent}。手元の {parent} にマージの内容が入っているかを見てからマージ済みにします（この窓では ccc2 は fetch しません。古ければ先に git pull してください。GitHub 連携を入れた Project では、ccc2 がマージに気づくと自分で分岐元を取ってきて確定します）。ブランチは消しません。"
+                        "分岐元 {parent}。手元の {parent} にマージの内容が入っているかを見てからマージ済みにします（このパネルでは ccc2 は fetch しません。古ければ先に git pull してください。GitHub 連携を ON にした Project では、ccc2 がマージに気づくと自分で分岐元を取ってきて確定します）。ブランチは削除しません。"
                     )))
                     .child(self.plain_row(
-                        "載せ替える子",
+                        "リベース対象の子ブランチ",
                         if kids.is_empty() {
                             "無し".to_string()
                         } else {
@@ -963,7 +965,7 @@ impl BoardApp {
                         },
                     ))
                     .child(self.plain_row(
-                        "付け替えるもの",
+                        "ベースブランチを変更するもの",
                         if leftovers.is_empty() {
                             "無し".to_string()
                         } else {
@@ -971,10 +973,10 @@ impl BoardApp {
                         },
                     ))
                     .child(self.plain_row(
-                        "付け替え先",
+                        "新しいベースブランチ",
                         match (&chosen, leftovers.is_empty()) {
                             (Some(s), _) => s.clone(),
-                            (None, true) => "（付け替えるものが無いので要りません）".into(),
+                            (None, true) => "（ベースブランチを変更するものが無いので要りません）".into(),
                             (None, false) => "決まっていません。後継のブランチを選んでください".into(),
                         },
                     ))
@@ -982,7 +984,7 @@ impl BoardApp {
                     .child(div().flex().child(button(
                         &format!("merged-force-{id}"),
                         &format!(
-                            "{} 手元の {parent} にまだ入っていなくてもマージ済みにする（子は載せ替えない）",
+                            "{} 手元の {parent} にまだ入っていなくてもマージ済みにする（子はリベースしない）",
                             if force { "☑" } else { "☐" }
                         ),
                         if force { theme::warn() } else { theme::dim() },
@@ -1004,8 +1006,8 @@ impl BoardApp {
         }
         let (label, color) = match confirm.ask {
             FeatureAsk::Abandon(_) => ("削除する", theme::danger()),
-            FeatureAsk::Forget(_) => ("登録を外す", theme::warn()),
-            FeatureAsk::Reparent { .. } => ("付け替える", theme::accent()),
+            FeatureAsk::Forget(_) => ("登録を解除", theme::warn()),
+            FeatureAsk::Reparent { .. } => ("ベースブランチを変更", theme::accent()),
             FeatureAsk::Merged { .. } => ("マージ済みにする", theme::ok()),
         };
         panel
@@ -1021,7 +1023,7 @@ impl BoardApp {
                     ))
                     .child(button(
                         &format!("feature-confirm-cancel-{id}"),
-                        "やめる",
+                        "キャンセル",
                         theme::dim(),
                         cx.listener(|this, _, _, cx| this.ask_feature(None, cx)),
                     )),
@@ -1135,7 +1137,7 @@ impl BoardApp {
             )
             .child(parents)
             .child(div().text_xs().text_color(theme::muted()).child(
-                "手元のリポジトリに、分岐元の今の先頭からブランチを作ります（push はしません）。同じ名前のブランチがすでにあれば、それを管理に入れます。レビュー待ちのブランチから分けると、その PR の中身の上に積めます（マージされた後に載せ替えます）。",
+                "手元のリポジトリに、分岐元の今の先頭からブランチを作ります（push はしません）。同じ名前のブランチがすでにあれば、それを管理に追加します。レビュー待ちのブランチから分けると、その PR の中身の上に積めます（マージされた後にリベースします）。",
             ))
             .when_some(form.error.clone(), |d, e| {
                 d.child(
@@ -1157,7 +1159,7 @@ impl BoardApp {
                     ))
                     .child(button(
                         "feature-form-cancel",
-                        "やめる",
+                        "キャンセル",
                         theme::dim(),
                         cx.listener(|this, _, _, cx| this.open_feature_form(None, cx)),
                     )),
@@ -1224,6 +1226,7 @@ impl BoardApp {
             .when(with_base && !c.base_branch.is_empty(), |d| {
                 d.child(
                     div()
+                        .min_w_0()
                         .text_xs()
                         .text_color(theme::dim())
                         .child(self.main_text(format!("→ {}", c.base_branch), CELL)),
@@ -1504,13 +1507,13 @@ impl BoardApp {
                     format!("Epic #{id} は、閉じても自動でマージせず、マージの確認待ちにします")
                 } else {
                     format!(
-                        "Epic #{id} は、閉じたら自動でマージします（確かめてからマージする印を外しました）"
+                        "Epic #{id} は、閉じたら自動でマージします（自動マージを ON にしました）"
                     )
                 };
                 self.tell_main(Some(id), format!("epic:{id}"), &text);
                 self.flash(text);
             }
-            Err(e) => self.flash(format!("Epic #{id} の印を変えられません: {e}")),
+            Err(e) => self.flash(format!("Epic #{id} の自動マージを切り替えられません: {e}")),
         }
         self.reload();
         cx.notify();
@@ -1569,7 +1572,7 @@ impl BoardApp {
                         d.child(button(
                             "drop-change",
                             if form.is_some() {
-                                "取り下げをやめる"
+                                "取り下げをキャンセル"
                             } else {
                                 "取り下げる…"
                             },
@@ -1624,7 +1627,7 @@ impl BoardApp {
                     div()
                         .text_xs()
                         .text_color(theme::dim())
-                        .child(self.sel_text("閉じても自動でマージしない印（hold）のある Epic の成果です。「マージする」で対象ブランチへ自動でマージし、「取り下げる…」でマージせずに片付けます。")),
+                        .child(self.sel_text("自動マージ OFF（hold）の Epic の成果です。「マージする」で対象ブランチへ自動でマージし、「取り下げる…」でマージせずに取り下げます。")),
                 )
             })
             .when_some(c.blocked.clone(), |d, why| {
@@ -1644,7 +1647,7 @@ impl BoardApp {
                         .rounded_lg()
                         .border_1()
                         .border_color(theme::danger())
-                        .child(self.sel_text(format!("対象ブランチと衝突しています: {f}（ccc2 が解消の Epic を自動で起こします。自動で起こさなかったときは Main session の change_resolve でやり直せます）"))),
+                        .child(self.sel_text(format!("対象ブランチと衝突しています: {f}（ccc2 が解消の Epic を自動作成します。自動作成しなかったときは Main session の change_resolve でやり直せます）"))),
                 )
             })
             .when(c.state == ChangeState::Dropped, |d| {
@@ -1681,8 +1684,8 @@ impl BoardApp {
                     .text_xs()
                     .text_color(theme::dim())
                     .child(self.sel_text(
-                        "取り下げた Change は対象ブランチにマージしません。ブランチは消しません。",
-                    )),
+                    "取り下げた Change は対象ブランチにマージしません。ブランチは削除しません。",
+                )),
             );
         match reason {
             None => {

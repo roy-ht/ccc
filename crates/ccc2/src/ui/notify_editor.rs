@@ -3,11 +3,11 @@
 //! ```text
 //! ┌ 状態の通知（macOS の通知・Slack。すべてのアカウントで共通）                              ┐
 //! │ 説明（文は「[アカウント] Project の #番号 が状態」だけ・一方向）                            │
-//! │ [macOS の通知: on] [Slack: on]  Slack を遅らせる: [すぐ] [5 分] [15 分]  [試しに通知を出す] │
-//! │ Slack の Webhook: 保存済み（URL は表示しません）  [消す]                                     │
+//! │ [macOS の通知: ON] [Slack: ON]  Slack を遅らせる: [すぐ] [5 分] [15 分]  [試しに通知を出す] │
+//! │ Slack の Webhook: 保存済み（URL は表示しません）  [削除]                                     │
 //! │ [https://hooks.slack.com/services/…（伏せ字）                     ] [保存・差し替え]       │
-//! │ 出来事            macOS  Slack                                                          │
-//! │ 確認待ち          [on]   [on]                                                           │
+//! │ 通知イベント      macOS  Slack                                                          │
+//! │ 確認待ち          [ON]   [ON]                                                           │
 //! │ …                                                                                      │
 //! └──────────────────────────────────────────────────────────────────────────┘
 //! ```
@@ -134,7 +134,7 @@ impl NotifyEditor {
         }
         self.confirm_delete = false;
         match ccc2_secrets::Store::default().set_slack_webhook(None) {
-            Ok(()) => self.note = Some((true, "Webhook の URL を消しました".into())),
+            Ok(()) => self.note = Some((true, "Webhook の URL を削除しました".into())),
             Err(e) => self.note = Some((false, e.to_string())),
         }
         self.reload_url();
@@ -189,7 +189,7 @@ impl NotifyEditor {
                 if self.settings.mac {
                     "macOS の通知を出しました（初めてのときは macOS が許可を聞きます。.app から起動したときだけ出ます）".into()
                 } else {
-                    "通知の先がどれも on になっていないか、Slack の URL がありません".into()
+                    "通知の先がどれも ON になっていないか、Slack の URL がありません".into()
                 },
             ));
         }
@@ -225,7 +225,7 @@ impl NotifyEditor {
     ) -> AnyElement {
         button(
             &id,
-            if on { "on" } else { "off" },
+            if on { "ON" } else { "OFF" },
             if on { theme::ok() } else { theme::dim() },
             cx.listener(move |this, _, _, cx| this.update(&f, cx)),
         )
@@ -294,9 +294,9 @@ impl Render for NotifyEditor {
                 d.child(button(
                     "notify-url-del",
                     if self.confirm_delete {
-                        "本当に消す"
+                        "本当に削除"
                     } else {
-                        "消す"
+                        "削除"
                     },
                     theme::danger(),
                     cx.listener(|this, _, _, cx| this.delete_url(cx)),
@@ -324,7 +324,7 @@ impl Render for NotifyEditor {
                 .gap_2()
                 .text_xs()
                 .text_color(theme::dim())
-                .child(label("出来事"))
+                .child(label("通知イベント"))
                 .child(div().w(px(56.)).child("macOS"))
                 .child(div().w(px(56.)).child("Slack")),
         );
@@ -361,7 +361,7 @@ impl Render for NotifyEditor {
                 "Epic の状態やマージの状況が変わったとき（確認待ち・人間の判断待ち・失敗・マージの確認待ちなど）に知らせます。文は「[アカウント] Project の #番号 が状態」だけで、題名・本文・相談の中身は出しません。知らせるだけで、通知から答える・承認することはできません。",
             ))
             .child(hint(
-                "Slack は Incoming Webhook に送ります（外への通信はこれだけ）。URL は Keychain の ccc2 の項目に置き、画面・設定ファイル・ログには出しません。「遅らせる」を選ぶと、人間の判断待ちはその時間が経っても片付いていないときだけ Slack に送ります。",
+                "Slack は Incoming Webhook に送ります（外への通信はこれだけ）。URL は Keychain の ccc2 の項目に置き、画面・設定ファイル・ログには出しません。「遅らせる」を選ぶと、人間の判断待ちはその時間が経っても判断待ちが残っているときだけ Slack に送ります。",
             ))
             .when_some(self.note.clone(), |d, (ok, t)| {
                 d.child(

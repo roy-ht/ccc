@@ -931,7 +931,7 @@ impl Explorer {
                 this.copy_selection(cx)
             }),
         ));
-        v.push(menu_item("m-all", "すべて選ぶ（⌘A）", true).on_mouse_down(
+        v.push(menu_item("m-all", "すべて選択（⌘A）", true).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
@@ -1397,14 +1397,19 @@ impl Render for Explorer {
                     .bg(theme::panel())
                     .child(div().w(px(5.)).h(px(20.)).rounded_sm().bg(rgb(self.color)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Explorer"))
+                    // 高さの決まった 1 行なので、長いパス・案内は … で切る（右の「読み直す」を押し出さない）
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_color(theme::dim())
                             .child(short_path(&self.root.display().to_string())),
                     )
                     .when(self.following, |d| {
                         d.child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .text_color(theme::dim())
                                 .child("Project の「Explorer」で開く場所が切り替わります"),

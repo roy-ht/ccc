@@ -55,21 +55,21 @@ ccc-sessions sync --host container-dev-host --profile max_plan   # 手動で全�
 
 ## メモリ（CLAUDE.md / memory / rules）
 
-メモリは内容ハッシュで重複排除されたバージョン付きで保存される（変化時だけ新版）。
+メモリは内容ハッシュで重複排除されたバージョン付きで保存される（変化時だけ新しいバージョン）。
 
 ```sh
-ccc-sessions memory list                          # 最新版の一覧（U=user / P=project、版数 vN）
+ccc-sessions memory list                          # 最新バージョンの一覧（U=user / P=project、バージョン番号 vN）
 ccc-sessions memory list --scope user --json      # scope/project/profile で絞る
-ccc-sessions memory show CLAUDE.md --profile max_plan          # 最新版の内容を表示
-ccc-sessions memory show <rel_path> --version <hash8>          # 特定版（content-hash 前方一致）
-ccc-sessions memory diff <rel_path> --profile max_plan         # 直近2版の行差分
+ccc-sessions memory show CLAUDE.md --profile max_plan          # 最新バージョンの内容を表示
+ccc-sessions memory show <rel_path> --version <hash8>          # 特定のバージョン（content-hash 前方一致）
+ccc-sessions memory diff <rel_path> --profile max_plan         # 直近 2 バージョンの行差分
 ccc-sessions memory restore <rel_path> --profile max_plan      # 復元（確認のみ。実行は --yes）
 ccc-sessions memory restore <rel_path> --profile max_plan --version <hash8> --yes
 ```
 
 - `rel_path` は CLAUDE_CONFIG_DIR（`~/.ccc/agent_settings/claude/<profile>/`）からの相対パス。
   同名ファイルが複数プロファイルに存在する場合は `--profile` が必須。
-- `restore` は過去版を CLAUDE_CONFIG_DIR に書き戻す。**上書き前に現状を自動でスナップショット**
+- `restore` は過去のバージョンを CLAUDE_CONFIG_DIR に書き戻す。**上書き前に現状を自動でスナップショット**
   するため、巻き戻し前の内容も archive に残る（`.bak` ファイルは作らない）。
 - 自動マージ（双方向同期）は v0.4 では行わない。手動復元のみ。
 

@@ -56,7 +56,7 @@ fn should_terminate(system: bool) -> bool {
     let running = crate::ui::workspace::running_agents();
     let ok = match crate::ui::workspace::quit_all_message(&running) {
         None => true,
-        Some((title, detail)) => crate::tray::confirm(&title, &detail, "すべて終了", "やめる"),
+        Some((title, detail)) => crate::tray::confirm(&title, &detail, "すべて終了", "キャンセル"),
     };
     if ok {
         MODE.store(ALL, Ordering::SeqCst);
