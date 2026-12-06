@@ -59,7 +59,7 @@ impl BoardApp {
         };
         let scoped: Vec<&Epic> = self.epics.iter().filter(|t| self.in_scope(t)).collect();
         let empty = scoped.is_empty();
-        // 人の手が要るものを上に置く。どのまとまりの中も新しい順。終わったものも全部出し、20 件ずつページに分ける
+        // 人の手が要るものを上に置く。どのまとまりの中も番号の大きい順。終わったものも全部出し、20 件ずつページに分ける
         let groups = board_groups(&scoped, needs_someone);
         let total: usize = groups.iter().map(Vec::len).sum();
         let (page, pages) = page_range(total, self.board_page, BOARD_PAGE_SIZE);
@@ -882,7 +882,9 @@ pub(super) const SUMMARY_LIMIT: usize = 5;
 pub(super) const BOARD_PAGE_SIZE: usize = 20;
 
 /// サマリーに出す Epic: 人の手が要るもの（要判断・確認待ち・レビュー依頼）・実行中・待機・終わったものの順、
-/// 同じ順位の中は新しい順にし、先頭の [`SUMMARY_LIMIT`] 件。`in_review` はレビュー依頼が開いているか。
+/// 同じ順位の中は Epic の番号の大きい（新しく作った）順にし、先頭の [`SUMMARY_LIMIT`] 件。
+/// 更新の時刻では並べない（ブランチの自動の片付けなどの記録で、閉じた古い Epic が上に来ないように）。
+/// `in_review` はレビュー依頼が開いているか。
 pub(super) fn summary_epics(
     mut epics: Vec<&Epic>,
     in_review: impl Fn(&Epic) -> bool,
@@ -896,14 +898,15 @@ pub(super) fn summary_epics(
                 EpicState::Running => 1,
                 _ => 2,
             },
-            std::cmp::Reverse(t.updated_at),
+            std::cmp::Reverse(t.id),
         )
     });
     epics.truncate(SUMMARY_LIMIT);
     epics
 }
 
-/// Project のページのまとまり（人の手が要るもの・実行中・待機・終わったもの）。どのまとまりの中も新しい順。
+/// Project のページのまとまり（人の手が要るもの・実行中・待機・終わったもの）。どのまとまりの中も
+/// Epic の番号の大きい順（更新の時刻では並べない。[`summary_epics`] と同じ）。
 /// 終わったものは期間で切らず全部入れる。`needs_someone` は人の手が要るか。
 pub(super) fn board_groups<'a>(
     epics: &[&'a Epic],
@@ -925,7 +928,7 @@ pub(super) fn board_groups<'a>(
         g[i].push(t);
     }
     for v in &mut g {
-        v.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+        v.sort_by_key(|t| std::cmp::Reverse(t.id));
     }
     g
 }
@@ -949,7 +952,8 @@ mod tests {
         e
     }
 
-    /// サマリーは終わったものも入れて最大 5 件。人の手が要るもの・実行中・待機・終わったものの順で、同じ順位は新しい順
+    /// サマリーは終わったものも入れて最大 5 件。人の手が要るもの・実行中・待機・終わったものの順で、
+    /// 同じ順位は番号の大きい順（更新の時刻には左右されない）
     #[test]
     fn summary_shows_up_to_five_including_finished() {
         let v = [
@@ -965,7 +969,7 @@ mod tests {
             .iter()
             .map(|e| e.id)
             .collect();
-        assert_eq!(got, vec![5, 2, 4, 3, 6]);
+        assert_eq!(got, vec![5, 2, 4, 7, 6]);
         // 5 件以下なら全部
         let got = summary_epics(v[..2].iter().collect(), |_| false);
         assert_eq!(got.len(), 2);
@@ -989,10 +993,68 @@ mod tests {
         assert_eq!(g[0].iter().map(|e| e.id).collect::<Vec<_>>(), vec![44]);
         assert_eq!(g.iter().map(Vec::len).sum::<usize>(), 45);
         assert_eq!(g[3].len(), 15, "終わったものは全部");
-        assert_eq!(g[3][0].id, 45, "新しい順");
+        assert_eq!(g[3][0].id, 45, "番号の大きい順");
         assert_eq!(page_range(45, 0, BOARD_PAGE_SIZE), (0, 3));
         assert_eq!(page_range(45, 9, BOARD_PAGE_SIZE), (2, 3), "範囲に収める");
         assert_eq!(page_range(0, 0, BOARD_PAGE_SIZE), (0, 1));
         assert_eq!(page_range(20, 1, BOARD_PAGE_SIZE), (0, 1));
+    }
+
+    /// ブランチ・worktree の自動の片付けの記録（Epic のやり取りに残る知らせ）で、閉じた古い Epic の更新の時刻が
+    /// 新しくなっても、サマリー・Project のページの並びは動かない
+    #[test]
+    fn branch_cleanup_record_does_not_move_closed_epics() {
+        let b = Board::open_in_memory().unwrap();
+        let ids: Vec<i64> = (1..=4)
+            .map(|i| {
+                b.create_epic(&NewEpic::new(format!("e{i}"), "g"))
+                    .unwrap()
+                    .id
+            })
+            .collect();
+        for &id in &ids[..3] {
+            b.set_epic_state(id, EpicState::Done).unwrap();
+        }
+        b.set_epic_state(ids[3], EpicState::Running).unwrap();
+        let order = |b: &Board| {
+            let epics = b.list_epics().unwrap();
+            let refs: Vec<&Epic> = epics.iter().collect();
+            let summary: Vec<i64> = summary_epics(refs.clone(), |_| false)
+                .iter()
+                .map(|e| e.id)
+                .collect();
+            let groups: Vec<Vec<i64>> = board_groups(&refs, |_| false)
+                .iter()
+                .map(|g| g.iter().map(|e| e.id).collect())
+                .collect();
+            (summary, groups)
+        };
+        let before = order(&b);
+        assert_eq!(before.0, vec![ids[3], ids[2], ids[1], ids[0]]);
+        // いちばん古い閉じた Epic のブランチを片付けたことにして、見回りの記録を書く
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let out = crate::branch_cleanup::Outcome {
+            removed: vec![crate::branch_cleanup::Removed {
+                epic_id: Some(ids[0]),
+                title: "e1".into(),
+                repo: "/repo".into(),
+                branch: "ccc/x/epic-1".into(),
+                head: "0123abc".into(),
+                worktree: Some("/wt/epic-1".into()),
+                cleaned: vec![],
+            }],
+            ..Default::default()
+        };
+        crate::branch_cleanup::record(&b, &out);
+        b.set_branch_removed(ids[0], "0123abc").unwrap();
+        let after = b.list_epics().unwrap();
+        let e1 = after.iter().find(|e| e.id == ids[0]).unwrap();
+        assert!(
+            after
+                .iter()
+                .all(|e| e.id == ids[0] || e.updated_at <= e1.updated_at),
+            "記録で更新の時刻が新しくなる（それでも並びは動かないことを確かめる）"
+        );
+        assert_eq!(order(&b), before);
     }
 }
