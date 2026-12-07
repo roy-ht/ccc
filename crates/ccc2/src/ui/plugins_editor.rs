@@ -404,8 +404,10 @@ impl PluginsEditor {
         self.ok(format!("marketplace「{src}」を追加しています…"));
         self.mkt_source.update(cx, |t, cx| t.clear(cx));
         std::thread::spawn(move || {
-            let _ = std::fs::create_dir_all(ccc2_board::plugins::store_dir(&root));
+            let _ = ccc2_perm::create_dir_all(ccc2_board::plugins::store_dir(&root));
             let out = crate::plugins::store_marketplace_add_command(&root, &src).output();
+            // claude が umask のまま書いたものを閉じる
+            ccc2_perm::restrict_tree(&ccc2_board::plugins::store_dir(&root));
             bg.lock().unwrap().push(match out {
                 Ok(o) if o.status.success() => {
                     (true, format!("marketplace「{src}」を追加しました"))

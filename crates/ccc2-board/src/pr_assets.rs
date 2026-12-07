@@ -277,10 +277,10 @@ impl Board {
         let dst = self.asset_path(&a)?;
         if !dst.exists() {
             let dir = self.assets_dir()?;
-            std::fs::create_dir_all(&dir)
+            ccc2_perm::create_dir_all(&dir)
                 .map_err(|e| Error::Invalid(format!("画像の写しの場所を作れません（{e}）")))?;
             let tmp = dir.join(format!(".{}.tmp", a.sha256));
-            std::fs::write(&tmp, &bytes)
+            ccc2_perm::write(&tmp, &bytes)
                 .and_then(|_| std::fs::rename(&tmp, &dst))
                 .map_err(|e| Error::Invalid(format!("画像を写せません（{e}）")))?;
         }

@@ -341,17 +341,13 @@ pub fn ensure_running(paths: &Paths, account: &Account) -> Result<State, String>
         return Ok(s);
     }
     let dir = ccc2_gateway::dir_of(&paths.dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    ccc2_perm::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let log_path = dir.join("gateway.log");
     // 大きくなった記録は捨てる（中身は道具の名前と成否だけ）
     if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
         let _ = std::fs::remove_file(&log_path);
     }
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .map_err(|e| e.to_string())?;
+    let log = ccc2_perm::append(&log_path).map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(crate::launch::self_exe());
     cmd.args(["gateway", "serve", "--account", &account.id])
         .stdin(std::process::Stdio::null())
@@ -395,8 +391,8 @@ pub fn ensure_running(paths: &Paths, account: &Account) -> Result<State, String>
 fn lock(paths: &Paths) -> Result<std::fs::File, String> {
     use std::os::unix::io::AsRawFd;
     let dir = ccc2_gateway::dir_of(&paths.dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let f = std::fs::OpenOptions::new()
+    ccc2_perm::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let f = ccc2_perm::options()
         .create(true)
         .truncate(false)
         .write(true)

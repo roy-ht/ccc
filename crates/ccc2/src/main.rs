@@ -48,6 +48,8 @@ fn main() {
         std::process::exit(code);
     }
     record_panics();
+    // ~/.ccc2 の下の今あるものを、本人だけが読める権限に直す（docs/ccc2-file-permissions.md）
+    restrict_data_root();
     launch::import_login_env();
     // 設定で PATH に足すディレクトリを、ccc2 が起動するもの（実行基盤・git など）に効かせる
     search_path::init();
@@ -184,6 +186,46 @@ fn main() {
 
 /// panic の内容を `~/.ccc2/logs/panic.log` に足す（所有者だけが読める）。
 /// Finder から起動すると標準エラーは捨てられ、落ちた理由が残らないため。
+/// 起動のときに 1 回、データの場所（~/.ccc2）の権限を直す。
+/// 中身を守る門になる `~/.ccc2`・`accounts`・`accounts/<ID>` はすぐに閉じ、残り（claude の会話の記録など数の多いもの）は
+/// 画面を止めないよう別のスレッドで直す。直したもの・直せなかったものは `logs/permissions.log` に残す。
+fn restrict_data_root() {
+    let root = config::root();
+    let accounts = root.join("accounts");
+    let mut gates = vec![root.clone(), accounts.clone()];
+    if let Ok(rd) = std::fs::read_dir(&accounts) {
+        gates.extend(rd.flatten().map(|e| e.path()));
+    }
+    for g in &gates {
+        let _ = ccc2_perm::restrict(g);
+    }
+    std::thread::spawn(move || {
+        let r = ccc2_perm::sweep_data_root(&root);
+        if r.changed == 0 && r.error_count == 0 {
+            return;
+        }
+        let dir = root.join("logs");
+        if ccc2_perm::create_dir_all(&dir).is_err() {
+            return;
+        }
+        if let Ok(mut f) = ccc2_perm::append(dir.join("permissions.log")) {
+            use std::io::Write;
+            let _ = writeln!(
+                f,
+                "{} 権限を直しました: 変えた {} 件 / 見た {} 件 / 直せなかった {} 件{}",
+                ccc2_board::now_ms(),
+                r.changed,
+                r.seen,
+                r.error_count,
+                r.errors
+                    .iter()
+                    .map(|e| format!("\n  {e}"))
+                    .collect::<String>()
+            );
+        }
+    });
+}
+
 fn record_panics() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

@@ -191,12 +191,10 @@ pub fn start_agent(
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     if let Some(d) = log.parent() {
-        std::fs::create_dir_all(d)?;
+        ccc2_perm::create_dir_all(d)?;
     }
-    let f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)?;
+    // 記録は ~/.ccc2/logs の下に置く。本人だけが読める権限にする
+    let f = ccc2_perm::append(log)?;
     let mut c = Command::new(exe);
     c.args(["agent", "start"])
         .stdin(Stdio::null())

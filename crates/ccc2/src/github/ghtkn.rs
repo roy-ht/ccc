@@ -363,7 +363,7 @@ fn start_agent(now: i64) {
             g.agent = AgentState::Locked { initialized: true };
             g.unlock_wanted = true;
             g.unlock_dismissed = false;
-            let _ = std::fs::write(
+            let _ = ccc2_perm::write(
                 state_file(),
                 serde_json::to_string(&Started { pid, at: now }).unwrap_or_default(),
             );

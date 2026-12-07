@@ -7,6 +7,7 @@ members = [
     "crates/ccc2-gateway",
     "crates/ccc2-github",
     "crates/ccc2-mcp",
+    "crates/ccc2-perm",
     "crates/ccc2-relay",
     "crates/ccc2-rt",
     "crates/ccc2-runtime",

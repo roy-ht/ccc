@@ -1,0 +1,17 @@
+[package]
+name = "ccc2-perm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# ccc2 のデータの場所（~/.ccc2）に作るファイル・ディレクトリを、本人だけが読める権限（0600/0700）にする道具。
+# ccc2 本体・ccc2-mcp・中継・実行基盤が共有する（依存は libc だけ）
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

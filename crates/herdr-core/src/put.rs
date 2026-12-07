@@ -65,7 +65,7 @@ fn clean(name: &str) -> String {
 /// Writes `bytes` as `name` (or `name-2.ext`, ... when taken) beside terminal `id`.
 pub fn stage(state: &Path, id: u32, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let dir = dir(state, id);
-    std::fs::create_dir_all(&dir)?;
+    crate::platform::private_dir(&dir)?;
     let name = clean(name);
     let (stem, ext) = match name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) {
         Some((stem, ext)) => (stem.to_string(), format!(".{ext}")),
@@ -77,7 +77,7 @@ pub fn stage(state: &Path, id: u32, name: &str, bytes: &[u8]) -> std::io::Result
         } else {
             format!("{stem}-{n}{ext}")
         });
-        match std::fs::OpenOptions::new()
+        match crate::platform::private_file()
             .write(true)
             .create_new(true)
             .open(&path)

@@ -236,10 +236,10 @@ fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> 
     let keep = |rel: &str, body: &[u8], synced: &mut Synced| -> Result<(), String> {
         let dst = save_dir.join(rel);
         let saved = match dst.parent() {
-            Some(d) => std::fs::create_dir_all(d),
+            Some(d) => ccc2_perm::create_dir_all(d),
             None => Ok(()),
         }
-        .and_then(|_| std::fs::write(&dst, body));
+        .and_then(|_| ccc2_perm::write(&dst, body));
         if let Err(e) = saved {
             return Err(format!(
                 "書き換えられた {rel} を {} に残せませんでした（戻さずに止めました）: {e}",
@@ -264,7 +264,7 @@ fn sync_with(paths: &Paths, exe: &str, peers: &Peers) -> Result<Synced, String> 
             keep(rel, now, &mut synced)?;
         }
         if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            ccc2_perm::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         write_atomic(&path, body).map_err(|e| format!("{}: {e}", path.display()))?;
     }
@@ -425,10 +425,12 @@ fn write_atomic(path: &Path, body: &[u8]) -> std::io::Result<()> {
             .map(|e| format!("{}.", e.to_string_lossy()))
             .unwrap_or_default()
     ));
-    std::fs::write(&tmp, body)?;
-    // 元のファイルの権限を引き継ぐ（.claude.json は本人だけが読める）
+    // 新しく作るものは 0600。元のファイルがあれば本人の分の権限（実行など）を引き継ぎ、group・other の分は外す
+    ccc2_perm::write(&tmp, body)?;
     if let Ok(m) = std::fs::metadata(path) {
-        std::fs::set_permissions(&tmp, m.permissions())?;
+        use std::os::unix::fs::PermissionsExt;
+        let mode = m.permissions().mode() & 0o700;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode | 0o600))?;
     }
     std::fs::rename(tmp, path)
 }

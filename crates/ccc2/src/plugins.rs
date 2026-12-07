@@ -35,7 +35,7 @@ impl Account<'_> {
 
 /// ディレクトリを写す（シンボリックリンクはリンクのまま）。
 pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
+    ccc2_perm::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;
         let src = e.path();
@@ -47,6 +47,8 @@ pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
             copy_tree(&src, &dst)?;
         } else {
             std::fs::copy(&src, &dst)?;
+            // 写しは元の権限を引き継ぐので、group・other の分を外す（本人の実行の権限は残す）
+            ccc2_perm::restrict(&dst)?;
         }
     }
     Ok(())
@@ -119,8 +121,11 @@ fn run(mut cmd: Command) -> Result<(), String> {
 
 /// store の marketplace から入れ、store の installed_plugins.json から本体の場所を得る。
 fn store_install(root: &Path, c: &Candidate) -> Result<(PathBuf, String, Option<String>), String> {
-    std::fs::create_dir_all(store_dir(root)).map_err(|e| e.to_string())?;
-    run(store_install_command(root, &c.key()))?;
+    ccc2_perm::create_dir_all(store_dir(root)).map_err(|e| e.to_string())?;
+    let ran = run(store_install_command(root, &c.key()));
+    // claude が umask のまま書いたものを閉じる
+    ccc2_perm::restrict_tree(&store_dir(root));
+    ran?;
     source::installed_in(&store_dir(root))
         .into_iter()
         .find(|(n, m, ..)| *n == c.name && *m == c.marketplace)

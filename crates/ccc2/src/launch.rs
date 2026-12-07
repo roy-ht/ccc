@@ -146,7 +146,7 @@ pub fn sibling_bin(name: &str, env: &str) -> PathBuf {
 
 fn mcp_config(paths: &Paths, agent: &str, args: Vec<String>) -> std::io::Result<PathBuf> {
     let dir = paths.mcp_dir();
-    std::fs::create_dir_all(&dir)?;
+    ccc2_perm::create_dir_all(&dir)?;
     let path = dir.join(format!("{agent}.json"));
     let cfg = json!({
         "mcpServers": {
@@ -157,7 +157,7 @@ fn mcp_config(paths: &Paths, agent: &str, args: Vec<String>) -> std::io::Result<
             }
         }
     });
-    std::fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap())?;
+    ccc2_perm::write(&path, serde_json::to_string_pretty(&cfg).unwrap())?;
     Ok(path)
 }
 
@@ -305,7 +305,7 @@ fn mcp_args(account: &Account, paths: &Paths, ccc2: PathBuf) -> Vec<String> {
     let direct = paths.mcp_dir().join("profile-direct.json");
     match ccc2_board::plugins::gateway::profile_direct(&paths.dir) {
         Some(d) => {
-            if std::fs::write(&direct, serde_json::to_string_pretty(&d).unwrap()).is_ok() {
+            if ccc2_perm::write(&direct, serde_json::to_string_pretty(&d).unwrap()).is_ok() {
                 v.push(direct.display().to_string());
             }
         }
@@ -578,7 +578,7 @@ pub fn main_cwd(account: &Account, paths: &Paths) -> String {
         return c.clone();
     }
     let d = paths.main_dir();
-    let _ = std::fs::create_dir_all(&d);
+    let _ = ccc2_perm::create_dir_all(&d);
     d.display().to_string()
 }
 
@@ -600,7 +600,7 @@ pub fn login(account: &Account, paths: &Paths) -> RunRequest {
     argv.extend(["auth".into(), "login".into()]);
     argv.extend(account.login_args.iter().cloned());
     let dir = paths.main_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = ccc2_perm::create_dir_all(&dir);
     let mut req = base_request(
         account,
         paths,

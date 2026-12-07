@@ -446,6 +446,11 @@ pub fn endpoints(_state: &Path) -> (PathBuf, String) {
     (PathBuf::from(r"\\.\pipe\"), format!("herdr-core-{user}-"))
 }
 
+/// Options for a file only this user can read (ACLs of the folder apply on Windows).
+pub fn private_file() -> std::fs::OpenOptions {
+    std::fs::OpenOptions::new()
+}
+
 pub fn private_dir(path: &Path) -> io::Result<()> {
     if path.as_os_str().to_string_lossy().starts_with(r"\\.\pipe") {
         return Ok(());

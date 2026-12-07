@@ -161,8 +161,15 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
     let token = crate::sweep::token();
     let dir = tokens_dir(&core.paths.state);
     let file = dir.join(&token);
-    std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(&file, b""))
+    crate::platform::private_dir(&dir)
+        .and_then(|()| {
+            crate::platform::private_file()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&file)
+                .map(drop)
+        })
         .map_err(|e| RpcError::internal(format!("cannot note the exec: {e}")))?;
     let mut cmd = tokio::process::Command::new(&argv[0]);
     #[cfg(windows)]

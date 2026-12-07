@@ -55,7 +55,7 @@ fn shadow(
     with_mcp: bool,
     gw: Option<&str>,
 ) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
+    ccc2_perm::create_dir_all(dst)?;
     let m = manifest(src);
     let has_manifest = src.join(".claude-plugin").join("plugin.json").is_file();
     let rewrite = !has_manifest || m.get("mcpServers").is_some();
@@ -68,7 +68,7 @@ fn shadow(
         std::os::unix::fs::symlink(e.path(), dst.join(&n))?;
     }
     if rewrite {
-        std::fs::create_dir_all(dst.join(".claude-plugin"))?;
+        ccc2_perm::create_dir_all(dst.join(".claude-plugin"))?;
         if let Ok(rd) = std::fs::read_dir(src.join(".claude-plugin")) {
             for e in rd.flatten() {
                 if e.file_name() != "plugin.json" {
@@ -88,7 +88,7 @@ fn shadow(
         // 写しのディレクトリの名前はバージョンなので、名前を書いておく（plugin.json が無い plugin は元のディレクトリの名前）
         o.entry("name")
             .or_insert_with(|| Value::String(name.to_string()));
-        std::fs::write(
+        ccc2_perm::write(
             dst.join(".claude-plugin").join("plugin.json"),
             serde_json::to_string_pretty(&m).unwrap(),
         )?;
@@ -100,7 +100,7 @@ fn shadow(
             defs = super::gateway::to_gateway(account, name, &defs);
         }
         if !defs.is_empty() {
-            std::fs::write(
+            ccc2_perm::write(
                 dst.join(".mcp.json"),
                 serde_json::to_string_pretty(&json!({ "mcpServers": defs })).unwrap(),
             )?;
@@ -219,8 +219,8 @@ fn account_plugin(
     name: &str,
     mcp: &serde_json::Map<String, Value>,
 ) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst.join(".claude-plugin"))?;
-    std::fs::write(
+    ccc2_perm::create_dir_all(dst.join(".claude-plugin"))?;
+    ccc2_perm::write(
         dst.join(".claude-plugin").join("plugin.json"),
         serde_json::to_string_pretty(&json!({
             "name": name,
@@ -229,7 +229,7 @@ fn account_plugin(
         }))
         .unwrap(),
     )?;
-    std::fs::write(
+    ccc2_perm::write(
         dst.join(".mcp.json"),
         serde_json::to_string_pretty(&json!({ "mcpServers": mcp })).unwrap(),
     )

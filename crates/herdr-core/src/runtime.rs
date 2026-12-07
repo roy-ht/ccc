@@ -173,7 +173,7 @@ impl Core {
             }
             Default::default()
         });
-        std::fs::create_dir_all(paths.state.join("screens"))?;
+        crate::platform::private_dir(&paths.state.join("screens"))?;
         let machines = read_state(&paths.state.join("machines.json"))?;
         let peers = read_state(&paths.state.join("peers.json"))?;
         let (jobs, jobs_rx) = tokio::sync::mpsc::unbounded_channel();

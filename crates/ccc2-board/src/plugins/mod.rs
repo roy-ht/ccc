@@ -183,7 +183,7 @@ impl Catalog {
 
     pub fn save(&self, root: &Path) -> Result<(), String> {
         let p = catalog_path(root);
-        std::fs::create_dir_all(plugins_root(root)).map_err(|e| e.to_string())?;
+        ccc2_perm::create_dir_all(plugins_root(root)).map_err(|e| e.to_string())?;
         write_atomic(&p, &(serde_json::to_string_pretty(self).unwrap() + "\n"))
             .map_err(|e| format!("{} に書けません: {e}", p.display()))
     }
@@ -249,7 +249,7 @@ impl Selection {
     pub fn save(&self, account_dir: &Path) -> Result<(), String> {
         let p = selection_path(account_dir);
         if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            ccc2_perm::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let v = serde_json::json!({
             "note": "このアカウントで使う plugin。ccc2 の画面で変える（手で書き換えてもよいが、エージェントは書けない）",

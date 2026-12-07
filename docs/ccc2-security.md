@@ -233,3 +233,5 @@ export しておけば ccc2 が取り込む）が、設定のほうが起動の�
   切り離した子として起動しうる（launchd は使わない）。unlock は pty の中の `ghtkn agent unlock` にパスフレーズを書く（osascript は使わない）。
   push のときだけ、git に一時の credential helper（ccc2 自身を pipe 経由で）を渡す（1.5）
 - 署名: 今は ad-hoc（Apple の証明書は無い）。Developer ID で署名・公証すれば、署名が無効という印は消える
+- データの権限: `~/.ccc2` の下（会話・Task Board・画面のログなど）は本人だけが読める（ファイル 0600・ディレクトリ 0700）。
+  起動のときに今あるものも直す（worktree の中と利用者のリポジトリは変えない）。`docs/ccc2-file-permissions.md`

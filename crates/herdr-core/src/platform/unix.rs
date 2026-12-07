@@ -50,7 +50,13 @@ pub fn merge_env(
 }
 
 pub fn listen(path: &Path) -> io::Result<Listener> {
-    Listener::bind(path)
+    let listener = Listener::bind(path)?;
+    // bind follows the umask; only this user connects (ccc2)
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(listener)
 }
 
 pub type AsyncRead = tokio::net::unix::OwnedReadHalf;
@@ -64,6 +70,11 @@ impl AsyncListener {
     pub fn bind(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
         let _ = std::fs::remove_file(path);
         let listener = std::os::unix::net::UnixListener::bind(path)?;
+        // bind follows the umask; only this user connects (ccc2)
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
         listener.set_nonblocking(true)?;
         Ok(listener)
     }
@@ -122,6 +133,15 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(path)
+}
+
+/// Options for a file only this user can read (0600 when it is created).
+/// ccc2: the state, logs and sockets hold agent screens and conversations.
+pub fn private_file() -> std::fs::OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut o = std::fs::OpenOptions::new();
+    o.mode(0o600);
+    o
 }
 
 /// Takes the lock on `file` unless someone else holds it.
@@ -356,6 +376,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// ccc2: sockets, state files and logs are for this user only.
+    #[test]
+    fn sockets_and_private_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("private");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let a = d.join("a.sock");
+        let _l = listen(&a).unwrap();
+        assert_eq!(mode(&a), 0o600);
+        let b = d.join("b.sock");
+        let _m = AsyncListener::bind(&b).unwrap();
+        assert_eq!(mode(&b), 0o600);
+        let f = d.join("core.log");
+        private_file().create(true).append(true).open(&f).unwrap();
+        assert_eq!(mode(&f), 0o600);
+        let s = d.join("state.json");
+        crate::paths::write_atomic(&s, b"{}").unwrap();
+        assert_eq!(mode(&s), 0o600);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn assert_socket_gone(mut live: impl FnMut() -> bool) {

@@ -803,4 +803,6 @@ Project の編集の「GitHub 連携」で段階ごとに入れたときだけ�
   ccc2 が画面から見つけて「確認待ち」にし、人間と Main session に知らせる（[ccc2-trust-prompts.md](ccc2-trust-prompts.md)）
 - ccc2 を起動したシェルの環境変数は、ほぼそのままエージェントに引き継ぐ。ただし `CLAUDE*` / `ANTHROPIC_*` / `TMUX` などは除く
   （claude の認証や接続先はアカウントの設定で決めるため）。実行基盤が既に動いているときは、実行基盤を止めて起動し直すと反映される
+- `~/.ccc2` の下（会話・Task Board・画面のログなど）は本人だけが読める権限（0600/0700）で作り、起動のときに今あるものも直す
+  （worktree の中は変えない。[ccc2-file-permissions.md](ccc2-file-permissions.md)）
 - まだできないこと: リモートのホストでの実行、設定の同期（[specs/ccc2/overview.md](../specs/ccc2/overview.md) の進め方を参照）

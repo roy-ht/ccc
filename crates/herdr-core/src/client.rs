@@ -234,7 +234,7 @@ pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Resul
     if platform::spawn_core_job(&mut cmd, &log) {
         return Ok(());
     }
-    let log = std::fs::OpenOptions::new()
+    let log = platform::private_file()
         .create(true)
         .append(true)
         .open(log)?;

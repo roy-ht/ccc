@@ -88,7 +88,16 @@ pub fn read_state<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
+    // State holds screens and conversations: only this user reads it (ccc2)
+    {
+        use std::io::Write;
+        crate::platform::private_file()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?
+            .write_all(bytes)?;
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .open(&tmp)?

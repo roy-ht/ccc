@@ -514,8 +514,8 @@ impl Orchestrator {
         let name = t.agent.clone().unwrap_or_else(|| t.agent_name());
         if let Ok(text) = c.read(&name, 2000) {
             let dir = self.paths.logs();
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(self.paths.screen_log(t.id), text);
+            let _ = ccc2_perm::create_dir_all(&dir);
+            let _ = ccc2_perm::write(self.paths.screen_log(t.id), text);
         }
     }
 

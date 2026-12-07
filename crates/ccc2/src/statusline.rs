@@ -111,7 +111,7 @@ pub fn command() -> i32 {
         return 0;
     };
     if let Some(d) = path.parent() {
-        let _ = std::fs::create_dir_all(d);
+        let _ = ccc2_perm::create_dir_all(d);
     }
     let _ = crate::config::write_atomic(&path, &s);
     0

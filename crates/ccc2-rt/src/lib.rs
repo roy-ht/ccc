@@ -93,11 +93,17 @@ impl Runtime {
         {
             return Ok(c);
         }
-        std::fs::create_dir_all(self.home.join("state")).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(self.home.join("config")).map_err(|e| e.to_string())?;
+        // 実行基盤の状態（画面・会話の写しを含む）は本人だけが読める権限にする
+        ccc2_perm::create_dir_all(self.home.join("state")).map_err(|e| e.to_string())?;
+        ccc2_perm::create_dir_all(self.home.join("config")).map_err(|e| e.to_string())?;
         // 出力はパイプで受けない。起動された常駐プロセスがパイプを引き継ぐと、終わりが来ずに待ち続けるため
         let log_path = self.home.join("start.log");
-        let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
+        let log = ccc2_perm::options()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&log_path)
+            .map_err(|e| e.to_string())?;
         let status = self
             .command()
             .args(["server", "start"])

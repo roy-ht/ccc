@@ -9,6 +9,7 @@ publish.workspace = true
 # 通信そのもの（HTTPS）は持たない。`Transport` を ccc2 本体（GUI のプロセス）が渡す。
 # エージェントの MCP の道具（ccc2-mcp）からは使わない（トークンを扱うのは ccc2 本体だけ）
 [dependencies]
+ccc2-perm = { path = "../ccc2-perm" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"

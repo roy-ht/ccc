@@ -476,7 +476,7 @@ impl Settings {
                                 "claude の設定（profile）を開く",
                                 theme::dim(),
                                 cx.listener(move |_, _, _, _| {
-                                    let _ = std::fs::create_dir_all(&profile);
+                                    let _ = ccc2_perm::create_dir_all(&profile);
                                     let _ =
                                         std::process::Command::new("open").arg(&profile).spawn();
                                 }),

@@ -114,7 +114,8 @@ pub fn open_account(id: &str, cx: &mut App) -> Result<(), String> {
         account.level = l;
     }
     let paths = Paths::for_account(&account.id);
-    std::fs::create_dir_all(&paths.dir).map_err(|e| format!("{}: {e}", paths.dir.display()))?;
+    ccc2_perm::create_private_dir(&paths.dir)
+        .map_err(|e| format!("{}: {e}", paths.dir.display()))?;
     // 同じアカウントを別の ccc2 で開くと、エージェントの起動や送信が二重になる
     let lock = config::lock_account(&paths)?;
     let rt_bin = ccc2_rt::find_runtime_bin().ok_or_else(|| {

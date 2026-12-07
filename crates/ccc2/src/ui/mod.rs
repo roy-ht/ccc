@@ -334,9 +334,9 @@ pub mod theme {
         set_mode(m);
         let f = file();
         if let Some(dir) = f.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = ccc2_perm::create_dir_all(dir);
         }
-        let _ = std::fs::write(f, m.as_str());
+        let _ = ccc2_perm::write(f, m.as_str());
         cx.refresh_windows();
     }
 

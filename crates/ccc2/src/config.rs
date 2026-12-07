@@ -513,7 +513,7 @@ impl Config {
     /// 指定した場所へ保存する。
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
+            ccc2_perm::create_dir_all(d)?;
         }
         write_atomic(path, &serde_json::to_string_pretty(self).unwrap())
     }
@@ -700,7 +700,7 @@ impl Paths {
 
 /// アカウントの印を取る（プロセスが終わるまで持ち続ける）。既に誰かが持っていれば Err。
 pub fn lock_account(paths: &Paths) -> Result<std::fs::File, String> {
-    let f = std::fs::OpenOptions::new()
+    let f = ccc2_perm::options()
         .create(true)
         .truncate(false)
         .write(true)

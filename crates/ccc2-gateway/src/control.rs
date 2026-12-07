@@ -31,7 +31,7 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let _ = std::fs::remove_file(path);
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+        ccc2_perm::create_dir_all(d)?;
     }
     let l = tokio::net::UnixListener::bind(path)?;
     {

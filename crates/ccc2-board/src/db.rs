@@ -42,12 +42,15 @@ pub(crate) fn open_file<T>(
     init: impl Fn(Connection) -> Result<T>,
 ) -> Result<T> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
+        ccc2_perm::create_dir_all(dir)
             .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
     }
     if let Some(first) = set_aside_before {
         set_aside_old(path, first)?;
     }
+    // 本体を 0600 で用意する（SQLite は -wal・-shm を本体と同じ権限で作る）。docs/ccc2-file-permissions.md
+    ccc2_perm::prepare_sqlite(path)
+        .map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?;
     retry_locked(|| init(Connection::open(path)?))
 }
 

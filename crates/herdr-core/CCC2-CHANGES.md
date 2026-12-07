@@ -26,3 +26,7 @@
   全画面のアプリは画面の行から数える。ghostty-vt に `Terminal::cursor` / `cursor_in_text` を足した
 - `terminal.read` の `styled`（API のみ）: 同じ行に SGR のエスケープを付けたもの（ghostty の VT の書き出し。`Terminal::styled_text`）を `styled` で返す。
   ccc2 の GUI が反転（claude が自前で描くカーソル）を描くため
+- 状態の場所に作るものを本人だけが読める権限にする（`docs/ccc2-file-permissions.md`）。`platform::private_file`（0600 で作る `OpenOptions`）を足し、
+  `paths::write_atomic`・`core.lock`・`core.log`・`holder.log`（`client::spawn_detached`）・exec の印・`put` の置き場所で使う。
+  `screens/`・`put`・exec の印のディレクトリは `private_dir`（0700）で作る。unix socket（core・holder）は bind の直後に 0600 にする。
+  umask は変えない（端末の中のプログラムが引き継ぐため）

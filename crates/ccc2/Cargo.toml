@@ -10,6 +10,7 @@ name = "ccc2"
 path = "src/main.rs"
 
 [dependencies]
+ccc2-perm = { path = "../ccc2-perm" }
 ccc2-board = { path = "../ccc2-board" }
 ccc2-rt = { path = "../ccc2-rt" }
 ccc2-stack = { path = "../ccc2-stack" }
