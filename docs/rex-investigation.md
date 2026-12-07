@@ -332,6 +332,8 @@ ccc2 の実行基盤で、この Epic Agent（Claude Code）の記録を Bash �
 
 #### 案 A（推し 1）: 「取りこぼした」の知らせを受け取り、取り直す
 
+> 2026-12-07: 案 A と案 B は Epic #204 で直した（`docs/ccc2-runtime-missed.md`）。下は直す前の記録。
+
 - **弱い所（確定）**: herdr-core は、ccc2 の出来事の受け取りが遅れると、溜まった分を捨てて method が `missed` の行を 1 つ送る（`crates/herdr-core/src/events.rs:73-78`・`:262-265`、`server.rs:306-309`）。
   ccc2 の `EventStream::next_event` は method が `event` の行しか返さない（`crates/ccc2-rt/src/client.rs:281-293`）。そのため `orchestrator/runtime.rs` の `Event::Missed => self.resync()` は**一度も動かない**。
   取りこぼすと、ccc2 は古い状態（「作業中」のままなど）を持ち続け、切断されるまで気づかない
