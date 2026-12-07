@@ -1217,65 +1217,63 @@ fn main_turn_settles_after_busy_then_idle() {
 }
 
 /// 人間の入力の猶予: 猶予の間は渡さず、同じ宛先の後ろも待つ（順番を入れ替えない）。今すぐ渡す・過ぎたものは渡す
+///
+/// 入れた時刻（created_at）は、Board が入れたときの時計を使わずに決めた値に置き換える。
+/// 前は 1 つ目の時刻だけを基準にしていたため、2 つ目を入れる間にミリ秒が進むと 2 つ目の猶予が 1 ms 遅れて終わり、
+/// 「過ぎたら全部渡す」が時々落ちていた（Epic #206）。
 #[test]
 fn human_inputs_wait_for_the_grace_in_order() {
     use super::notify::deliverable;
+    const T: i64 = 1_000_000;
     let b = Board::open_in_memory().unwrap();
     let first = b.enqueue_human(launch::MAIN, "1 つ目").unwrap();
     let second = b.enqueue_human(launch::MAIN, "2 つ目").unwrap();
     let ccc = b.enqueue(launch::MAIN, "[ccc] 知らせ").unwrap();
     let other = b.enqueue_human("epic-1", "Epic Agent へ").unwrap();
-    let at = b.pending_outbox().unwrap()[0].created_at;
+    // 1 つ目は T、2 つ目以降は 2 秒後に入れたことにする
+    let pending = || {
+        b.pending_outbox()
+            .unwrap()
+            .into_iter()
+            .map(|mut i| {
+                i.created_at = if i.id == first { T } else { T + 2_000 };
+                i
+            })
+            .collect::<Vec<_>>()
+    };
     let ready = |_: &str| true;
     let ids = |v: Vec<OutboxItem>| v.into_iter().map(|i| i.id).collect::<Vec<_>>();
     let held = HashSet::new();
-    let go = |now: i64| {
-        ids(deliverable(
-            b.pending_outbox().unwrap(),
-            &held,
-            &ready,
-            10_000,
-            now,
-        ))
-    };
+    let go = |now: i64| ids(deliverable(pending(), &held, &ready, 10_000, now));
     // 猶予の間: Main 宛は 1 つ目の猶予で止まる（後ろの ccc2 の知らせも追い越さない）。Epic Agent 宛は待たない
-    assert_eq!(go(at + 5_000), [other]);
-    // 過ぎたら古い順に渡す
-    assert_eq!(go(at + 10_000), [first, second, ccc, other]);
+    assert_eq!(go(T + 5_000), [other]);
+    // 1 つ目の猶予だけ過ぎた: 1 つ目は渡し、2 つ目の猶予で止まる（後ろの知らせは追い越さない）
+    assert_eq!(go(T + 10_000), [first, other]);
+    assert_eq!(go(T + 11_999), [first, other]);
+    // すべて過ぎたら古い順に渡す
+    assert_eq!(go(T + 12_000), [first, second, ccc, other]);
     // 「今すぐ渡す」は猶予の間でも渡す。後ろの 2 つ目は自分の猶予を待つ
     b.outbox_urgent(first).unwrap();
-    assert_eq!(go(at + 1_000), [first, other]);
-    // 猶予 0 なら今と同じくすぐ渡す
+    assert_eq!(go(T + 1_000), [first, other]);
+    // 猶予 0 なら、すべて入れた直後でもすぐ渡す
     assert_eq!(
-        ids(deliverable(
-            b.pending_outbox().unwrap(),
-            &held,
-            &ready,
-            0,
-            at
-        )),
+        ids(deliverable(pending(), &held, &ready, 0, T + 2_000)),
         [first, second, ccc, other]
     );
     // 止めている宛先・用意ができていない宛先には渡さない
     let held: HashSet<String> = [launch::MAIN.to_string()].into();
     assert_eq!(
-        ids(deliverable(
-            b.pending_outbox().unwrap(),
-            &held,
-            &ready,
-            0,
-            at
-        )),
+        ids(deliverable(pending(), &held, &ready, 0, T + 2_000)),
         [other]
     );
     let only_epic = |t: &str| t != launch::MAIN;
     assert_eq!(
         ids(deliverable(
-            b.pending_outbox().unwrap(),
+            pending(),
             &HashSet::new(),
             &only_epic,
             0,
-            at
+            T + 2_000
         )),
         [other]
     );
