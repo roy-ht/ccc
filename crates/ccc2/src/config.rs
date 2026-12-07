@@ -55,7 +55,7 @@ pub struct Account {
     /// Main session を起動するときに渡す直近の会話の文字数の上限（specs/ccc2/memory.md）。
     #[serde(default = "default_recall_chars")]
     pub main_recall_chars: usize,
-    /// 人間が入力欄から Main session に送った入力を、渡す前に送信待ちに置く秒数（その間は直す・取り消すができる。
+    /// 人間が入力欄から Main session に送った入力を、渡す前に送信待ちに置く秒数（その間は取り消して入力欄に戻せる。
     /// 0 なら置かずにすぐ渡す。docs/ccc2-correct-input.md）。
     #[serde(default = "default_send_grace")]
     pub main_send_grace_secs: u64,

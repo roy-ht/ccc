@@ -127,7 +127,7 @@ impl Board {
     }
 
     /// 人間が入力欄から送った入力を送信待ちに入れる。Main session 宛なら、Main が答え終わるまで送らない
-    /// （送る前なら直す・取り消すができる。docs/ccc2-correct-input.md）。
+    /// （送る前なら取り消して入力欄に戻せる。docs/ccc2-correct-input.md）。
     pub fn enqueue_human(&self, target: &str, text: &str) -> Result<i64> {
         self.enqueue_as(target, text, true)
     }

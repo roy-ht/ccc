@@ -268,7 +268,7 @@ pub(crate) const LAYOUT: Layout = Layout {
         "ALTER TABLE pr_drafts ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]';
          ALTER TABLE pr_drafts ADD COLUMN assets TEXT;",
         // 29: 送信待ちの印（docs/ccc2-correct-input.md）。human: 人間が入力欄から送った入力（Main session 宛は、
-        //     Main が答え終わるまで送らず、送る前なら直す・取り消すができる）/ urgent: 人間が「今すぐ渡す」を押した
+        //     Main が答え終わるまで送らず、送る前なら取り消して入力欄に戻せる）/ urgent: 人間が「今すぐ渡す」を押した
         "ALTER TABLE outbox ADD COLUMN human INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE outbox ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;",
     ],

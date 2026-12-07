@@ -289,17 +289,17 @@ impl BoardApp {
             // stop <エージェント>: 「止める」を押す（main / epic-<番号>）。release <エージェント>: 「止めた状態を解く」
             ("stop", _) => self.stop_agent(b, cx),
             ("release", _) => self.release_agent(b, cx),
-            // 入力の訂正（correct.rs）: correct（入力欄の ✎ を押す）/ fix-unread <送信待ちの番号>（「直す」）/
+            // 入力の訂正（correct.rs）: correct（入力欄の ✎ を押す）/ fix-unread <送信待ちの番号>（Main の送信待ちの「取り消す」）/
             // fix-read <会話の発言の番号>（訂正の欄の「直して送り直す」）/ main-now <送信待ちの番号>（「今すぐ渡す」）
             ("correct", _) => self.correct_open = !self.correct_open,
             ("fix-unread", _) => {
-                self.begin_fix_unread(b.parse().unwrap_or(0), cx);
+                self.cancel_unread(b.parse().unwrap_or(0), cx);
             }
             ("fix-read", _) => {
                 self.begin_fix_read(b.parse().unwrap_or(0), cx);
             }
             ("main-now", _) => self.deliver_now(b.parse().unwrap_or(0), cx),
-            // cancel-outbox <送信待ちの番号>: 送信待ちの「取り消す」を押す
+            // cancel-outbox <送信待ちの番号>: Epic Agent・ccc2 の知らせの送信待ちの「取り消す」を押す（文を捨てる）
             ("cancel-outbox", _) => self.cancel_outbox(b.parse().unwrap_or(0), cx),
             // agent-say <文>: 左の Epic Agent の欄の入力欄から送る
             ("agent-say", _) => self.submit_agent(format!("{b} {c}").trim().to_string(), cx),

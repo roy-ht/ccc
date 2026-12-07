@@ -1,6 +1,7 @@
 //! Main session に送った入力の訂正（docs/ccc2-correct-input.md）。
 //!
-//! - まだ渡していない入力（送信待ちの猶予の間）は、送信待ちから外して直したものだけを送る（印は付けない）
+//! - まだ渡していない入力（送信待ちの猶予の間）は、「取り消す」で送信待ちから外して入力欄に戻す（`restore`）。
+//!   送ると、直したものだけを送る（印は付けない）
 //! - 渡した入力の訂正は、作業中なら止めてから、どの入力の訂正かが分かる印を付けて送る（この文の形をここで決める）
 //! - 会話の欄では、訂正の文の印から元の発言を探し、元の発言に訂正済みの印を付ける（`links`）
 //!
@@ -21,6 +22,44 @@ pub fn in_grace(item: &ccc2_board::OutboxItem, grace_ms: i64, now: i64) -> bool 
 /// 猶予の残り（秒。切り上げ）。待たないものは None。画面の残り時間に使う。
 pub fn grace_left_secs(item: &ccc2_board::OutboxItem, grace_ms: i64, now: i64) -> Option<i64> {
     in_grace(item, grace_ms, now).then(|| (item.created_at + grace_ms - now + 999) / 1000)
+}
+
+/// 送信待ちの「取り消す」で入力欄に戻す中身。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restored {
+    /// 入力欄に入れる文（書きかけの文があれば、戻した文の後ろに空行を挟んで残す）
+    pub input: String,
+    /// 元の入力の Project の札の名前
+    pub tag: Option<String>,
+    /// 戻した入力の文（札を外したもの）
+    pub original: String,
+    /// 押したときにはもう Main に渡っていた（競合）。送ると、渡した入力の訂正として送る
+    pub delivered: bool,
+}
+
+/// 送信待ちの「取り消す」の結果から、入力欄に戻す中身を決める。
+/// `cancelled` は送信待ちから外せた入力の文、`before` は押す前に送信待ちにあった入力の文（外せなかったときに使う）、
+/// `draft` は入力欄の書きかけの文。どちらも無ければ（もう渡っていて文も分からない）None。
+pub fn restore(cancelled: Option<&str>, before: Option<&str>, draft: &str) -> Option<Restored> {
+    let (text, delivered) = match (cancelled, before) {
+        (Some(t), _) => (t, false),
+        (None, Some(t)) => (t, true),
+        (None, None) => return None,
+    };
+    let original = ccc2_board::topic::strip_tag(text).trim().to_string();
+    let tag = ccc2_board::topic::input_tag(text).map(str::to_string);
+    let draft = draft.trim();
+    let input = if draft.is_empty() {
+        original.clone()
+    } else {
+        format!("{original}\n\n{draft}")
+    };
+    Some(Restored {
+        input,
+        tag,
+        original,
+        delivered,
+    })
 }
 
 /// 訂正の文の頭の印。
@@ -221,5 +260,23 @@ mod tests {
         let l = links(vec![(1, "最初"), (2, c1.as_str()), (3, c2.as_str())]);
         assert_eq!(l.corrects.get(&2), Some(&1));
         assert_eq!(l.corrects.get(&3), Some(&2));
+    }
+
+    /// 「取り消す」: 外せた文を札を外して入力欄に戻す。書きかけの文は後ろに残す。渡っていたら訂正の扱い
+    #[test]
+    fn restore_puts_the_pending_input_back() {
+        let tagged = format!("{} README を直して", ccc2_board::topic::tag("web"));
+        let r = restore(Some(&tagged), Some(&tagged), "").unwrap();
+        assert_eq!(r.input, "README を直して");
+        assert_eq!(r.original, "README を直して");
+        assert_eq!(r.tag.as_deref(), Some("web"));
+        assert!(!r.delivered);
+        let r = restore(Some("a"), None, "  書きかけ \n").unwrap();
+        assert_eq!(r.input, "a\n\n書きかけ", "書きかけの文は捨てない");
+        assert_eq!(r.tag, None);
+        let r = restore(None, Some("a"), "").unwrap();
+        assert!(r.delivered, "押したときにはもう渡っていた");
+        assert_eq!(r.input, "a");
+        assert_eq!(restore(None, None, "x"), None);
     }
 }

@@ -1079,10 +1079,10 @@ impl BoardApp {
         }
         // Project で絞り込んでいれば、その Project の札を付けて送る（chat_filter.rs）
         let text = self.with_filter_tag(text);
-        // 猶予（既定 10 秒）の間は送信待ちに置き、直す・取り消すができる（correct.rs）
+        // 猶予（既定 10 秒）の間は送信待ちに置き、取り消して入力欄に戻せる（correct.rs）
         match self.board.enqueue_human(launch::MAIN, &text) {
             Ok(_) if self.send_grace_ms > 0 => self.flash(format!(
-                "{} 秒後に Main session に渡します（それまでは直す・取り消すができます）",
+                "{} 秒後に Main session に渡します（それまでは取り消して入力欄に戻せます）",
                 self.send_grace_ms / 1000
             )),
             Ok(_) => self.flash("Main session に送りました"),

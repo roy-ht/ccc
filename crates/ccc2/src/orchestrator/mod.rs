@@ -224,6 +224,8 @@ pub struct Orchestrator {
     merges: stack::MergeQueue,
     last_link_sync: Option<Instant>,
     last_tidy: Option<Instant>,
+    /// 動いている Epic Agent を最後に数えた時刻（スリープを止める。keep_awake.rs）
+    last_keep_awake: Option<Instant>,
     /// ccc2 の外の worktree を最後に見回った時刻（None なら起動してまだ）
     last_stray_patrol: Option<Instant>,
     /// 次の機会に ccc2 の外の worktree を見回る（Epic の worktree を片付けたときなど）
@@ -506,6 +508,7 @@ impl Orchestrator {
             merges: Default::default(),
             last_link_sync: None,
             last_tidy: None,
+            last_keep_awake: None,
             // 起動して 1 分ほど経ってから最初に見回る（動いているエージェントを読み終えてから）
             last_stray_patrol: Instant::now().checked_sub(Duration::from_secs(3600 - 60)),
             gw: Default::default(),
@@ -557,6 +560,12 @@ impl Orchestrator {
     }
 
     pub fn run(mut self) {
+        self.run_loop();
+        // 終わるときは、このアカウントの分のスリープの止めを外す（プロセスが終われば OS も外す）
+        crate::keep_awake::report(&self.account.id, Vec::new());
+    }
+
+    fn run_loop(&mut self) {
         loop {
             match self.rx.recv_timeout(TICK_EVERY) {
                 Ok(Cmd::Shutdown) => return,
@@ -678,6 +687,7 @@ impl Orchestrator {
         self.watch_gateway();
         // 人間への通知は Task Board だけを使うので、実行基盤につながっていなくても行う
         self.alerts();
+        self.keep_awake();
         let Some(c) = self.connect() else { return };
         self.check_profile();
         self.ensure_auth(&c);
@@ -700,6 +710,30 @@ impl Orchestrator {
         self.check_merged(false);
         self.sync_links();
         self.tidy_worktrees();
+    }
+
+    /// 動いている Epic Agent があれば、Mac がスリープしないようにする（無くなったら外す。keep_awake.rs）。
+    fn keep_awake(&mut self) {
+        if !due(&mut self.last_keep_awake, Duration::from_secs(2)) {
+            return;
+        }
+        // 読めないときは今のままにする（読み直せたら合わせる）
+        let Ok(held) = self.board.held_agents() else {
+            return;
+        };
+        // 共有の状態の鍵を持ったまま Task Board を読まないよう、先にエージェントの状態だけで絞る
+        let candidates = crate::keep_awake::busy_agents(&self.shared().agents, &held, |_| true);
+        let busy = candidates
+            .into_iter()
+            .filter(|n| {
+                launch::epic_id_of_agent(n).is_some_and(|id| {
+                    self.board
+                        .get_epic(id)
+                        .is_ok_and(|e| e.state == EpicState::Running)
+                })
+            })
+            .collect();
+        crate::keep_awake::report(&self.account.id, busy);
     }
 
     fn agent(&self, name: &str) -> Option<AgentView> {

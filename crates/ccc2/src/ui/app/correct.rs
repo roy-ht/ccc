@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ┌ 送信待ちの欄（stop_bar）────────────────────────────────┐
-//! │ あと 7 秒  README を直して…   [直す] [取り消す] [今すぐ渡す] │  ← 猶予の間（まだ渡していない）
+//! │ あと 7 秒  README を直して…         [取り消す] [今すぐ渡す] │  ← 猶予の間（まだ渡していない）
 //! └──────────────────────────────────────────────┘
 //! ┌ 「訂正」の欄（入力欄の ✎ で開く）──────────────────────┐
 //! │ 3 分前  README を直して…              [直して送り直す] │  ← 渡した入力
@@ -13,8 +13,9 @@
 //! └──────────────────────────────────────────────┘
 //! ```
 //!
-//! - まだ渡していない入力（猶予の間）: 「直す」で送信待ちから外して入力欄に戻す（送るまで Main には渡らない）。
-//!   送ると、元の入力の Project の札を付けて、直したものだけを送る。「取り消す」「今すぐ渡す」もできる
+//! - まだ渡していない入力（猶予の間）: 「取り消す」で送信待ちから外して入力欄に戻す（送るまで Main には渡らない）。
+//!   送ると、元の入力の Project の札を付けて、直したものだけを送る。「今すぐ渡す」もできる。
+//!   文を捨てるだけの取り消しは無い（入力欄で消せばよい）
 //! - 渡した入力: 「直して送り直す」で入力欄に戻し、送ると、作業中なら止めてから訂正の印付きで送る（`Cmd::Correct`）
 //! - 前に見出しにあった「止める」は、「訂正」の欄の「止めるだけ（送り直さない）」に移した
 
@@ -169,11 +170,10 @@ impl BoardApp {
                     .child("訂正する入力を選んでください。Main が返事を作っている途中なら、止めてから訂正を送ります"),
             );
         if unread {
-            d = d.child(
-                div()
-                    .text_color(theme::dim())
-                    .child("まだ渡していない入力は、上の送信待ちの欄の「直す」で直せます"),
-            );
+            d =
+                d.child(div().text_color(theme::dim()).child(
+                    "まだ渡していない入力は、上の送信待ちの欄の「取り消す」で入力欄に戻せます",
+                ));
         }
         if read.is_empty() {
             d = d.child(
@@ -254,7 +254,7 @@ impl BoardApp {
         let c = self.correcting.as_ref()?;
         let what = match c {
             Correcting::Unread { .. } => {
-                "送信待ちから戻した入力を直しています。送ると、直したものだけを Main に渡します"
+                "送信待ちから取り消した入力です。送ると、この文だけを Main に渡します（元の入力は渡していません）"
             }
             Correcting::Read { .. } => {
                 "渡した入力を訂正しています。送ると、Main が作業中なら止めてから、訂正の印を付けて渡します"
@@ -298,20 +298,14 @@ impl BoardApp {
             .gap_1()
             .flex_none()
             .child(button(
-                &format!("main-fix-{id}"),
-                "直す",
-                theme::accent(),
-                cx.listener(move |this, _, window, cx| {
-                    if this.begin_fix_unread(id, cx) {
-                        this.focus_main_input(window, cx);
-                    }
-                }),
-            ))
-            .child(button(
                 &format!("main-cancel-{id}"),
                 "取り消す",
                 theme::danger(),
-                cx.listener(move |this, _, _, cx| this.cancel_outbox(id, cx)),
+                cx.listener(move |this, _, window, cx| {
+                    if this.cancel_unread(id, cx) {
+                        this.focus_main_input(window, cx);
+                    }
+                }),
             ))
             .when(left.is_some(), |d| {
                 d.child(button(
@@ -332,55 +326,62 @@ impl BoardApp {
         }
     }
 
-    /// まだ渡していない入力を送信待ちから外し、入力欄に戻す。
+    /// Main の入力欄を選ぶ。
     fn focus_main_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fh = self.main_input.read(cx).focus_handle(cx);
         window.focus(&fh, cx);
     }
 
-    /// 戻したら true（呼ぶ側が入力欄を選ぶ）。
-    pub(super) fn begin_fix_unread(&mut self, id: i64, cx: &mut Context<Self>) -> bool {
-        let mut put = false;
-        if !self.main_input.read(cx).text().trim().is_empty() {
-            self.flash("入力欄に書きかけの文があるので戻せません（先に送るか消してください）");
-            cx.notify();
-            return false;
-        }
+    /// 送信待ちの「取り消す」: 送るのをやめ、送ろうとした文を入力欄に戻す。戻したら true（呼ぶ側が入力欄を選ぶ）。
+    /// 入力欄に書きかけの文があれば、戻した文の後ろに残す（取り消しを断ると猶予が過ぎて渡ってしまうため）。
+    pub(super) fn cancel_unread(&mut self, id: i64, cx: &mut Context<Self>) -> bool {
         let before = self
             .outbox
             .get(launch::MAIN)
-            .and_then(|o| o.iter().find(|i| i.id == id).cloned());
-        match self.board.outbox_cancel(id) {
-            Ok(Some(item)) => {
-                let original = ccc2_board::topic::strip_tag(&item.text).trim().to_string();
-                let tag = ccc2_board::topic::input_tag(&item.text).map(str::to_string);
-                self.main_input
-                    .update(cx, |i, cx| i.set_text(&original, cx));
-                self.correcting = Some(Correcting::Unread { tag, original });
-                self.correct_open = false;
-                self.flash(
-                    "送信待ちから戻しました。直して送ると、直したものだけを Main に渡します",
-                );
-                put = true;
+            .and_then(|o| o.iter().find(|i| i.id == id))
+            .map(|i| i.text.clone());
+        // 作業履歴に取り消した記録を残す（orchestrator/stop.rs）
+        let cancelled = match stop::cancel(&self.board, id) {
+            Ok(c) => c.map(|i| i.text),
+            Err(e) => {
+                self.flash(format!("取り消せませんでした: {e}"));
+                self.reload();
+                cx.notify();
+                return false;
             }
-            // 押したときに渡ってしまっていた（競合）: 安全な側に倒し、渡した入力の訂正として直す
-            Ok(None) => match before {
-                Some(item) => {
-                    let original = ccc2_board::topic::strip_tag(&item.text).trim().to_string();
-                    let tag = ccc2_board::topic::input_tag(&item.text).map(str::to_string);
-                    self.main_input
-                        .update(cx, |i, cx| i.set_text(&original, cx));
-                    self.correcting = Some(Correcting::Read { tag, original });
-                    self.flash("もう Main に渡っていました。直して送ると、訂正として送ります（作業中なら止めてから）");
-                    put = true;
+        };
+        let draft = self.main_input.read(cx).text();
+        let had_draft = !draft.trim().is_empty();
+        let Some(r) = correction::restore(cancelled.as_deref(), before.as_deref(), &draft) else {
+            self.flash("もう Main に渡っていました。✎ から訂正できます");
+            self.reload();
+            cx.notify();
+            return false;
+        };
+        self.main_input.update(cx, |i, cx| i.set_text(&r.input, cx));
+        // 書きかけの文が訂正中のものなら、その扱い（送り先・札）を保つ
+        if !(had_draft && self.correcting.is_some()) {
+            self.correcting = Some(if r.delivered {
+                Correcting::Read {
+                    tag: r.tag,
+                    original: r.original,
                 }
-                None => self.flash("もう Main に渡っていました。✎ から訂正できます"),
-            },
-            Err(e) => self.flash(format!("戻せませんでした: {e}")),
+            } else {
+                Correcting::Unread {
+                    tag: r.tag,
+                    original: r.original,
+                }
+            });
         }
+        self.correct_open = false;
+        self.flash(match (r.delivered, had_draft) {
+            (true, _) => "もう Main に渡っていました。入力欄に戻したので、直して送ると訂正として送ります（作業中なら止めてから）",
+            (false, true) => "取り消して入力欄に戻しました（書きかけの文は後ろに残しています）。送るまで Main には渡りません",
+            (false, false) => "取り消して入力欄に戻しました。送るまで Main には渡りません",
+        });
         self.reload();
         cx.notify();
-        put
+        true
     }
 
     /// 渡した入力を入力欄に戻す（送ると訂正として送る）。

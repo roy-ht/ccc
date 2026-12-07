@@ -86,6 +86,7 @@ impl BoardApp {
                     .child(chip(&self.auth.label(), auth_color(&self.auth)))
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
+            .children(keep_awake_chip())
             .child(div().flex_1())
             .child(tab(
                 format!(
@@ -664,4 +665,27 @@ fn bar_item(
         layout::Edge::Left => d.border_l_2(),
         layout::Edge::Right => d.border_r_2(),
     }
+}
+
+/// スリープを止めているときの札（ccc2 全体で 1 つ。どのアカウントの Epic Agent でも。keep_awake.rs）。
+fn keep_awake_chip() -> Option<AnyElement> {
+    let busy = crate::keep_awake::snapshot();
+    let n: usize = busy.values().map(Vec::len).sum();
+    if n == 0 {
+        return None;
+    }
+    let who = busy
+        .iter()
+        .map(|(acct, agents)| format!("{acct}: {}", agents.join("・")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(
+        div()
+            .id("keep-awake")
+            .child(chip(&format!("スリープ防止中 {n}"), theme::teal()))
+            .tooltip(text_tip(format!(
+                "Epic Agent が動いている間は、何もしない時間が続いても Mac をスリープさせません（画面のロック・ディスプレイの消灯は今までどおり）。\n蓋を閉じたときのスリープは防げません。\n{who}"
+            )))
+            .into_any_element(),
+    )
 }

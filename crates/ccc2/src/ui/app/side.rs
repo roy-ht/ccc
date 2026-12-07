@@ -274,7 +274,7 @@ impl BoardApp {
                 ago(at)
             ),
             None if agent == launch::MAIN && items.iter().all(|i| i.human) => {
-                "まだ Main に渡していない入力（残り時間の間は、直す・取り消すができます）".into()
+                "まだ Main に渡していない入力（残り時間の間は、取り消して入力欄に戻せます）".into()
             }
             None => {
                 "まだエージェントに届いていない指示（確認待ち・起動中などで送れていない）".into()
@@ -324,7 +324,7 @@ impl BoardApp {
             );
         for i in items.iter().take(5) {
             let id = i.id;
-            // Main session への人間の入力: 残り時間と「直す」「取り消す」「今すぐ渡す」（correct.rs）
+            // Main session への人間の入力: 残り時間と「取り消す」（入力欄に戻す）「今すぐ渡す」（correct.rs）
             if agent == launch::MAIN && i.human {
                 d = d.child(
                     div()

@@ -96,7 +96,7 @@ impl Orchestrator {
     }
 
     /// 渡した入力の訂正を送る。Main が作業中・確認待ちなら先に Esc で今の返事を止める（止めた状態にはしない）。
-    /// 訂正の文は人間の入力として送信待ちに入れる（猶予の間は、さらに直す・取り消すができる）。
+    /// 訂正の文は人間の入力として送信待ちに入れる（猶予の間は、さらに取り消して入力欄に戻せる）。
     /// Esc は送信待ちに入れる前に送り終えるので、猶予が 0 でも訂正が止める前に渡ることはない
     pub(super) fn correct_main(&mut self, original: &str, tag: Option<&str>, new_text: &str) {
         let agent = launch::MAIN;

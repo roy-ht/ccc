@@ -17,6 +17,7 @@ mod correction;
 mod dev;
 mod gateway;
 mod github;
+mod keep_awake;
 mod launch;
 mod levels;
 mod links;
