@@ -1371,6 +1371,9 @@ async fn crashed_children_are_reported_and_restarted() {
         ))
         .await
     );
+    // ここまでに届いた知らせ（起動のときの試しの list_changed など）は捨てる。
+    // 残すと、起動し直しで知らせが出なくても試しの知らせで通ってしまう（試しが流れを開く前に済むと落ちる不安定な試験だった）
+    while rx.try_recv().is_ok() {}
     // 次の呼び出しで起動し直す（新しいプロセスなので数は 1 から）。つながったら一覧の変化を知らせる
     assert_eq!(text_of(&call_tool(&mut a, "count", json!({})).await), "n=1");
     assert!(matches!(

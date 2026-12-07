@@ -1033,11 +1033,18 @@ impl Gateway {
         {
             self.refresh(srv).await;
         }
-        if srv.is_http() {
+        let was = matches!(srv.rt.lock().unwrap().conn, Conn::Connected { .. });
+        let r = if srv.is_http() {
             self.attach_http(srv, init_params).await
         } else {
             self.attach_link(srv, init_params, s).await
+        };
+        // エージェントの呼び出しで張り直して、つながらない状態からつながった（落ちた子の起動し直しなど）: 一覧の変化を知らせる。
+        // 張る中で「つながった」にするので、この後の呼び出しの成功では知らせが出ない。試し（probe・s が無い）は一覧を控えてから自分で知らせる
+        if r.is_ok() && !was && s.is_some() {
+            self.notify_list_changed(&srv.def.key);
         }
+        r
     }
 
     /// http の先のセッションを張る。
