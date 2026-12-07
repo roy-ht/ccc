@@ -44,7 +44,10 @@ fn a_subscriber_that_falls_behind_receives_missed() {
     let home = std::env::temp_dir().join(format!("ccc2-rt-missed-{}", std::process::id()));
     // unix socket のパスは 104 文字まで（macOS）
     if home.join("core.sock").as_os_str().len() > 100 {
-        eprintln!("一時ディレクトリのパスが長いので飛ばします: {}", home.display());
+        eprintln!(
+            "一時ディレクトリのパスが長いので飛ばします: {}",
+            home.display()
+        );
         return;
     }
     std::fs::create_dir_all(&home).unwrap();
@@ -68,7 +71,10 @@ fn a_subscriber_that_falls_behind_receives_missed() {
         // 報告し終えるまで出来事を読まない（待ち行列を溢れさせる）
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done.exists() {
-            assert!(Instant::now() < deadline, "偽のエージェントが報告し終えない");
+            assert!(
+                Instant::now() < deadline,
+                "偽のエージェントが報告し終えない"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         std::thread::sleep(Duration::from_millis(500));

@@ -66,33 +66,42 @@ impl Orchestrator {
             .ok();
     }
 
-    /// 端末の一覧を読み直して、名前と状態をそろえる。
+    /// 端末の一覧を読み直して、名前と状態をそろえる（つないだとき・出来事を取りこぼしたとき）。
+    /// 知っていたエージェントの状態が変わっていれば、出来事で受けたときと同じ判断（on_status・ログインの終了）を
+    /// やり直す。取りこぼした間に確認待ちになった・終わったことを Epic に反映するため（docs/ccc2-runtime-missed.md）。
     pub(super) fn resync(&mut self) {
         let Some(c) = self.client.clone() else { return };
         match c.list() {
             Ok(list) => {
-                // 持っている間に self.names も書くので、フィールドを直接開く
-                let mut s = self.shared.lock().unwrap();
-                let mut seen = HashSet::new();
-                for t in list {
-                    if let Some(name) = t.name.clone() {
-                        self.names.insert(t.address.clone(), name.clone());
-                        // 同じ名前の古い（終わった）端末で上書きしない
-                        if !t.is_live()
-                            && s.agents
-                                .get(&name)
-                                .is_some_and(|a| a.live && a.address != t.address)
-                        {
-                            continue;
+                let changes = {
+                    // 持っている間に self.names なども書くので、フィールドを直接開く
+                    let mut s = self.shared.lock().unwrap();
+                    apply_list(
+                        &mut s.agents,
+                        &mut self.names,
+                        &mut self.screen_prompts,
+                        list,
+                    )
+                };
+                if !changes.status.is_empty() || !changes.ended.is_empty() {
+                    let mut names: Vec<&str> =
+                        changes.status.iter().map(|(n, _)| n.as_str()).collect();
+                    for (n, _) in &changes.ended {
+                        if !names.contains(&n.as_str()) {
+                            names.push(n);
                         }
-                        seen.insert(name.clone());
-                        let a = s.agents.entry(name).or_default();
-                        apply_info(a, &t);
                     }
+                    self.log(format!(
+                        "取り直した状態を反映しました（変わったもの: {}）",
+                        names.join("・")
+                    ));
                 }
-                for (name, a) in s.agents.iter_mut() {
-                    if !seen.contains(name) {
-                        a.live = false;
+                for (name, status) in changes.status {
+                    self.on_status(&name, status.as_ref());
+                }
+                for (name, exit) in changes.ended {
+                    if name == launch::LOGIN {
+                        self.on_login_finished(exit.and_then(|e| e.code));
                     }
                 }
             }
@@ -160,6 +169,10 @@ impl Orchestrator {
                         Some(a) if a.address == terminal => {
                             a.live = false;
                             a.status = None;
+                            a.exit = Some(AgentExit {
+                                code: exit_code,
+                                reason: reason.clone(),
+                            });
                             s.log(format!(
                                 "{name} が終了しました（{:?} {:?}）",
                                 exit_code, reason
@@ -173,7 +186,10 @@ impl Orchestrator {
                     self.on_login_finished(exit_code);
                 }
             }
-            Event::Missed => self.resync(),
+            Event::Missed => {
+                self.log("実行基盤の出来事を取りこぼしたため、状態を取り直します");
+                self.resync();
+            }
             Event::Heartbeat | Event::Other { .. } => {}
         }
     }
@@ -356,4 +372,143 @@ pub(super) fn epic_status(
         board.set_epic_state(epic_id, EpicState::Running)?;
     }
     Ok(())
+}
+
+/// 取り直し（`apply_list`）で変わったこと。出来事で受けたときと同じ判断をやり直すのに使う。
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Resynced {
+    /// 状態の報告が変わったエージェントと、今の状態
+    pub status: Vec<(String, Option<Status>)>,
+    /// 動いていたのに終わっていたエージェントと、終わり方
+    pub ended: Vec<(String, Option<AgentExit>)>,
+}
+
+/// 端末の一覧（`terminal.list`）を、持っているエージェントの見え方に当てる（テストのため切り離す）。
+/// - 知っていた（前に端末の番地を持っていた）エージェントだけ、変わったものを返す。ccc2 を開いた直後の
+///   最初の読み込みでは、すでにある状態を新しい変化として扱わない
+/// - 画面の確認から作った「確認待ち」（`screen_prompts`）は、一覧の状態が確認の前のままなら残す
+///   （一覧には載らないため）。claude が新しく報告していれば、その報告に任せる（`Event::Status` と同じ）
+pub(super) fn apply_list(
+    agents: &mut HashMap<String, AgentView>,
+    names: &mut HashMap<String, String>,
+    screen_prompts: &mut HashMap<String, Option<Status>>,
+    list: Vec<TerminalInfo>,
+) -> Resynced {
+    let mut out = Resynced::default();
+    let mut seen = HashSet::new();
+    for t in list {
+        let Some(name) = t.name.clone() else { continue };
+        names.insert(t.address.clone(), name.clone());
+        // 同じ名前の古い（終わった）端末で上書きしない
+        if !t.is_live()
+            && agents
+                .get(&name)
+                .is_some_and(|a| a.live && a.address != t.address)
+        {
+            continue;
+        }
+        seen.insert(name.clone());
+        let a = agents.entry(name.clone()).or_default();
+        let known = !a.address.is_empty();
+        let same = a.address == t.address;
+        let (was_live, was_status) = (a.live, a.status.clone());
+        apply_info(a, &t);
+        if let Some(prev) = screen_prompts.get(&name) {
+            if a.live && same && a.status == *prev {
+                a.status = was_status.clone();
+            } else {
+                screen_prompts.remove(&name);
+            }
+        }
+        if !known {
+            continue;
+        }
+        if a.status != was_status {
+            out.status.push((name.clone(), a.status.clone()));
+        }
+        if was_live && !a.live {
+            out.ended.push((name, a.exit.clone()));
+        }
+    }
+    for (name, a) in agents.iter_mut() {
+        if !seen.contains(name) && a.live {
+            // 一覧から消えた（実行基盤が忘れた）端末。終わり方は分からない
+            a.live = false;
+            screen_prompts.remove(name);
+            if a.status.take().is_some() {
+                out.status.push((name.clone(), None));
+            }
+            a.exit = Some(AgentExit::default());
+            out.ended.push((name.clone(), a.exit.clone()));
+        }
+    }
+    out.status.sort_by(|a, b| a.0.cmp(&b.0));
+    out.ended.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// エージェントの端末の終わり方の分類（実行基盤の `finished` の reason から）。
+/// 自動の起こし直し（docs/rex-investigation.md 4.2 のアイデア 1）を足すときは、`RuntimeGone` を手がかりにする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentEnd {
+    /// プログラムが自分で終わった（`exited`）
+    Exited,
+    /// 実行基盤の terminal.kill で止められた（`killed`）
+    Killed,
+    /// 実行基盤ごと無くなった・止まった（`holder_lost`・`stopped_by_restart`・`server_stop`・`host_shutdown`）。
+    /// エージェントの不具合ではない
+    RuntimeGone,
+    /// 理由が分からない（一覧から消えた・理由が無い・知らない理由）
+    Unknown,
+}
+
+impl AgentEnd {
+    pub fn of(exit: Option<&AgentExit>) -> AgentEnd {
+        match exit.and_then(|e| e.reason.as_deref()) {
+            Some("exited" | "signaled") => AgentEnd::Exited,
+            Some("killed") => AgentEnd::Killed,
+            Some("holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown") => {
+                AgentEnd::RuntimeGone
+            }
+            _ => AgentEnd::Unknown,
+        }
+    }
+}
+
+/// Epic Agent が報告をせずに終わったときの、失敗の理由の文（Epic の「失敗」のやり取りに書き、失敗の理由になる）。
+pub(super) fn agent_end_failure(exit: Option<&AgentExit>) -> String {
+    let reason = exit.and_then(|e| e.reason.as_deref());
+    let code = exit
+        .and_then(|e| e.code)
+        .map(|c| format!("・終了コード {c}"))
+        .unwrap_or_default();
+    match AgentEnd::of(exit) {
+        AgentEnd::Exited => format!(
+            "Epic Agent が報告をせずに終了しました（エージェントだけが終了。実行基盤は動いています。理由 {}{code}）。",
+            reason.unwrap_or("exited")
+        ),
+        AgentEnd::Killed => format!(
+            "Epic Agent が報告をせずに止められました（実行基盤で端末が止められました。理由 killed{code}）。"
+        ),
+        AgentEnd::RuntimeGone => {
+            let what = match reason {
+                Some("holder_lost") => "エージェントを動かすプロセス（holder）が無くなった",
+                Some("stopped_by_restart") => {
+                    "実行基盤が起動し直したときに、動かしていたものが無くなっていた"
+                }
+                Some("server_stop") => "実行基盤が止められた",
+                _ => "機械が終了した",
+            };
+            format!(
+                "実行基盤ごと止まったため、Epic Agent が報告をせずに終了しました（{what}。理由 {}）。エージェントの不具合ではありません。やり直すと続けられます。",
+                reason.unwrap_or("-")
+            )
+        }
+        AgentEnd::Unknown => match reason {
+            Some(r) => format!("Epic Agent が報告をせずに終了しました（理由 {r}{code}）。"),
+            None => {
+                "Epic Agent が報告をせずに終了しました（終了の理由は分かりません）。".to_string()
+            }
+        },
+    }
 }

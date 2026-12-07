@@ -468,16 +468,12 @@ impl Orchestrator {
             match t.state {
                 // 確認待ち（完了を報告した）の Epic も、Main session が閉じるまでエージェントを動かしておく
                 EpicState::Running | EpicState::NeedsDecision | EpicState::Reported => {
-                    if !live && agent.is_some() {
+                    if !live && let Some(a) = &agent {
+                        // 終わり方（エージェントだけが終わった・実行基盤ごと止まった）で失敗の理由の文を分ける
+                        let why = runtime::agent_end_failure(a.exit.as_ref());
+                        self.log(format!("Epic #{}: {why}", t.id));
                         self.check(self.board.set_epic_state(t.id, EpicState::Failed));
-                        self.post(
-                            ccc_msg(
-                                Some(t.id),
-                                MessageKind::Failure,
-                                "Epic Agent が報告をせずに終了しました。",
-                            )
-                            .notify(true),
-                        );
+                        self.post(ccc_msg(Some(t.id), MessageKind::Failure, why).notify(true));
                         self.check(self.board.outbox_drop_target(&name));
                     }
                 }

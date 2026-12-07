@@ -35,6 +35,8 @@ pub mod stop;
 mod tests;
 #[cfg(test)]
 mod tests_reopen;
+#[cfg(test)]
+mod tests_resync;
 mod watch;
 
 /// GUI から頼む操作（実行基盤を触るもの）。Task Board への書き込みは GUI が直接行う。
@@ -106,6 +108,15 @@ pub struct AgentView {
     pub info: Option<AgentInfo>,
     /// 待っている裏の作業（会話の記録から。古い順。docs/ccc2-background-wait.md）
     pub background: Vec<BgTask>,
+    /// 端末が終わったときの終わり方（実行基盤の終了の理由と終了コード。動いている間は None）
+    pub exit: Option<AgentExit>,
+}
+
+/// エージェントの端末の終わり方（実行基盤の `finished` の reason と終了コード。docs/ccc2-runtime-missed.md）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentExit {
+    pub code: Option<i32>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -710,6 +721,10 @@ fn apply_info(a: &mut AgentView, t: &TerminalInfo) {
     a.live = t.is_live();
     a.status = t.status.clone();
     a.turn = t.turn;
+    a.exit = (!a.live).then(|| AgentExit {
+        code: t.exit_code,
+        reason: t.reason.clone(),
+    });
 }
 
 pub fn is_trust_prompt(screen: &str) -> bool {
