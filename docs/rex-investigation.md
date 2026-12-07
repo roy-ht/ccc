@@ -5,7 +5,7 @@
 rex を調べ、今の ccc2 のバックエンド（実行基盤 `ccc2-runtime`＝取り込んだ herdr-core・オーケストレーター・Task Board）と比べた。
 調べるだけで、ccc2 のコードは変えていない。
 
-- 「**分かったこと**」は出典（公式の文書・第三者の記事）に書いてあることだけ。出典は各節の末尾と 6 章にまとめた
+- 「**分かったこと**」は出典（公式の文書・第三者の記事）に書いてあることだけ。出典は各節の末尾と 7 章にまとめた
 - 「**推し量ったこと**」は、出典から読み取った推測。確かめていない
 - 第三者の記事は公式ではない。公式の文書と食い違うときは公式を採る
 
@@ -163,6 +163,8 @@ rex を調べ、今の ccc2 のバックエンド（実行基盤 `ccc2-runtime`�
 
 ### 4.2 取り込めそうなアイデア（推しの順）
 
+**人間の決定（2026-12-07）**: アイデア 2（状態のファイルを 0600/0700 に）は次の Epic にする。アイデア 1（自動の起こし直し）は、Mac の再起動のあとの今の振る舞いを確かめてから決める。アイデア 3〜6 は見送る。
+
 #### 1. 実行基盤ごと止まったときの、Epic Agent の自動の起こし直し（1 回だけ）
 
 - **何を取り込むか**: rex の Session Restore の考え方。サーバー（ccc2 では実行基盤）が止まって戻ったら、動いていたエージェントを同じ会話（`--resume`）で戻す。**戻すのは 1 回だけ**、作業ディレクトリが無ければ戻さない
@@ -230,14 +232,169 @@ rex を調べ、今の ccc2 のバックエンド（実行基盤 `ccc2-runtime`�
 | Lua で出来事に反応するスクリプト・テーマ・キーの設定 | ccc2 は使い方を決めて作る道具で、利用者のスクリプトの層は狙いではない |
 | 作業の分け方・git・レビュー・記憶 | rex は持たない（ccc2 のほうが上の層） |
 
-## 5. 未確認・分からないこと
+## 5. 内部のアーキテクチャの比較（状態の検知・端末とプロセスの持ち方）
+
+人間の問い「機能ではなく内部のつくりで、壊れにくい所・効率のよい所はあるか。herdr よりスマートに状態を検知しているという話がある」に答える章。
+rex はソースが無いので、rex 側は公式の文書・API の自己記述（非公式クライアント a10y/rexrs が保存した `codegen/help.json`）・公開の記事から書く。
+herdr-core と ccc2 の側は、この worktree のコードを読んで確かめた（`crates/herdr-core`・`crates/ccc2-rt`・`crates/ccc2/src/orchestrator`）。
+
+### 5.1 結論
+
+- **状態の検知の中身は、rex と herdr-core で同じ**。どちらも「プログラム自身の OSC 7501 の報告」だけを使い、画面からは推し量らない。端末の解析もどちらも libghostty。
+  Claude Code の報告をそのまま受けるので、検知の正しさに差は無い
+- 「herdr よりスマート」の評判は、**出所を見つけられなかった**。比べた記事はむしろ逆で、「herdr の TUI は画面を読んで 20 以上のエージェントの状態を推し量る。rex は報告されたものだけを出す」と書く（5.2.3）。
+  評判は、herdr の**古い TUI**（画面の文字の規則で推し量る）と比べた話か、hook と比べた話（turnray の PR）を指すものと推し量る。ccc2 が使う herdr-core はもう rex と同じ方式
+- 壊れにくさ・効率で **rex が勝る所は、状態の検知ではなく「出来事の配り方の約束」と「記録に付く情報」**。抜けの無い通し番号、遅れたら黙って捨てずに切断する背圧、報告の持ち主（そのときの前面のプロセス）、サーバーの instance_id
+- 逆に **herdr-core が勝る所もはっきりある**。core が落ちても・入れ替えても、端末を持つ holder が生き残り、エージェントは死なない（rex はサーバーを起動し直すと、すべてのエージェントが止まる）。「ターン」の数・下書き中の送信の保留も rex には無い
+- **ccc2 の側に、rex と比べて見つかった具体的な弱点がある**（5.4）。一番大きいのは、herdr-core が「出来事を取りこぼした（missed）」と知らせても、ccc2 がそれを受け取れずに捨てていること（コードで確かめた）。これは rex の約束に寄せて直せる
+- **herdr-core を rex の仕組みに置き換える価値は無い**（5.5）
+
+### 5.2 状態の検知
+
+#### 5.2.1 rex のやり方（分かったこと）
+
+- 状態は**プログラムが OSC 7501 で報告したものだけ**。rex はエージェントの出力を読まず、報告しないエージェントには状態を出さない（redock・moshi・flaviocopes の比較記事が一致）
+- 報告の記録（API の `com.superlogical.terminal.program_status`）に付くもの（rexrs の `help.json` の rex の自己記述）
+  - `id`（`/` で親子）・`state`・`kind`・`progress`・`app`・`title`・`msg`
+  - `effective_app`: 自分に `app` が無ければ、いちばん近い親の `app`
+  - `updated_at`: **サーバーの時計で**報告が届いた時刻
+  - `owner`: **報告が届いたときの端末の前面のプロセス**（`pid` と `name`。「pid は使い回されるので name も比べよ」と書いてある）
+- 状態とは別に、端末の `process` で「端末が起動したプロセス・前面のプロセス（`sudo`・`git` などの包みの中まで）・その間のプロセス・**最後の終了のしかた（`last_exit`）**」を読める。引数は `argv0` しか返さない（秘密を含みうるため）
+- `input_mode` で、端末が入力を表示するか（echo）・行単位か（canonical）を読める（パスワードの入力中かの手がかりになる）
+- 記録の寿命: `working`・`blocked` はプロセスの終了か次のシェルのプロンプトで消える。`done`・`error` は残る。**rex のサーバーは `done` を消さない**（消すのはプログラムだけ。sd-herdr の issue #35）
+- 遅れ・取りこぼしへの備え: 心拍は要らない（記録は報告で置き換わるだけ）。出来事は 5.3 の約束で抜けなく届く
+- 誤検知への備え: 報告を推し量りで補わないので、**推し量りの誤りは起きない**。代わりに、報告しないものは「状態なし」になる
+- 非公式の利用者（turnray・sd-mux）は、出来事を購読せず**1 秒ごとに `program_status` を問い合わせ**ている（1 回 約 1.5 ms・3.9 KB／4 セッション。押し出しの出来事は「後の遅れの改善」として後回し）
+
+**分からないこと**: turnray の PR は「rex はエージェントが動かす命令ごとに子の記録を足す」と書くが、それを rex が作るのか、エージェントが報告するのかは分からない。
+ccc2 の実行基盤で、この Epic Agent（Claude Code）の記録を Bash を動かしている最中に読むと、子の記録は無く、親の記録の `msg` に今の作業の説明（「Reading own terminal status records」）が入っていた（2026-12-07 に `ccc2-runtime get epic-202 --json` で確かめた）。
+
+#### 5.2.2 herdr-core と ccc2 のやり方（コードで確かめた）
+
+- OSC 7501 の字句の解析は libghostty の中。Rust 側はコールバックで受ける（`crates/ghostty-vt/src/lib.rs:358-378`）
+- 記録: 親は `Terminal.status`、子は id ごとに `records`。入れ子・`clear` で子もまとめて消す・上限 256 件は rex の仕様と同じ（`crates/herdr-core/src/status.rs:99-125`）
+- 寿命: 消えるのは `clear` とプログラムの終了だけ（`status.rs:128-140`）。シェルのプロンプト（OSC 133）では消さない（エージェントを直接動かす ccc2 では違いは出ない）
+- **ターン**: 親の記録が `working` から外れるたびに数を 1 つ増やす（`status.rs:73-79`）。`terminal.wait` は「次のターンの終わり」を待てる。rex には無い
+- 報告が無いプログラム: 画面から推し量らない。`terminal.wait` は報告の無いものを「終わるまで working」とみなす（`api.rs:108`）
+- ccc2 が足しているもの（rex にも無い、報告の外の手）
+  - `scan_prompts`: 報告が無い・入力待ちのエージェントの見えている画面を 2〜10 秒ごとに読み、「trust this folder」は自動で答え、「Adding a new directory:」「Enter to confirm / Esc to cancel」は確認待ちにする（`crates/ccc2/src/orchestrator/runtime.rs:216-260`、`mod.rs:715-753`）
+  - 認証切れ: 状態が `working` 以外になったときに 1 回、画面の入力欄の上の 4 行から決まった文言を探す（`orchestrator/login.rs:110-195`、`auth.rs:198-280`）
+  - バックグラウンド処理待ち: 会話の記録（JSONL）を 1 秒ごとに読み、7501 の `idle`/`done` と組み合わせる（`docs/ccc2-background-wait.md`）
+  - 答えるボタン: 7501 の `msg`・中継で受けた中身・画面の 3 つが合ったときだけ出す（`crates/ccc2/src/prompt.rs:113-200`）
+
+#### 5.2.3 「herdr よりスマート」の出所を探した結果
+
+| 出所の候補 | 書いてあること | 判定 |
+|---|---|---|
+| redock「Rex vs Herdr vs tmux」 | 「今は Herdr TUI。手を加えずに 20 以上のエージェントを見分ける」。rex は報告しないものには状態を出さない | 逆（herdr の TUI を推す） |
+| moshi「Rex vs Herdr vs tmux」 | rex は「報告があれば正確、無ければ無い」。herdr の TUI は画面の規則で幅広く拾うが「UI が変わると規則が遅れる」。herdr-core と新しい herdr アプリは rex と同じ 7501 | 引き分け（やり方の違い） |
+| flaviocopes「Rex vs Herdr」 | どちらも 7501。「正規表現で画面から推し量る代わりに、エージェント（か hook）が 7501 を書く」。herdr の古い TUI は画面を読む | どちらが上とも書かない |
+| turnray PR #38 | rex は 7501 をそのまま渡すので「plugin の hook より正確」。hook は done と idle を分けられず、拒否の後に blocked、Esc の後に working が残る | 比べる相手は **hook**。herdr-core（7501）とは同じ |
+| Hacker News（herdr の native app のスレッド） | herdr は「Claude/Codex は今は画面の出力から推し量る」 | herdr の古い TUI の話 |
+| kodosi・dev.to・codesource | 状態の検知でどちらが上とも書かない | — |
+
+- 評判を裏付ける出典は見つからなかった。**推し量ったこと**: 「rex は画面を読まずプログラムの報告だけを使うので、画面の規則で推し量る herdr（TUI）より賢い」という話が、herdr-core と区別されずに伝わったもの
+- ccc2 の実行基盤（herdr-core）は既に 7501 だけを使っているので、この評判から ccc2 に取り込めるものは無い
+
+#### 5.2.4 項目ごとの比較
+
+| 項目 | rex | herdr-core＋ccc2 | 勝る方・ccc2 への案 |
+|---|---|---|---|
+| 状態の元 | OSC 7501 の報告だけ | 同じ（libghostty で解析） | 同じ。取り込むものなし |
+| 報告しないときの代わり | なし（状態なし） | herdr-core はなし。ccc2 が画面を読んで確認・認証切れを拾う | ccc2 のほうが拾える範囲は広いが、文言に頼り壊れやすい。rex には代わりが無いので取り込むものなし |
+| 報告の持ち主 | 記録ごとに前面のプロセス（pid＋name） | 無い（端末単位） | rex。案 C（5.4） |
+| 報告の時刻 | 記録ごとに `updated_at` | 端末ごとの `status_ms` | ほぼ同じ |
+| `done` の扱い | サーバーは消さない | 同じ（次の報告か終了まで残る） | 同じ |
+| ターン・「次の区切りまで待つ」 | 無い（`rex wait` は終了だけ） | ターンの数と `terminal.wait` | herdr-core |
+| 送る前の確かめ | 無い | `blocked` 中は断る・人間の下書き中は待つ（`input.rs:533-546`・`:296-298`） | herdr-core |
+| 終了の理由 | `process.last_exit` | `Finished` の `reason`（`exited`・`killed`・`server_stop`・`holder_lost` など。`runtime.rs:153-163`・`:626-651`） | 同等。ただし ccc2 は reason を使っていない（案 B） |
+| 入力の形（echo など） | `input_mode` | 無い | rex。ただし Claude Code の TUI は常に生の入力なので ccc2 には効かない。取り込まない |
+
+### 5.3 端末とプロセスの持ち方
+
+| 項目 | rex（分かったこと） | herdr-core（コードで確かめた） | 勝る方 |
+|---|---|---|---|
+| サーバーとクライアント | サーバーが端末を持ち、アプリ・CLI はつなぐだけ。端末の描画はクライアント側の libghostty（codesource の記事） | core が端末を解析して持ち、ccc2 のアプリは API でつなぐ | 同じ形 |
+| プロセスの親 | サーバー（推し量り。holder のような別のプロセスの記述は無い） | **holder** が PTY と子のプロセスを持つ。core とは別のプロセス（`holder.rs:1-4`） | herdr-core |
+| サーバーが止まったとき | **すべてのエージェントが止まる**。ID とレイアウトは残り、各ペインは約 80 ms で新しいシェルになる。「rex に live handoff は無い」（sd-herdr #35）。そのあと 7577 と信頼の決まりで 1 回だけ戻す | core が落ちても holder が残り、エージェントは止まらない。holder が core を起こし直す（3 秒〜60 秒、`holder.rs:514-543`）。計画した入れ替えは画面のスナップショットで正確に戻す（`runtime.rs:489-493`） | **herdr-core**（壊れにくさで明確に上） |
+| 機械ごと止まったとき | 7577 で報告した命令を、信頼の決まりで確かめて 1 回だけ戻す | 戻さない（ccc2 が Epic を失敗にする） | rex（4.2 のアイデア 1。人間の決定で「確かめてから」） |
+| プロセスの死の検知 | 文書に無い | 端末ごとのスレッドで `wait()`。最後の出力を 200 ms 流し切ってから終了を知らせる（`holder.rs:470-507`） | 比べられない |
+| scrollback | 約 64 MiB／端末。`format` に `max_bytes` を付け、残りは `blob_read` で分けて読む | libghostty の scrollback 5 MiB／端末（`config.rs:65-66`）＋ holder の末尾 1 MiB はメモリだけ。`terminal.read` は全画面のアプリの画面をつなぎ合わせる（`stitch.rs`） | 容量は rex、全画面のアプリを読むのは herdr-core。効率の数字はどちらも公開・計測が無い |
+| 出来事の配り方 | 1 本の WebSocket（`/api/control`）。出来事は**順に、通し番号（seq）に抜けが無い**。**8 MiB 遅れたら、抜かして送る代わりに接続を切る**。つなぎ直しは `session.bootstrap` で「今の姿＋その seq より後の出来事」を受ける | 1 行 1 つの JSON-RPC 通知。遅れたら（待ち行列 1024 件・framed は 4 MiB）**溜まった分を捨てて `missed`（新しいスナップショット）を 1 行送る**。15 秒ごとの心拍。30 秒書けなければ切る（`events.rs`・`server.rs:290-316`） | 設計はどちらも「抜けたら丸ごと取り直す」で同等。ただし rex は「黙って抜けることが無い」を接続の切断で保証する。herdr-core は `missed` を受け手が正しく扱う前提で、**ccc2 はそれを扱えていない**（5.4 の案 A） |
+| 出力の流れ | 制御とは別の WebSocket（`/api/data`）を、一回限りの ticket で開く | 制御と出来事は別の接続。画面は `terminal.read` で取る | 同等 |
+| サーバーの同一性 | `server.status` の `instance_id`。変わったら起動し直したと分かる | `hello` の世代と操作の一覧（`ccc2-rt` の `check_compat`）。同一性の印は ccc2 は見ていない | rex。案 B の材料 |
+| API の形 | 自己記述（入力・出力の JSON Schema・例）。`additionalProperties: false`。`api_revision`／`api_min_revision`。エラーは決まった `code` で分ける | OpenRPC（`hc schema`）。世代 `GENERATION = 1` | ほぼ同等（4.2 のアイデア 5 は見送り） |
+| 引数の秘密 | `process` は `argv0` しか返さない | `terminal.get` は `argv` をすべて返す（ccc2 の `--append-system-prompt` の全文も出る。2026-12-07 に確かめた） | rex。ccc2 は秘密を環境変数で渡すので実害は小さい。取り込まない |
+
+### 5.4 ccc2 の今の弱い所と、rex のつくりで良くなる案
+
+コードで確かめたもの（Explore で洗い出し、A は自分でも読んで確かめた）。
+
+#### 案 A（推し 1）: 「取りこぼした」の知らせを受け取り、取り直す
+
+- **弱い所（確定）**: herdr-core は、ccc2 の出来事の受け取りが遅れると、溜まった分を捨てて method が `missed` の行を 1 つ送る（`crates/herdr-core/src/events.rs:73-78`・`:262-265`、`server.rs:306-309`）。
+  ccc2 の `EventStream::next_event` は method が `event` の行しか返さない（`crates/ccc2-rt/src/client.rs:281-293`）。そのため `orchestrator/runtime.rs` の `Event::Missed => self.resync()` は**一度も動かない**。
+  取りこぼすと、ccc2 は古い状態（「作業中」のままなど）を持ち続け、切断されるまで気づかない
+- **rex のつくり**: 出来事に抜けの無い通し番号を付け、遅れたら抜かさずに切る。受け手は番号で抜けに気づける
+- **何をどこで置き換えるか**: `ccc2-rt` の `next_event` で method の `missed` を `Event::Missed` にする（数行）。さらに rex に寄せるなら、出来事の `seq` を覚え、飛んだら取り直す
+- **効果**: 取りこぼしで状態が古いまま残る（要判断を見落とす・入力待ちなのに知らせが届かない）ことが無くなる
+- **手間・危うさ**: 小（半日。テストを含む）。危うさは低い。どれくらいの頻度で溢れているかは分からない（1024 件を超える出来事が溜まるのは、多くの端末が同時に動くときと推し量る）
+
+#### 案 B（推し 2）: 取り直したあとに判断をやり直し、終了の理由で「落ちた」と「止められた」を分ける
+
+- **弱い所（確定）**
+  - 取り直し（`resync`）は状態と生死を上書きするだけで、`on_status` を呼ばない（`runtime.rs:70-104`）。Epic の「要判断」⇔「実行中」・Main の知らせ・認証切れの確かめがやり直されない
+  - 終了の理由（`Finished` の `reason`）はログに出すだけで、`watch_epics` は「生きていない」だけで Epic を失敗にする（`runtime.rs:149-171`、`epics.rs:469-481`）。`holder_lost`（holder ごと消えた）・`killed`・`server_stop` が同じ扱い。herdr-core の `lost`／`restarted` の出来事は無視している（`runtime.rs:177`）
+- **rex のつくり**: つなぎ直すときは「今の姿を当ててから、その番号より後の出来事を当てる」を API の約束にしている（`session.attach`）。終了は `last_exit`、サーバーの起動し直しは `instance_id` で分かる
+- **何をどこで置き換えるか**: `resync` の後に、変わったエージェントだけ `on_status` を呼ぶ。`Finished` の `reason` を `AgentInfo` に残し、`watch_epics` の失敗の文と扱いを分ける（`holder_lost`・`server_stop` は「実行基盤ごと止まった」。4.2 のアイデア 1 を確かめるときの材料にもなる）
+- **効果**: 取り直しのあとに状態の表示・知らせが実際とずれない。Epic の失敗の理由が正しく出る
+- **手間・危うさ**: 小〜中（1〜2 日）。危うさは、取り直しのたびに知らせが重なって鳴ること。今の状態と比べて変わったものだけ呼ぶ
+
+#### 案 C（推し 3）: 報告の持ち主を記録し、claude 以外の報告を退ける
+
+- **弱い所（推し量り）**: 今は端末に届いた 7501 を、誰が書いたか確かめずに Epic の状態にする。エージェントが動かした命令が 7501 を端末へ書くと（7501 を話すビルドの道具など）、Epic の状態が上書きされうる。Claude Code が道具の出力を生のまま端末に通すかは確かめていないので、実害は分からない
+- **rex のつくり**: 記録ごとに「届いたときの前面のプロセス（pid＋name）」と `effective_app` を持つ
+- **何をどこで置き換えるか**: herdr-core の `status.rs` の記録に、届いたときの前面のプロセスを足す（herdr-core は `foreground` を既に持つ）。ccc2 は `app` が `claude-code` でない、または持ち主が claude でない報告を Epic の状態に使わない
+- **効果**: 状態の誤りの元を 1 つ断つ
+- **手間・危うさ**: 中（取り込んだ herdr-core に手を入れる。`CCC2-CHANGES.md` に足す）。実害が分からないので、まず起きるかを試してから
+
+#### 取り込まないもの（理由）
+
+- **画面を読む `scan_prompts`・認証切れの文言の照合を rex のつくりで置き換える**: rex には報告の外の手が無いので、置き換える先が無い。根本の手当ては Claude Code が信頼の確認の画面でも 7501 の `blocked` を出すことで、ccc2 の外の話
+- **`input_mode`（echo）**: Claude Code の TUI は常に生の入力なので、手がかりにならない
+- **1 秒ごとの問い合わせ（rex の利用者のやり方）**: ccc2 は出来事の購読で受けており、そのほうが速く軽い。案 A を直せば問い合わせに替える理由は無い
+- **scrollback の容量・`blob_read` の分け読み**: ccc2 は画面の末尾と会話の記録（JSONL）で足りており、困っていない
+
+### 5.5 herdr-core を rex の仕組みに置き換える価値
+
+**無い。** 状態の検知は同じ方式（7501＋libghostty）で得るものが無い。そのうえ rex は、ソースが非公開で ccc2 に取り込めない、サーバーを起動し直すとエージェントが止まる（herdr-core は holder で生き残る）、ターン・送る前の確かめが無い、接続の相手の確かめが「つなぎ方」だけ、と ccc2 の土台として劣る。
+取り込む価値があるのは、出来事の配り方の約束（案 A・B）と記録の情報（案 C）という**考え方**だけ。
+
+出典（この章で足したもの）
+
+- https://flaviocopes.com/rex-vs-herdr/
+- https://redock.dev/blog/rex-vs-herdr-vs-tmux/
+- https://getmoshi.app/articles/rex-vs-herdr-vs-tmux
+- https://kodosi.com/compare/rex-vs-herdr
+- https://dev.to/jamilxt/rex-vs-tmux-vs-zellij-vs-herdr-for-coding-agents-b80
+- https://codesource.io/blog/superlogical-rex-architecture-libghostty-multiplexer
+- https://github.com/sigma/sd-herdr/issues/35 （rex と herdr の両方に対応する plugin の仕様。rex の制御の API の使い方・再起動の振る舞い）
+- https://github.com/muleyuck/turnray/pull/38 （rex の program_status の読み方・hook との比較）
+- https://news.ycombinator.com/item?id=50302003 （herdr の状態の検知についての議論）
+- https://www.superlogical.com/rex/docs/reference/api （`session.attach`・`session.attach_all`・`session.bootstrap`・`data.connect`・`server.status`）
+- https://github.com/a10y/rexrs （非公式の Rust のクライアント。`codegen/help.json` は rex のサーバーの API の自己記述を保存したもの。読んだだけで、取ってきてはいない）
+
+## 6. 未確認・分からないこと
 
 - rex のサーバーの中身（ソースが非公開）。サーバーを起動し直したときに scrollback が残るかは文書に無い
 - Claude Code の「戻す命令」の hook の中身と、Codex などがまだ報告しない理由
 - ベータの Discord とその MCP（参加者だけが読める）の議論
 - ccc2 が Mac の再起動のあとにどう振る舞うか（アイデア 1 の前に確かめる）
+- 「rex は herdr よりスマートに状態を検知する」という評判の元の発言（5.2.3。見つからなかった）
+- rex の「命令ごとの子の記録」を誰が作るのか（5.2.1）、rex のプロセスの死の検知のしかた、効率の数字（どちらも公開・計測が無い）
+- herdr-core の出来事の待ち行列（1024 件）が、ccc2 の使い方で実際に溢れているか（案 A）
 
-## 6. 出典
+## 7. 出典
 
 公式（Superlogical）
 
