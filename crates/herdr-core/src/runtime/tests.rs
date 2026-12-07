@@ -197,6 +197,70 @@ async fn typing_from_a_gui_counts_as_the_persons() {
     remove_root(&root);
 }
 
+/// ccc2: a send refuses a program blocked on a dialog, but not one that reports `blocked`
+/// with `kind=auth` (Claude Code after a 403 · Please run /login: its input box still takes text).
+#[tokio::test(start_paused = true)]
+async fn a_send_goes_in_after_a_login_error_but_not_into_a_dialog() {
+    let (core, root) = test_core();
+    let (writer, frames) = mpsc::channel();
+    let (bye, _) = mpsc::channel();
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::terminals::NewTerminal {
+                    argv: vec!["sh".into()],
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
+        st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
+        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
+        st.holders.push(Link {
+            writer,
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            bye,
+            bye_rx: None,
+        });
+        id
+    };
+    core.output(
+        &mut core.lock(),
+        id,
+        b"\x1b]7501;state=blocked:kind=permission\x1b\\",
+    );
+    let refused = core
+        .send_unless_typing(id, "go on", false, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refused.kind, "blocked");
+    assert!(frames.try_recv().is_err(), "nothing typed into the dialog");
+
+    core.output(
+        &mut core.lock(),
+        id,
+        b"\x1b]7501;state=blocked:kind=auth\x1b\\",
+    );
+    core.send_unless_typing(id, "go on", false, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        frames.try_recv().unwrap(),
+        proto::frame(proto::INPUT, id, b"go on")
+    );
+    assert_eq!(
+        frames.try_recv().unwrap(),
+        proto::frame(proto::INPUT, id, b"\r")
+    );
+    drop(core);
+    remove_root(&root);
+}
+
 #[tokio::test]
 async fn server_exit_flushes_even_when_background_tasks_still_own_core() {
     let (mut core, root) = test_core();

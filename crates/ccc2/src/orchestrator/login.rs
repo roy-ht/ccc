@@ -119,7 +119,23 @@ impl Orchestrator {
             let Ok(screen) = c.read(&name, 0) else {
                 continue;
             };
-            let Some(err) = auth::find_error(&screen) else {
+            // 画面で見つからなくても、claude がログインのエラーの印（blocked・kind=auth）を出していれば止まっている。
+            // 画面の文言が変わっても取りこぼさないよう、その印の文で同じ扱いにする（一時的な 403 とみなして促し直す）
+            let reported = self.agent(&name).and_then(|a| a.status).filter(|s| {
+                s.state == "blocked" && crate::prompt::is_login_error(s.kind.as_deref())
+            });
+            let on_screen = auth::find_error(&screen);
+            let from_status = on_screen.is_none() && reported.is_some();
+            let found = on_screen.or_else(|| {
+                reported.map(|s| auth::AuthError {
+                    line: s
+                        .msg
+                        .filter(|m| !m.trim().is_empty())
+                        .unwrap_or_else(|| "Please run /login（状態の報告 kind=auth）".into()),
+                    can_login: true,
+                })
+            });
+            let Some(err) = found else {
                 // エラーなしで応答を終えた（ネットワークにつながっている目安）
                 if self.auth_retry.cleared(&name, Instant::now()) {
                     self.log(format!("{name}: 403 から戻りました"));
@@ -127,7 +143,7 @@ impl Orchestrator {
                 continue;
             };
             let mut gave_up = None;
-            if auth_retry::is_transient(&err.line)
+            if (auth_retry::is_transient(&err.line) || from_status)
                 && !self.auth_stalled.contains(&name)
                 && !self.auth.blocks()
             {

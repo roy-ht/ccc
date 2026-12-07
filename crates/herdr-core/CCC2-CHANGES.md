@@ -30,3 +30,6 @@
   `paths::write_atomic`・`core.lock`・`core.log`・`holder.log`（`client::spawn_detached`）・exec の印・`put` の置き場所で使う。
   `screens/`・`put`・exec の印のディレクトリは `private_dir`（0700）で作る。unix socket（core・holder）は bind の直後に 0600 にする。
   umask は変えない（端末の中のプログラムが引き継ぐため）
+- `send_message`（`terminal.send`）: `state=blocked` でも `kind=auth` なら `force` なしで送る（`input.rs` の `dialog_open`）。
+  Claude Code は 403（Please run /login）で回を終えると次の回まで `blocked`/`auth` を出し続けるが、確認の画面ではなく入力欄は使えるため。
+  権限・質問の確認は今までどおり断る（`docs/ccc2-auth-retry.md`）

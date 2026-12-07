@@ -1278,3 +1278,146 @@ fn human_inputs_wait_for_the_grace_in_order() {
         [other]
     );
 }
+
+fn st(state: &str, kind: Option<&str>, msg: Option<&str>) -> Status {
+    Status {
+        state: state.into(),
+        kind: kind.map(Into::into),
+        msg: msg.map(Into::into),
+        app: None,
+    }
+}
+
+/// 403（Please run /login）で回を終えた印（blocked・kind=auth）は入力を受け付ける（自動の促し・epic_instruct を届ける）。
+/// 権限の確認・質問・画面の確認の blocked と、状態の報告が無いときは受け付けない（Epic #215）
+#[test]
+fn a_login_error_takes_input_but_dialogs_do_not() {
+    use super::notify::takes_input;
+    assert!(takes_input(Some(&st(
+        "blocked",
+        Some("auth"),
+        Some("Please run /login")
+    ))));
+    assert!(takes_input(Some(&st("idle", None, None))));
+    assert!(takes_input(Some(&st("working", None, None))));
+    assert!(!takes_input(Some(&st("blocked", Some("permission"), None))));
+    assert!(!takes_input(Some(&st("blocked", Some("question"), None))));
+    assert!(!takes_input(Some(&st(
+        "blocked",
+        Some(SCREEN_PROMPT_KIND),
+        None
+    ))));
+    assert!(!takes_input(Some(&st("blocked", None, None))));
+    assert!(!takes_input(None));
+}
+
+/// ログインのエラーの印は Epic を要判断にせず、Main にも人間にも「権限の確認」として知らせない
+/// （#159 の決まり: 一時的な 403 は記録だけで促し直す）。前に要判断にしていたら実行中に戻す
+#[test]
+fn a_login_error_does_not_make_the_epic_need_a_decision() {
+    use super::alerts::Alerter;
+    use super::runtime::epic_status;
+    let board = Board::open_in_memory().unwrap();
+    let e = board.create_epic(&NewEpic::new("e", "g")).unwrap();
+    board.set_epic_state(e.id, EpicState::Running).unwrap();
+    let al = Alerter {
+        board: &board,
+        account_id: "acct",
+        account_label: "acct",
+    };
+    let mut blocked = HashSet::new();
+    let auth = st(
+        "blocked",
+        Some("auth"),
+        Some("Please run /login · API Error: 403 Forbidden"),
+    );
+    epic_status(&board, &al, &mut blocked, e.id, Some(&auth)).unwrap();
+    assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Running);
+    assert!(
+        !board
+            .messages_for_epic(e.id)
+            .unwrap()
+            .iter()
+            .any(|m| m.kind == MessageKind::Decision || m.notify_main != 0)
+    );
+    assert!(board.notifications_open().unwrap().is_empty());
+    // 権限の確認で要判断になった後に、ログインのエラーの印に変わったら実行中に戻す
+    let perm = st("blocked", Some("permission"), Some("approve Write"));
+    epic_status(&board, &al, &mut blocked, e.id, Some(&perm)).unwrap();
+    assert_eq!(
+        board.get_epic(e.id).unwrap().state,
+        EpicState::NeedsDecision
+    );
+    epic_status(&board, &al, &mut blocked, e.id, Some(&auth)).unwrap();
+    assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Running);
+}
+
+/// Epic Agent への送信待ちが 2 分届かなければ、理由を添えて知らせる対象になる。
+/// Main 宛て・人間が止めている宛先・知らせ済みのものは除く
+#[test]
+fn late_inputs_to_epic_agents_are_noticed_once_with_the_reason() {
+    use super::notify::{LATE_DELIVERY_MS, late_items, late_reason};
+    const T: i64 = 1_000_000;
+    let b = Board::open_in_memory().unwrap();
+    let to_epic = b
+        .enqueue("epic-1", "[ccc] Main session からの指示: 続けて")
+        .unwrap();
+    let to_main = b.enqueue(launch::MAIN, "[ccc] 知らせ").unwrap();
+    let to_held = b.enqueue("epic-2", "[ccc] 止めた宛先").unwrap();
+    let items: Vec<OutboxItem> = b
+        .pending_outbox()
+        .unwrap()
+        .into_iter()
+        .map(|mut i| {
+            i.created_at = T;
+            i
+        })
+        .collect();
+    let held: HashSet<String> = ["epic-2".to_string()].into();
+    let ids = |v: Vec<&OutboxItem>| v.into_iter().map(|i| i.id).collect::<Vec<_>>();
+    let none = HashSet::new();
+    assert!(late_items(&items, &held, &none, T + LATE_DELIVERY_MS - 1).is_empty());
+    assert_eq!(
+        ids(late_items(&items, &held, &none, T + LATE_DELIVERY_MS)),
+        [to_epic]
+    );
+    let noticed: HashSet<i64> = [to_epic].into();
+    assert!(late_items(&items, &held, &noticed, T + LATE_DELIVERY_MS * 5).is_empty());
+    let _ = (to_main, to_held);
+
+    // 理由
+    let view = |live: bool, status: Option<Status>| AgentView {
+        live,
+        status,
+        ..Default::default()
+    };
+    assert!(late_reason(None, None).contains("端末が動いていません"));
+    assert!(late_reason(Some(&view(false, None)), None).contains("端末が動いていません"));
+    assert!(late_reason(Some(&view(true, None)), None).contains("まだ状態を報告していません"));
+    let r = late_reason(
+        Some(&view(
+            true,
+            Some(st("blocked", Some("permission"), Some("approve Write"))),
+        )),
+        None,
+    );
+    assert!(
+        r.contains("確認の画面で止まって") && r.contains("approve Write"),
+        "{r}"
+    );
+    let r = late_reason(
+        Some(&view(
+            true,
+            Some(st("blocked", Some(SCREEN_PROMPT_KIND), Some("--add-dir"))),
+        )),
+        None,
+    );
+    assert!(
+        r.contains("Claude Code の確認の画面") && r.contains("--add-dir"),
+        "{r}"
+    );
+    let r = late_reason(Some(&view(true, Some(st("idle", None, None)))), Some("io"));
+    assert!(r.contains("送れませんでした: io"), "{r}");
+    let r = late_reason(Some(&view(true, Some(st("idle", None, None)))), None);
+    assert!(r.contains("入力している途中"), "{r}");
+}

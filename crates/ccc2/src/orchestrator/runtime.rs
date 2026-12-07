@@ -324,6 +324,7 @@ impl Orchestrator {
 /// Epic Agent の状態の報告を Epic に反映する（Task Board と通知の台帳だけを使う。テストのため切り離す）。
 /// - 確認待ちになったら: Epic を要判断にし、人間に知らせ（通知の台帳）、Main session にやり取りで知らせる
 /// - 確認待ちでなくなったら: 要判断にした Epic を実行中に戻す
+/// - ログインのエラーの印（blocked・kind=auth）は確認待ちとみなさない（認証の扱いに任せる）
 pub(super) fn epic_status(
     board: &Board,
     alerter: &Alerter<'_>,
@@ -335,7 +336,10 @@ pub(super) fn epic_status(
         return Ok(());
     };
     let state = status.map(|s| s.state.as_str()).unwrap_or("");
-    if state == "blocked" {
+    // ログインのエラー（403 · Please run /login）で回を終えた印（kind=auth）は確認の画面ではない。
+    // 要判断にせず、認証の扱い（login.rs の scan_auth: 一時的な 403 は促し直し、続けば認証切れ）に任せる
+    let login_error = crate::prompt::is_login_error(status.and_then(|s| s.kind.as_deref()));
+    if state == "blocked" && !login_error {
         if epic.state == EpicState::Running {
             let kind = status.and_then(|s| s.kind.as_deref());
             let what = status

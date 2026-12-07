@@ -13,11 +13,12 @@ impl Orchestrator {
             .held_agents()
             .map(|h| h.into_keys().collect())
             .unwrap_or_default();
+        let now = now_ms();
         let ready = |target: &str| {
             self.agent(target)
-                .is_some_and(|a| a.live && a.status.as_ref().is_some_and(|s| s.state != "blocked"))
+                .is_some_and(|a| a.live && takes_input(a.status.as_ref()))
         };
-        let now_up = deliverable(items, &held, &ready, send_grace_ms(&self.account), now_ms());
+        let now_up = deliverable(items, &held, &ready, send_grace_ms(&self.account), now);
         let mut busy: HashSet<String> = HashSet::new();
         for item in now_up {
             if busy.contains(&item.target) {
@@ -38,6 +39,7 @@ impl Orchestrator {
             match c.send_unless_typing(&item.target, &item.text) {
                 Ok(_) => {
                     self.check(self.board.outbox_sent(item.id));
+                    self.late_delivered(&item, now);
                     if item.target == launch::MAIN {
                         self.main_input_sent(&item.text);
                     }
@@ -57,6 +59,70 @@ impl Orchestrator {
         }
     }
 
+    /// Epic Agent への送信待ちが `LATE_DELIVERY_MS` 過ぎても届いていなければ、理由を添えて Epic のやり取りに書き、
+    /// Main session に知らせる（1 つの入力につき 1 回）。人間が止めている宛先は、止めた人間が分かっているので知らせない。
+    /// `paused`: ccc2 が送ること自体を止めている理由（実行基盤につながっていない・認証が切れているなど）。
+    pub(super) fn notice_late(&mut self, paused: Option<&str>) {
+        if !due(&mut self.last_late_check, Duration::from_secs(5)) {
+            return;
+        }
+        let Ok(items) = self.board.pending_outbox() else {
+            return;
+        };
+        let held: HashSet<String> = self
+            .board
+            .held_agents()
+            .map(|h| h.into_keys().collect())
+            .unwrap_or_default();
+        let now = now_ms();
+        let pending: HashSet<i64> = items.iter().map(|i| i.id).collect();
+        self.late_noticed.retain(|id| pending.contains(id));
+        let late: Vec<OutboxItem> = late_items(&items, &held, &self.late_noticed, now)
+            .into_iter()
+            .cloned()
+            .collect();
+        for item in late {
+            let Some(epic_id) = launch::epic_id_of_agent(&item.target) else {
+                continue;
+            };
+            let why = match paused {
+                Some(p) => p.to_string(),
+                None => late_reason(
+                    self.agent(&item.target).as_ref(),
+                    item.last_error.as_deref(),
+                ),
+            };
+            let text = format!(
+                "Epic Agent（{}）への入力が、送信待ちに入れてから {} たっても届いていません（{why}）。届けられるようになり次第送ります。急ぐなら、人間に Epic Agent の画面を見てもらってください: 「{}」",
+                item.target,
+                crate::auth_retry::human(Duration::from_millis(
+                    (now - item.created_at).max(0) as u64
+                )),
+                ccc2_board::text::flatten(&item.text, 80)
+            );
+            self.log(format!("{}: {text}", item.target));
+            self.post(ccc_msg(Some(epic_id), MessageKind::System, text).notify(true));
+            self.late_noticed.insert(item.id);
+        }
+    }
+
+    /// 遅れを知らせた入力が届いたら、記録に残す（Main には知らせない）。
+    fn late_delivered(&mut self, item: &OutboxItem, now: i64) {
+        if !self.late_noticed.remove(&item.id) {
+            return;
+        }
+        if let Some(epic_id) = launch::epic_id_of_agent(&item.target) {
+            let text = format!(
+                "遅れていた Epic Agent（{}）への入力を届けました（送信待ちに入れてから {}）。",
+                item.target,
+                crate::auth_retry::human(Duration::from_millis(
+                    (now - item.created_at).max(0) as u64
+                ))
+            );
+            self.post(ccc_msg(Some(epic_id), MessageKind::System, text));
+        }
+    }
+
     pub(super) fn notify_main(&mut self, c: &Client) {
         if self
             .last_main_notify
@@ -67,7 +133,7 @@ impl Orchestrator {
         let Some(main) = self.agent(launch::MAIN) else {
             return;
         };
-        let ready = main.live && main.status.as_ref().is_some_and(|s| s.state != "blocked");
+        let ready = main.live && takes_input(main.status.as_ref());
         // 人間が止めている間は知らせない（知らせで Main が動き出さないように。stop.rs）
         let held = self
             .board
@@ -128,6 +194,59 @@ impl Orchestrator {
     pub(super) fn main_input_sent(&mut self, text: &str) {
         self.check(self.board.note_main_input(text));
         self.main_turn = MainTurn::started();
+    }
+}
+
+/// 入力を受け付けられる状態か（状態の報告がまだ無い・確認の画面で止まっているときは受け付けない）。
+/// ただしログインのエラーで回を終えた印（blocked・kind=auth）は確認の画面ではなく、入力欄はふだんどおり使えるので
+/// 受け付ける（403 で止まったエージェントに、自動の促しと epic_instruct を届けるため。`prompt::is_login_error`）。
+pub(super) fn takes_input(status: Option<&Status>) -> bool {
+    status.is_some_and(|s| s.state != "blocked" || crate::prompt::is_login_error(s.kind.as_deref()))
+}
+
+/// 送信待ちが届かないまま、Main session に「届いていない」と知らせるまでの時間（ミリ秒）。
+pub(super) const LATE_DELIVERY_MS: i64 = 120_000;
+
+/// 遅れを知らせる送信待ち: Epic Agent 宛てで、`LATE_DELIVERY_MS` 過ぎても届いておらず、まだ知らせていないもの。
+/// 人間が止めている宛先は除く。
+pub(super) fn late_items<'a>(
+    items: &'a [OutboxItem],
+    held: &HashSet<String>,
+    noticed: &HashSet<i64>,
+    now: i64,
+) -> Vec<&'a OutboxItem> {
+    items
+        .iter()
+        .filter(|i| launch::epic_id_of_agent(&i.target).is_some())
+        .filter(|i| !held.contains(&i.target) && !noticed.contains(&i.id))
+        .filter(|i| now - i.created_at >= LATE_DELIVERY_MS)
+        .collect()
+}
+
+/// 送信待ちが届かない理由（エージェントの今の見え方と、最後に送れなかったときのエラーから）。
+pub(super) fn late_reason(agent: Option<&AgentView>, last_error: Option<&str>) -> String {
+    let Some(a) = agent.filter(|a| a.live) else {
+        return "Epic Agent の端末が動いていません".into();
+    };
+    let Some(s) = a.status.as_ref() else {
+        return "Epic Agent がまだ状態を報告していません（起動の途中など）".into();
+    };
+    if !takes_input(Some(s)) {
+        let what = s
+            .msg
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .or(s.kind.as_deref())
+            .unwrap_or("確認");
+        return if s.kind.as_deref() == Some(SCREEN_PROMPT_KIND) {
+            format!("Claude Code の確認の画面で止まっています: {what}")
+        } else {
+            format!("確認の画面で止まっていて、入力を受け付けていません: {what}")
+        };
+    }
+    match last_error {
+        Some(e) => format!("送れませんでした: {e}"),
+        None => "人間が Epic Agent の画面で入力している途中か、前の入力の猶予の間です".into(),
     }
 }
 

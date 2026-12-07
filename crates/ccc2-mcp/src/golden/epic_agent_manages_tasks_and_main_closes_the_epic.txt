@@ -107,7 +107,7 @@ g
 =====
 [main] epic_instruct {"epic_id":1,"task":"#1.1","text":"もう少し"}
 --> ok
-指示を送りました。
+指示を送信待ちに入れました。Epic Agent が入力を受け付けられるときに届けます（2 分たっても届かなければ、理由を Task Board のやり取りで知らせます）。
 --- message epic=Some(1) kind=Instruction author=main ref=Some("task:1.1") notify=0
 もう少し
 --- outbox to=epic-1

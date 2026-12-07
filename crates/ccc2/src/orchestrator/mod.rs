@@ -251,6 +251,9 @@ pub struct Orchestrator {
     auth_scan: HashSet<String>,
     /// 403 で止まって、促し直しを待っているエージェント（auth_retry.rs）
     auth_retry: crate::auth_retry::Book,
+    /// 「届いていない」と Main に知らせた送信待ち（notify.rs の notice_late。届いたら記録を残して外す）
+    late_noticed: HashSet<i64>,
+    last_late_check: Option<Instant>,
     last_profile_check: Option<Instant>,
     /// 設定ファイルの更新時刻（ほかのウィンドウでの変更を読み直すため）
     config_mtime: Option<std::time::SystemTime>,
@@ -524,6 +527,8 @@ impl Orchestrator {
             auth_stalled: HashSet::new(),
             auth_scan: HashSet::new(),
             auth_retry: Default::default(),
+            late_noticed: HashSet::new(),
+            last_late_check: None,
             last_profile_check: None,
             config_mtime: std::fs::metadata(crate::config::Config::path())
                 .and_then(|m| m.modified())
@@ -688,13 +693,27 @@ impl Orchestrator {
         // 人間への通知は Task Board だけを使うので、実行基盤につながっていなくても行う
         self.alerts();
         self.keep_awake();
-        let Some(c) = self.connect() else { return };
+        let Some(c) = self.connect() else {
+            self.notice_late(Some("ccc2 が実行基盤につながっていないため、送れません"));
+            return;
+        };
         self.check_profile();
         self.ensure_auth(&c);
         self.scan_auth(&c);
         self.retry_auth();
         // 認証が切れている間は、新しく起動しても送っても失敗するだけなので待つ（送信待ちに溜めておく）
         let blocked = self.auth.blocks() || self.profile_error().is_some();
+        // 届かないまま 2 分過ぎた Epic Agent への入力を Main session に知らせる（送るのを止めている間も。notify.rs）
+        let paused = if self.auth.blocks() {
+            Some(
+                "Claude の認証が切れている（ログインの待ち）ため、ccc2 が送るのを止めています。認証が戻ったら送ります",
+            )
+        } else if self.profile_error().is_some() {
+            Some("アカウントの設定に問題があるため、ccc2 が送るのを止めています")
+        } else {
+            None
+        };
+        self.notice_late(paused);
         if !blocked {
             self.ensure_main(&c);
         }

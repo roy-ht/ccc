@@ -250,7 +250,9 @@ pub(super) fn epic_instruct(board: &Board, args: &Value, author: &str) -> Result
     if held_by_human(board, &epic.agent_name()) {
         return Ok("指示を送信待ちに入れました。ただし人間が Epic Agent を止めているので、人間が次の指示を送るか画面で解くまで届きません（急ぐなら人間に確かめてください）。".into());
     }
-    Ok("指示を送りました。".into())
+    // 届けるのはオーケストレーター（送信待ち）。届かないまま 2 分過ぎたら、理由をやり取りで知らせる
+    // （crates/ccc2/src/orchestrator/notify.rs の notice_late。docs/ccc2-auth-retry.md）
+    Ok("指示を送信待ちに入れました。Epic Agent が入力を受け付けられるときに届けます（2 分たっても届かなければ、理由を Task Board のやり取りで知らせます）。".into())
 }
 
 pub(super) fn epic_close(board: &Board, args: &Value, author: &str) -> Result<String, String> {

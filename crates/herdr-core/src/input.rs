@@ -310,6 +310,15 @@ fn state_word(t: &Terminal) -> Option<String> {
     t.status.as_ref().map(|s| s.state.clone())
 }
 
+/// ccc2: blocked on a dialog that typing would answer. `kind=auth` is not one: Claude Code
+/// keeps reporting `blocked`/`auth` after a turn ended with a login error (403 · Please run
+/// /login) until the next turn starts, while its input box takes text as usual.
+fn dialog_open(t: &Terminal) -> bool {
+    t.status
+        .as_ref()
+        .is_some_and(|s| s.state == "blocked" && s.kind.as_deref() != Some("auth"))
+}
+
 /// A paste the way a terminal sends one: bracketed when the program asked.
 pub fn paste(bracketed: bool, text: &str) -> Vec<u8> {
     let text = text.replace("\x1b[201~", "");
@@ -530,7 +539,7 @@ impl Core {
         let ((status, turn, reported), waited_for_person) = self
             .type_in(id, quiet(), true, refuse_person, |st, t| {
                 let word = state_word(t);
-                if word.as_deref() == Some("blocked") && !force {
+                if dialog_open(t) && !force {
                     return Err(RpcError::new(
                         "blocked",
                         format!(

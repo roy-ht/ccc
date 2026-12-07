@@ -1911,7 +1911,7 @@ fn instructions_to_a_stopped_epic_agent_are_held() {
     assert!(!err && text.contains("届きません"), "{text}");
     s.board.release_agent(&agent).unwrap();
     let (_, text) = call(&s, "epic_instruct", json!({"epic_id": id, "text":"続けて"}));
-    assert_eq!(text, "指示を送りました。");
+    assert!(text.starts_with("指示を送信待ちに入れました。"), "{text}");
 }
 
 /// epic_get(view=full) が Epic の情報（goal・完了条件と根拠・Task の全部の欄・成果物・再開の情報・やり取り）を

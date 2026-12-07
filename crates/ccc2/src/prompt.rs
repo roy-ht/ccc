@@ -109,6 +109,16 @@ const CHECKED: &str = "[✔]";
 /// 複数の質問・複数選択の最後に出る確認画面の、送る行
 const SUBMIT_ANSWERS: &str = "Submit answers";
 
+/// 状態の報告（7501 の blocked）が、ログインのエラーで回を終えた印か（`kind=auth`）。
+///
+/// Claude Code（2.1.337 の JS で確かめた）は、回が `authentication_failed` などで終わると
+/// `state=blocked:kind=auth`（msg はエラーの文）を出し、次の回が始まるまで出し続ける。確認の画面ではなく、
+/// 入力欄はふだんどおり使える（打った文で次の回が始まり `working` に戻る）。
+/// そのため、送信待ちはこの間も届けてよい（docs/ccc2-auth-retry.md）。
+pub fn is_login_error(kind: Option<&str>) -> bool {
+    kind == Some("auth")
+}
+
 /// 状態の報告・中継の中身・画面から、何を聞かれているかを決める。
 pub fn find(kind: Option<&str>, msg: &str, calls: &[Call], screen: &str) -> Found {
     match kind {

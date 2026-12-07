@@ -530,7 +530,10 @@ impl Orchestrator {
     /// Main session の状態から、止まった・動き出したを台帳に書く。
     pub(super) fn alert_main_status(&self, status: Option<&Status>) {
         let a = self.alerter();
-        if status.is_some_and(|s| s.state == "blocked") {
+        // ログインのエラーの印（kind=auth）は確認待ちではない（認証の扱いに任せる。runtime.rs の epic_status と同じ）
+        if status.is_some_and(|s| {
+            s.state == "blocked" && !crate::prompt::is_login_error(s.kind.as_deref())
+        }) {
             a.raise(
                 "main-blocked".into(),
                 NotifyEvent::MainBlocked,
