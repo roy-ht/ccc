@@ -278,6 +278,9 @@ impl EventStream {
     }
 
     /// 次のイベント。切断やタイムアウトはエラー。
+    /// 実行基盤は出来事を method `event` の通知で送るが、受け取りが遅れて溜まった分を捨てたときは
+    /// method `missed`（中身は新しいスナップショット）を、15 秒ごとの心拍は method `heartbeat` を送る
+    /// （herdr-core の events.rs）。`missed` は `Event::Missed` にして返し、受け手に状態を取り直させる。
     pub fn next_event(&mut self) -> Result<Event, RpcError> {
         loop {
             let mut buf = String::new();
@@ -288,8 +291,11 @@ impl EventStream {
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            if v.get("method").and_then(Value::as_str) == Some("event") {
-                return Ok(Event::from_params(&v["params"]));
+            match v.get("method").and_then(Value::as_str) {
+                Some("event") => return Ok(Event::from_params(&v["params"])),
+                Some("missed") => return Ok(Event::Missed),
+                Some("heartbeat") => return Ok(Event::Heartbeat),
+                _ => {}
             }
         }
     }
@@ -440,6 +446,32 @@ mod tests {
         assert_eq!(msg, json!({"message": "m", "data": {"kind": "k"}}));
         let r = fail(&[]);
         assert_eq!(r, ("io".into(), "connection closed".into()));
+    }
+
+    /// 取りこぼしの知らせ（method が missed）と心拍は、method が event の出来事と同じく受け取る。
+    /// 前は event しか返さず、取りこぼしても取り直しが動かなかった（docs/ccc2-runtime-missed.md）
+    #[test]
+    fn next_event_returns_missed_and_heartbeat() {
+        let (p, _h) = serve(&[
+            r#"{"jsonrpc":"2.0","id":1,"result":{"seq":3,"terminals":[]}}"#,
+            r#"{"jsonrpc":"2.0","method":"event","params":{"seq":4,"terminal":"t1","type":"status","data":{"status":{"state":"working"}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"missed","params":{"seq":2000,"terminals":[]}}"#,
+            r#"{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":2000}}"#,
+            r#"{"jsonrpc":"2.0","method":"other","params":{}}"#,
+            "not json",
+            r#"{"jsonrpc":"2.0","method":"event","params":{"seq":2001,"terminal":"t1","type":"finished","data":{"reason":"holder_lost"}}}"#,
+        ]);
+        let (mut ev, _) = EventStream::subscribe(&p).unwrap();
+        assert!(matches!(ev.next_event().unwrap(), Event::Status { .. }));
+        assert!(matches!(ev.next_event().unwrap(), Event::Missed));
+        assert!(matches!(ev.next_event().unwrap(), Event::Heartbeat));
+        // 知らない method・読めない行は飛ばす
+        match ev.next_event().unwrap() {
+            Event::Finished { reason, .. } => assert_eq!(reason.as_deref(), Some("holder_lost")),
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(ev.next_event().unwrap_err().kind, "io");
+        let _ = std::fs::remove_file(p);
     }
 
     #[test]
