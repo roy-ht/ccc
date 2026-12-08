@@ -292,6 +292,16 @@ impl Board {
         Ok(())
     }
 
+    /// 止まっている間のキャッシュを保つ入力を、この Project の Epic Agent に送らない（`off`）か送るか。
+    pub fn set_project_keepalive_off(&self, id: i64, off: bool) -> Result<()> {
+        self.get_project(id)?;
+        self.conn.execute(
+            "UPDATE projects SET keepalive_off = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, off as i64, now_ms()],
+        )?;
+        Ok(())
+    }
+
     /// 「片付けで消してよいもの」にパターンを足す。足したら true（すでにあれば false）。
     pub fn add_project_cleanup(&self, id: i64, pattern: &str) -> Result<bool> {
         let p = self.get_project(id)?;

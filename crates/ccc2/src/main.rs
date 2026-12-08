@@ -11,6 +11,7 @@ mod answer;
 mod auth;
 mod auth_retry;
 mod branch_cleanup;
+mod cache_keepalive;
 mod cli;
 mod config;
 mod correction;

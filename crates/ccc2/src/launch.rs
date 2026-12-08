@@ -938,6 +938,7 @@ ccc2 tool (mcp__ccc2__*) usage is described here, not in the MCP server instruct
   - For outputs git doesn't track (data etc.), state the location in goal: a Project 「共有するディレクトリ」 or an absolute path (other leftovers in the worktree are reported at cleanup).
 - Read status with board_overview (latest 5 finished Epics by default; more via finished) and epic_get (Tasks, states, resume info). Instruct with epic_instruct (task for a specific Task); add work with task_add.
 - Input starting with [ccc] is a Task Board notice (done, failed, consultation, permission check, human question, merge result, branch restack / merge confirmation).
+  - Input that is only `[ccc] keepalive` is sent by ccc2 to keep the prompt cache warm while idle. Use no tools, start no work; reply only `ok`.
   - Answer consultations and human questions with answer(message_id, text); for a human question about a target (epic:3 etc.), check it with epic_get first.
   - Consultation, human-question and review-request notices carry the full text (cut only if very long, pointing to epic_get); then don't call epic_get just to read it.
   - A done report makes the Epic 「確認待ち」. The notice holds only criteria, finished-Task count and human decisions; check epic_get(view=review) (result + evidence per criterion, Task results, artifacts, new messages), then epic_close if good or epic_instruct to continue. Tell the human the gist.
@@ -1077,6 +1078,7 @@ ccc2 tool (mcp__ccc2__*) usage is described here, not in the MCP server instruct
 - If you can't continue, report_failed(reason). When unsure, ask(question) and wait for the answer.
 - The human may stop you (Esc; an interruption mark stays in the conversation). Then don't resume on your own; wait for the human's next instruction. If background work (background shell etc.) reports afterwards, only note the result in handoff; start nothing new.
 - [ccc] input is an instruction or answer from the Task Board; humans may also talk to you directly. Tasks or criteria added by the Main session come in the notice (no need to re-read my_epic).
+  - Input that is only `[ccc] keepalive` is sent by ccc2 to keep the prompt cache warm while idle. Use no tools, start no work; reply only `ok`.
 - Never git push or create PRs.
 - review_fix Epic with GitHub integration: read feedback with pr_threads and pr_reviews (a 「変更を求める」 verdict body in pr_reviews is a fix request even without line threads; answer it with pr_comment_draft). After fixing and committing, draft a reply per thread with pr_reply_draft (mention the fixing commit; resolve=true if resolvable), plus optionally a conversation summary with pr_comment_draft. ccc2 sends after the human approves; requested changes arrive via [ccc]; rewrite.
   - Images (e.g. before/after screenshots): attachments=[image paths…] on pr_reply_draft / pr_comment_draft (relative to the working directory, or absolute inside the Project / a shared directory; png/jpg/jpeg/gif/webp, ≤10 MB, ≤10 images). Not uploaded to GitHub: on send `![前](attachment:before.png)` (attachment:<file name> or attachment:<n>) becomes a 「ここに貼ってください」 marker (appended if unreferenced) and the human pastes after sending. ccc2 copies images when placed, so worktree cleanup doesn't lose them.
@@ -1116,6 +1118,7 @@ You own a manual Epic: a blank Epic the human made by choosing a Project in the 
 - If you can't continue, report_failed(reason).
 - The human may stop you (Esc; an interruption mark stays in the conversation). Then don't resume on your own; wait for the human's next instruction. If background work (background shell etc.) reports afterwards, only note the result in handoff; start nothing new.
 - [ccc] input is an instruction or answer from the Task Board.
+  - Input that is only `[ccc] keepalive` is sent by ccc2 to keep the prompt cache warm while idle. Use no tools, start no work; reply only `ok`.
 - Never git push or create PRs.
 ";
 
@@ -1678,14 +1681,24 @@ mod tests {
         ] {
             let at = p.find("Write in Japanese").unwrap_or(usize::MAX);
             assert!(at < 1000, "{name}: 冒頭近くに日本語で書く指示が無い");
-            for w in ["Task Board", "commit messages", "documents", "are in Japanese; follow them"] {
+            for w in [
+                "Task Board",
+                "commit messages",
+                "documents",
+                "are in Japanese; follow them",
+            ] {
                 assert!(p.contains(w), "{name}: 「{w}」が無い");
             }
         }
         assert!(MAIN_PROMPT.contains("replies to the human"));
         assert!(MANUAL_WORKER_PROMPT.contains("replies to the human"));
         let head: String = WORKER_PROMPT.chars().take(1000).collect();
-        for w in ["handoff", "report_progress", "ask", "Reply to humans in Japanese"] {
+        for w in [
+            "handoff",
+            "report_progress",
+            "ask",
+            "Reply to humans in Japanese",
+        ] {
             assert!(head.contains(w), "Epic Agent: 「{w}」が無い");
         }
         // 人間が画面で見る文言・知らせの定型文は日本語のまま
@@ -1787,7 +1800,10 @@ mod tests {
             "try 2-3 items first",
             "read it once yourself",
         ] {
-            assert!(WORKER_PROMPT.contains(w), "Epic Agent の役割の説明に「{w}」が無い");
+            assert!(
+                WORKER_PROMPT.contains(w),
+                "Epic Agent の役割の説明に「{w}」が無い"
+            );
         }
     }
 
@@ -1817,6 +1833,26 @@ mod tests {
         assert!(MAIN_PROMPT.contains("今度からこの Project では、これを自動で片付けますか？"));
         assert!(MAIN_PROMPT.contains("Never add without the human's consent"));
         assert!(MAIN_PROMPT.contains("project_cleanup"));
+    }
+
+    /// keepalive の入力（ccc2_board::chat::KEEPALIVE_PROMPT）には道具を使わず ok とだけ返す、と 3 つの役割の説明すべてにある。
+    #[test]
+    fn role_prompts_answer_keepalive_with_ok() {
+        let mark = format!("`{}`", ccc2_board::chat::KEEPALIVE_PROMPT);
+        for (who, p) in [
+            ("Main", MAIN_PROMPT),
+            ("Epic Agent", WORKER_PROMPT),
+            ("手動の Epic Agent", MANUAL_WORKER_PROMPT),
+        ] {
+            assert!(
+                p.contains(&mark),
+                "{who} の役割の説明に keepalive の指示が無い"
+            );
+            assert!(
+                p.contains("Use no tools, start no work; reply only `ok`."),
+                "{who}"
+            );
+        }
     }
 
     /// エージェントの MCP 設定（ccc2-mcp に渡す引数）。
@@ -2067,6 +2103,7 @@ mod tests {
             cleanup: vec![],
             instructions: String::new(),
             auto_cleanup_off: false,
+            keepalive_off: false,
             created_by: "human".into(),
             trunk: None,
             trunk_merge: true,
@@ -2112,6 +2149,7 @@ mod tests {
             cleanup: vec![],
             instructions: String::new(),
             auto_cleanup_off: false,
+            keepalive_off: false,
             created_by: "human".into(),
             trunk: None,
             trunk_merge: true,
@@ -2156,6 +2194,7 @@ mod tests {
             cleanup: vec![],
             instructions: String::new(),
             auto_cleanup_off: false,
+            keepalive_off: false,
             created_by: "human".into(),
             trunk: None,
             trunk_merge: true,
@@ -2434,6 +2473,7 @@ mod tests {
             cleanup: vec![],
             instructions: "Project の指示".into(),
             auto_cleanup_off: false,
+            keepalive_off: false,
             created_by: "human".into(),
             trunk: None,
             trunk_merge: true,

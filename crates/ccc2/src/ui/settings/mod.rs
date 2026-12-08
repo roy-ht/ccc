@@ -353,6 +353,7 @@ impl Settings {
                 &label,
                 sel.main_recall_chars,
                 sel.main_send_grace_secs,
+                (sel.cache_keepalive, sel.cache_keepalive_hours),
                 cx,
             )
         });

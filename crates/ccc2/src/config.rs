@@ -108,6 +108,13 @@ pub struct Account {
     /// claude.ai のコネクタを読み込む（既定は入。切ると `ENABLE_CLAUDEAI_MCP_SERVERS=false` で起動する。docs/ccc2-mcp-gateway.md）
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub claude_ai_connectors: bool,
+    /// 止まっている Main session・Epic Agent に 50 分ごとに短い入力を送り、プロンプトのキャッシュを切らさない
+    /// （既定は入。Project ごとに Epic Agent の分を切れる。docs/ccc2-cache-keepalive.md）
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub cache_keepalive: bool,
+    /// キャッシュを保つ上限（最後の本物の入力からの時間。0 なら保たない）
+    #[serde(default = "default_keepalive_hours")]
+    pub cache_keepalive_hours: u64,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -163,6 +170,11 @@ pub const DEFAULT_SEND_GRACE_SECS: u64 = 10;
 fn default_send_grace() -> u64 {
     DEFAULT_SEND_GRACE_SECS
 }
+/// キャッシュを保つ上限の既定（時間。docs/ccc2-cache-keepalive.md 3 章）。
+pub const DEFAULT_KEEPALIVE_HOURS: u64 = 12;
+fn default_keepalive_hours() -> u64 {
+    DEFAULT_KEEPALIVE_HOURS
+}
 fn default_linger() -> u64 {
     120
 }
@@ -204,6 +216,8 @@ impl Account {
             mcp_shared: vec![],
             mcp_quiet: vec![],
             claude_ai_connectors: true,
+            cache_keepalive: true,
+            cache_keepalive_hours: default_keepalive_hours(),
         }
     }
 

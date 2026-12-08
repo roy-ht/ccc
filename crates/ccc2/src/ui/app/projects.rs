@@ -38,6 +38,7 @@ impl BoardApp {
             error: None,
             confirm_delete: false,
             auto_cleanup: p.as_ref().is_none_or(|p| !p.auto_cleanup_off),
+            keepalive: p.as_ref().is_none_or(|p| !p.keepalive_off),
             trunk_merge: p.as_ref().is_none_or(|p| p.trunk_merge),
             method: p
                 .as_ref()
@@ -81,6 +82,7 @@ impl BoardApp {
             return;
         }
         let off = !form.auto_cleanup;
+        let keepalive_off = !form.keepalive;
         let (trunk_merge, method) = (form.trunk_merge, form.method);
         let gh = self.gh_in.settings(&form.gh, cx);
         let trunk = self.pf_trunk.read(cx).text();
@@ -91,6 +93,7 @@ impl BoardApp {
         }
         .and_then(|p| {
             self.board.set_project_auto_cleanup_off(p.id, off)?;
+            self.board.set_project_keepalive_off(p.id, keepalive_off)?;
             self.board.set_project_github(p.id, &gh)?;
             // default ブランチはアカウント共通の印にも書く（印の中で変えないと、次の見回りで印に戻される）
             let set = || {
@@ -576,6 +579,27 @@ impl BoardApp {
                     )
                     .child(div().pl(px(108.)).child(help_text(
                         "Epic の Change がマージ済み（または取り下げ）になって 3 日たつと、その Epic のブランチ（ccc/<印>/epic-N）と worktree を削除し、Main session に知らせます。削除した後は開き直し・やり直しはできません（コミットされていない変更などがあれば、削除せずに知らせます）。",
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("キャッシュ"))
+                            .child(toggle(
+                                "pf-keepalive",
+                                "止まっている Epic Agent のキャッシュを保つ",
+                                f.keepalive,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(f) = this.project_form.as_mut() {
+                                        f.keepalive = !f.keepalive;
+                                    }
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(div().pl(px(108.)).child(help_text(
+                        "Epic Agent が止まって 50 分たつと、ccc2 が [ccc] keepalive を送ってプロンプトのキャッシュが切れないようにします（上限の時間と全体の入り切りは設定の Rules）。切ると、この Project の Epic Agent には送りません。",
                     )))
                     .child(help_text(
                         "ブランチ: Epic は default ブランチかフィーチャーブランチのどれかを対象ブランチにし、閉じると ccc2 がそこへ自動でマージします。",

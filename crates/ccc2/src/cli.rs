@@ -261,6 +261,8 @@ Claude のアカウント設定ごとに、ccc2 のアカウントを 1 つ作�
 | main_model / worker_model | Main session / Epic Agent のモデル |
 | main_recall_chars | Main session を起動するときに渡す直近の会話の文字数の上限（既定 7000） |
 | main_send_grace_secs | 入力欄から Main session に送った入力を、渡す前に送信待ちに置く秒数（その間は取り消して入力欄に戻せる。既定 10。0 ですぐ渡す） |
+| cache_keepalive | 止まっている Main session・Epic Agent に 50 分ごとに短い入力を送り、プロンプトのキャッシュを切らさない（既定 true） |
+| cache_keepalive_hours | キャッシュを保つ上限（最後の本物の入力からの時間。既定 12。0 で保たない） |
 | worker_permission_mode | Epic Agent の権限モード |
 | max_workers | 同時に動かす Epic Agent の上限（既定 4） |
 | finished_agent_grace_secs | 終わった Epic Agent を片付けるまでの秒数（既定 120） |

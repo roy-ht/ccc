@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 mod alerts;
 mod epics;
 mod gateway_watch;
+mod keepalive;
 mod login;
 mod merges;
 mod notify;
@@ -226,6 +227,9 @@ pub struct Orchestrator {
     last_tidy: Option<Instant>,
     /// 動いている Epic Agent を最後に数えた時刻（スリープを止める。keep_awake.rs）
     last_keep_awake: Option<Instant>,
+    /// 止まっている間のキャッシュを保つ入力を最後に判断した時刻と、エージェントごとの台帳（cache_keepalive.rs）
+    last_keepalive: Option<Instant>,
+    keepalive: crate::cache_keepalive::Book,
     /// ccc2 の外の worktree を最後に見回った時刻（None なら起動してまだ）
     last_stray_patrol: Option<Instant>,
     /// 次の機会に ccc2 の外の worktree を見回る（Epic の worktree を片付けたときなど）
@@ -512,6 +516,8 @@ impl Orchestrator {
             last_link_sync: None,
             last_tidy: None,
             last_keep_awake: None,
+            last_keepalive: None,
+            keepalive: Default::default(),
             // 起動して 1 分ほど経ってから最初に見回る（動いているエージェントを読み終えてから）
             last_stray_patrol: Instant::now().checked_sub(Duration::from_secs(3600 - 60)),
             gw: Default::default(),
@@ -725,6 +731,7 @@ impl Orchestrator {
         if !blocked {
             self.deliver_outbox(&c);
             self.notify_main(&c);
+            self.keepalive(&c);
         }
         self.check_merged(false);
         self.sync_links();

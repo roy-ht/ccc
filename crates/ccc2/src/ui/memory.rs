@@ -11,10 +11,12 @@
 //! 変えた決まりごとは、オーケストレーターが起動中の Main session（と、Epic Agent に渡すものは動いている
 //! Epic Agent）に [ccc] の知らせで伝える。
 
-use super::components::{button, section_title};
+use super::components::{button, section_title, toggle};
 use super::text_input::{Submitted, TextInput, input_to, multiline_to};
 use super::theme;
-use crate::config::{Config, DEFAULT_RECALL_CHARS, DEFAULT_SEND_GRACE_SECS, Paths};
+use crate::config::{
+    Config, DEFAULT_KEEPALIVE_HOURS, DEFAULT_RECALL_CHARS, DEFAULT_SEND_GRACE_SECS, Paths,
+};
 use crate::orchestrator::Cmd;
 use ccc2_board::memory::{self, CommonRules, MAX_MEMOS, MAX_RULES};
 use ccc2_board::{Board, MemoryItem, RuleScope, RuleTarget};
@@ -35,6 +37,9 @@ pub struct MemoryEditor {
     recall_chars: usize,
     /// Main session への入力を渡すまでの猶予（秒。`main_send_grace_secs`）
     grace_secs: u64,
+    /// 止まっている間もキャッシュを保つ（`cache_keepalive`）と上限（時間。`cache_keepalive_hours`）
+    keepalive_on: bool,
+    keepalive_hours: u64,
     /// 直している決まりごと
     editing: Option<(RuleScope, i64)>,
     /// 足す共通の決まりごとの渡す先
@@ -45,6 +50,7 @@ pub struct MemoryEditor {
     edit_text: Entity<TextInput>,
     recall: Entity<TextInput>,
     grace: Entity<TextInput>,
+    keepalive: Entity<TextInput>,
     _subs: Vec<Subscription>,
 }
 
@@ -55,6 +61,7 @@ impl MemoryEditor {
         let edit_text = multiline_to(cx, "決まりごと", "保存");
         let recall = input_to(cx, "文字数", "保存");
         let grace = input_to(cx, "秒", "保存");
+        let keepalive = input_to(cx, "時間", "保存");
         let subs = vec![
             cx.subscribe(&new_common, |this, _, ev: &Submitted, cx| {
                 this.add(RuleScope::Common, Some(ev.0.clone()), cx)
@@ -71,6 +78,9 @@ impl MemoryEditor {
             cx.subscribe(&grace, |this, _, ev: &Submitted, cx| {
                 this.save_grace(Some(ev.0.clone()), cx)
             }),
+            cx.subscribe(&keepalive, |this, _, ev: &Submitted, cx| {
+                this.save_keepalive_hours(Some(ev.0.clone()), cx)
+            }),
         ];
         let common_db = CommonRules::open(&memory::common_rules_path(&crate::config::root())).ok();
         MemoryEditor {
@@ -83,6 +93,8 @@ impl MemoryEditor {
             memos: vec![],
             recall_chars: DEFAULT_RECALL_CHARS,
             grace_secs: DEFAULT_SEND_GRACE_SECS,
+            keepalive_on: true,
+            keepalive_hours: DEFAULT_KEEPALIVE_HOURS,
             editing: None,
             new_target: RuleTarget::Main,
             note: None,
@@ -91,6 +103,7 @@ impl MemoryEditor {
             edit_text,
             recall,
             grace,
+            keepalive,
             _subs: subs,
         }
     }
@@ -102,8 +115,15 @@ impl MemoryEditor {
         label: &str,
         recall: usize,
         grace: u64,
+        keepalive: (bool, u64),
         cx: &mut Context<Self>,
     ) {
+        self.keepalive_on = keepalive.0;
+        if self.account != id || self.keepalive_hours != keepalive.1 {
+            self.keepalive_hours = keepalive.1;
+            self.keepalive
+                .update(cx, |i, cx| i.set_text(&keepalive.1.to_string(), cx));
+        }
         if self.account != id || self.grace_secs != grace {
             self.grace_secs = grace;
             self.grace
@@ -330,6 +350,56 @@ impl MemoryEditor {
         cx.notify();
     }
 
+    /// 止まっている間もキャッシュを保つかを切り替える（docs/ccc2-cache-keepalive.md）。
+    fn toggle_keepalive(&mut self, cx: &mut Context<Self>) {
+        let on = !self.keepalive_on;
+        match Config::update_account(&self.account, |a| a.cache_keepalive = on) {
+            Ok(a) => {
+                if let Some(o) = cx.global::<super::workspace::Workspace>().open.get(&a.id) {
+                    let _ = o.tx.send(Cmd::AccountUpdated(Box::new(a)));
+                }
+                self.keepalive_on = on;
+                self.note = Some((
+                    true,
+                    if on {
+                        "止まっている間もキャッシュを保ちます".to_string()
+                    } else {
+                        "止まっている間のキャッシュを保つ入力を送りません".to_string()
+                    },
+                ));
+            }
+            Err(e) => self.note = Some((false, format!("設定を保存できません: {e}"))),
+        }
+        cx.notify();
+    }
+
+    fn save_keepalive_hours(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let text = text.unwrap_or_else(|| self.keepalive.read(cx).text());
+        let Some(n) = text.trim().parse::<u64>().ok().filter(|n| *n <= 72) else {
+            self.note = Some((false, "上限は 0 から 72 までの時間で書いてください".into()));
+            cx.notify();
+            return;
+        };
+        match Config::update_account(&self.account, |a| a.cache_keepalive_hours = n) {
+            Ok(a) => {
+                if let Some(o) = cx.global::<super::workspace::Workspace>().open.get(&a.id) {
+                    let _ = o.tx.send(Cmd::AccountUpdated(Box::new(a)));
+                }
+                self.keepalive_hours = n;
+                self.note = Some((
+                    true,
+                    if n == 0 {
+                        "キャッシュを保つ入力を送りません".to_string()
+                    } else {
+                        format!("最後の入力から {n} 時間まで、キャッシュを保ちます")
+                    },
+                ));
+            }
+            Err(e) => self.note = Some((false, format!("設定を保存できません: {e}"))),
+        }
+        cx.notify();
+    }
+
     /// 開発・画面確認用（`settings-memory <命令>`）: `add-common …` / `add …` / `edit a3` / `del a3` / `recall 5000` /
     /// `target c3 epic`（渡す先を main / epic / both に）/ `new-target both`（足す共通の決まりごとの渡す先）。
     pub fn dev_command(&mut self, line: &str, cx: &mut Context<Self>) {
@@ -342,6 +412,8 @@ impl MemoryEditor {
             "add" => self.add(RuleScope::Account, Some(rest.to_string()), cx),
             "recall" => self.save_recall(Some(rest.to_string()), cx),
             "grace" => self.save_grace(Some(rest.to_string()), cx),
+            "keepalive" => self.toggle_keepalive(cx),
+            "keepalive-hours" => self.save_keepalive_hours(Some(rest.to_string()), cx),
             "target" => {
                 let (r, t) = rest.split_once(' ').unwrap_or((rest, ""));
                 if let Some(id) = memory::parse_item_ref(r, 'c') {
@@ -659,6 +731,33 @@ impl Render for MemoryEditor {
             )
             .child(hint(
                 "入力欄から送った入力は、この間だけ送信待ちに置き、取り消して入力欄に戻せます。",
+            ))
+            .child(section_title("止まっている間もプロンプトのキャッシュを保つ"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(toggle(
+                        "keepalive-toggle",
+                        "キャッシュを保つ",
+                        self.keepalive_on,
+                        cx.listener(|this, _, _, cx| this.toggle_keepalive(cx)),
+                    ))
+                    .child(div().w(px(100.)).child(self.keepalive.clone()))
+                    .child(div().min_w_0().text_xs().text_color(theme::dim()).child(format!(
+                        "時間まで（最後の入力から。今は {}・既定は {DEFAULT_KEEPALIVE_HOURS}）",
+                        self.keepalive_hours
+                    )))
+                    .child(button(
+                        "keepalive-save",
+                        "保存",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.save_keepalive_hours(None, cx)),
+                    )),
+            )
+            .child(hint(
+                "Main session・Epic Agent が止まって 50 分たつと、[ccc] keepalive を送ってキャッシュ（保持 1 時間）が切れないようにします。切れた後の書き直しより安く済みます。Project ごとに Epic Agent の分を切れます（Project の編集）。",
             ))
     }
 }

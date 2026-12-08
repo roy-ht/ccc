@@ -1881,6 +1881,7 @@ pub(super) mod tests {
             cleanup: vec![],
             instructions: String::new(),
             auto_cleanup_off: false,
+            keepalive_off: false,
             created_by: "human".into(),
             trunk: Some("main".into()),
             trunk_merge: true,

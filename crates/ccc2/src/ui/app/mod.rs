@@ -126,6 +126,8 @@ struct ProjectForm {
     confirm_delete: bool,
     /// マージ済みの Epic のブランチと worktree を自動で片付ける（既定は入れる）
     auto_cleanup: bool,
+    /// 止まっている Epic Agent のキャッシュを保つ（既定は保つ。docs/ccc2-cache-keepalive.md）
+    keepalive: bool,
     /// 幹への直接のマージを許す（既定は許す）
     trunk_merge: bool,
     /// PR のマージの方式

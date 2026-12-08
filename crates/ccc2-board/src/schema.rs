@@ -271,6 +271,19 @@ pub(crate) const LAYOUT: Layout = Layout {
         //     Main が答え終わるまで送らず、送る前なら取り消して入力欄に戻せる）/ urgent: 人間が「今すぐ渡す」を押した
         "ALTER TABLE outbox ADD COLUMN human INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE outbox ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;",
+        // 30: 止まっている間もプロンプトのキャッシュを保つ（docs/ccc2-cache-keepalive.md）。
+        //     projects.keepalive_off: その Project の Epic Agent には送らない（既定は送る）
+        //     keepalives: 送った記録（agent: main / epic-<ID>、epic_id: Epic Agent なら Epic、
+        //       result: sent 送った / failed 送ったのに動かない / expired 60 分を過ぎて諦めた）
+        "ALTER TABLE projects ADD COLUMN keepalive_off INTEGER NOT NULL DEFAULT 0;
+         CREATE TABLE keepalives (
+             id         INTEGER PRIMARY KEY,
+             agent      TEXT NOT NULL,
+             epic_id    INTEGER,
+             result     TEXT NOT NULL,
+             created_at INTEGER NOT NULL
+         );
+         CREATE INDEX keepalives_created ON keepalives(created_at);",
     ],
 };
 

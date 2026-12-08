@@ -40,8 +40,14 @@ pub(crate) const LAYOUT: crate::migrate::Layout = crate::migrate::Layout {
         "ALTER TABLE chat_messages ADD COLUMN topic TEXT NOT NULL DEFAULT '';
          ALTER TABLE chat_files ADD COLUMN topics_done INTEGER NOT NULL DEFAULT 0;
          UPDATE chat_files SET topics_done = 1 WHERE offset = 0;",
+        // 版 4: 画面に出さない行（キャッシュを保つ入力とその返事。docs/ccc2-cache-keepalive.md）。
+        //       返事の行は parentUuid で前の行につながるので、隠した行の uuid を覚えて後の取り込みでもたどる
+        "CREATE TABLE chat_hidden (uuid TEXT PRIMARY KEY);",
     ],
 };
+
+/// ccc2 がキャッシュを保つために送る入力（docs/ccc2-cache-keepalive.md）。会話の画面・未読・話題・直近の会話に出さない。
+pub const KEEPALIVE_PROMPT: &str = "[ccc] keepalive";
 
 /// 版 1 の表（**書き換えない**）。
 const BASE: &str = "
@@ -320,6 +326,9 @@ impl ChatStore {
             for f in crate::background::facts(&v) {
                 crate::background::apply(&tx, agent, session, &f)?;
             }
+            if hide_keepalive(&tx, &v)? {
+                continue;
+            }
             for e in parse_value(&v) {
                 let topic = e.topic.as_ref().map(ToolTopic::to_db).unwrap_or_default();
                 n += tx.execute(
@@ -500,6 +509,57 @@ fn parse_value(v: &Value) -> Vec<Entry> {
         }
     }
     out
+}
+
+/// キャッシュを保つ入力（`KEEPALIVE_PROMPT`）の行と、それに続く返事の回の行なら、隠す印を付けて true。
+/// 返事の回は、隠した行を parentUuid でたどり、次の本物の入力（人間・`[ccc]` の入力）の手前までとする。
+fn hide_keepalive(tx: &rusqlite::Transaction, v: &Value) -> crate::Result<bool> {
+    let Some(uuid) = v["uuid"].as_str() else {
+        return Ok(false);
+    };
+    let input = new_input_text(v);
+    let hide = match input.as_deref() {
+        Some(t) => {
+            let t = t.trim();
+            t == KEEPALIVE_PROMPT || unwrap_pasted(t) == Some(KEEPALIVE_PROMPT)
+        }
+        None => match v["parentUuid"].as_str() {
+            Some(p) => tx
+                .query_row("SELECT 1 FROM chat_hidden WHERE uuid = ?1", [p], |_| Ok(()))
+                .optional()?
+                .is_some(),
+            None => false,
+        },
+    };
+    if hide {
+        tx.execute(
+            "INSERT OR IGNORE INTO chat_hidden (uuid) VALUES (?1)",
+            [uuid],
+        )?;
+    }
+    Ok(hide)
+}
+
+/// 行が新しい入力（人間・ccc2 の入力・claude の知らせ。道具の結果・補足は除く）なら、その本文。
+fn new_input_text(v: &Value) -> Option<String> {
+    if v["isMeta"].as_bool() == Some(true) || v["isSidechain"].as_bool() == Some(true) {
+        return None;
+    }
+    match v["type"].as_str() {
+        Some("attachment") => queued_prompt(&v["attachment"]).map(|(t, _)| t),
+        Some("user") => {
+            // 要約・裏の作業の知らせも、返事の回の続きではなく新しい入力として扱う
+            let content = &v["message"]["content"];
+            if let Value::Array(a) = content
+                && a.iter().any(|b| b["type"] == "tool_result")
+            {
+                return None;
+            }
+            let t = input_text(content);
+            (!t.trim().is_empty()).then_some(t)
+        }
+        _ => None,
+    }
 }
 
 /// 入力の本文（文字列か、text の塊の並び。画像などの塊は除く）。
@@ -870,6 +930,64 @@ mod tests {
         assert_eq!(
             s.topics_before("main", m.last().unwrap(), 5).unwrap().len(),
             0
+        );
+    }
+
+    #[test]
+    fn keepalive_inputs_and_their_replies_are_hidden_across_ingests() {
+        let reply = |uuid: &str, parent: &str, text: &str| {
+            line(serde_json::json!({
+                "type": "assistant", "uuid": uuid, "parentUuid": parent, "sessionId": "s1",
+                "timestamp": "2026-11-09T01:14:31Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}
+            }))
+        };
+        let p = |parent: &str| serde_json::json!({"parentUuid": parent});
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let mut f = std::fs::File::create(&path).unwrap();
+        let first = [
+            user("u1", serde_json::json!("調べて"), serde_json::json!({})),
+            reply("a1", "u1", "調べました"),
+            user("k1", serde_json::json!(KEEPALIVE_PROMPT), p("a1")),
+        ]
+        .concat();
+        f.write_all(first.as_bytes()).unwrap();
+        f.flush().unwrap();
+        let s = ChatStore::open_in_memory().unwrap();
+        s.watch(path.to_str().unwrap(), "main", None).unwrap();
+        assert_eq!(s.ingest_all().unwrap(), 2);
+        // 返事は後の取り込みで届く（補足の行をはさむ）
+        let second = [
+            user(
+                "m1",
+                serde_json::json!("補足"),
+                serde_json::json!({"isMeta": true, "parentUuid": "k1"}),
+            ),
+            reply("k2", "m1", "ok"),
+            user(
+                "u2",
+                serde_json::json!("[ccc] Task Board からの知らせ"),
+                p("k2"),
+            ),
+            reply("a2", "u2", "ok"),
+        ]
+        .concat();
+        f.write_all(second.as_bytes()).unwrap();
+        f.flush().unwrap();
+        s.ingest_all().unwrap();
+        let m = s.messages("main", 100).unwrap();
+        let got: Vec<(ChatRole, &str)> = m.iter().map(|x| (x.role, x.text.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                // 試験の行の時刻は入力が先・返事が後（時刻の順に並ぶ）
+                (ChatRole::Human, "調べて"),
+                (ChatRole::Ccc, "[ccc] Task Board からの知らせ"),
+                (ChatRole::Assistant, "調べました"),
+                // 本物の入力の後の返事は、同じ「ok」でも出す
+                (ChatRole::Assistant, "ok"),
+            ]
         );
     }
 
