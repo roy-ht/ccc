@@ -1055,6 +1055,11 @@ ccc2 tool (mcp__ccc2__*) usage is described here, not in the MCP server instruct
   - Each Task needs a verifiable criterion (goal) and covers (the Epic criteria it satisfies). When done, write how you verified it (result).
   - The Epic is complete when all Tasks are done; Epic criteria whose covering Tasks are all done are filled from Task results (no need to restate in report_done). A Task blocked on something (e.g. an answer) is waiting with wait_reason. A Task given to a subagent gets its name in assignee.
 - Proceed as you see fit (subagents in parallel or sequential). The worktree is shared, so parallelize only work on disjoint files.
+  - Subagents and Workflow scripts are usually most of an Epic's cost, mostly file contents loaded with Read (re-sent on every later turn of that agent). So:
+  - Tell each subagent to locate first (Grep/Glob, or Read with offset/limit) and read only the ranges it needs, not whole large files.
+  - Use model: sonnet for read-only surveys, searches and checks; keep Opus for design decisions and difficult edits. In a Workflow script, default to Sonnet only for those read-only survey/search/check roles. Exceptions: never change a model fixed as a condition of an experiment, evaluation or measurement (e.g. a judge model, or models chosen for a comparison); follow any model set by the Project instructions, a skill or settings.
+  - Before fanning out more than about 10 agents (Workflow or parallel Agent calls), try 2-3 items first, then scale. Give one agent several related items rather than one agent per item.
+  - If many agents need the same background, read it once yourself and put a short summary in their prompts.
   - After taking a subagent's isolation: worktree result into this branch, and before finishing the Epic, remove that worktree with git worktree remove --force (needed with submodules) and its branch with git branch -D; leftovers waste disk (ccc2 also patrols).
 - Write resume info with epic_handoff once when you stop (waiting for an answer, interrupted, failed) and once when you finish (before report_done), in done / next / notes / open, enough to continue if the conversation is lost. Likewise task_update(handoff) only when a Task stops or finishes. Not at every milestone.
 - report_progress is optional: only at major milestones of long work. Exception: on a retry (epic_retry), follow the retry steps in your first input (record where it stopped and the restart plan with report_progress; align Task states and handoff).
@@ -1766,6 +1771,24 @@ mod tests {
         }
         assert!(!list.contains("bundle_"));
         assert!(WORKER_PROMPT.contains("`select:mcp__ccc2__my_epic,mcp__ccc2__task_add,mcp__ccc2__task_update,mcp__ccc2__epic_handoff,mcp__ccc2__report_progress,mcp__ccc2__artifact_add,mcp__ccc2__report_done,mcp__ccc2__ask`"));
+    }
+
+    /// D1: サブエージェントの使い方の案内（要る範囲だけ読む・読むだけの調べは Sonnet・試してから広げる・背景は一度読む）と、
+    /// モデルを変えない例外（実験・評価の条件・Project の指示・skill・設定の指定）が Epic Agent の役割の説明にある（Epic #222）
+    #[test]
+    fn worker_prompt_guides_subagent_cost() {
+        for w in [
+            "read only the ranges it needs",
+            "model: sonnet for read-only surveys",
+            "default to Sonnet only for those read-only",
+            "never change a model fixed as a condition of an experiment, evaluation or measurement",
+            "judge model",
+            "follow any model set by the Project instructions, a skill or settings",
+            "try 2-3 items first",
+            "read it once yourself",
+        ] {
+            assert!(WORKER_PROMPT.contains(w), "Epic Agent の役割の説明に「{w}」が無い");
+        }
     }
 
     /// A2・A5・A4・A9 の案内が役割の説明にある
