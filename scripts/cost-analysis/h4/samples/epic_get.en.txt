@@ -1,0 +1,55 @@
+# Epic #1 Make it faster
+- Project: web
+- State: awaiting review
+- Priority: normal
+- Working directory: /src/web
+- Assignee: (not started)
+- Base branch: not decided yet (ccc2 will use the current branch of the main checkout)
+
+## Goal
+Make the list view faster
+
+## Caveats
+Do not change the appearance
+
+## Completion criteria
+- 1. [met] Tests pass — met by the result of Task #1.1 (result in the Task section below)
+- 2. [not met] Fix the docs — docs were dropped (next Epic)
+- 3. [met] It gets faster — met by the result of Task #1.3 (result in the Task section below)
+
+## Result
+Made the list 2x faster
+
+## Tasks (3)
+- #1.1 [done] Tests (assignee sub-a)
+  - Criterion: tests are done
+  - Covers Epic criteria: 1
+  - Result: cargo test passed
+  - Detail: add unit tests
+  - Done: added tests
+  - Notes: beware of slow tests
+- #1.2 [dropped] Docs
+  - Criterion: docs are done
+  - Covers Epic criteria: 2
+  - Result: docs will be fixed in another Epic
+  - Detail: README
+- #1.3 [done] Benchmark
+  - Criterion: benchmark is done
+  - Covers Epic criteria: 3
+  - Result: 2x faster
+
+## Artifacts
+- [file] /src/web/bench.txt — benchmark result
+
+## Handoff
+- Done: everything
+- Next: nothing
+
+## Messages
+- msg #1 [log] main: Created the Epic: Make it faster
+- msg #2 [ask] epic-1: Is it OK to postpone the docs?
+- msg #3 [answer] main: Yes. The docs will be fixed together in the next Epic, so you may drop them in this Epic. Write that in the Task result and in the evidence of the completion report
+- msg #4 [report] epic-1: (summary is the same as the "Result" section)
+(details: /src/web/report.md)
+Criteria: 2/3 met (1 not met)
+- msg #5 [note] epic-1: Checked additionally

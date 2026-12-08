@@ -1,0 +1,7 @@
+[ccc] [Project: web] Task Board notices (4)
+- Completion report of web Epic #12 "Make the list view faster" (criteria 3/3, Tasks 2/2 done) → check with epic_get(12, view=review) and close with epic_close if OK
+- Consultation msg #40 (web Epic #14 "Fix the search screen"): Should the default sort be newest first or oldest first? It is oldest first now, and users want newest first → answer with answer(40, …)
+- Review request to the human from web Epic #15 "Fix the guide": review #10 (Task #15.1): rewritten steps. See file /src/web/docs/guide.md → tell the human (the screen shows a link and buttons to return the result). If the human states the result here, return it with review_resolve
+- Merge of the result of web Epic #11 "Unify the log format": merged Change #30 into feat/log
+[ccc] Answer to your consultation: Make it newest first. Let users choose oldest first in the settings.
+[ccc] Instruction from the Main session: Fix chapter 3 of the guide in the same way. When done, re-request the review on the same Task.
