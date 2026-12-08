@@ -223,7 +223,12 @@ pub(super) fn criterion_add(board: &Board, args: &Value, author: &str) -> Result
 pub(super) fn epic_instruct(board: &Board, args: &Value, author: &str) -> Result<String, String> {
     let epic = focused_epic(board, args)?;
     let text = arg_str(args, "text")?;
-    check_not_finished(&epic)?;
+    if epic.state.is_finished() {
+        // 終わった Epic の Epic Agent は動いていないので送信待ちに入れない。指示は記録にだけ残し、
+        // 開き直し・やり直しができるかを返す（docs/ccc2-finished-epic-input.md）
+        record(board, Some(epic.id), MessageKind::Instruction, author, text)?;
+        return Err(ccc2_board::finished_epic_text(&epic));
+    }
     let task = match opt_str(args, "task") {
         Some(s) => Some(board.get_task(epic.id, task_seq(epic.id, s)?).map_err(e)?),
         None => None,

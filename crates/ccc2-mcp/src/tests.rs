@@ -1914,6 +1914,57 @@ fn instructions_to_a_stopped_epic_agent_are_held() {
     assert!(text.starts_with("指示を送信待ちに入れました。"), "{text}");
 }
 
+/// 終わった Epic への epic_instruct は送信待ちに入れず、記録にだけ残し、開き直し・やり直しができるかを返す
+/// （docs/ccc2-finished-epic-input.md）。開き直した後は今どおり送信待ちに入る
+#[test]
+fn instructions_to_a_finished_epic_are_recorded_but_not_queued() {
+    let s = with_projects();
+    let (err, _) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"g","criteria":["c"]}),
+    );
+    assert!(!err);
+    let id = s.board.list_epics().unwrap()[0].id;
+    let before = s.board.pending_outbox().unwrap().len();
+    s.board.set_epic_state(id, EpicState::Done).unwrap();
+    let (err, text) = call(
+        &s,
+        "epic_instruct",
+        json!({"epic_id": id, "text":"もう一つ"}),
+    );
+    assert!(err, "{text}");
+    assert!(
+        text.contains("は完了で")
+            && text.contains("送信待ちに入れず")
+            && text.contains("開き直して"),
+        "{text}"
+    );
+    assert_eq!(s.board.pending_outbox().unwrap().len(), before);
+    let m = s.board.messages_for_epic(id).unwrap().pop().unwrap();
+    assert_eq!(m.kind, MessageKind::Instruction);
+    assert_eq!(m.body, "もう一つ");
+    // 中止はやり直しを促す
+    s.board.set_epic_state(id, EpicState::Cancelled).unwrap();
+    let (err, text) = call(
+        &s,
+        "epic_instruct",
+        json!({"epic_id": id, "text":"もう一つ"}),
+    );
+    assert!(
+        err && text.contains("は中止で") && text.contains("やり直"),
+        "{text}"
+    );
+    // 開き直した Epic には今どおり送信待ちに入る
+    s.board.set_epic_state(id, EpicState::Done).unwrap();
+    s.board.reopen_epic_by(id, "human", "続き").unwrap();
+    let (err, text) = call(&s, "epic_instruct", json!({"epic_id": id, "text":"続けて"}));
+    assert!(
+        !err && text.starts_with("指示を送信待ちに入れました。"),
+        "{text}"
+    );
+}
+
 /// epic_get(view=full) が Epic の情報（goal・完了条件と根拠・Task の全部の欄・成果物・再開の情報・やり取り）を
 /// 欠かさず持つかを確かめる。根拠が Task の結果の写しなら、その Task の結果が Task の節にあればよい。
 fn assert_full_has_everything(b: &Board, id: i64, text: &str) {
@@ -2133,7 +2184,10 @@ fn epic_get_review_is_short_and_full_keeps_everything() {
     // 全部の形は、今までの情報を欠かさず持つ（重なりを除いて）
     let (_, full) = call(&m, "epic_get", json!({"epic_id": id}));
     assert_eq!(full.matches("## 目的").count(), 1, "{full}");
-    assert!(full.contains("2 行目の詳しい説明") && full.contains(&long), "{full}");
+    assert!(
+        full.contains("2 行目の詳しい説明") && full.contains(&long),
+        "{full}"
+    );
     assert_full_has_everything(&m.board, id, &full);
     let (_, full2) = call(&m, "epic_get", json!({"epic_id": id, "view": "full"}));
     assert_eq!(full, full2);

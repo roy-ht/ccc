@@ -1,0 +1,29 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"x"}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: x
+=====
+[main] epic_instruct {"epic_id":1,"text":"もう一つ"}
+--> error
+Epic #1 は完了で、Epic Agent は動いていないため、入力は送信待ちに入れず、やり取りの記録にだけ残しました。続けるなら Epic を開き直してください（画面の「開き直す」・epic_reopen）。開き直した後に、もう一度送ってください
+--- message epic=Some(1) kind=Instruction author=main ref=None notify=0
+もう一つ
+=====
+[main] epic_instruct {"epic_id":1,"text":"もう一つ"}
+--> error
+Epic #1 は中止で、Epic Agent は動いていないため、入力は送信待ちに入れず、やり取りの記録にだけ残しました。Epic #1 の作業ディレクトリ（/src/web）が無いため、やり直せません
+--- message epic=Some(1) kind=Instruction author=main ref=None notify=0
+もう一つ
+=====
+[main] epic_instruct {"epic_id":1,"text":"続けて"}
+--> ok
+指示を送信待ちに入れました。Epic Agent が入力を受け付けられるときに届けます（2 分たっても届かなければ、理由を Task Board のやり取りで知らせます）。
+--- message epic=Some(1) kind=Judgment author=human ref=None notify=1
+人間が Epic を開き直しました。続き
+--- message epic=Some(1) kind=Instruction author=main ref=None notify=0
+続けて
+--- outbox to=epic-1
+[ccc] 人間が Epic #1 を開き直しました。理由と続けてやること: 続き
+--- outbox to=epic-1
+[ccc] Main session からの指示: 続けて

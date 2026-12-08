@@ -66,6 +66,9 @@ impl Orchestrator {
         if !due(&mut self.last_late_check, Duration::from_secs(5)) {
             return;
         }
+        // 届ける見込みのある Epic（動いている・待機中・起動し直す予定がある）あてだけを知らせる。
+        // 終わった Epic あての送信待ちは、ここで先に捨てる（実行基盤につながっていないときも）
+        self.drop_finished_outbox();
         let Ok(items) = self.board.pending_outbox() else {
             return;
         };

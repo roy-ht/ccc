@@ -143,7 +143,26 @@ impl Board {
         self.enqueue_as(target, text, true)
     }
 
+    /// 送信待ちに入れる。宛先が終わった Epic（完了・失敗・中止）の Epic Agent なら、届く見込みが無いので入れず、
+    /// その Epic のやり取りに記録だけ残して 0 を返す（docs/ccc2-finished-epic-input.md）。
+    /// 人間や Main session が送るところ（画面・epic_instruct）は、先に終わっているかを確かめて送った側に返す。
     fn enqueue_as(&self, target: &str, text: &str, human: bool) -> Result<i64> {
+        if let Some(e) = self.finished_epic_of(target)? {
+            self.add_message(&NewMessage {
+                epic_id: Some(e.id),
+                kind: MessageKind::System,
+                author: "ccc".into(),
+                body: format!(
+                    "Epic #{} は{}のため、Epic Agent（{target}）への入力を送信待ちに入れませんでした: 「{}」",
+                    e.id,
+                    e.state.label(),
+                    crate::text::flatten(text, 80)
+                ),
+                reference: None,
+                notify_main: false,
+            })?;
+            return Ok(0);
+        }
         self.conn.execute(
             "INSERT INTO outbox (target, text, created_at, human) VALUES (?1, ?2, ?3, ?4)",
             params![target, text, now_ms(), human],
@@ -274,6 +293,75 @@ impl Board {
             [target],
         )?)
     }
+
+    /// 宛先が Epic Agent で、その Epic が終わっている（完了・失敗・中止）なら、その Epic。
+    fn finished_epic_of(&self, target: &str) -> Result<Option<Epic>> {
+        let Some(id) = epic_id_of_target(target) else {
+            return Ok(None);
+        };
+        match self.get_epic(id) {
+            Ok(e) if e.state.is_finished() => Ok(Some(e)),
+            Ok(_) | Err(Error::NotFound(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 届く見込みの無い送信待ち（宛先の Epic が終わっている・もう無い）を捨て、Epic ごとに記録を残す。
+    /// 捨てた件数を返す。ccc2 の起動のときと、Epic の見張りの巡回ごとに呼ぶ
+    /// （開き直し・やり直しで待機に戻った Epic は終わっていないので、その入力は残る）。
+    pub fn outbox_drop_finished(&self) -> Result<usize> {
+        let mut by_epic: std::collections::BTreeMap<i64, (Option<Epic>, Vec<String>)> =
+            Default::default();
+        for item in self.pending_outbox()? {
+            let Some(id) = epic_id_of_target(&item.target) else {
+                continue;
+            };
+            let epic = match self.get_epic(id) {
+                Ok(e) if e.state.is_finished() => Some(e),
+                Ok(_) => continue,
+                Err(Error::NotFound(_)) => None,
+                Err(e) => return Err(e),
+            };
+            let n = self.conn.execute(
+                "UPDATE outbox SET dropped = 1 WHERE id = ?1 AND sent_at IS NULL AND dropped = 0",
+                [item.id],
+            )?;
+            if n == 1 {
+                let entry = by_epic.entry(id).or_insert_with(|| (epic, Vec::new()));
+                entry.1.push(crate::text::flatten(&item.text, 60));
+            }
+        }
+        let mut total = 0;
+        for (id, (epic, texts)) in by_epic {
+            total += texts.len();
+            let Some(e) = epic else {
+                continue; // Epic がもう無いので、記録を書く場所が無い
+            };
+            let list = texts
+                .iter()
+                .map(|t| format!("「{t}」"))
+                .collect::<Vec<_>>()
+                .join("");
+            self.add_message(&NewMessage {
+                epic_id: Some(id),
+                kind: MessageKind::System,
+                author: "ccc".into(),
+                body: format!(
+                    "Epic #{id} は{}のため、Epic Agent に届けられない送信待ちの入力 {} 件を捨てました: {list}",
+                    e.state.label(),
+                    texts.len()
+                ),
+                reference: None,
+                notify_main: false,
+            })?;
+        }
+        Ok(total)
+    }
+}
+
+/// 送信待ちの宛先が Epic Agent（`epic-<ID>`）なら、その Epic の番号。
+fn epic_id_of_target(target: &str) -> Option<i64> {
+    target.strip_prefix("epic-").and_then(|n| n.parse().ok())
 }
 
 /// 止めた宛先を記録する meta のキーの先頭。

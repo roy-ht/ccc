@@ -1352,6 +1352,38 @@ fn a_login_error_does_not_make_the_epic_need_a_decision() {
     assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Running);
 }
 
+/// 終わった Epic あての古い送信待ち（起動に失敗した後・閉じた後に送られたもの）は、片付けた後には
+/// 「届いていません」の知らせの対象に残らない。動いている Epic あては今どおり知らせの対象（#215）
+#[test]
+fn late_notice_skips_inputs_to_finished_epics() {
+    use super::notify::{LATE_DELIVERY_MS, late_items};
+    let b = Board::open_in_memory().unwrap();
+    let new = |t: &str| NewEpic::new(t, "g");
+    let done = b.create_epic(&new("閉じた")).unwrap();
+    let cancelled = b.create_epic(&new("起動に失敗して中止")).unwrap();
+    let running = b.create_epic(&new("動いている")).unwrap();
+    for e in [&done, &cancelled, &running] {
+        b.set_epic_state(e.id, EpicState::Running).unwrap();
+        b.enqueue(&e.agent_name(), "[ccc] 人間からの指示: 続けて")
+            .unwrap();
+    }
+    b.set_epic_state(done.id, EpicState::Done).unwrap();
+    b.set_epic_state(cancelled.id, EpicState::Cancelled)
+        .unwrap();
+    assert_eq!(b.outbox_drop_finished().unwrap(), 2);
+    let items = b.pending_outbox().unwrap();
+    let late = late_items(
+        &items,
+        &HashSet::new(),
+        &HashSet::new(),
+        items[0].created_at + LATE_DELIVERY_MS * 1000,
+    );
+    assert_eq!(
+        late.iter().map(|i| i.target.clone()).collect::<Vec<_>>(),
+        [running.agent_name()]
+    );
+}
+
 /// Epic Agent への送信待ちが 2 分届かなければ、理由を添えて知らせる対象になる。
 /// Main 宛て・人間が止めている宛先・知らせ済みのものは除く
 #[test]
@@ -1456,9 +1488,13 @@ fn quiet_notifications_wait_for_the_next_input() {
     };
     let (w, i) = (epic(pids[0]), epic(pids[1]));
     let merged = |epic_id: i64| {
-        crate::msg::ccc_msg(Some(epic_id), MessageKind::Report, "Change #1「x」を main にマージしました")
-            .reference("change:1".into())
-            .notify(true)
+        crate::msg::ccc_msg(
+            Some(epic_id),
+            MessageKind::Report,
+            "Change #1「x」を main にマージしました",
+        )
+        .reference("change:1".into())
+        .notify(true)
     };
     // 書くと「添えて渡す」印で残り、未通知の一覧には入る
     let q = b.add_quiet_message(&merged(w)).unwrap();
@@ -1475,9 +1511,19 @@ fn quiet_notifications_wait_for_the_next_input() {
     assert!(pick_notifications(&g, web.as_ref(), true, false, now).is_none());
     assert!(pick_notifications(&g, None, true, false, now).is_none());
     // 2. 人間の発言などで Main が動いている間は、同じ Project の分を添える
-    assert_eq!(pick_notifications(&g, web.as_ref(), false, true, now).unwrap().len(), 1);
+    assert_eq!(
+        pick_notifications(&g, web.as_ref(), false, true, now)
+            .unwrap()
+            .len(),
+        1
+    );
     //    札の無い入力なら Project をまたいで添える。別の Project の入力の間は添えない
-    assert_eq!(pick_notifications(&g, None, false, true, now).unwrap().len(), 1);
+    assert_eq!(
+        pick_notifications(&g, None, false, true, now)
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(pick_notifications(&g, Some(&"infra".to_string()), false, true, now).is_none());
     // 3. 溜まりすぎたら、Main を起こしてでも渡す（時間）
     assert!(pick_notifications(&g, None, true, false, now + QUIET_MAX_AGE_MS).is_some());
@@ -1487,7 +1533,9 @@ fn quiet_notifications_wait_for_the_next_input() {
     }
     let g = notification_groups(&b, &b.pending_main_notifications().unwrap());
     assert_eq!(
-        pick_notifications(&g, None, true, false, now).unwrap().len(),
+        pick_notifications(&g, None, true, false, now)
+            .unwrap()
+            .len(),
         QUIET_MAX_COUNT
     );
     for m in b.pending_main_notifications().unwrap() {
@@ -1510,9 +1558,15 @@ fn quiet_notifications_wait_for_the_next_input() {
     assert_eq!(got.len(), 2);
     assert!(got.iter().all(|m| m.epic_id == Some(w)));
     let text = super::notify::compose_notification(&b, &got);
-    assert!(text.contains("の成果のマージ: ") && text.contains("相談 msg #"), "{text}");
+    assert!(
+        text.contains("の成果のマージ: ") && text.contains("相談 msg #"),
+        "{text}"
+    );
     b.mark_main_notified(&got.iter().map(|m| m.id).collect::<Vec<_>>())
         .unwrap();
     let g = notification_groups(&b, &b.pending_main_notifications().unwrap());
-    assert!(pick_notifications(&g, None, true, false, now).is_none(), "infra の分は待つ");
+    assert!(
+        pick_notifications(&g, None, true, false, now).is_none(),
+        "infra の分は待つ"
+    );
 }

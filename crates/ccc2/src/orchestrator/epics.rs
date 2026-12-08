@@ -474,7 +474,6 @@ impl Orchestrator {
                         self.log(format!("Epic #{}: {why}", t.id));
                         self.check(self.board.set_epic_state(t.id, EpicState::Failed));
                         self.post(ccc_msg(Some(t.id), MessageKind::Failure, why).notify(true));
-                        self.check(self.board.outbox_drop_target(&name));
                     }
                 }
                 EpicState::Cancelled => {
@@ -483,7 +482,6 @@ impl Orchestrator {
                         let _ = c.kill(&name);
                         self.log(format!("Epic #{} の Epic Agent を止めました（中止）", t.id));
                     }
-                    self.check(self.board.outbox_drop_target(&name));
                 }
                 EpicState::Done | EpicState::Failed => {
                     if live {
@@ -506,6 +504,20 @@ impl Orchestrator {
                 }
                 EpicState::Pending => {}
             }
+        }
+        // 終わった Epic（Epic Agent の名前が無いもの・完了したものを含む）あての送信待ちは届かないので捨てる
+        self.drop_finished_outbox();
+    }
+
+    /// 終わった Epic・もう無い Epic あての送信待ちを捨てる（記録は Board が Epic のやり取りに残す）。
+    /// 起動のときと、Epic の見張りの巡回ごとに呼ぶ。
+    pub(super) fn drop_finished_outbox(&mut self) {
+        match self.board.outbox_drop_finished() {
+            Ok(0) => {}
+            Ok(n) => self.log(format!("終わった Epic あての送信待ちを {n} 件捨てました")),
+            Err(e) => self.log(format!(
+                "終わった Epic あての送信待ちを片付けられません: {e}"
+            )),
         }
     }
 

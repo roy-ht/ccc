@@ -376,12 +376,8 @@ impl Board {
                 e.state.label()
             )));
         }
-        if let Some(head) = &e.branch_removed {
-            return Err(Error::Invalid(removed_branch_text(
-                &e,
-                head,
-                "開き直せません",
-            )));
+        if let Some(why) = restart_blocker(&e) {
+            return Err(Error::Invalid(why));
         }
         self.reset_to_pending(id)?;
         self.get_epic(id)
@@ -489,26 +485,8 @@ impl Board {
                 )));
             }
         };
-        if let Some(head) = &e.branch_removed {
-            return Err(Error::Invalid(removed_branch_text(
-                &e,
-                head,
-                "やり直せません",
-            )));
-        }
-        if let Some(w) = e.workdir.as_deref()
-            && (e.worktree_done || !Path::new(w).is_dir())
-        {
-            return Err(Error::Invalid(format!(
-                "Epic #{id} の worktree（{w}）は片付けられているため、やり直せません（途中の成果はブランチ {} に残っています。続けるなら、それを base にした新しい Epic を作ってください）",
-                e.branch.as_deref().unwrap_or("-")
-            )));
-        }
-        if e.workdir.is_none() && !Path::new(&e.cwd).is_dir() {
-            return Err(Error::Invalid(format!(
-                "Epic #{id} の作業ディレクトリ（{}）が無いため、やり直せません",
-                e.cwd
-            )));
+        if let Some(why) = restart_blocker(&e) {
+            return Err(Error::Invalid(why));
         }
         let failure = self.failure_reason(id)?;
         let reason = reason.trim();
@@ -569,6 +547,58 @@ impl Board {
 }
 
 /// 自動の片付けでブランチを消した Epic を、開き直す・やり直すことはできない理由。
+/// 終わった Epic を開き直す（完了）・やり直す（失敗・中止）ことができない理由。できるなら None。
+/// 開き直し（`reopen_epic`）・やり直し（`retry_epic_by`）と、終わった Epic への入力を断るときの案内
+/// （`finished_epic_text`）で同じ判断を使う。
+pub(crate) fn restart_blocker(e: &Epic) -> Option<String> {
+    let what = if e.state == EpicState::Done {
+        "開き直せません"
+    } else {
+        "やり直せません"
+    };
+    if let Some(head) = &e.branch_removed {
+        return Some(removed_branch_text(e, head, what));
+    }
+    if e.state == EpicState::Done {
+        return None;
+    }
+    if let Some(w) = e.workdir.as_deref()
+        && (e.worktree_done || !Path::new(w).is_dir())
+    {
+        return Some(format!(
+            "Epic #{} の worktree（{w}）は片付けられているため、やり直せません（途中の成果はブランチ {} に残っています。続けるなら、それを base にした新しい Epic を作ってください）",
+            e.id,
+            e.branch.as_deref().unwrap_or("-")
+        ));
+    }
+    if e.workdir.is_none() && !Path::new(&e.cwd).is_dir() {
+        return Some(format!(
+            "Epic #{} の作業ディレクトリ（{}）が無いため、やり直せません",
+            e.id, e.cwd
+        ));
+    }
+    None
+}
+
+/// 終わった Epic（完了・失敗・中止）に入力を送ろうとしたときに返す文。開き直し・やり直しができるかを添える。
+pub fn finished_epic_text(e: &Epic) -> String {
+    let head = format!(
+        "Epic #{} は{}で、Epic Agent は動いていないため、入力は送信待ちに入れず、やり取りの記録にだけ残しました。",
+        e.id,
+        e.state.label()
+    );
+    let tail = match restart_blocker(e) {
+        Some(why) => why,
+        None if e.state == EpicState::Done => {
+            "続けるなら Epic を開き直してください（画面の「開き直す」・epic_reopen）。開き直した後に、もう一度送ってください".into()
+        }
+        None => {
+            "続けるなら Epic をやり直してください（画面の「やり直す」・epic_retry）。やり直した後に、もう一度送ってください".into()
+        }
+    };
+    format!("{head}{tail}")
+}
+
 fn removed_branch_text(e: &Epic, head: &str, what: &str) -> String {
     let branch = e.branch.as_deref().unwrap_or("-");
     format!(

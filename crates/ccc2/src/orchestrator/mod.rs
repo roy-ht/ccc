@@ -571,6 +571,8 @@ impl Orchestrator {
     }
 
     pub fn run(mut self) {
+        // 前の回から残っている、終わった Epic あての送信待ちを片付ける（届かないのに「届いていません」と知らせないよう）
+        self.drop_finished_outbox();
         self.run_loop();
         // 終わるときは、このアカウントの分のスリープの止めを外す（プロセスが終われば OS も外す）
         crate::keep_awake::report(&self.account.id, Vec::new());

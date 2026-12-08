@@ -46,7 +46,7 @@ pub use chat::{
     without_reminders,
 };
 pub use cleanup::{bad_cleanup_pattern, cleanup_matches, cleanup_matches_any};
-pub use epic::bad_branch_name;
+pub use epic::{bad_branch_name, finished_epic_text};
 pub use exchange::{Exchange, Link, LinkOrigin};
 pub use form::{Form, FormAnswer, FormSpec, FormState, Pick, QuestionKind, SectionAnswer};
 pub use github::{

@@ -1673,3 +1673,120 @@ fn local_project_dir_place_is_checked() {
     r.host = Some("dev".into());
     assert!(check_local_dir(&r, None, None).is_ok());
 }
+
+/// 終わった Epic（完了・失敗・中止）の Epic Agent あての入力は送信待ちに入れず、記録にだけ残す
+/// （docs/ccc2-finished-epic-input.md）。動いている・待機中の Epic と Main session あては今どおり入る
+#[test]
+fn enqueue_skips_finished_epics() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("a")).unwrap();
+    assert!(b.enqueue(&e.agent_name(), "待機中").unwrap() > 0);
+    b.set_epic_state(e.id, EpicState::Running).unwrap();
+    assert!(b.enqueue(&e.agent_name(), "実行中").unwrap() > 0);
+    for st in [EpicState::Done, EpicState::Failed, EpicState::Cancelled] {
+        b.set_epic_state(e.id, st).unwrap();
+        assert_eq!(b.enqueue(&e.agent_name(), "終わった後").unwrap(), 0);
+        assert_eq!(b.enqueue_human(&e.agent_name(), "終わった後").unwrap(), 0);
+        let m = b.messages_for_epic(e.id).unwrap().pop().unwrap();
+        assert!(
+            m.body.contains("送信待ちに入れませんでした") && m.body.contains(st.label()),
+            "{}",
+            m.body
+        );
+        assert_eq!(m.notify_main, 0, "Main は起こさない");
+    }
+    assert_eq!(b.pending_outbox().unwrap().len(), 2, "前に入れた 2 件だけ");
+    assert!(b.enqueue("main", "Main あて").unwrap() > 0);
+}
+
+/// 終わった Epic・もう無い Epic あての送信待ちは片付けで捨て、Epic のやり取りに記録する。
+/// 開き直して待機に戻った Epic あて（開き直しの知らせ）と、Main session あては残す
+#[test]
+fn outbox_drop_finished_keeps_only_deliverable_inputs() {
+    let b = Board::open_in_memory().unwrap();
+    let done = b.create_epic(&epic("完了")).unwrap();
+    let cancelled = b.create_epic(&epic("中止")).unwrap();
+    let running = b.create_epic(&epic("実行中")).unwrap();
+    let reopened = b.create_epic(&epic("開き直し")).unwrap();
+    for e in [&done, &cancelled, &running, &reopened] {
+        b.set_epic_state(e.id, EpicState::Running).unwrap();
+        b.enqueue(&e.agent_name(), "前に送った指示").unwrap();
+    }
+    b.enqueue("main", "Main あて").unwrap();
+    b.enqueue("epic-999", "もう無い Epic あて").unwrap();
+    // 起動に失敗した Epic のように、Epic Agent の名前が無いまま中止したものも捨てる
+    b.set_epic_state(done.id, EpicState::Done).unwrap();
+    b.set_epic_state(cancelled.id, EpicState::Cancelled)
+        .unwrap();
+    b.set_epic_state(reopened.id, EpicState::Done).unwrap();
+    b.reopen_epic_by(reopened.id, "human", "続き").unwrap();
+
+    assert_eq!(b.outbox_drop_finished().unwrap(), 3);
+    let left: Vec<String> = b
+        .pending_outbox()
+        .unwrap()
+        .into_iter()
+        .map(|i| i.target)
+        .collect();
+    assert_eq!(
+        left,
+        [
+            running.agent_name(),
+            reopened.agent_name(),
+            "main".into(),
+            reopened.agent_name()
+        ]
+    );
+    let m = b.messages_for_epic(done.id).unwrap().pop().unwrap();
+    assert!(
+        m.body.contains("完了のため")
+            && m.body.contains("1 件を捨てました")
+            && m.body.contains("「前に送った指示」"),
+        "{}",
+        m.body
+    );
+    assert_eq!(m.notify_main, 0);
+    assert!(
+        b.messages_for_epic(cancelled.id)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .body
+            .contains("中止のため")
+    );
+    // 2 回目は何も捨てない（記録も増えない）
+    let n = b.messages_for_epic(done.id).unwrap().len();
+    assert_eq!(b.outbox_drop_finished().unwrap(), 0);
+    assert_eq!(b.messages_for_epic(done.id).unwrap().len(), n);
+}
+
+/// 終わった Epic に送ろうとしたときの文: 開き直し・やり直しができるかを添える
+#[test]
+fn finished_epic_text_tells_how_to_continue() {
+    let b = Board::open_in_memory().unwrap();
+    let wt = tempfile::tempdir().unwrap();
+    let e = b.create_epic(&epic("a")).unwrap();
+    b.set_epic_workdir(
+        e.id,
+        &wt.path().display().to_string(),
+        Some("ccc/x/epic-1"),
+        Some("base"),
+    )
+    .unwrap();
+    b.set_epic_state(e.id, EpicState::Done).unwrap();
+    let t = crate::finished_epic_text(&b.get_epic(e.id).unwrap());
+    assert!(t.contains("は完了で") && t.contains("開き直して"), "{t}");
+    b.set_epic_state(e.id, EpicState::Failed).unwrap();
+    let t = crate::finished_epic_text(&b.get_epic(e.id).unwrap());
+    assert!(t.contains("は失敗で") && t.contains("やり直して"), "{t}");
+    b.set_epic_state(e.id, EpicState::Cancelled).unwrap();
+    b.set_branch_removed(e.id, "abc123").unwrap();
+    let t = crate::finished_epic_text(&b.get_epic(e.id).unwrap());
+    assert!(
+        t.contains("は中止で") && t.contains("やり直せません") && t.contains("新しい Epic"),
+        "{t}"
+    );
+    b.set_epic_state(e.id, EpicState::Done).unwrap();
+    let t = crate::finished_epic_text(&b.get_epic(e.id).unwrap());
+    assert!(t.contains("開き直せません"), "{t}");
+}

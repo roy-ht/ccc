@@ -990,13 +990,21 @@ impl BoardApp {
             .as_ref()
             .map(|t| format!("（Task {}「{}」について）", t.label(), t.title))
             .unwrap_or_default();
-        self.release_on_send(&e.agent_name());
         let _ = self.board.add_message(&NewMessage {
             reference: task
                 .as_ref()
                 .map(|t| format!("task:{}.{}", t.epic_id, t.seq)),
             ..human_msg(Some(id), MessageKind::Instruction, format!("{about}{text}"))
         });
+        if e.state.is_finished() {
+            // 送信待ちには入れない（終わった Epic の Epic Agent には届かない。記録には上で残した）
+            self.flash(ccc2_board::finished_epic_text(&e));
+            self.agent_task = None;
+            self.reload();
+            cx.notify();
+            return;
+        }
+        self.release_on_send(&e.agent_name());
         match self
             .board
             .enqueue(&e.agent_name(), &format!("{about}{text}"))
@@ -1048,6 +1056,13 @@ impl BoardApp {
             return;
         };
         if t.state.is_finished() {
+            // 送信待ちには入れず、記録にだけ残す（終わった Epic の Epic Agent には届かない）
+            let _ = self
+                .board
+                .add_message(&human_msg(Some(id), MessageKind::Instruction, text));
+            self.flash(ccc2_board::finished_epic_text(&t));
+            self.reload();
+            cx.notify();
             return;
         }
         self.release_on_send(&t.agent_name());

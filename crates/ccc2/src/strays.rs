@@ -642,7 +642,11 @@ mod tests {
             find("agent-5").contains("ほかのブランチに無いコミットが 1 件あります（only here）")
         );
         assert!(find("agent-6").is_empty() && find("epic-9").is_empty());
-        assert!(out.messages.iter().all(|(m, quiet)| m.notify_main && *quiet));
+        assert!(
+            out.messages
+                .iter()
+                .all(|(m, quiet)| m.notify_main && *quiet)
+        );
         let list = f.board.stray_worktrees().unwrap();
         assert_eq!(list.len(), 5, "agent-2..6 を覚える");
         assert!(list.iter().all(|s| s.size > 0));
