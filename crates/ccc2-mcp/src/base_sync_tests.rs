@@ -283,3 +283,28 @@ fn restack_conflict_passes_the_triage_to_the_fix_epic() {
         "{msgs:?}"
     );
 }
+
+#[test]
+fn line_text_tells_only_whether_base_is_latest() {
+    let mut s = BaseStatus {
+        base: "main".into(),
+        local_state: LocalState::Same,
+        ..Default::default()
+    };
+    assert_eq!(s.line_text(), "main: GitHub の最新です");
+    s.behind = 3;
+    assert!(
+        s.line_text()
+            .starts_with("main: GitHub の最新より 3 件遅れています")
+    );
+    s.local_state = LocalState::Unverified;
+    assert_eq!(
+        s.line_text(),
+        "main: GitHub の最新か確かめられていません（最後に確かめた時刻: 分かりません）"
+    );
+    s.local_state = LocalState::Diverged {
+        ahead: 1,
+        behind: 2,
+    };
+    assert!(s.line_text().contains("食い違っています"));
+}

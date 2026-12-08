@@ -163,6 +163,38 @@ impl BaseStatus {
         )
     }
 
+    /// 画面（承認の窓・PR を作る欄）に出す 1 行: base が GitHub の最新か・何件遅れているかだけ。
+    /// 見立ての詳しい中身は出さない（知らせ・直しの Epic に渡す）。
+    pub fn line_text(&self) -> String {
+        let b = &self.base;
+        if !self.verified() {
+            return format!(
+                "{b}: GitHub の最新か確かめられていません（最後に確かめた時刻: {}）",
+                match self.last_fetched_at {
+                    Some(t) => crate::github::ago(Some(t)),
+                    None => "分かりません".into(),
+                }
+            );
+        }
+        match &self.local_state {
+            LocalState::Diverged { ahead, behind } => {
+                return format!(
+                    "{b}: 手元と GitHub が食い違っています（手元にしか無いコミット {ahead} 件・GitHub にしか無いコミット {behind} 件）"
+                );
+            }
+            LocalState::NoRemote => return format!("{b}: GitHub にこのブランチがありません"),
+            _ => {}
+        }
+        if self.behind > 0 {
+            format!(
+                "{b}: GitHub の最新より {} 件遅れています（このブランチの元が古い）",
+                self.behind
+            )
+        } else {
+            format!("{b}: GitHub の最新です")
+        }
+    }
+
     /// 知らせに出す文（関係・遅れ・見立て）。
     pub fn text(&self, branch: &str) -> String {
         let mut s = format!("{}。{}", self.local_text(), self.behind_text(branch));

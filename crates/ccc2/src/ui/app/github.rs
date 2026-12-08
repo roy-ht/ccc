@@ -495,91 +495,47 @@ impl BoardApp {
         Some(col.into_any_element())
     }
 
-    /// base との関係の欄（PR を作る欄・承認の窓）: GitHub の base に追従しているか・遅れの数・衝突の見込み（見立て）。
-    /// 遅れていれば載せ替えを促す。GitHub から取ってこられないときは「確かめられていない（最後に取ってきた時刻）」を出す。
+    /// base が GitHub の最新かの 1 行（PR を作る欄・承認の窓）。遅れの件数か、確かめられないときはその旨と最後に確かめた時刻だけを出す。
+    /// 見立ての詳しい中身は出さない。遅れているときだけ「〈base〉の最新を取り込む」を、ほかのボタンと見分けられる色（warn）で出す。
     fn base_view(&self, f: &Feature, cx: &mut Context<Self>) -> AnyElement {
         let id = f.id;
-        let pending = base_sync::pending(&self.board, id).is_some();
-        let st = base_sync::load(&self.board, id);
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .bg(theme::card())
+        let base = ccc2_mcp::github::pr_base(&self.board, f).unwrap_or_default();
+        let mut behind = false;
+        let (text, warn) = if base_sync::pending(&self.board, id).is_some() {
+            (format!("{base}: GitHub の最新か確かめています…"), false)
+        } else {
+            match base_sync::load(&self.board, id) {
+                None => (format!("{base}: GitHub の最新か確かめられていません"), true),
+                Some(s) => {
+                    behind = s.verified() && s.behind > 0;
+                    (s.line_text(), !s.verified() || s.diverged() || s.behind > 0)
+                }
+            }
+        };
+        row()
+            .items_center()
             .text_xs()
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("base との関係"),
-            );
-        let mut buttons = row();
-        match &st {
-            _ if pending => {
-                col = col.child(note("GitHub から base を取ってきています…"));
-            }
-            None => {
-                col = col.child(note("まだ確かめていません"));
-            }
-            Some(s) => {
-                let warn = !s.verified() || s.diverged();
-                col = col.child(
-                    div()
-                        .min_w_0()
-                        .text_color(if warn {
-                            gpui::Hsla::from(theme::warn())
-                        } else {
-                            theme::muted()
-                        })
-                        .child(s.local_text()),
-                );
-                col = col.child(
-                    div()
-                        .min_w_0()
-                        .text_color(if s.behind > 0 {
-                            gpui::Hsla::from(theme::warn())
-                        } else {
-                            theme::muted()
-                        })
-                        .child(s.behind_text(&f.name)),
-                );
-                if let Some(t) = &s.triage {
-                    for l in t.text().lines() {
-                        col = col.child(div().min_w_0().child(l.to_string()));
-                    }
-                }
-                col = col.child(note(&format!(
-                    "確かめた時刻: {}",
-                    ccc2_mcp::github::ago(Some(s.at))
-                )));
-                if s.behind > 0 && f.state == FeatureState::Open {
-                    buttons = buttons.child(button(
-                        &format!("gh-base-restack-{id}"),
-                        &format!("{} の最新を取り込む", s.base),
-                        theme::warn(),
-                        cx.listener(move |this, _, _, cx| {
-                            this.feature_op(id, changes::FeatureOp::Restack, cx)
-                        }),
-                    ));
-                }
-            }
-        }
-        if !pending {
-            buttons = buttons.child(button(
-                &format!("gh-base-sync-{id}"),
-                "GitHub から確かめ直す",
-                theme::dim(),
-                cx.listener(move |this, _, _, cx| {
-                    if let Ok(f) = this.board.get_feature(id) {
-                        let _ =
-                            base_sync::request(&this.board, &f, base_sync::SyncWhy::Window, None);
-                    }
-                    cx.notify();
-                }),
-            ));
-        }
-        col.child(buttons).into_any_element()
+                    .min_w_0()
+                    .text_color(if warn {
+                        gpui::Hsla::from(theme::warn())
+                    } else {
+                        theme::muted()
+                    })
+                    .child(text),
+            )
+            .when(behind && f.state == FeatureState::Open, |r| {
+                r.child(button(
+                    &format!("gh-base-restack-{id}"),
+                    &format!("{base} の最新を取り込む"),
+                    theme::warn(),
+                    cx.listener(move |this, _, _, cx| {
+                        this.feature_op(id, changes::FeatureOp::Restack, cx)
+                    }),
+                ))
+            })
+            .into_any_element()
     }
 
     fn pr_form_view(&self, f: &Feature, cx: &mut Context<Self>) -> AnyElement {
