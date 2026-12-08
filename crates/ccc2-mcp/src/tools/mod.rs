@@ -67,10 +67,10 @@ impl Role {
     pub fn instructions(&self) -> &'static str {
         match self {
             Role::Main => {
-                "ccc2 の Task Board の道具（Main session 用）です。使い方は、ccc2 が起動のときに渡す役割の説明（「あなたの役割: ccc2 の Main session」）に従ってください。"
+                "ccc2 の Task Board の道具（Main session 用）です。使い方は、ccc2 が起動のときに渡す役割の説明（「# Your role: ccc2 Main session」）に従ってください。"
             }
             Role::Worker { .. } => {
-                "ccc2 の Task Board の道具（Epic Agent 用）です。使い方は、ccc2 が起動のときに渡す役割の説明（「あなたの役割: ccc2 の Epic Agent」）に従ってください。"
+                "ccc2 の Task Board の道具（Epic Agent 用）です。使い方は、ccc2 が起動のときに渡す役割の説明（「# Your role: ccc2 Epic Agent」）に従ってください。"
             }
         }
     }
