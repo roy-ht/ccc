@@ -195,6 +195,7 @@ class Stats:
         self.compactions = collections.Counter()
         self.requests_ctx = collections.defaultdict(list)
         self.calls = []
+        self.mgmt_only = new_acc()
         self.rewrites = new_acc()
         self.per_project = new_acc()
 
@@ -464,7 +465,7 @@ def analyze_file(path, kind, epic, st: Stats, t0, t1, proj=None):
                 g["usd"] += rewrite * wprice / 1e6
                 if idx > 0 and order[idx - 1]["ts"] and r["ts"]:
                     gap = (dt.datetime.fromisoformat(r["ts"].replace("Z", "+00:00")) - dt.datetime.fromisoformat(order[idx - 1]["ts"].replace("Z", "+00:00"))).total_seconds() / 60
-                    b = "60 分以上" if gap >= 60 else ("5〜60 分" if gap >= 5 else "5 分未満")
+                    b = ("4 時間以上" if gap >= 240 else "2〜4 時間" if gap >= 120 else "60〜120 分") if gap >= 60 else ("5〜60 分" if gap >= 5 else "5 分未満")
                     st.rewrites[(kind, "間:" + b)]["count"] += 1
                     st.rewrites[(kind, "間:" + b)]["usd"] += rewrite * wprice / 1e6
                 # 書き直しの前の間（分）
@@ -512,6 +513,10 @@ def analyze_file(path, kind, epic, st: Stats, t0, t1, proj=None):
             add(st.epic_input_first[(kind, tk)], parts, toks)
         # --- 見方 2: 呼んだ道具 ---
         names = [tool_category(n) for n, _, _ in r["tools"]]
+        if names and all(n in MGMT_TOOLS for n in names):
+            add(st.mgmt_only[(kind, "管理の道具だけの応答")], parts, toks)
+        elif names and any(n in MGMT_TOOLS for n in names):
+            add(st.mgmt_only[(kind, "管理の道具と作業の道具を同じ応答で")], parts, toks)
         if not names:
             add(st.purpose[(kind, "（文の返事・道具なし）")], parts, toks)
         else:
@@ -534,6 +539,7 @@ def analyze_file(path, kind, epic, st: Stats, t0, t1, proj=None):
             st.main_turns.append(ta)
 
 
+MGMT_TOOLS = {"task_update", "report_progress", "epic_handoff", "task_add", "artifact_add", "my_epic"}
 CCC2_ORIENT = {"my_epic", "task_add", "task_update", "epic_handoff", "report_progress"}
 
 
@@ -638,6 +644,7 @@ def main():
         "ccc2_results": ser(st.ccc2_results),
         "compactions": dict(st.compactions),
         "rewrites": ser(st.rewrites),
+        "mgmt_only": ser(st.mgmt_only),
         "per_project": ser(st.per_project),
         "ccc2_calls": st.calls,
         "context_size": ctx_stats,

@@ -235,3 +235,8 @@ p("\n# H3: ccc2 の道具の結果・入力の長さと、同じ結果の中の�
 for r in sorted(A["ccc2_results"], key=lambda r: -r["chars"])[:24]:
     role, k = r["key"]
     p(f"  {role:5s} {k:28s} 回 {r['calls']:5d}  平均 {r['chars'] / r['calls']:7.0f} 文字  最大 {r['max']:6d}  重なり {100 * r['dup_weighted'] / r['chars'] if r['chars'] else 0:4.1f}%")
+
+p("\n# Epic Agent: 管理の道具（task_update・report_progress・epic_handoff・task_add・artifact_add・my_epic）を呼んだ応答")
+for r in A["mgmt_only"]:
+    if r["key"][0] == "epic":
+        p(f"  {r['key'][1]:24s} 応答 {r['requests']:5.0f}  ${r['usd']:.2f}")
