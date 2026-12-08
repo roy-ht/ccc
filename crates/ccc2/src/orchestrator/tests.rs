@@ -1421,3 +1421,98 @@ fn late_inputs_to_epic_agents_are_noticed_once_with_the_reason() {
     let r = late_reason(Some(&view(true, Some(st("idle", None, None)))), None);
     assert!(r.contains("入力している途中"), "{r}");
 }
+
+/// 答えの要らない知らせ（マージの結果など）だけでは Main session を起こさず、次の入力に添えて渡す。
+/// 答えの要る知らせ・Main が動いている間・溜まりすぎ（件数・時間）のときは渡す（Epic #222 の A4）
+#[test]
+fn quiet_notifications_wait_for_the_next_input() {
+    use super::notify::{
+        QUIET_MAX_AGE_MS, QUIET_MAX_COUNT, notification_groups, pick_notifications,
+    };
+    let b = Board::open_in_memory().unwrap();
+    let mut pids = vec![];
+    for name in ["web", "infra"] {
+        let p = b
+            .create_project(&NewProject {
+                name: name.into(),
+                host: None,
+                dir: format!("/src/{name}"),
+                shared: vec![],
+                copied: vec![],
+                cleanup: vec![],
+                instructions: String::new(),
+            })
+            .unwrap();
+        pids.push(p.id);
+    }
+    let epic = |pid: i64| {
+        b.create_epic(&NewEpic {
+            cwd: "/src".into(),
+            project_id: Some(pid),
+            ..NewEpic::new("調査", "g")
+        })
+        .unwrap()
+        .id
+    };
+    let (w, i) = (epic(pids[0]), epic(pids[1]));
+    let merged = |epic_id: i64| {
+        crate::msg::ccc_msg(Some(epic_id), MessageKind::Report, "Change #1「x」を main にマージしました")
+            .reference("change:1".into())
+            .notify(true)
+    };
+    // 書くと「添えて渡す」印で残り、未通知の一覧には入る
+    let q = b.add_quiet_message(&merged(w)).unwrap();
+    assert!(q.is_quiet());
+    assert!(!b.add_message(&merged(w)).unwrap().is_quiet());
+    b.mark_main_notified(&[q.id + 1]).unwrap();
+    let pending = b.pending_main_notifications().unwrap();
+    assert_eq!(pending.len(), 1);
+    let now = q.created_at;
+    let web = Some("web".to_string());
+
+    // 1. Main が待機中なら、同じ Project の入力の後でも、答え終わった後でも渡さない
+    let g = notification_groups(&b, &pending);
+    assert!(pick_notifications(&g, web.as_ref(), true, false, now).is_none());
+    assert!(pick_notifications(&g, None, true, false, now).is_none());
+    // 2. 人間の発言などで Main が動いている間は、同じ Project の分を添える
+    assert_eq!(pick_notifications(&g, web.as_ref(), false, true, now).unwrap().len(), 1);
+    //    札の無い入力なら Project をまたいで添える。別の Project の入力の間は添えない
+    assert_eq!(pick_notifications(&g, None, false, true, now).unwrap().len(), 1);
+    assert!(pick_notifications(&g, Some(&"infra".to_string()), false, true, now).is_none());
+    // 3. 溜まりすぎたら、Main を起こしてでも渡す（時間）
+    assert!(pick_notifications(&g, None, true, false, now + QUIET_MAX_AGE_MS).is_some());
+    //    （件数）
+    for _ in 1..QUIET_MAX_COUNT {
+        b.add_quiet_message(&merged(w)).unwrap();
+    }
+    let g = notification_groups(&b, &b.pending_main_notifications().unwrap());
+    assert_eq!(
+        pick_notifications(&g, None, true, false, now).unwrap().len(),
+        QUIET_MAX_COUNT
+    );
+    for m in b.pending_main_notifications().unwrap() {
+        b.mark_main_notified(&[m.id]).unwrap();
+    }
+    // 4. 答えの要る知らせが来たら、同じ Project の答えの要らない知らせも一緒に渡す。ほかの Project の分は待つ
+    b.add_quiet_message(&merged(w)).unwrap();
+    b.add_quiet_message(&merged(i)).unwrap();
+    b.add_message(&NewMessage {
+        epic_id: Some(w),
+        kind: MessageKind::Ask,
+        author: "epic-1".into(),
+        body: "どうしますか".into(),
+        reference: None,
+        notify_main: true,
+    })
+    .unwrap();
+    let g = notification_groups(&b, &b.pending_main_notifications().unwrap());
+    let got = pick_notifications(&g, None, true, false, now).unwrap();
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|m| m.epic_id == Some(w)));
+    let text = super::notify::compose_notification(&b, &got);
+    assert!(text.contains("の成果のマージ: ") && text.contains("相談 msg #"), "{text}");
+    b.mark_main_notified(&got.iter().map(|m| m.id).collect::<Vec<_>>())
+        .unwrap();
+    let g = notification_groups(&b, &b.pending_main_notifications().unwrap());
+    assert!(pick_notifications(&g, None, true, false, now).is_none(), "infra の分は待つ");
+}

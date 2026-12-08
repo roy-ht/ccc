@@ -1278,7 +1278,8 @@ fn finished(board: &Board, c: &Change, base: &str, rev: Option<&str>, note: &str
             "。レビュー待ちのブランチなので、人間に push して PR を更新してもらってください",
         );
     }
-    let _ = board.add_message(
+    // 答えの要らない知らせ: Main session をすぐには起こさず、次の入力に添えて渡す（Epic #222 の A4）
+    let _ = board.add_quiet_message(
         &ccc_msg(c.epic_id, MessageKind::Report, t.clone())
             .reference(format!("change:{}", c.id))
             .notify(true),

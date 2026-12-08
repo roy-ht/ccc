@@ -469,6 +469,10 @@ pub(crate) fn epic_detail(
             }
             // 確認用の形では、Main session 自身が書いた指示・回答・記録は 1 行だけ
             _ if review && m.author == "main" => ccc2_board::text::flatten(&m.body, 60),
+            // 確認用の形では、連絡（report_progress）は最初の行だけ（相談などの本文はそのまま。全文は view=full）
+            _ if review && m.kind == MessageKind::Progress => {
+                ccc2_board::text::flatten(m.body.lines().next().unwrap_or(""), PROGRESS_LINE_CHARS)
+            }
             _ => m.body.clone(),
         };
         out.push_str(&format!(
@@ -481,6 +485,9 @@ pub(crate) fn epic_detail(
     }
     Ok(out)
 }
+
+/// epic_get(view=review) で、連絡（progress）の本文を残す文字数（最初の行だけ・これを超えたら切る）。
+const PROGRESS_LINE_CHARS: usize = 100;
 
 /// epic_get・my_epic の形。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

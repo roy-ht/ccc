@@ -4,6 +4,17 @@ use super::*;
 
 impl Board {
     pub fn add_message(&self, m: &NewMessage) -> Result<Message> {
+        self.insert_message(m, if m.notify_main { NOTIFY_PENDING } else { 0 })
+    }
+
+    /// 答えの要らない知らせ（マージの結果・PR の変化・worktree の見回りなど）を書く。`m.notify_main` なら
+    /// Main session には「添えて渡す」印で残し、すぐには起こさない（次の入力に添えるか、溜まりすぎたら渡す。
+    /// crates/ccc2/src/orchestrator/notify.rs）。
+    pub fn add_quiet_message(&self, m: &NewMessage) -> Result<Message> {
+        self.insert_message(m, if m.notify_main { NOTIFY_QUIET } else { 0 })
+    }
+
+    fn insert_message(&self, m: &NewMessage, notify: i64) -> Result<Message> {
         self.conn.execute(
             "INSERT INTO messages (epic_id, kind, author, body, reference, notify_main, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -13,7 +24,7 @@ impl Board {
                 m.author,
                 m.body,
                 m.reference,
-                if m.notify_main { 1 } else { 0 },
+                notify,
                 now_ms()
             ],
         )?;
@@ -103,7 +114,7 @@ impl Board {
         query_list(
             &self.conn,
             &format!(
-                "SELECT {} FROM messages WHERE notify_main = 1 ORDER BY id",
+                "SELECT {} FROM messages WHERE notify_main IN (1, 3) ORDER BY id",
                 Message::COLUMNS
             ),
             [],

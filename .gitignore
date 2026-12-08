@@ -60,3 +60,6 @@ vendor/gpui/gpui-pre/examples/image/*.gif
 
 # 試験・作業の一時ファイル（TMPDIR をここに向けて cargo test を走らせる。/tmp は使わない）
 /tmp/
+
+# Python のキャッシュ（scripts/cost-analysis などを動かすとできる）
+__pycache__/

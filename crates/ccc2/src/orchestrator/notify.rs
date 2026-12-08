@@ -166,19 +166,15 @@ impl Orchestrator {
         let groups = notification_groups(&self.board, &pending);
         let turn = self.board.main_turn_project();
         let free = self.main_turn.settled(idle);
-        let Some(group) = groups
-            .iter()
-            .find(|(p, _)| *p == turn)
-            .or_else(|| free.then(|| groups.first()).flatten())
-        else {
+        let Some(group) = pick_notifications(&groups, turn.as_ref(), free, !idle, now_ms()) else {
             return;
         };
         self.last_main_notify = Some(Instant::now());
-        let text = compose_notification(&self.board, &group.1);
+        let text = compose_notification(&self.board, &group);
         // 人間が Main の TUI で打っている最中なら断られ、次の機会に送る（deliver_outbox と同じ）
         match c.send_unless_typing(launch::MAIN, &text) {
             Ok(_) => {
-                let ids: Vec<i64> = group.1.iter().map(|m| m.id).collect();
+                let ids: Vec<i64> = group.iter().map(|m| m.id).collect();
                 self.check(self.board.mark_main_notified(&ids));
                 self.main_input_sent(&text);
             }
@@ -306,6 +302,60 @@ impl MainTurn {
             Some(at) => self.seen_busy || at.elapsed() >= TURN_START_GRACE,
         }
     }
+}
+
+/// 答えの要らない知らせだけのまとまりを、Main session を起こしてでも渡す件数（溜まりすぎの上限）。
+pub(super) const QUIET_MAX_COUNT: usize = 10;
+/// 答えの要らない知らせだけのまとまりを、Main session を起こしてでも渡すまでの時間（一番古いものから。ミリ秒）。
+pub(super) const QUIET_MAX_AGE_MS: i64 = 6 * 60 * 60 * 1000;
+
+/// まとまりを今すぐ渡すべきか: 答えの要る知らせが 1 つでもあるか、答えの要らない知らせが溜まりすぎたか
+/// （件数が `QUIET_MAX_COUNT` 以上か、一番古いものから `QUIET_MAX_AGE_MS` 過ぎた）。
+pub(super) fn group_due(msgs: &[Message], now: i64) -> bool {
+    msgs.iter().any(|m| !m.is_quiet())
+        || msgs.len() >= QUIET_MAX_COUNT
+        || msgs
+            .iter()
+            .map(|m| m.created_at)
+            .min()
+            .is_some_and(|t| now - t >= QUIET_MAX_AGE_MS)
+}
+
+/// Main session に今渡す知らせ（Project ごとのまとまりから選ぶ。渡さないなら None）。
+/// - 今の入力と同じ Project のまとまりは、すぐ渡すべきもの（`group_due`）ならいつでも渡す。
+///   Main が動いている（`busy`）間は、答えの要らない知らせだけでも添えて渡す（起こすことにならないため）。
+/// - 札の無い入力で Main が動いている間は、答えの要らない知らせだけのまとまりを Project をまたいでまとめて添える。
+/// - ほかの Project のまとまりは、Main が答え終わってから（`free`）、すぐ渡すべきものだけを渡す。
+///   答えの要らない知らせだけのまとまりは、次の入力（人間の発言・答えの要る知らせ）まで待つ（Epic #222 の A4）。
+pub(super) fn pick_notifications(
+    groups: &[(Option<String>, Vec<Message>)],
+    turn: Option<&String>,
+    free: bool,
+    busy: bool,
+    now: i64,
+) -> Option<Vec<Message>> {
+    if let Some((_, g)) = groups.iter().find(|(p, _)| p.as_ref() == turn)
+        && (busy || group_due(g, now))
+    {
+        return Some(g.clone());
+    }
+    if busy && turn.is_none() {
+        let quiet: Vec<Message> = groups
+            .iter()
+            .filter(|(_, g)| !group_due(g, now))
+            .flat_map(|(_, g)| g.iter().cloned())
+            .collect();
+        if !quiet.is_empty() {
+            return Some(quiet);
+        }
+    }
+    if free {
+        return groups
+            .iter()
+            .find(|(_, g)| group_due(g, now))
+            .map(|(_, g)| g.clone());
+    }
+    None
 }
 
 /// 知らせを話題の Project ごとに分ける（最初に出た順。Project の決まらないものは None のまとまり）。

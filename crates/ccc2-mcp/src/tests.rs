@@ -2111,7 +2111,12 @@ fn epic_get_review_is_short_and_full_keeps_everything() {
     );
     // 2 回目は、前に読んだ後のやり取りだけ
     let w = as_worker(m, id);
-    let (err, _) = call(&w, "report_progress", json!({"text":"追加で確かめた"}));
+    let long = "長".repeat(150);
+    let (err, _) = call(
+        &w,
+        "report_progress",
+        json!({"text": format!("追加で確かめた\n2 行目の詳しい説明\n{long}")}),
+    );
     assert!(!err);
     let m = as_main(w);
     let (_, again) = call(&m, "epic_get", json!({"epic_id": id, "view": "review"}));
@@ -2119,6 +2124,8 @@ fn epic_get_review_is_short_and_full_keeps_everything() {
         again.contains("追加で確かめた") && !again.contains("文書は後回しでよいか"),
         "{again}"
     );
+    // 連絡（progress）は最初の行だけ（Epic #222 の A9）。全部の形には全文が残る
+    assert!(!again.contains("2 行目の詳しい説明"), "{again}");
     assert!(
         again.contains("までの") && again.contains("件は省略"),
         "{again}"
@@ -2126,6 +2133,7 @@ fn epic_get_review_is_short_and_full_keeps_everything() {
     // 全部の形は、今までの情報を欠かさず持つ（重なりを除いて）
     let (_, full) = call(&m, "epic_get", json!({"epic_id": id}));
     assert_eq!(full.matches("## 目的").count(), 1, "{full}");
+    assert!(full.contains("2 行目の詳しい説明") && full.contains(&long), "{full}");
     assert_full_has_everything(&m.board, id, &full);
     let (_, full2) = call(&m, "epic_get", json!({"epic_id": id, "view": "full"}));
     assert_eq!(full, full2);

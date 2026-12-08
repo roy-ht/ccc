@@ -954,12 +954,22 @@ pub struct Message {
     pub author: String,
     pub body: String,
     pub reference: Option<String>,
-    /// 0 = 知らせない、1 = 未通知、2 = 通知済み
+    /// 0 = 知らせない、1 = 未通知、2 = 通知済み、3 = 未通知（答えの要らない知らせ。次の入力に添えて渡す）
     pub notify_main: i64,
     pub created_at: i64,
 }
 
+/// `Message::notify_main`: 未通知（すぐ Main session に渡す）
+pub const NOTIFY_PENDING: i64 = 1;
+/// `Message::notify_main`: 未通知の、答えの要らない知らせ（Main session を起こさず、次の入力に添えて渡す）
+pub const NOTIFY_QUIET: i64 = 3;
+
 impl Message {
+    /// 答えの要らない知らせ（Main session を起こさず、次の入力に添えて渡す）か。
+    pub fn is_quiet(&self) -> bool {
+        self.notify_main == NOTIFY_QUIET
+    }
+
     pub(crate) const COLUMNS: &'static str =
         "id, epic_id, kind, author, body, reference, notify_main, created_at";
 

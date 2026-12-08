@@ -26,7 +26,8 @@ struct Found {
 
 /// 見回りの結果、Task Board に書く記録。
 pub struct Outcome {
-    pub messages: Vec<NewMessage>,
+    /// やり取りに書く記録と、答えの要らない知らせか（true なら Main session を起こさず、次の入力に添えて渡す）
+    pub messages: Vec<(NewMessage, bool)>,
     pub list: Vec<StrayWorktree>,
 }
 
@@ -303,7 +304,8 @@ pub fn patrol(board: &Board, paths: &Paths, live: &HashSet<String>) -> Outcome {
     for path in &requests {
         let _ = board.clear_stray_removal(path);
         if !found.iter().any(|(_, _, f)| &f.stray.path == path) {
-            messages.push(
+            // Main session が頼んだ片付けの結果は、すぐ渡す
+            messages.push((
                 ccc_msg(
                     None,
                     MessageKind::System,
@@ -312,7 +314,8 @@ pub fn patrol(board: &Board, paths: &Paths, live: &HashSet<String>) -> Outcome {
                     ),
                 )
                 .notify(true),
-            );
+                false,
+            ));
         }
     }
     for (main, e, f) in found {
@@ -343,7 +346,11 @@ pub fn patrol(board: &Board, paths: &Paths, live: &HashSet<String>) -> Outcome {
                     format!("ccc2 の外の worktree {} を消せません: {err}", s.path)
                 }
             };
-            messages.push(ccc_msg(s.epic_id, MessageKind::System, body).notify(true));
+            // 頼まれて消した結果はすぐ渡し、自動で消した記録は次の入力に添える
+            messages.push((
+                ccc_msg(s.epic_id, MessageKind::System, body).notify(true),
+                !asked,
+            ));
             continue;
         }
         // 結び付いた Epic がまだ動いているものは、終わるまで知らせない
@@ -352,9 +359,11 @@ pub fn patrol(board: &Board, paths: &Paths, live: &HashSet<String>) -> Outcome {
             .get(&s.path)
             .is_some_and(|b| b.head == s.head && b.problems == s.problems && b.safe == s.safe);
         if !running && !same {
-            messages.push(
+            // 急ぎではないので、次の入力に添えて渡す
+            messages.push((
                 ccc_msg(s.epic_id, MessageKind::System, notice(&s, &f.kept_ignored)).notify(true),
-            );
+                true,
+            ));
         }
         list.push(s);
     }
@@ -399,8 +408,12 @@ pub fn notice(s: &StrayWorktree, kept_ignored: &[(String, u64)]) -> String {
 /// 見回りの結果を Task Board に書く。
 pub fn record(board: &Board, out: &Outcome) {
     let _ = board.set_stray_worktrees(&out.list);
-    for m in &out.messages {
-        let _ = board.add_message(m);
+    for (m, quiet) in &out.messages {
+        let _ = if *quiet {
+            board.add_quiet_message(m)
+        } else {
+            board.add_message(m)
+        };
     }
 }
 
@@ -545,7 +558,7 @@ mod tests {
     }
 
     fn bodies(o: &Outcome) -> Vec<String> {
-        o.messages.iter().map(|m| m.body.clone()).collect()
+        o.messages.iter().map(|(m, _)| m.body.clone()).collect()
     }
 
     /// 自動で消すのは、Epic に結び付いて安全で、.gitignore されたものも「片付けで消してよいもの」だけのもの。
@@ -629,7 +642,7 @@ mod tests {
             find("agent-5").contains("ほかのブランチに無いコミットが 1 件あります（only here）")
         );
         assert!(find("agent-6").is_empty() && find("epic-9").is_empty());
-        assert!(out.messages.iter().all(|m| m.notify_main));
+        assert!(out.messages.iter().all(|(m, quiet)| m.notify_main && *quiet));
         let list = f.board.stray_worktrees().unwrap();
         assert_eq!(list.len(), 5, "agent-2..6 を覚える");
         assert!(list.iter().all(|s| s.size > 0));
@@ -702,7 +715,7 @@ mod tests {
         // 見回りで Epic に結び付き、安全なので消える。その後は Epic の worktree も片付く
         let out = patrol(&f.board, &f.paths, &HashSet::new());
         assert!(!inner.exists(), "{:#?}", bodies(&out));
-        assert_eq!(out.messages[0].epic_id, Some(t.id));
+        assert_eq!(out.messages[0].0.epic_id, Some(t.id));
         assert_eq!(
             crate::stack::finish_worktree(&t, &[], false).unwrap(),
             crate::stack::Finished::Removed

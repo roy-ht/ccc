@@ -292,13 +292,13 @@ Project は作業の対象（ローカルのディレクトリ、またはリモ
     各 Project のリポジトリの `git worktree list` から、本体と ccc2 の Epic の worktree（ほかのアカウントのものも）を除いたものを調べる
   - どの Epic のものか: Epic の worktree の中にあるか、Epic Agent の Claude Code の記録
     （`~/.ccc2/accounts/<ID>/claude/projects/<作業ディレクトリ>/<会話>/subagents/*.meta.json` の `worktreePath`）に載っていれば、その Epic のもの
-  - 自動で消すのは、Epic に結び付いていて、次をすべて満たすものだけ。ブランチも一緒に消し、Main session に知らせる
+  - 自動で消すのは、Epic に結び付いていて、次をすべて満たすものだけ。ブランチも一緒に消し、Main session に知らせる（次の入力に添えて渡す。`docs/ccc2-quiet-notices.md`）
     - コミットされていない変更（submodule の中の変更・未追跡のファイルも）が無い
     - コミットがすべて、ほかのブランチ・タグにあるか、対象ブランチか Epic のブランチに同じ内容のコミットがある（`git cherry`）
     - Epic が終わっていて（完了・失敗・中止）、Epic Agent が止まっている
     - `.gitignore` されたものがすべて、その Project の「クリーンアップで削除してよい」に当たる（Epic の worktree と同じ扱い）
   - それ以外は消さずに、理由（コミットされていない変更・ほかに無いコミット・消してよいものに当たらない `.gitignore` されたもののパスと大きさ）と
-    大きさを付けて Main session に知らせる（同じものは一度だけ。Epic がまだ動いている間は知らせない）。どの Epic のものか分からないものは、
+    大きさを付けて Main session に知らせる（同じものは一度だけ。Epic がまだ動いている間は知らせない。次の入力に添えて渡す）。どの Epic のものか分からないものは、
     人間のものかもしれないので自動では消さない
   - Main session は中身を確かめて（分からないものは人間に確かめて）、`worktree_cleanup(path=…)` でブランチごと消す。
     submodule がある worktree も消せる。引数なしの `worktree_cleanup` で、今残っている一覧が見られる
@@ -673,6 +673,8 @@ worktree を使う Epic を Main session が閉じる（`epic_close`）と、ccc
 - 長い Epic の途中で区切りの成果（`change_checkpoint`）を記録したときも、同じように自動でマージされる
 - レビュー待ちのブランチへマージしたときは、push して PR を更新するよう知らせが来る（ccc2 は push しない）
 - 人間が ccc2 の外で対象ブランチへ入れた Change は、1 分ごとの確認でマージ済みになる
+- マージできた知らせ（成果のマージ）は答えの要らない知らせなので、Main session をすぐには起こさず、次の入力（人間の発言か答えの要る知らせ）に添えて渡す。
+  Main が「マージしました」とすぐ伝えることはない。溜まりすぎたら（10 件か 6 時間）単独で渡す（`docs/ccc2-quiet-notices.md`）
 
 **マージの前のテスト**は Project の編集で書く（例: `cargo test --locked`）。空白で区切った引数として、シェルを介さずに
 Project のリポジトリの一時の worktree で動かす（`|` や `&&` は使えない。要るときはスクリプトにして、そのパスを書く）。

@@ -423,6 +423,14 @@ impl Hub {
         }
     }
 
+    /// 答えの要らない知らせ（PR の変化・マージの確定・送った結果など）を書く。Main session をすぐには起こさず、
+    /// 次の入力に添えて渡す（Epic #222 の A4。orchestrator/notify.rs）。
+    fn post_quiet(&self, m: NewMessage) {
+        if let Err(e) = self.board.add_quiet_message(&m) {
+            eprintln!("ccc2: Task Board に書けません: {e}");
+        }
+    }
+
     fn def(&self, g: &GithubSettings) -> Result<SourceDef, String> {
         self.sources.source(g.source()).ok_or_else(|| {
             format!(
@@ -799,7 +807,7 @@ impl Hub {
                         .notify(true),
                     );
                 } else if !changes.is_empty() {
-                    self.post(
+                    self.post_quiet(
                         ccc_msg(
                             None,
                             MessageKind::System,
@@ -871,12 +879,16 @@ impl Hub {
         };
         let n = read.number;
         let parent = f.parent_id.and_then(|id| self.board.get_feature(id).ok());
+        // 確定して片付けた（System）は答えの要らない知らせ。取ってこられなかった（Failure）はすぐ渡す
         let tell = |hub: &Hub, kind: MessageKind, text: String| {
-            hub.post(
-                ccc_msg(None, kind, text)
-                    .reference(format!("feature:{}", f.id))
-                    .notify(true),
-            );
+            let m = ccc_msg(None, kind, text)
+                .reference(format!("feature:{}", f.id))
+                .notify(true);
+            if kind == MessageKind::System {
+                hub.post_quiet(m)
+            } else {
+                hub.post(m)
+            }
         };
         let ask_main = |hub: &Hub, why: &str| {
             let _ = hub.board.set_meta(&key, &now.to_string());
@@ -1429,11 +1441,15 @@ impl Hub {
         } else {
             MessageKind::System
         };
-        self.post(
-            ccc_msg(None, kind, body.clone())
-                .reference(format!("feature:{}", f.id))
-                .notify(true),
-        );
+        // 送れた結果は答えの要らない知らせ（次の入力に添える）。送れなかったものはすぐ渡す
+        let m = ccc_msg(None, kind, body.clone())
+            .reference(format!("feature:{}", f.id))
+            .notify(true);
+        if failed.is_some() {
+            self.post(m);
+        } else {
+            self.post_quiet(m);
+        }
         // 下書きを作った Epic にも残す（Main には上で知らせた）
         let mut epics: Vec<i64> = drafts.iter().filter_map(|d| d.epic_id).collect();
         epics.sort();
@@ -1459,7 +1475,7 @@ impl Hub {
                 let _ = self
                     .board
                     .set_pr_draft_state(d.id, DraftState::Sent, Some(&text));
-                self.post(
+                self.post_quiet(
                     ccc_msg(None, MessageKind::System, format!("GitHub: {text}"))
                         .reference(format!("feature:{}", d.feature_id))
                         .notify(true),

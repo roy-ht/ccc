@@ -18,7 +18,7 @@
 //!   Project の「片付けで消してよいもの」に当たる（Epic の worktree の後始末と同じ判定）
 //!
 //! 変更スタックの上では片付いているのに、コミットされていない変更などで消せないものは、理由を付けて
-//! Main session に 1 度だけ知らせる。消したものは、ブランチの名前と先頭のコミットを Main session に知らせる。
+//! Main session に 1 度だけ知らせる。消したものは、ブランチの名前と先頭のコミットを ccc2 の記録として画面に出す（Main session には知らせない）。
 
 use crate::config::Paths;
 use crate::msg::{CccMsg, ccc_msg};
@@ -498,8 +498,8 @@ fn short_list(v: &[String]) -> String {
 }
 
 /// 見回りの結果を Task Board に書く。
-/// - 消したものは、Epic のやり取りに記録し、まとめて Main session に知らせる（ブランチの名前と先頭のコミット・戻し方）
-/// - 消せなかったものは、理由を付けて Main session に知らせる（同じ理由では 1 度だけ）
+/// - 消したものは、Epic のやり取りに記録し、まとめて ccc2 の記録として画面に出す（Main session には知らせない。ブランチの名前と先頭のコミット・戻し方）
+/// - 消せなかったものは、理由を付けて Main session に、次の入力に添えて知らせる（同じ理由では 1 度だけ）
 pub fn record(board: &Board, out: &Outcome) {
     for r in &out.removed {
         if let Some(id) = r.epic_id {
@@ -542,14 +542,16 @@ pub fn record(board: &Board, out: &Outcome) {
             }
             body.push('\n');
         }
-        let _ = board.add_message(&ccc_msg(None, MessageKind::Report, body).notify(true));
+        // ccc2 の記録として画面にだけ出す（Main session には知らせない。Epic #222 の A4）
+        let _ = board.add_message(&ccc_msg(None, MessageKind::Report, body));
     }
     for k in &out.kept {
         let who = k
             .epic_id
             .map(|id| format!("Epic #{id} の"))
             .unwrap_or_default();
-        let _ = board.add_message(
+        // 急ぎではないので、Main session には次の入力に添えて渡す
+        let _ = board.add_quiet_message(
             &ccc_msg(
                 k.epic_id,
                 MessageKind::System,
@@ -722,7 +724,7 @@ mod tests {
         );
         let e2 = f.board.get_epic(e.id).unwrap();
         assert_eq!(e2.branch_removed.as_deref(), Some(head.as_str()));
-        // Main session に、名前と先頭のコミットと戻し方が知らされる
+        // 画面（ccc2 の記録）に、名前と先頭のコミットと戻し方が残る。Main session には知らせない（Epic #222 の A4）
         let msg = f
             .board
             .recent_messages(100)
@@ -730,7 +732,7 @@ mod tests {
             .into_iter()
             .find(|m| m.kind == MessageKind::Report && m.body.contains("自動で片付けました"))
             .unwrap();
-        assert!(msg.notify_main != 0);
+        assert_eq!(msg.notify_main, 0);
         assert!(
             msg.body.contains(&f.branch(&e)) && msg.body.contains(&head),
             "{}",
