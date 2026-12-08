@@ -23,7 +23,30 @@ impl Orchestrator {
                     let _ = self.board.delete_meta(&key);
                     continue;
                 };
-                match ccc2_mcp::features::restack(&self.board, &f) {
+                // base を GitHub の最新にしてから載せ替える（docs/ccc2-base-sync.md）
+                use ccc2_mcp::base_sync::{BeforeRestack, before_restack};
+                // 直しの Epic の結果が残っていれば（作業ディレクトリが空くのを待っている）、取ってこずにそれを入れる
+                let pending = ccc2_mcp::features::pending_result(&self.board, f.id).is_some();
+                let decided = if pending {
+                    BeforeRestack::Go(None)
+                } else {
+                    before_restack(&self.board, &f, ccc2_board::now_ms())
+                };
+                let note = match decided {
+                    BeforeRestack::Wait => continue,
+                    BeforeRestack::Hold(text) => {
+                        let _ = self.board.delete_meta(&key);
+                        self.post(
+                            ccc_msg(None, MessageKind::Decision, text)
+                                .reference(format!("feature:{}", f.id))
+                                .notify(true),
+                        );
+                        changed = true;
+                        continue;
+                    }
+                    BeforeRestack::Go(n) => n,
+                };
+                match ccc2_mcp::features::restack_noted(&self.board, &f, note.as_deref()) {
                     Ok(r) => {
                         for t in &r.texts {
                             self.log(t.clone());

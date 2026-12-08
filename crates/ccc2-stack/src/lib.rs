@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 mod shared;
+mod triage;
 pub use shared::*;
+pub use triage::*;
 
 pub const TRAILER: &str = "Ccc-Change";
 

@@ -735,7 +735,7 @@ impl BoardApp {
         self.stacks = stack::overview(&self.board);
         self.features = self.board.list_features().unwrap_or_default();
         self.features_behind = if self.view == View::Stack {
-            changes::features_behind(&self.features)
+            changes::features_behind(&self.board, &self.features)
         } else {
             Default::default()
         };

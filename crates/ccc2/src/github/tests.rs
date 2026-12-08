@@ -1747,3 +1747,193 @@ fn approved_create_with_images_marks_the_description_and_pushes() {
     assert!(dr.result.unwrap().contains("手で貼る画像 1 枚"));
     assert_no_upload(&t.rec);
 }
+
+/// base を取ってくる試験の舞台: 手元（main・作業中の feat/b）と、main が 1 つ進んだ偽物の GitHub。
+/// `conflict` なら GitHub の main が feat/b と同じ行を変える（架空の PR #50）。
+struct BaseStage {
+    t: T,
+    local: tempfile::TempDir,
+    _remote: tempfile::TempDir,
+    fid: i64,
+    remote_main: String,
+}
+
+fn base_stage(conflict: bool) -> BaseStage {
+    let local = tempfile::tempdir().unwrap();
+    let ld = local.path();
+    gitc(ld, &["init", "-q", "-b", "main"]);
+    std::fs::write(ld.join("a.txt"), "1\n2\n3\n").unwrap();
+    gitc(ld, &["add", "."]);
+    gitc(ld, &["commit", "-q", "-m", "base"]);
+    gitc(ld, &["checkout", "-q", "-b", "feat/b"]);
+    std::fs::write(ld.join("a.txt"), "1\nこちら\n3\n").unwrap();
+    gitc(ld, &["commit", "-q", "-am", "こちらの直し（Epic #7）"]);
+    let remote = tempfile::tempdir().unwrap();
+    let rd = remote.path().join("r");
+    gitc(
+        remote.path(),
+        &["clone", "-q", &ld.display().to_string(), "r"],
+    );
+    gitc(&rd, &["checkout", "-q", "main"]);
+    if conflict {
+        std::fs::write(rd.join("a.txt"), "1\nGitHub\n3\n").unwrap();
+    } else {
+        std::fs::write(rd.join("z.txt"), "z\n").unwrap();
+        gitc(&rd, &["add", "."]);
+    }
+    gitc(&rd, &["commit", "-q", "-am", "相関図の直し (#50)"]);
+    let remote_main = gitc(&rd, &["rev-parse", "HEAD"]);
+    let ls = ld.canonicalize().unwrap().display().to_string();
+    let t = setup(on(|g| g.create_pr = true), FeatureState::InReview, false);
+    *t.push.remote.lock().unwrap() = Some(rd);
+    let b = &t.hub.board;
+    let p = b
+        .create_project(&NewProject {
+            name: "q".into(),
+            dir: ls.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    b.set_project_github(p.id, &on(|g| g.create_pr = true))
+        .unwrap();
+    let trunk = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: ls.clone(),
+            name: "main".into(),
+            kind: Some(FeatureKind::Trunk),
+            ..Default::default()
+        })
+        .unwrap();
+    let f = b
+        .add_feature(&NewFeature {
+            project_id: Some(p.id),
+            repo: ls,
+            name: "feat/b".into(),
+            parent_id: Some(trunk.id),
+            ..Default::default()
+        })
+        .unwrap();
+    BaseStage {
+        t,
+        local,
+        _remote: remote,
+        fid: f.id,
+        remote_main,
+    }
+}
+
+#[test]
+fn draft_sync_fetches_base_fast_forwards_local_and_tells_main_with_triage() {
+    let mut s = base_stage(true);
+    let b = &s.t.hub.board;
+    let f = b.get_feature(s.fid).unwrap();
+    base_sync::request(b, &f, base_sync::SyncWhy::Draft, None).unwrap();
+    s.t.hub.tick(1_000_000);
+    // GitHub の main を ccc2 の ref に取ってきた
+    let spec = s.t.push.fetches.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        spec.refspecs[0].starts_with("+refs/heads/main:refs/ccc/")
+            && spec.refspecs[0].ends_with("/github/main"),
+        "{:?}",
+        spec.refspecs
+    );
+    // 手元の main（どこにも開かれていない）は GitHub の先頭まで早送りした
+    assert_eq!(gitc(s.local.path(), &["rev-parse", "main"]), s.remote_main);
+    let b = &s.t.hub.board;
+    let st = base_sync::load(b, s.fid).unwrap();
+    assert_eq!(st.local_state, base_sync::LocalState::Advanced { n: 1 });
+    assert_eq!(st.behind, 1);
+    assert!(st.triage.is_some());
+    assert!(base_sync::pending(b, s.fid).is_none(), "頼みは消す");
+    let last = messages(&s.t.hub)
+        .into_iter()
+        .rfind(|m| m.body.contains("PR の下書き"))
+        .unwrap();
+    assert!(last.notify_main > 0);
+    assert!(
+        last.body.contains("1 コミット遅れて")
+            && last.body.contains("衝突の見立て")
+            && last.body.contains("PR #50 の"),
+        "{}",
+        last.body
+    );
+    assert_no_token(&s.t.hub);
+}
+
+#[test]
+fn approved_create_is_stopped_when_the_fetched_base_conflicts() {
+    let mut s = base_stage(true);
+    let b = &s.t.hub.board;
+    let d = b
+        .add_pr_draft(&NewPrDraft {
+            feature_id: s.fid,
+            kind: Some(DraftKind::Create),
+            title: "B".into(),
+            base: Some("main".into()),
+            author: "main".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    *s.t.push.head.lock().unwrap() = Some("x".into());
+    b.approve_pr_drafts(s.fid, &[d.id], false).unwrap();
+    s.t.hub.tick(1_000_000);
+    let dr = s.t.hub.board.get_pr_draft(d.id).unwrap();
+    assert_eq!(dr.state, DraftState::Failed);
+    let why = dr.result.unwrap_or_default();
+    assert!(
+        why.contains("止めました") && why.contains("衝突の見立て"),
+        "{why}"
+    );
+    assert!(s.t.push.pushes.lock().unwrap().is_empty(), "push しない");
+    assert_eq!(s.t.rec.writes(), 0, "PR を作らない");
+}
+
+#[test]
+fn approved_create_goes_on_when_base_is_followed_and_notes_unverified_fetch() {
+    // 衝突しない遅れ: 作る。結果に遅れを書く
+    let mut s = base_stage(false);
+    let b = &s.t.hub.board;
+    let d = b
+        .add_pr_draft(&NewPrDraft {
+            feature_id: s.fid,
+            kind: Some(DraftKind::Create),
+            title: "B".into(),
+            base: Some("main".into()),
+            author: "main".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    *s.t.push.head.lock().unwrap() = Some("x".into());
+    b.approve_pr_drafts(s.fid, &[d.id], false).unwrap();
+    s.t.rec.reply(Method::Post, &format!("{BASE}/pulls"), Response::json(201, r#"{"id":1,"number":21,"html_url":"https://github.com/example-org/example-repo/pull/21"}"#, &[]));
+    s.t.hub.tick(1_000_000);
+    let dr = s.t.hub.board.get_pr_draft(d.id).unwrap();
+    assert_eq!(dr.state, DraftState::Sent, "{:?}", dr.result);
+    let r = dr.result.unwrap_or_default();
+    assert!(
+        r.contains("1 コミット遅れて") && r.contains("衝突の見込み: なし"),
+        "{r}"
+    );
+    // 取ってこられない（偽物の GitHub が無い）: 確かめられていないことと最後の時刻を出す
+    *s.t.push.remote.lock().unwrap() = None;
+    let b = &s.t.hub.board;
+    let f = b.get_feature(s.fid).unwrap();
+    base_sync::request(b, &f, base_sync::SyncWhy::Draft, None).unwrap();
+    s.t.hub.tick(1_002_000);
+    let st = base_sync::load(&s.t.hub.board, s.fid).unwrap();
+    assert!(!st.verified());
+    assert!(
+        st.last_fetched_at.is_some(),
+        "前に取ってきた時刻を覚えている"
+    );
+    let last = messages(&s.t.hub)
+        .into_iter()
+        .rfind(|m| m.body.contains("PR の下書き"))
+        .unwrap();
+    assert!(
+        last.body.contains("確かめられていません") && last.body.contains("最後に取ってきた時刻"),
+        "{}",
+        last.body
+    );
+}

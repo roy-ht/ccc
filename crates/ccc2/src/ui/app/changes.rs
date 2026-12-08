@@ -1775,8 +1775,17 @@ fn change_color(s: ChangeState) -> Rgba {
 
 /// ブランチの状態の色（作業中は青・レビュー待ちは黄・マージ済みと取り下げは灰・載せ替えの衝突は赤）。
 /// 分岐元が分岐の時点より進んでいる（作業中・レビュー待ちの）フィーチャーブランチ。
-pub(super) fn features_behind(feats: &[Feature]) -> std::collections::HashSet<i64> {
+/// GitHub から取ってきた base より遅れている（`base_sync` の状態）ものも含める。
+pub(super) fn features_behind(board: &Board, feats: &[Feature]) -> std::collections::HashSet<i64> {
     let mut out = std::collections::HashSet::new();
+    for f in feats
+        .iter()
+        .filter(|f| !f.is_trunk() && !f.state.is_finished())
+    {
+        if ccc2_mcp::base_sync::load(board, f.id).is_some_and(|s| s.behind > 0) {
+            out.insert(f.id);
+        }
+    }
     for f in feats
         .iter()
         .filter(|f| !f.is_trunk() && !f.state.is_finished())

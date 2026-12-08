@@ -628,8 +628,11 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
         reference: Some(format!("feature:{}", f.id)),
         notify_main: false,
     });
+    // base を GitHub から取ってきて、遅れと衝突の見込みを調べるよう頼む（ccc2 本体の GitHub 連携が行い、知らせる）
+    crate::base_sync::request(board, &f, crate::base_sync::SyncWhy::Draft, Some(d.id))?;
     Ok(format!(
-        "{} → {base} の PR の下書き（#{}）を置きました{}。人間が画面の承認の窓で承認すると、ccc2 が push して{}PR を作り、{} をレビュー待ち（凍結）にします。人間に承認を頼んでください",
+        "{} → {base} の PR の下書き（#{}）を置きました{}。人間が画面の承認の窓で承認すると、ccc2 が push して{}PR を作り、{} をレビュー待ち（凍結）にします。人間に承認を頼んでください。\n\
+         ccc2 が GitHub から {base} を取ってきて、{} が GitHub の {base} にどれだけ遅れているか・衝突しそうかを調べ、承認の窓と知らせに出します（遅れていれば、承認の前に feature_restack で載せ替えてください）",
         f.name,
         d.id,
         att_note(n_att),
@@ -638,6 +641,7 @@ fn pr_create(board: &Board, args: &Value, author: &str) -> Result<String, String
         } else {
             ""
         },
+        f.name,
         f.name
     ))
 }

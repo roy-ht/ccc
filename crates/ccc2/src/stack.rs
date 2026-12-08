@@ -2895,6 +2895,93 @@ mod tests {
         );
     }
 
+    /// 直しの Epic を閉じたとき、ブランチが人間の作業ディレクトリで開かれていて結果を入れられなかった。
+    /// 結果は残り、切り替えのコマンドを知らせる。頼み直し（feature_restack）でも、作業ディレクトリが空いた後の
+    /// 自動の見回りでも、前の解消の結果を入れ、同じ衝突の直しの Epic をもう一度起こさない
+    #[test]
+    fn restack_fix_result_is_kept_while_the_branch_is_open_and_applied_later() {
+        let (_t, repo, board, paths) = setup();
+        let p = project_in(&board, &repo, true);
+        let (cf, _) = ccc2_mcp::features::create_feature(&board, &p, "feat/c", None).unwrap();
+        git(&repo, &["checkout", "-q", "feat/c"]);
+        std::fs::write(repo.join("a.txt"), "c\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "c"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        std::fs::write(repo.join("a.txt"), "main\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "main (#1)"]);
+        let cf = board.get_feature(cf.id).unwrap();
+        let r = ccc2_mcp::features::restack(&board, &cf).unwrap();
+        assert!(r.texts[0].contains("衝突"), "{:?}", r.texts);
+        let fixes = |b: &Board| {
+            b.list_epics()
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.base.as_deref() == Some(format!("restack:{}", cf.id).as_str()))
+                .count()
+        };
+        let fix = board
+            .list_epics()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.base.as_deref() == Some(format!("restack:{}", cf.id).as_str()))
+            .unwrap();
+        assign_worktree(&board, &paths, &fix, Some(&p)).unwrap();
+        let fix = board.get_epic(fix.id).unwrap();
+        let wd = PathBuf::from(fix.workdir.as_deref().unwrap());
+        std::fs::write(wd.join("a.txt"), "main\nc\n").unwrap();
+        git(&wd, &["add", "-A"]);
+        git(
+            &wd,
+            &["-c", "core.editor=true", "cherry-pick", "--continue"],
+        );
+        // 人間が本体の作業ディレクトリで feat/c を開いた
+        git(&repo, &["checkout", "-q", "feat/c"]);
+        let before = git(&repo, &["rev-parse", "feat/c"]);
+        board.set_epic_state(fix.id, EpicState::Done).unwrap();
+        let err = register_change(&board, &board.get_epic(fix.id).unwrap()).unwrap_err();
+        assert!(
+            err.contains("git -C") && err.contains("switch main"),
+            "{err}"
+        );
+        assert!(err.contains("自動でこの結果に動かします"), "{err}");
+        assert_eq!(
+            git(&repo, &["rev-parse", "feat/c"]),
+            before,
+            "開いているブランチは動かさない"
+        );
+        assert!(ccc2_mcp::features::pending_result(&board, cf.id).is_some());
+        // 直しの Epic のブランチを片付けても、結果は ref に残っている
+        let (_, kept, _) = ccc2_mcp::features::pending_result(&board, cf.id).unwrap();
+        // 開いているあいだの頼み直し: 載せ替え直さず、待つ（直しの Epic を増やさない）
+        let cf = board.get_feature(cf.id).unwrap();
+        let r = ccc2_mcp::features::restack(&board, &cf).unwrap();
+        assert!(r.retry, "{:?}", r.texts);
+        assert_eq!(fixes(&board), 1);
+        // 人間がほかのブランチに切り替えた → 頼みを見回ると、前の解消の結果を入れる
+        git(&repo, &["checkout", "-q", "main"]);
+        assert!(
+            board
+                .get_meta(&format!("{}{}", ccc2_mcp::features::RESTACK_REQUEST, cf.id))
+                .unwrap()
+                .is_some(),
+            "空くまで頼みを残している"
+        );
+        let r = ccc2_mcp::features::restack(&board, &board.get_feature(cf.id).unwrap()).unwrap();
+        assert!(!r.retry);
+        assert!(
+            r.texts
+                .iter()
+                .any(|t| t.contains(&format!("Epic #{} で解消した結果", fix.id))),
+            "{:?}",
+            r.texts
+        );
+        assert_eq!(git(&repo, &["rev-parse", "feat/c"]).trim(), kept);
+        assert_eq!(git(&repo, &["show", "feat/c:a.txt"]).trim(), "main\nc");
+        assert!(board.get_feature(cf.id).unwrap().conflict.is_none());
+        assert!(ccc2_mcp::features::pending_result(&board, cf.id).is_none());
+        assert_eq!(fixes(&board), 1, "同じ衝突の直しの Epic を二度起こさない");
+    }
+
     /// 分岐元が GitHub でマージされ、手元の main を進められなかった（手元に GitHub に無いコミットがある）とき、
     /// 取ってきた main の先頭の上への載せ替えで衝突したら、直しの Epic の worktree と基準もその先頭にする。
     /// 閉じた後の結果は、手元の main が古いままでも、マージ済みの PR の中身（取ってきた main）を含む

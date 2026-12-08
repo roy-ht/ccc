@@ -25,6 +25,7 @@ use ccc2_github::push::{FetchSpec, PushSpec};
 use ccc2_github::remote::{Repo, parse_pr_url};
 use ccc2_github::source::{Ctx, Exec, SecretReader, SourceDef};
 use ccc2_github::{SourceState, Token, Tokens, Transport};
+use ccc2_mcp::base_sync::{self, BaseStatus};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -663,6 +664,18 @@ impl Hub {
         }
         // 他の人の PR のレビュー（取り込み・取り込み直し・承認した送信）
         self.process_reviews(now);
+        // base を GitHub から取ってくる頼み（PR の下書き・載せ替えの前・画面の窓を開いたとき）
+        if let Ok(reqs) = self.board.list_meta(base_sync::BASE_SYNC) {
+            for (key, val) in reqs {
+                let Ok(id) = key[base_sync::BASE_SYNC.len()..].parse::<i64>() else {
+                    let _ = self.board.delete_meta(&key);
+                    continue;
+                };
+                let req = serde_json::from_str::<base_sync::SyncRequest>(&val).ok();
+                self.process_base_sync(id, req, now);
+                let _ = self.board.delete_meta(&key);
+            }
+        }
         // PR の作成の頼み（画面の承認から）
         if let Ok(reqs) = self.board.list_meta(GH_CREATE) {
             for (key, _) in reqs {
@@ -966,6 +979,114 @@ impl Hub {
             Err(why) => ask_main(self, &why),
         }
         self.shared.lock().unwrap().rev += 1;
+    }
+
+    /// base（分岐元）を GitHub から `refs/ccc/<board>/github/<base>` に取ってきて、手元の base と比べた状態を作り、置く。
+    /// 手元の base は安全なときだけ早送りする（`base_sync::sync_fetched`）。取ってこられなければ、
+    /// 手元の base だけで作った状態（「確かめられていない」）を置く。
+    pub fn sync_base(
+        &mut self,
+        p: &Project,
+        g: &GithubSettings,
+        f: &Feature,
+        now: i64,
+    ) -> Result<BaseStatus, String> {
+        let parent = f
+            .parent_id
+            .and_then(|id| self.board.get_feature(id).ok())
+            .ok_or_else(|| format!("{} の分岐元が分かりません", f.name))?;
+        let local = ccc2_mcp::features::project_repo(p)?;
+        let s = if !g.enabled {
+            base_sync::local_only(&self.board, p, f, false, None, now)?
+        } else {
+            let fetched = match self.repo_of(p, g) {
+                Ok(repo) => {
+                    let bid = self.board.board_id().unwrap_or_default();
+                    let fetched = format!("refs/ccc/{bid}/github/{}", parent.name);
+                    let spec = FetchSpec {
+                        dir: local.root,
+                        url: repo.https_url(),
+                        refspecs: vec![format!("+refs/heads/{}:{fetched}", parent.name)],
+                    };
+                    self.with_token(g, now, |t, pusher| pusher.fetch(t, &spec))
+                        .map(|_| Some(fetched))
+                        .or_else(|e| {
+                            // GitHub にそのブランチが無い（親のブランチをまだ push していないなど）
+                            if e.contains("couldn't find remote ref") {
+                                Ok(None)
+                            } else {
+                                Err(e)
+                            }
+                        })
+                }
+                Err(e) => Err(e),
+            };
+            match fetched {
+                Ok(r) => base_sync::sync_fetched(&self.board, p, f, r.as_deref(), now)?,
+                Err(e) => base_sync::local_only(&self.board, p, f, true, Some(e), now)?,
+            }
+        };
+        base_sync::save(&self.board, f.id, &s)?;
+        self.shared.lock().unwrap().rev += 1;
+        Ok(s)
+    }
+
+    /// base を取ってくる頼みを 1 件こなす。PR の下書きのための頼みなら、結果を Main session と下書きを置いた Epic に知らせる。
+    fn process_base_sync(&mut self, fid: i64, req: Option<base_sync::SyncRequest>, now: i64) {
+        let Ok(f) = self.board.get_feature(fid) else {
+            return;
+        };
+        let Some(pid) = f.project_id else {
+            return;
+        };
+        let (Ok(p), Ok(g)) = (self.board.get_project(pid), self.board.project_github(pid)) else {
+            return;
+        };
+        let r = self.sync_base(&p, &g, &f, now);
+        let Some(req) = req.filter(|r| r.why == base_sync::SyncWhy::Draft) else {
+            return;
+        };
+        let draft = req.draft.map(|d| format!("（#{d}）")).unwrap_or_default();
+        let (kind, text) = match r {
+            Ok(s) => {
+                let need = s.behind > 0 || s.diverged() || !s.verified();
+                (
+                    if need {
+                        MessageKind::Decision
+                    } else {
+                        MessageKind::System
+                    },
+                    format!(
+                        "GitHub: {} の PR の下書き{draft}の base（{}）: {}",
+                        f.name,
+                        s.base,
+                        s.text(&f.name)
+                    ),
+                )
+            }
+            Err(e) => (
+                MessageKind::Failure,
+                format!(
+                    "GitHub: {} の PR の下書き{draft}の base を確かめられませんでした: {e}",
+                    f.name
+                ),
+            ),
+        };
+        let m = ccc_msg(None, kind, text.clone())
+            .reference(format!("feature:{}", f.id))
+            .notify(true);
+        if kind == MessageKind::System {
+            self.post_quiet(m);
+        } else {
+            self.post(m);
+        }
+        let epic = req
+            .draft
+            .and_then(|d| self.board.get_pr_draft(d).ok())
+            .and_then(|d| d.epic_id);
+        if let Some(e) = epic {
+            self.post(ccc_msg(Some(e), kind, text));
+        }
     }
 
     /// PR を読んで Task Board に置く。REST は ETag 付き。変化があったとき・`force`・5 分ごとにスレッドを読む。
@@ -1525,6 +1646,19 @@ impl Hub {
             ));
         }
         let repo = self.repo_of(&p, &g)?;
+        // base を GitHub から取ってきて、遅れ・衝突の見込みを確かめる（衝突しそうなら作らない）
+        let base_note = match self.sync_base(&p, &g, &f, now) {
+            Ok(st) if st.diverged() || st.triage.is_some() => {
+                return Err(format!(
+                    "PR を作る前に base を確かめて、止めました。{}",
+                    st.text(&f.name)
+                ));
+            }
+            Ok(st) if !st.verified() => format!("。{}", st.unverified_text()),
+            Ok(st) if st.behind > 0 => format!("。{}", st.behind_text(&f.name)),
+            Ok(_) => String::new(),
+            Err(e) => format!("。base が GitHub の最新か確かめられていません（{e}）"),
+        };
         let local = self
             .env
             .pusher
@@ -1553,7 +1687,7 @@ impl Hub {
         let frozen = ccc2_mcp::features::mark_in_review(&self.board, &p, &f)?;
         let _ = local;
         Ok(format!(
-            "{} → {base} の PR #{number} を作りました {}{}。{frozen}",
+            "{} → {base} の PR #{number} を作りました {}{}。{frozen}{base_note}",
             f.name,
             c.url,
             self.paste_note(d)

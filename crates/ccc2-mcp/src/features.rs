@@ -246,7 +246,7 @@ fn restack_onto(
 }
 
 /// 手元のブランチ `name` を `to` へ fast-forward で進める。進めなかったら理由を返す。
-fn advance_trunk(repo: &Repo, name: &str, to: &str) -> Result<Option<String>, String> {
+pub(crate) fn advance_trunk(repo: &Repo, name: &str, to: &str) -> Result<Option<String>, String> {
     let full = format!("refs/heads/{name}");
     let Some(from) = repo.try_rev(&full) else {
         return Ok(Some(format!("手元に {name} がありません")));
@@ -283,8 +283,22 @@ fn advance_trunk(repo: &Repo, name: &str, to: &str) -> Result<Option<String>, St
 /// フィーチャーブランチ `f` を分岐元の今の先頭へ載せ替え、成功したら子（孫）も載せ替える（5.3）。
 /// 共有の印に合わせた後の分岐の時点を使うので、ほかのアカウントが載せ替え済みなら何もしない。
 pub fn restack(board: &Board, f: &Feature) -> Result<RestackReport, String> {
+    restack_noted(board, f, None)
+}
+
+/// `restack` と同じ。`base_note`（base を GitHub の最新にしたかの文。`base_sync::before_restack`）を、
+/// このブランチの載せ替えの知らせに添える。
+pub fn restack_noted(
+    board: &Board,
+    f: &Feature,
+    base_note: Option<&str>,
+) -> Result<RestackReport, String> {
     let p = project_of(board, f)?;
-    crate::shared::with_shared(board, &p, || restack_inner(board, &fresh(board, f)?))
+    crate::shared::with_shared(board, &p, || {
+        let mut out = RestackReport::default();
+        restack_one(board, &fresh(board, f)?, base_note, &mut out)?;
+        Ok(out)
+    })
 }
 
 /// 載せ替えの直しの Epic が終わった（`finish_restack_fix_inner` の説明を参照）。
@@ -731,9 +745,18 @@ pub fn request_restack(board: &Board, f: &Feature, by: &str) -> Result<String, S
     board
         .set_meta(&format!("{RESTACK_REQUEST}{}", f.id), by)
         .map_err(e)?;
+    let github = f
+        .project_id
+        .and_then(|id| board.project_github(id).ok())
+        .is_some_and(|g| g.enabled);
     Ok(format!(
-        "{} を分岐元の今の先頭へ載せ替えるよう頼みました。ccc2 が行い、結果を知らせます",
-        f.name
+        "{} を分岐元の今の先頭へ載せ替えるよう頼みました。{}ccc2 が行い、結果を知らせます",
+        f.name,
+        if github {
+            "GitHub から分岐元を取ってきて最新にしてから、"
+        } else {
+            ""
+        }
     ))
 }
 
@@ -748,13 +771,26 @@ pub struct RestackReport {
 
 /// フィーチャーブランチ `f` を分岐元の今の先頭へ載せ替え、成功したら子（孫）も載せ替える（5.3）。
 /// 衝突したら何も変えずに印を付け、直しの Epic を自動で起こす（2 回失敗したら起こさない）。
-fn restack_inner(board: &Board, f: &Feature) -> Result<RestackReport, String> {
-    let mut out = RestackReport::default();
-    restack_one(board, f, &mut out)?;
-    Ok(out)
-}
-
-fn restack_one(board: &Board, f: &Feature, out: &mut RestackReport) -> Result<(), String> {
+fn restack_one(
+    board: &Board,
+    f: &Feature,
+    base_note: Option<&str>,
+    out: &mut RestackReport,
+) -> Result<(), String> {
+    // 直しの Epic の結果を入れられずに残っていれば、載せ替え直さずにそれを入れる（同じ衝突をもう一度直させない）
+    if let Some((epic_id, new, start)) = pending_result(board, f.id) {
+        let repo = project_repo(&project_of(board, f)?)?;
+        if f.state.is_finished() {
+            return clear_result(board, &repo, f);
+        }
+        match apply_restack_result(board, &repo, f, epic_id, &new, &start) {
+            Ok(t) => out.texts.push(t),
+            // まだ開いている: 頼みを残して、空くのを待つ（知らせは止まったときに 1 度だけ）
+            Err(_) if pending_result(board, f.id).is_some() => out.retry = true,
+            Err(x) => return Err(x),
+        }
+        return Ok(());
+    }
     if f.conflict.is_some() || f.state.is_finished() || f.is_trunk() {
         return Ok(());
     }
@@ -782,6 +818,10 @@ fn restack_one(board: &Board, f: &Feature, out: &mut RestackReport) -> Result<()
         f.name
     );
     let note = |body: String, notify: bool| {
+        let body = match base_note {
+            Some(b) => format!("{body}\n（base: {b}）"),
+            None => body,
+        };
         board.add_message(&msg(
             None,
             MessageKind::System,
@@ -853,10 +893,38 @@ fn restack_one(board: &Board, f: &Feature, out: &mut RestackReport) -> Result<()
             board
                 .set_feature_conflict(f.id, Some(&format!("{}（{files}）", c.commit)))
                 .map_err(e)?;
-            let started = start_restack_fix(board, &p, f, &parent, &fork, &files, onto.as_deref())?;
+            // 衝突の見立て（手元の git だけで作る。作れなくても載せ替えの扱いは変えない）
+            let base_label = match &onto {
+                Some(_) => format!("GitHub の {}", parent.name),
+                None => format!("手元の {}", parent.name),
+            };
+            let triage = repo
+                .conflict_triage(
+                    onto.as_deref()
+                        .unwrap_or(&format!("refs/heads/{}", parent.name)),
+                    &format!("refs/heads/{}", f.name),
+                    &base_label,
+                    &f.name,
+                )
+                .ok()
+                .flatten();
+            let started = start_restack_fix(
+                board,
+                &p,
+                f,
+                &parent,
+                &fork,
+                &files,
+                onto.as_deref(),
+                triage.as_ref(),
+            )?;
             let t = format!(
-                "{} を {onto_name} の上に載せ替えようとして衝突しました（{files}。何も変えていません）。{started}",
-                f.name
+                "{} を {onto_name} の上に載せ替えようとして衝突しました（{files}。何も変えていません）。{started}{}",
+                f.name,
+                triage
+                    .as_ref()
+                    .map(|t| format!("\n{}", t.text()))
+                    .unwrap_or_default()
             );
             note(t.clone(), true).map_err(e)?;
             out.texts.push(t);
@@ -868,7 +936,7 @@ fn restack_one(board: &Board, f: &Feature, out: &mut RestackReport) -> Result<()
         .map_err(e)?;
     let me = board.get_feature(f.id).map_err(e)?;
     for k in children(board, &me)? {
-        restack_one(board, &k, out)?;
+        restack_one(board, &k, None, out)?;
     }
     Ok(())
 }
@@ -890,6 +958,8 @@ fn fix_epics(board: &Board, base: &str) -> Result<(Option<Epic>, i64), String> {
 }
 
 /// 載せ替えの衝突を直す Epic を起こす（すでに動いていれば、それを示す）。起こしたかの説明を返す。
+/// `triage`（衝突の見立て）があれば goal に入れ、人間が決めることがあれば完了条件に足す。
+#[allow(clippy::too_many_arguments)]
 fn start_restack_fix(
     board: &Board,
     p: &Project,
@@ -898,6 +968,7 @@ fn start_restack_fix(
     fork: &str,
     files: &str,
     onto: Option<&str>,
+    triage: Option<&ccc2_stack::Triage>,
 ) -> Result<String, String> {
     let base = format!("restack:{}", f.id);
     let (running, failed) = fix_epics(board, &base)?;
@@ -938,16 +1009,36 @@ fn start_restack_fix(
          積み終えたら report_done で報告します。閉じると ccc2 が {name} をこの結果に動かします。",
         name = f.name,
     );
+    let mut criteria = vec![
+        "衝突をすべて解消し、cherry-pick を最後まで終えている".to_string(),
+        "両方の変更の意図が生きている".to_string(),
+    ];
+    let goal = match triage {
+        Some(t) => {
+            let mut g = format!(
+                "{goal}\n\n## ccc2 の見立て（手元の git だけで作った見込み。実際の衝突は cherry-pick の途中で確かめる）\n{}",
+                t.text()
+            );
+            if t.needs_human() {
+                g.push_str(
+                    "\n「人間が決めることの候補」は、ask で人間に確かめてから直し、report_done の open_decisions（kind=choice）にも 1 件ずつ出してください。機械的に直せるものは、そのまま直してかまいません。",
+                );
+                criteria.push(
+                    "見立ての「人間が決めることの候補」を人間に確かめ、report_done の open_decisions に出している"
+                        .into(),
+                );
+            }
+            g
+        }
+        None => goal,
+    };
     let ep = board
         .create_epic(&NewEpic {
             base: Some(base),
             cwd: p.dir.clone(),
             machine: p.host.clone(),
             project_id: Some(p.id),
-            criteria: vec![
-                "衝突をすべて解消し、cherry-pick を最後まで終えている".into(),
-                "両方の変更の意図が生きている".into(),
-            ],
+            criteria,
             created_by: "ccc".into(),
             base_branch: Some(parent.name.clone()),
             ..NewEpic::new(format!("{} の載せ替えの衝突を解消", f.name), goal)
@@ -970,6 +1061,57 @@ fn finish_restack_fix_inner(board: &Board, epic: &Epic, feature_id: i64) -> Resu
         return Err("直しの Epic に worktree のブランチがありません".into());
     };
     let new = repo.rev(&format!("refs/heads/{branch}")).map_err(e)?;
+    apply_restack_result(board, &repo, &f, epic.id, &new, start)
+}
+
+/// 直しの Epic の結果を、ブランチが作業ディレクトリで開かれていて入れられなかった印
+/// （`features.restack_result:<feature_id>`。値は `<Epic の番号> <結果のコミット> <分岐の時点>`）。
+/// 結果のコミットは `refs/ccc/<board>/restack-result/<ブランチ>` にも置いて、Epic のブランチを片付けても消えないようにする。
+/// 印があるあいだは載せ替えの頼みを残し、作業ディレクトリが空いたら（ほかのブランチに切り替えたら）自動で入れる。
+/// feature_restack で頼み直したときも、載せ替え直さずにこの結果を入れる（同じ衝突をもう一度直させない）。
+pub const RESTACK_RESULT: &str = "features.restack_result:";
+
+/// 入れられなかった直しの結果（Epic の番号・結果のコミット・分岐の時点）。
+pub fn pending_result(board: &Board, fid: i64) -> Option<(i64, String, String)> {
+    let v = board.get_meta(&format!("{RESTACK_RESULT}{fid}")).ok()??;
+    let mut it = v.split_whitespace();
+    Some((
+        it.next()?.parse().ok()?,
+        it.next()?.to_string(),
+        it.next()?.to_string(),
+    ))
+}
+
+fn result_ref(board: &Board, f: &Feature) -> Result<String, String> {
+    Ok(format!(
+        "refs/ccc/{}/restack-result/{}",
+        board.board_id().map_err(e)?,
+        f.name
+    ))
+}
+
+/// 印を消す（結果の ref も消す）。
+fn clear_result(board: &Board, repo: &Repo, f: &Feature) -> Result<(), String> {
+    if let Ok(r) = result_ref(board, f)
+        && repo.try_rev(&r).is_some()
+    {
+        let _ = repo.delete_ref(&r);
+    }
+    board
+        .delete_meta(&format!("{RESTACK_RESULT}{}", f.id))
+        .map_err(e)
+}
+
+/// 直しの Epic `epic_id` の結果 `new`（分岐の時点 `start`）にフィーチャーブランチを動かし、印を消して、子を載せ替える。
+/// ブランチを作業ディレクトリで開いていれば、人間の作業ディレクトリには触らず、結果を印に残して Err（切り替え方の案内付き）。
+fn apply_restack_result(
+    board: &Board,
+    repo: &Repo,
+    f: &Feature,
+    epic_id: i64,
+    new: &str,
+    start: &str,
+) -> Result<String, String> {
     let from = board
         .get_meta(&format!("{RESTACK_FROM}{}", f.id))
         .map_err(e)?
@@ -977,6 +1119,7 @@ fn finish_restack_fix_inner(board: &Board, epic: &Epic, feature_id: i64) -> Resu
     let old = from.split_whitespace().nth(1).unwrap_or("").to_string();
     let now = repo.rev(&format!("refs/heads/{}", f.name)).map_err(e)?;
     if !old.is_empty() && now != old {
+        clear_result(board, repo, f)?;
         return Err(format!(
             "{} が直しの間に動いたので、結果に動かしていません（feature_restack で載せ替え直してください）",
             f.name
@@ -992,18 +1135,38 @@ fn finish_restack_fix_inner(board: &Board, epic: &Epic, feature_id: i64) -> Resu
         .worktree_of(&format!("refs/heads/{}", f.name))
         .map_err(e)?;
     if let Some(dir) = wt_open {
+        let keep = result_ref(board, f)?;
+        repo.update_ref(&keep, new).map_err(e)?;
+        board
+            .set_meta(
+                &format!("{RESTACK_RESULT}{}", f.id),
+                &format!("{epic_id} {new} {start}"),
+            )
+            .map_err(e)?;
+        // 作業ディレクトリが空くまで、オーケストレーターが頼みを残して見回る
+        board
+            .set_meta(&format!("{RESTACK_REQUEST}{}", f.id), "ccc")
+            .map_err(e)?;
+        let parent = f
+            .parent_id
+            .and_then(|id| board.get_feature(id).ok())
+            .map(|x| x.name)
+            .unwrap_or_else(|| "<ほかのブランチ>".into());
+        let d = dir.display();
         return Err(format!(
-            "{} を {} で開いているので、結果に動かしていません（閉じてから feature_restack で頼み直してください）",
+            "{} を {d} で開いているので、Epic #{epic_id} の解消の結果（{}）にまだ動かしていません。結果は {keep} に残しました。\n\
+             {d} でほかのブランチに切り替えると、ccc2 が自動でこの結果に動かします（feature_restack で頼み直しても、この結果を使います。同じ衝突をもう一度直す Epic は起こしません）。\n\
+             切り替えのコマンドの例: git -C '{d}' switch {parent}（コミットしていない変更があれば、先にコミットするか退避してください。ブランチを持たずに空けるなら git -C '{d}' switch --detach）",
             f.name,
-            dir.display()
+            &new[..new.len().min(10)],
         ));
     }
     // 元のブランチのマージのコミットが取り込んでいた側の親を付け直す（直しの準備は第 1 親からの差分だけを積むため）
     let fork = from.split_whitespace().next().unwrap_or("");
     let new = if fork.is_empty() || old.is_empty() {
-        new
+        new.to_string()
     } else {
-        repo.restore_imported_parents(fork, &old, start, &new)
+        repo.restore_imported_parents(fork, &old, start, new)
             .map_err(e)?
     };
     repo.update_ref(&backup, &now).map_err(e)?;
@@ -1018,10 +1181,11 @@ fn finish_restack_fix_inner(board: &Board, epic: &Epic, feature_id: i64) -> Resu
     board
         .delete_meta(&format!("{RESTACK_ONTO}{}", f.id))
         .map_err(e)?;
+    clear_result(board, repo, f)?;
     let me = board.get_feature(f.id).map_err(e)?;
     let mut texts = vec![format!(
-        "Epic #{} で解消した結果に {} を動かしました（古い先頭は {backup}）",
-        epic.id, f.name
+        "Epic #{epic_id} で解消した結果に {} を動かしました（古い先頭は {backup}）",
+        f.name
     )];
     for k in children(board, &me)? {
         texts.extend(restack(board, &k)?.texts);
@@ -1029,7 +1193,7 @@ fn finish_restack_fix_inner(board: &Board, epic: &Epic, feature_id: i64) -> Resu
     let text = texts.join("。");
     board
         .add_message(&msg(
-            Some(epic.id),
+            Some(epic_id),
             MessageKind::System,
             text.clone(),
             format!("feature:{}", f.id),

@@ -11,6 +11,7 @@ use super::*;
 use crate::github::ghtkn::{self as gh_agent, AgentState};
 use crate::github::{HubCmd, hub_of};
 use ccc2_board::github::{GH_REFRESH, GH_SOURCE};
+use ccc2_mcp::base_sync;
 
 /// GitHub の画面の状態。
 #[derive(Default)]
@@ -154,6 +155,8 @@ impl BoardApp {
                     self.flash(e);
                     return;
                 }
+                // base を GitHub から取ってきて、遅れ・衝突の見込みを窓に出す（ccc2 の GitHub 連携が行う）
+                let _ = base_sync::request(&self.board, f, base_sync::SyncWhy::Window, None);
                 // Main session の下書きがあれば、それを窓で見せる
                 let has_draft = self
                     .board
@@ -492,6 +495,93 @@ impl BoardApp {
         Some(col.into_any_element())
     }
 
+    /// base との関係の欄（PR を作る欄・承認の窓）: GitHub の base に追従しているか・遅れの数・衝突の見込み（見立て）。
+    /// 遅れていれば載せ替えを促す。GitHub から取ってこられないときは「確かめられていない（最後に取ってきた時刻）」を出す。
+    fn base_view(&self, f: &Feature, cx: &mut Context<Self>) -> AnyElement {
+        let id = f.id;
+        let pending = base_sync::pending(&self.board, id).is_some();
+        let st = base_sync::load(&self.board, id);
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .bg(theme::card())
+            .text_xs()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("base との関係"),
+            );
+        let mut buttons = row();
+        match &st {
+            _ if pending => {
+                col = col.child(note("GitHub から base を取ってきています…"));
+            }
+            None => {
+                col = col.child(note("まだ確かめていません"));
+            }
+            Some(s) => {
+                let warn = !s.verified() || s.diverged();
+                col = col.child(
+                    div()
+                        .min_w_0()
+                        .text_color(if warn {
+                            gpui::Hsla::from(theme::warn())
+                        } else {
+                            theme::muted()
+                        })
+                        .child(s.local_text()),
+                );
+                col = col.child(
+                    div()
+                        .min_w_0()
+                        .text_color(if s.behind > 0 {
+                            gpui::Hsla::from(theme::warn())
+                        } else {
+                            theme::muted()
+                        })
+                        .child(s.behind_text(&f.name)),
+                );
+                if let Some(t) = &s.triage {
+                    for l in t.text().lines() {
+                        col = col.child(div().min_w_0().child(l.to_string()));
+                    }
+                }
+                col = col.child(note(&format!(
+                    "確かめた時刻: {}",
+                    ccc2_mcp::github::ago(Some(s.at))
+                )));
+                if s.behind > 0 && f.state == FeatureState::Open {
+                    buttons = buttons.child(button(
+                        &format!("gh-base-restack-{id}"),
+                        &format!("{} の最新を取り込む", s.base),
+                        theme::warn(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.feature_op(id, changes::FeatureOp::Restack, cx)
+                        }),
+                    ));
+                }
+            }
+        }
+        if !pending {
+            buttons = buttons.child(button(
+                &format!("gh-base-sync-{id}"),
+                "GitHub から確かめ直す",
+                theme::dim(),
+                cx.listener(move |this, _, _, cx| {
+                    if let Ok(f) = this.board.get_feature(id) {
+                        let _ =
+                            base_sync::request(&this.board, &f, base_sync::SyncWhy::Window, None);
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        col.child(buttons).into_any_element()
+    }
+
     fn pr_form_view(&self, f: &Feature, cx: &mut Context<Self>) -> AnyElement {
         let id = f.id;
         let base = ccc2_mcp::github::pr_base(&self.board, f).unwrap_or_default();
@@ -506,6 +596,7 @@ impl BoardApp {
             .bg(theme::panel())
             .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("PR を作成: {} → {base}", f.name)))
             .child(note("「PR を作成」を押すと、ccc2 がブランチを origin へ push して PR を作り、このブランチをレビュー待ち（凍結）にします。新しい作業は子のブランチへ積みます"))
+            .child(self.base_view(f, cx))
             .child(div().flex().child(self.gh_in.title.clone()))
             .child(div().flex().min_h(px(80.)).child(self.gh_in.body.clone()))
             .child(
@@ -573,6 +664,7 @@ impl BoardApp {
                 )))
                 .child(div().child(format!("タイトル: {}", d.title)))
                 .child(div().p_2().rounded_md().bg(theme::card()).child(if d.body.is_empty() { "（説明なし）".to_string() } else { d.body.clone() }))
+                .child(self.base_view(f, cx))
                 .when_some(self.attachments_view(d, false, cx), |c, a| c.child(a))
                 .when_some(d.result.clone(), |c, r| c.child(div().text_color(theme::danger()).child(r)))
                 .child(note("承認すると、ccc2 がブランチを origin へ push して PR を作り、このブランチをレビュー待ち（凍結）にします"))
