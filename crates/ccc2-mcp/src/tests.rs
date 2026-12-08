@@ -15,6 +15,7 @@ fn server(board: Board, role: Role) -> Server {
         peers: None,
         root: None,
         seen: Default::default(),
+        chat_db: None,
     }
 }
 
@@ -311,6 +312,7 @@ fn main_of(root: &std::path::Path, id: &str) -> Server {
         }),
         root: Some(root.to_path_buf()),
         seen: Default::default(),
+        chat_db: None,
     }
 }
 
@@ -740,6 +742,7 @@ fn epic_agent_manages_tasks_and_main_closes_the_epic() {
         peers: None,
         root: None,
         seen: Default::default(),
+        chat_db: None,
     };
     let (err, _) = call(
         &m,
@@ -789,6 +792,7 @@ fn epic_with(criteria: Value) -> (Server, i64) {
             peers: None,
             root: None,
             seen: Default::default(),
+            chat_db: None,
         },
         id,
     )
@@ -1552,6 +1556,7 @@ fn rules_and_memos_for_main() {
         peers: None,
         root: Some(root.to_path_buf()),
         seen: Default::default(),
+        chat_db: None,
     };
     let (err, text) = call(
         &s,

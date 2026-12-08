@@ -1034,6 +1034,7 @@ ccc2 tool (mcp__ccc2__*) usage is described here, not in the MCP server instruct
 
 ## Memory
 - Each restart is a new conversation. Keep what must carry over in ccc2's memory; at startup the rules, short-term memory and recent conversation come in 「記憶」 after this description.
+- Older conversation isn't loaded. To check an earlier topic or what the human said or decided, use chat_search (load it when needed): search a recent period first (since=7d), widen if nothing; pass id to read a message in full with its context.
 - Always follow the rules (long-term promises): account-common (c<n>) and this account's (a<n>); list with rules. Human changes in the UI arrive as a [ccc] notice (edited/added/removed numbers and text; the full list if one was missed); follow them.
   - Add, edit or remove this account's rules (rules tool) only when the human consents or instructs. Noticing a lasting preference or promise, propose 「決まりごとに足しますか？」 and add only after consent.
   - The human edits account-common rules in the ccc2 UI (you can't: every account's Main session sees them, and this prevents higher-level knowledge leaking to lower levels).
@@ -1566,6 +1567,12 @@ mod tests {
         assert!(!MAIN_PROMPT.contains("Project を作るのは人間です"));
         assert!(MAIN_PROMPT.contains("Don't use Claude Code's auto memory or CLAUDE_CONDUCT.md"));
         assert!(MAIN_PROMPT.contains("memo remove when done"));
+        // 過去の会話を探す道具の案内（ToolSearch の一覧には入れず、要るときに読み込む）
+        assert!(
+            MAIN_PROMPT
+                .contains("use chat_search (load it when needed): search a recent period first")
+        );
+        assert!(!MAIN_PROMPT.contains("mcp__ccc2__chat_search"));
         assert!(MAIN_PROMPT.contains("follows the rules (「記憶」 below)"));
     }
 

@@ -76,6 +76,7 @@ fn call(
         peers: None,
         root: None,
         seen: Default::default(),
+        chat_db: None,
     };
     let r = s
         .handle(&serde_json::json!({

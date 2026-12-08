@@ -2172,6 +2172,7 @@ mod tests {
             peers: None,
             root: None,
             seen: Default::default(),
+            chat_db: None,
         };
         let call = |s: &ccc2_mcp::Server, name: &str, args: serde_json::Value| {
             let r = s

@@ -4,6 +4,9 @@
 //! 道具は Task Board（SQLite）に直接書き込む。ccc2 本体がそれを読んで、
 //! Main session への知らせやエージェントへの指示の配送を行う。
 
+mod chat_search;
+#[cfg(test)]
+mod chat_search_tests;
 pub mod features;
 mod forms;
 mod gateway;
@@ -34,9 +37,17 @@ pub struct Server {
     pub root: Option<std::path::PathBuf>,
     /// この会話で既に返したもの（同じ内容を何度も返さないため。会話ごとに空から始まる）
     pub seen: Seen,
+    /// 会話の記録（Task Board と同じディレクトリの chat.db = 自分のアカウントのもの）。
+    /// Main session の chat_search が読むだけ。None なら chat_search は使えない
+    pub chat_db: Option<std::path::PathBuf>,
 }
 
 impl Server {
+    /// Task Board（`--db`）に対応する会話の記録の場所（同じディレクトリの chat.db = 同じアカウントのもの）。
+    pub fn chat_db_for(board_db: &std::path::Path) -> Option<std::path::PathBuf> {
+        board_db.parent().map(|d| d.join("chat.db"))
+    }
+
     fn peers(&self) -> Option<&Peers> {
         self.peers.as_ref().filter(|_| self.role == Role::Main)
     }
@@ -65,6 +76,7 @@ impl Server {
                 if self.role == Role::Main {
                     t.extend(memory::list());
                     t.extend(forms::list());
+                    t.extend(chat_search::list());
                 }
                 t.extend(github::list(&self.board, &self.role));
                 if self.peers().is_some() {
@@ -95,6 +107,12 @@ impl Server {
                     .or_else(|| {
                         main.then(|| forms::call(&self.board, name, &args))
                             .flatten()
+                    })
+                    .or_else(|| {
+                        main.then(|| {
+                            chat_search::call(&self.board, self.chat_db.as_deref(), name, &args)
+                        })
+                        .flatten()
                     })
                     .or_else(|| github::call(&self.board, &self.role, name, &args))
                     .or_else(|| {

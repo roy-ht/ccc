@@ -350,26 +350,7 @@ impl ChatStore {
     pub fn messages(&self, agent: &str, limit: i64) -> crate::Result<Vec<ChatMessage>> {
         query_list(&self.conn, "SELECT id, agent, epic_id, role, text, created_at, topic FROM
                (SELECT * FROM chat_messages WHERE agent = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2)
-             ORDER BY created_at, id", params![agent, limit], |r| {
-            let text: String = r.get(4)?;
-            let (role, text) = match ChatRole::parse(&r.get::<_, String>(3)?) {
-                // 貼り付けの包みを見分けていなかった頃に人間の発言として取り込んだ知らせも ccc2 からにする
-                ChatRole::Human => match legacy_system(&text) {
-                    Some(kind) => (ChatRole::System(kind), text),
-                    None => input_role_text(&text),
-                },
-                role => (role, text),
-            };
-            Ok(ChatMessage {
-                id: r.get(0)?,
-                agent: r.get(1)?,
-                epic_id: r.get(2)?,
-                role,
-                text,
-                created_at: r.get(5)?,
-                topic: ToolTopic::from_db(&r.get::<_, String>(6)?),
-            })
-        })
+             ORDER BY created_at, id", params![agent, limit], row_message)
     }
 
     /// `before`（会話の 1 件）より前の、話題の材料のある道具の行（新しい順に `limit` 件）。
@@ -404,6 +385,29 @@ impl ChatStore {
             .flatten()
             .unwrap_or(0))
     }
+}
+
+/// chat_messages の行（id, agent, epic_id, role, text, created_at, topic の順）を会話の 1 件にする。
+/// 古い取り込みの見分け（legacy_system・貼り付けの包みの知らせ）もここで行う（会話欄と検索で同じにする）。
+pub(crate) fn row_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
+    let text: String = r.get(4)?;
+    let (role, text) = match ChatRole::parse(&r.get::<_, String>(3)?) {
+        // 貼り付けの包みを見分けていなかった頃に人間の発言として取り込んだ知らせも ccc2 からにする
+        ChatRole::Human => match legacy_system(&text) {
+            Some(kind) => (ChatRole::System(kind), text),
+            None => input_role_text(&text),
+        },
+        role => (role, text),
+    };
+    Ok(ChatMessage {
+        id: r.get(0)?,
+        agent: r.get(1)?,
+        epic_id: r.get(2)?,
+        role,
+        text,
+        created_at: r.get(5)?,
+        topic: ToolTopic::from_db(&r.get::<_, String>(6)?),
+    })
 }
 
 /// transcript の 1 行（読んだもの）から、取り込む本文を取り出す。

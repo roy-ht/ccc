@@ -12,6 +12,7 @@ fn server(board: Board, role: Role) -> Server {
         peers: None,
         root: None,
         seen: Default::default(),
+        chat_db: None,
     }
 }
 

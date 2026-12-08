@@ -87,6 +87,7 @@ fn main_of(root: &Path, id: &str) -> Server {
         }),
         root: Some(root.to_path_buf()),
         seen: Default::default(),
+        chat_db: None,
     }
 }
 
@@ -110,6 +111,7 @@ fn plugin_tools_are_only_for_main() {
         peers: None,
         root: None,
         seen: Default::default(),
+        chat_db: None,
     };
     assert!(!names(&worker).iter().any(|n| n.starts_with("plugin_")));
 }

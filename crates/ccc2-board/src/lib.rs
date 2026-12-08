@@ -7,6 +7,7 @@
 mod artifact;
 pub mod background;
 pub mod chat;
+pub mod chat_search;
 mod cleanup;
 mod criteria;
 mod db;

@@ -41,12 +41,15 @@ fn main() {
         _ => None,
     };
     let root = peers.as_ref().map(|p| p.root.clone());
+    // 会話の記録は Task Board の隣（同じアカウントのディレクトリ）だけを読む
+    let chat_db = Server::chat_db_for(std::path::Path::new(&db));
     let server = Server {
         board,
         role,
         peers,
         root,
         seen: Default::default(),
+        chat_db,
     };
     let stdin = std::io::stdin();
     if let Err(e) = server.serve(stdin.lock(), std::io::stdout()) {
