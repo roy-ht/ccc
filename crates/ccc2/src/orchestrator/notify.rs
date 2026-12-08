@@ -78,13 +78,21 @@ impl Orchestrator {
             .map(|h| h.into_keys().collect())
             .unwrap_or_default();
         let now = now_ms();
-        let pending: HashSet<i64> = items.iter().map(|i| i.id).collect();
-        self.late_noticed.retain(|id| pending.contains(id));
-        let late: Vec<OutboxItem> = late_items(&items, &held, &self.late_noticed, now)
+        let late: Vec<OutboxItem> = late_items(&items, &held, now)
             .into_iter()
             .cloned()
             .collect();
         for item in late {
+            // 知らせた印は送信待ちの行に残す（起動し直しても同じ入力を 2 回知らせない）。
+            // 先に印を付け、付けられなかった（その間に送った・取り消した・印があった）ものは知らせない
+            match self.board.outbox_late_noticed(item.id) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    self.log(format!("送信待ちに知らせた印を付けられません: {e}"));
+                    continue;
+                }
+            }
             let Some(epic_id) = launch::epic_id_of_agent(&item.target) else {
                 continue;
             };
@@ -105,13 +113,12 @@ impl Orchestrator {
             );
             self.log(format!("{}: {text}", item.target));
             self.post(ccc_msg(Some(epic_id), MessageKind::System, text).notify(true));
-            self.late_noticed.insert(item.id);
         }
     }
 
     /// 遅れを知らせた入力が届いたら、記録に残す（Main には知らせない）。
     fn late_delivered(&mut self, item: &OutboxItem, now: i64) {
-        if !self.late_noticed.remove(&item.id) {
+        if item.late_noticed_at.is_none() {
             return;
         }
         if let Some(epic_id) = launch::epic_id_of_agent(&item.target) {
@@ -211,13 +218,12 @@ pub(super) const LATE_DELIVERY_MS: i64 = 120_000;
 pub(super) fn late_items<'a>(
     items: &'a [OutboxItem],
     held: &HashSet<String>,
-    noticed: &HashSet<i64>,
     now: i64,
 ) -> Vec<&'a OutboxItem> {
     items
         .iter()
         .filter(|i| launch::epic_id_of_agent(&i.target).is_some())
-        .filter(|i| !held.contains(&i.target) && !noticed.contains(&i.id))
+        .filter(|i| !held.contains(&i.target) && i.late_noticed_at.is_none())
         .filter(|i| now - i.created_at >= LATE_DELIVERY_MS)
         .collect()
 }

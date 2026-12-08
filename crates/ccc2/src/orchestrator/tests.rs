@@ -1375,13 +1375,58 @@ fn late_notice_skips_inputs_to_finished_epics() {
     let late = late_items(
         &items,
         &HashSet::new(),
-        &HashSet::new(),
         items[0].created_at + LATE_DELIVERY_MS * 1000,
     );
     assert_eq!(
         late.iter().map(|i| i.target.clone()).collect::<Vec<_>>(),
         [running.agent_name()]
     );
+}
+
+/// 「届いていません」と知らせた印は送信待ちの行に残るので、ccc2 を起動し直して（Board を開き直して）も
+/// 同じ入力は 2 回知らせない。新しい入力は知らせる。送った・取り消した入力は送信待ちから外れ、印も片付く
+#[test]
+fn late_notice_survives_a_restart() {
+    use super::notify::{LATE_DELIVERY_MS, late_items};
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("board.db");
+    let none = HashSet::new();
+    let late_ids = |b: &Board| {
+        let items = b.pending_outbox().unwrap();
+        let now = items.iter().map(|i| i.created_at).max().unwrap_or(0) + LATE_DELIVERY_MS;
+        late_items(&items, &none, now)
+            .into_iter()
+            .map(|i| i.id)
+            .collect::<Vec<_>>()
+    };
+    // 1 回目の起動: 届かない入力を知らせ、印を付ける
+    let (first, sent, cancelled) = {
+        let b = Board::open(&path).unwrap();
+        let first = b.enqueue("epic-1", "[ccc] 続けて").unwrap();
+        let sent = b.enqueue("epic-2", "[ccc] 届く").unwrap();
+        let cancelled = b.enqueue("epic-3", "[ccc] 取り消す").unwrap();
+        assert_eq!(late_ids(&b), [first, sent, cancelled]);
+        for id in [first, sent, cancelled] {
+            assert!(b.outbox_late_noticed(id).unwrap());
+        }
+        assert!(!b.outbox_late_noticed(first).unwrap(), "印は 1 回だけ付く");
+        assert!(late_ids(&b).is_empty());
+        (first, sent, cancelled)
+    };
+    // 起動し直す（メモリの状態は無くなる）: 同じ入力は知らせず、新しい入力だけを知らせる
+    let b = Board::open(&path).unwrap();
+    let item = |id| b.pending_outbox().unwrap().into_iter().find(|i| i.id == id);
+    assert!(item(first).unwrap().late_noticed_at.is_some());
+    assert!(late_ids(&b).is_empty());
+    let second = b.enqueue("epic-1", "[ccc] もう一つ").unwrap();
+    assert_eq!(late_ids(&b), [second]);
+    // 届いた・取り消した入力は送信待ちから外れ、印を付け直せない
+    assert!(b.outbox_claim(sent).unwrap());
+    b.outbox_sent(sent).unwrap();
+    assert!(b.outbox_cancel(cancelled).unwrap().is_some());
+    assert!(item(sent).is_none() && item(cancelled).is_none());
+    assert!(!b.outbox_late_noticed(sent).unwrap());
+    assert!(!b.outbox_late_noticed(cancelled).unwrap());
 }
 
 /// Epic Agent への送信待ちが 2 分届かなければ、理由を添えて知らせる対象になる。
@@ -1407,14 +1452,14 @@ fn late_inputs_to_epic_agents_are_noticed_once_with_the_reason() {
         .collect();
     let held: HashSet<String> = ["epic-2".to_string()].into();
     let ids = |v: Vec<&OutboxItem>| v.into_iter().map(|i| i.id).collect::<Vec<_>>();
-    let none = HashSet::new();
-    assert!(late_items(&items, &held, &none, T + LATE_DELIVERY_MS - 1).is_empty());
+    assert!(late_items(&items, &held, T + LATE_DELIVERY_MS - 1).is_empty());
     assert_eq!(
-        ids(late_items(&items, &held, &none, T + LATE_DELIVERY_MS)),
+        ids(late_items(&items, &held, T + LATE_DELIVERY_MS)),
         [to_epic]
     );
-    let noticed: HashSet<i64> = [to_epic].into();
-    assert!(late_items(&items, &held, &noticed, T + LATE_DELIVERY_MS * 5).is_empty());
+    let mut noticed = items;
+    noticed[0].late_noticed_at = Some(T + LATE_DELIVERY_MS);
+    assert!(late_items(&noticed, &held, T + LATE_DELIVERY_MS * 5).is_empty());
     let _ = (to_main, to_held);
 
     // 理由

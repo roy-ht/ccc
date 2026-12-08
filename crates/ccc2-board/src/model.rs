@@ -1005,6 +1005,8 @@ pub struct OutboxItem {
     pub human: bool,
     /// 人間が「今すぐ渡す」を押した（Main が作業中でも送る）
     pub urgent: bool,
+    /// 「届いていません」と Main session に知らせた時刻（知らせていなければ None。`outbox_late_noticed`）
+    pub late_noticed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]

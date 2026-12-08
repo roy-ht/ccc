@@ -49,7 +49,10 @@ blocked が 2 か所で止められていた。
    理由（端末が動いていない・状態の報告がまだ無い・確認の画面で止まっている〔その中身〕・人間が入力中・送れなかったエラー、
    または ccc2 が送ること自体を止めている〔認証切れでログインを待っている・アカウントの設定の問題・実行基盤につながっていない〕）を
    Epic のやり取りに書き、Main session に知らせる（1 つの入力につき 1 回）。後で届いたら「届けました」を記録に残す（Main には知らせない）。
-   人間が止めている宛先は、epic_instruct が返事で伝えているので除く
+   人間が止めている宛先は、epic_instruct が返事で伝えているので除く。
+   知らせた印は送信待ちの行（outbox 表の `late_noticed_at`。Task Board の版 31）に保存するので、ccc2 を起動し直しても
+   同じ入力は 2 回知らせない（Epic #229。前はメモリにしか覚えておらず、起動し直すたびにまた知らせていた）。
+   入力が届いた・取り消された・捨てられたら、その行は送信待ちから外れ、印も一緒に効かなくなる。印の列の無い古い保存データも読める（印なしとして扱う）
 4. **epic_instruct の返事**を「指示を送信待ちに入れました。Epic Agent が入力を受け付けられるときに届けます（2 分たっても届かなければ、
    理由を Task Board のやり取りで知らせます）。」にした
 
@@ -65,6 +68,7 @@ blocked が 2 か所で止められていた。
 | 実行基盤の本物の経路で、`kind=permission` には断られ、`kind=auth` には届いて `working` に戻る | `cargo test -p ccc2-rt --test login_error`（偽の claude は Python。`target/debug/ccc2-runtime` を先に作る） |
 | herdr-core の送信の判定 | `cargo test -p herdr-core a_send_goes_in_after_a_login_error_but_not_into_a_dialog` |
 | 配達の条件・要判断にしない・届いていない入力の選び方と理由 | `cargo test -p ccc2 --bin ccc2 orchestrator::tests::a_login_error`・`late_inputs_to_epic_agents` |
+| 知らせは起動し直しても 1 回だけ・古い保存データも読める | `cargo test -p ccc2 --bin ccc2 late_notice_survives_a_restart`・`cargo test -p ccc2-board v30_outbox_reads_without_the_late_notice_mark` |
 
 ### 3.2 手で（アプリと偽の claude）
 

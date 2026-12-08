@@ -284,6 +284,9 @@ pub(crate) const LAYOUT: Layout = Layout {
              created_at INTEGER NOT NULL
          );
          CREATE INDEX keepalives_created ON keepalives(created_at);",
+        // 31: 「届いていません」と Main session に知らせた時刻（orchestrator/notify.rs の notice_late・
+        //     docs/ccc2-auth-retry.md）。知らせていなければ NULL。起動し直しても同じ入力を 2 回知らせないため
+        "ALTER TABLE outbox ADD COLUMN late_noticed_at INTEGER;",
     ],
 };
 

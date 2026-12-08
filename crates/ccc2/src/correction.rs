@@ -168,6 +168,7 @@ mod tests {
             created_at: at,
             human,
             urgent,
+            late_noticed_at: None,
         }
     }
 

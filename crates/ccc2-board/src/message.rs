@@ -174,7 +174,8 @@ impl Board {
     pub fn pending_outbox(&self) -> Result<Vec<OutboxItem>> {
         query_list(
             &self.conn,
-            "SELECT id, target, text, attempts, last_error, created_at, human, urgent FROM outbox
+            "SELECT id, target, text, attempts, last_error, created_at, human, urgent, late_noticed_at
+             FROM outbox
              WHERE sent_at IS NULL AND dropped = 0 ORDER BY id",
             [],
             |r| {
@@ -187,6 +188,7 @@ impl Board {
                     created_at: r.get(5)?,
                     human: r.get(6)?,
                     urgent: r.get(7)?,
+                    late_noticed_at: r.get(8)?,
                 })
             },
         )
@@ -233,6 +235,17 @@ impl Board {
             params![id, error],
         )?;
         Ok(())
+    }
+
+    /// まだ送っていない 1 件に「届いていません」と知らせた印を付ける。印を付けたら true
+    /// （すでに印がある・送った・取り消した・無いものは false）。印は送信待ちの行にあるので、
+    /// 送った・取り消した・捨てた行は送信待ちから外れ、印も一緒に効かなくなる。
+    pub fn outbox_late_noticed(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET late_noticed_at = ?2
+             WHERE id = ?1 AND sent_at IS NULL AND dropped = 0 AND late_noticed_at IS NULL",
+            params![id, now_ms()],
+        )? == 1)
     }
 
     /// まだ送っていない 1 件を取り消す（人間が画面で取り消した・直したとき）。取り消したらその中身、

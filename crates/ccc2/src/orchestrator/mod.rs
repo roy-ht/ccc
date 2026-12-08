@@ -255,8 +255,6 @@ pub struct Orchestrator {
     auth_scan: HashSet<String>,
     /// 403 で止まって、促し直しを待っているエージェント（auth_retry.rs）
     auth_retry: crate::auth_retry::Book,
-    /// 「届いていない」と Main に知らせた送信待ち（notify.rs の notice_late。届いたら記録を残して外す）
-    late_noticed: HashSet<i64>,
     last_late_check: Option<Instant>,
     last_profile_check: Option<Instant>,
     /// 設定ファイルの更新時刻（ほかのウィンドウでの変更を読み直すため）
@@ -533,7 +531,6 @@ impl Orchestrator {
             auth_stalled: HashSet::new(),
             auth_scan: HashSet::new(),
             auth_retry: Default::default(),
-            late_noticed: HashSet::new(),
             last_late_check: None,
             last_profile_check: None,
             config_mtime: std::fs::metadata(crate::config::Config::path())

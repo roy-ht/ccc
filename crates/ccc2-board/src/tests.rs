@@ -1112,6 +1112,38 @@ fn closing_the_task_or_epic_withdraws_open_reviews() {
     assert!(b.open_reviews().unwrap().is_empty());
 }
 
+/// 版 30（知らせた印の列が無い）の DB の送信待ちも、移行した後に読める（印は無い）
+#[test]
+fn v30_outbox_reads_without_the_late_notice_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let steps = crate::schema::LAYOUT.steps;
+        crate::migrate::Layout {
+            steps: &steps[..steps.len() - 1],
+            ..crate::schema::LAYOUT
+        }
+        .apply(&c)
+        .unwrap();
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 30);
+        c.execute_batch(
+            "INSERT INTO outbox (target, text, created_at) VALUES ('epic-1', '古い入力', 0);",
+        )
+        .unwrap();
+    }
+    let b = Board::open(&path).unwrap();
+    let items = b.pending_outbox().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].text, "古い入力");
+    assert!(items[0].late_noticed_at.is_none());
+    assert!(b.outbox_late_noticed(items[0].id).unwrap());
+    assert!(b.pending_outbox().unwrap()[0].late_noticed_at.is_some());
+}
+
 /// 版 6（base だけ）の DB に入っていた Task と Bundle が、移行した後も読める（完了条件は空・mode は pr）
 #[test]
 fn v6_database_keeps_tasks_and_bundles() {
