@@ -239,14 +239,32 @@ impl BoardApp {
         };
         let id = match self.scope {
             Scope::Summary => {
+                // 右端に「未完了だけ」の切り替え（オンで終わったもの〔完了・失敗・中止〕を出さない。ui.json に保存）
+                let only = self.layout.summary_unfinished_only();
+                let sub = if only {
+                    "Project ごとの未完了の Epic（最大 5 件。完了・失敗・中止は出さない）"
+                } else {
+                    "Project ごとの Epic（最大 5 件。終わったものも含む）"
+                };
                 return Some(
-                    frame(
-                        theme::accent(),
-                        "サマリー".into(),
-                        "Project ごとの Epic（最大 5 件。終わったものも含む）".into(),
-                        false,
-                    )
-                    .into_any_element(),
+                    frame(theme::accent(), "サマリー".into(), sub.into(), false)
+                        .child(
+                            toggle(
+                                "summary-unfinished-only",
+                                "未完了だけ",
+                                only,
+                                cx.listener(|this, _, _, cx| {
+                                    this.set_summary_unfinished_only(
+                                        !this.layout.summary_unfinished_only(),
+                                        cx,
+                                    )
+                                }),
+                            )
+                            .tooltip(text_tip(
+                                "オンにすると、待機・実行中・要判断・確認待ちの Epic だけを出します",
+                            )),
+                        )
+                        .into_any_element(),
                 );
             }
             Scope::Unassigned => {

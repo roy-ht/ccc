@@ -81,6 +81,14 @@ impl BoardApp {
                 self.side = Side::Agent(e);
                 self.agent_task = n;
             }
+            ("summary-unfinished", v) => {
+                let on = match v {
+                    "on" => true,
+                    "off" => false,
+                    _ => !self.layout.summary_unfinished_only(),
+                };
+                self.set_summary_unfinished_only(on, cx)
+            }
             ("scope", "summary") => self.set_scope(Scope::Summary, cx),
             ("scope", "none") => self.set_scope(Scope::Unassigned, cx),
             ("scope", name) => {

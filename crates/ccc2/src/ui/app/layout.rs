@@ -4,6 +4,7 @@
 //!   どちらも端のアイコンの列と中身のパネルからなる。境目をドラッグしてパネルの幅を変えられる。
 //! - どちらもたためる。たたむ／開くボタンはアイコンの列の上端に置き、同じ部品（`bar_toggle`）で描く。
 //! - 左の幅とたたんだ状態、右の幅はアカウントごとに `ui.json` に保存し、次に開いたときも保つ。
+//!   サマリーの「未完了だけ」の切り替えも同じ `ui.json` に保存する（画面の見せ方の設定なので、ここにまとめる）。
 //!   右は起動したときは必ずたたんだ状態にする（狭い画面で中央の Task Board を広く使うため）。
 //! - 右は Epic・Task などを選ぶと詳細を自動で開き、詳細を閉じると選ぶ前の状態（たたむ・Project の一覧）に戻す。
 //! - 幅には最小値・最大値があり、さらに中央の Task Board が `CENTER_MIN` より細くならないように
@@ -62,6 +63,8 @@ struct Saved {
     left_width: f32,
     right_width: f32,
     left_collapsed: bool,
+    /// サマリーで未完了の Epic だけを出すか（見出しの「未完了だけ」の切り替え）
+    summary_unfinished_only: bool,
 }
 
 impl Default for Saved {
@@ -70,6 +73,7 @@ impl Default for Saved {
             left_width: LEFT_DEFAULT,
             right_width: RIGHT_DEFAULT,
             left_collapsed: false,
+            summary_unfinished_only: false,
         }
     }
 }
@@ -119,6 +123,18 @@ impl Layout {
     pub(super) fn set_left_collapsed(&mut self, collapsed: bool) {
         if self.saved.left_collapsed != collapsed {
             self.saved.left_collapsed = collapsed;
+            self.save();
+        }
+    }
+
+    /// サマリーで未完了の Epic だけを出すか。
+    pub(super) fn summary_unfinished_only(&self) -> bool {
+        self.saved.summary_unfinished_only
+    }
+
+    pub(super) fn set_summary_unfinished_only(&mut self, on: bool) {
+        if self.saved.summary_unfinished_only != on {
+            self.saved.summary_unfinished_only = on;
             self.save();
         }
     }
@@ -285,6 +301,12 @@ impl BoardApp {
         cx.notify();
     }
 
+    /// サマリーの見出しの「未完了だけ」を切り替える（ui.json に保存）。
+    pub(super) fn set_summary_unfinished_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.layout.set_summary_unfinished_only(on);
+        cx.notify();
+    }
+
     pub(super) fn toggle_right(&mut self, cx: &mut Context<Self>) {
         let c = !self.layout.right_collapsed();
         self.layout.set_right_collapsed(c);
@@ -441,6 +463,24 @@ mod tests {
         let again = Layout::load(p);
         assert!(!again.left_collapsed());
         assert_eq!(again.saved.left_width, 520.);
+    }
+
+    /// サマリーの「未完了だけ」は既定でオフ。切り替えると ui.json に書き、読み直しても（再起動しても）残る。
+    /// 前のバージョンの ui.json（この項目が無い）も読め、ほかの値は保つ
+    #[test]
+    fn summary_unfinished_only_is_saved() {
+        let (_d, p) = tmp();
+        std::fs::write(&p, r#"{"left_width": 600, "left_collapsed": true}"#).unwrap();
+        let mut l = Layout::load(p.clone());
+        assert!(!l.summary_unfinished_only());
+        l.set_summary_unfinished_only(true);
+        let again = Layout::load(p.clone());
+        assert!(again.summary_unfinished_only());
+        assert_eq!(again.saved.left_width, 600.);
+        assert!(again.left_collapsed());
+        let mut l = again;
+        l.set_summary_unfinished_only(false);
+        assert!(!Layout::load(p).summary_unfinished_only());
     }
 
     #[test]

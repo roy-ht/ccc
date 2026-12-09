@@ -622,6 +622,8 @@ impl BoardApp {
             );
         }
         let focus = self.focus.as_ref().map(|(p, _)| p.id);
+        // 見出しの「未完了だけ」がオンなら、終わったもの（完了・失敗・中止）を除いてから数え・並べる
+        let only = self.layout.summary_unfinished_only();
         let mut groups: Vec<(Option<&Project>, Vec<&Epic>)> = self
             .projects
             .iter()
@@ -630,7 +632,7 @@ impl BoardApp {
                     Some(p),
                     self.epics
                         .iter()
-                        .filter(|t| t.project_id == Some(p.id))
+                        .filter(|t| t.project_id == Some(p.id) && shown_in_summary(t, only))
                         .collect(),
                 )
             })
@@ -638,7 +640,7 @@ impl BoardApp {
         let loose: Vec<&Epic> = self
             .epics
             .iter()
-            .filter(|t| t.project_id.is_none())
+            .filter(|t| t.project_id.is_none() && shown_in_summary(t, only))
             .collect();
         if !loose.is_empty() {
             groups.push((None, loose));
@@ -708,7 +710,11 @@ impl BoardApp {
                 div()
                     .text_xs()
                     .text_color(theme::dim())
-                    .child("Epic はまだありません")
+                    .child(if only {
+                        "未完了の Epic はありません"
+                    } else {
+                        "Epic はまだありません"
+                    })
                     .into_any_element()
             } else {
                 // 出しきれないときは、Project のページ（全部をページに分けて出す）へ移れるようにする
@@ -721,7 +727,11 @@ impl BoardApp {
                         .text_color(theme::accent())
                         .cursor_pointer()
                         .hover(|d| d.underline())
-                        .child(format!("もっと見る（全 {total} 件）→"))
+                        .child(if only {
+                            format!("もっと見る（未完了 {total} 件）→")
+                        } else {
+                            format!("もっと見る（全 {total} 件）→")
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope, cx)))
                 });
                 div()
@@ -905,6 +915,12 @@ pub(super) fn summary_epics(
     epics
 }
 
+/// サマリーに出す対象か。`unfinished_only`（見出しの「未完了だけ」）がオンなら、終わっていない Epic
+/// （待機・実行中・要判断・確認待ち）だけ。終わったもの（完了・失敗・中止）は [`EpicState::is_finished`] で決める。
+pub(super) fn shown_in_summary(t: &Epic, unfinished_only: bool) -> bool {
+    !unfinished_only || !t.state.is_finished()
+}
+
 /// Project のページのまとまり（人の手が要るもの・実行中・待機・終わったもの）。どのまとまりの中も
 /// Epic の番号の大きい順（更新の時刻では並べない。[`summary_epics`] と同じ）。
 /// 終わったものは期間で切らず全部入れる。`needs_someone` は人の手が要るか。
@@ -973,6 +989,40 @@ mod tests {
         // 5 件以下なら全部
         let got = summary_epics(v[..2].iter().collect(), |_| false);
         assert_eq!(got.len(), 2);
+    }
+
+    /// 「未完了だけ」をオンにすると、待機・実行中・要判断・確認待ちだけが残り、完了・失敗・中止は出ない。
+    /// オフならすべて出る
+    #[test]
+    fn summary_unfinished_only_keeps_open_states() {
+        let v: Vec<Epic> = EpicState::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| epic(i as i64 + 1, s, 0))
+            .collect();
+        let shown = |on: bool| -> Vec<EpicState> {
+            v.iter()
+                .filter(|t| shown_in_summary(t, on))
+                .map(|t| t.state)
+                .collect()
+        };
+        assert_eq!(
+            shown(true),
+            vec![
+                EpicState::Pending,
+                EpicState::Running,
+                EpicState::NeedsDecision,
+                EpicState::Reported
+            ]
+        );
+        assert_eq!(shown(false).len(), EpicState::ALL.len());
+        // 絞った後に並べても、人の手が要るもの・実行中・待機の順は変わらない
+        let refs: Vec<&Epic> = v.iter().filter(|t| shown_in_summary(t, true)).collect();
+        let got: Vec<i64> = summary_epics(refs, |_| false)
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(got, vec![4, 3, 2, 1]);
     }
 
     /// Project のページは終わったものを期間で切らずに全部入れ、20 件ずつのページに分ける
