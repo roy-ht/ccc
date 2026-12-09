@@ -1776,3 +1776,27 @@ async fn quiet_servers_wait_for_consent_without_asking_agents_to_tell() {
             .contains("人間の同意を待っています")
     );
 }
+
+/// 実行ファイルの印（Epic #245）: set_build で status.json に書き、状態にも出る（GUI が古いビルドの gateway を見分ける）
+#[tokio::test]
+async fn build_is_written_to_status_json() {
+    let s = gateway("work", vec![]).await;
+    assert!(
+        crate::read_status(s.dir.parent().unwrap())
+            .unwrap()
+            .build
+            .is_none()
+    );
+    let b = crate::Build {
+        exe: "/Applications/ccc2.app/Contents/MacOS/ccc2".into(),
+        size: 10,
+        mtime: 20,
+        version: "0.1.0".into(),
+    };
+    s.gw.set_build(Some(b.clone()));
+    assert_eq!(s.gw.status().build, Some(b.clone()));
+    assert_eq!(
+        crate::read_status(s.dir.parent().unwrap()).unwrap().build,
+        Some(b)
+    );
+}

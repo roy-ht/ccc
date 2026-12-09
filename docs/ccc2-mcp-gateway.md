@@ -97,6 +97,32 @@ ccc2 がアカウントごとに常駐の中継（gateway）を動かし、plugi
 | 前のポートが使えない | 別のポートで起動する。動いているエージェントは起動し直しが要る（記録に出す） |
 | gateway が起動できない | エージェントは起動する（gateway の MCP は「つながらない」になる）。ccc2 自身の MCP は gateway を通らない |
 | ccc2（GUI）を閉じた | gateway は動き続ける（別のセッションのプロセス）。次に GUI を開いたときに見張りを続ける |
+| アプリを作り直した後も古いビルドの gateway が動いている | GUI が入れ替える（5.1 節） |
+
+### 5.1 アプリを作り直したら古い gateway を入れ替える（Epic #245）
+
+gateway は GUI を閉じても動き続けるので、アプリを作り直して起動し直しても、前のビルドの gateway がそのまま動き続けていた
+（直しが効かない。実際に、数日前に起動した gateway が残り、同意の知らせを止める `mcp_quiet` が効いていなかった）。
+
+- **印**: gateway は起動のときに、自分を動かしている実行ファイルの印（パス・大きさ・更新時刻・バージョン）を `gw/status.json` の `build` に書く。
+  この直しの前のビルドの gateway は `build` を書かない
+- **見分け方**: GUI（オーケストレーター）は 5 秒ごとの見張りで、`build` と今のアプリの実行ファイル（GUI 自身。gateway もこれで起動する）の印を比べる。
+  パス・大きさ・更新時刻のどれかが違うか、`build` が無ければ「今のアプリと違うビルド」。バージョンの文字は見分けに使わない（作り直しても同じことが多い）
+  - アプリの実行ファイルが更新されて 15 秒たつまでは待つ（作り直しの途中かもしれない）。今のアプリの印を読めなければ何もしない
+- **入れ替え**: 裏のスレッドで、制御の socket に `stop` を送り（stdio の子を止めてから終わる）、古いプロセスが終わるのを 10 秒待つ。
+  答えなければ SIGTERM を送ってさらに 10 秒待つ。終わったら今のアプリで起動し直す（**同じポートと鍵**。起動し直しの回数 10 分に 3 回には数えない）
+  - 失わないもの: トークン（Keychain の `mcp:<ID>`）・同意の知らせを止める設定（`config.json` の `mcp_quiet`）・stdio の共有の設定・ポートと鍵（`gw/state.json`）
+  - 動いている Main session・Epic Agent: ポートと鍵が同じなので、claude が自分でつなぎ直す（5 章の「gateway が落ちた」と同じ）。
+    入れ替えの瞬間に途中だった道具の呼び出しはエラーになる（やり直せば通る）。stdio の MCP は新しいプロセスになる（状態は持ち越さない）
+  - 同じアプリの印に対しては 1 回だけ試す（入れ替えても古いままのときに繰り返さない）。アプリを作り直すとまた試す
+- **出すところ**:
+  - ログ（GUI の記録）: 「MCP の gateway（pid N）は今のアプリと違うビルドなので入れ替えます: 〈理由〉」と、結果
+    「…入れ替えました（pid N → M…）」か「…入れ替えられません: 〈理由〉」
+  - `gw/replaced.json`: 最後の入れ替えの時刻・成否・理由・pid（値・鍵は含めない）
+  - 設定 → plugin の「MCP（gateway）」の欄: 「動いている gateway: pid・バージョン・ビルドの更新」の行。違うビルドなら warn の色で理由と「ccc2 が入れ替えます」、
+    入れ替えの記録（1 日まで。入れ替えられなかった理由は赤）
+  - `ccc2 gateway status --account <ID>`: 「ビルド: 〈実行ファイル〉（バージョン・更新）」と、違うビルドならその理由
+- 試験は 11 章
 
 ## 6. `/reload-plugins --force`（F70 の D3）の案
 
@@ -231,6 +257,20 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
 
 うまくいかないとき・戻すとき（10 章）。記録は `accounts/<ID>/gw/gateway.log`（道具の名前と成否だけ）。
 
+### 9.1 アプリを作り直した後に、古い gateway が入れ替わることを確かめる（5.1 節）
+
+1. 作り直す前に、端末で `ccc2 gateway status --account <ID>` を見て pid を控える（古いビルドなら「ビルド: （印なし）」）
+2. アプリを作り直して起動する。15〜20 秒ほど待つ
+3. 確かめる:
+   - 設定 → plugin の「MCP（gateway）」の欄に「…前に今のアプリのビルドへ入れ替えました（pid 前 → 新）」が出て、
+     「動いている gateway」の行が新しい pid・今のバージョンになる。warn の色の「今のアプリと違うビルドです」が残っていない
+   - `ccc2 gateway status --account <ID>` の pid が変わり、「ビルド:」が `…/ccc2.app/Contents/MacOS/ccc2` になる
+   - `cat ~/.ccc2/accounts/<ID>/gw/replaced.json` の `ok` が true
+   - 同意済みのサーバーが「認証済み」のまま（同意し直しは要らない）。知らせを止めたサーバーが「（知らせは止めています）」になり、
+     Main session に「同意が要ります」が届かない
+   - 動いていた Main session に MCP の道具を 1 つ呼ばせると呼べる（claude が自分でつなぎ直す）
+4. 入れ替えられないとき: 欄の赤い行と GUI の記録に理由が出る。「止まりません」なら書いてある `kill <pid>` で止めると、GUI が 5 秒ほどで起動し直す
+
 ## 10. 戻し方
 
 1. 設定 → plugin の欄の「MCP（gateway）」で「gateway を使う」を OFF にする（`config.json` の `mcp_gateway` を消しても同じ）。gateway は止まる（stdio の子のプロセスも止める）
@@ -252,6 +292,7 @@ claude からはどれも http の MCP（gateway の URL）に見える。道具
   - 同意の知らせを止める（4.1）: `cargo test -p ccc2 --bin ccc2 quiet`（設定の入り切りと保存・Main session に知らせない）、
     `cargo test -p ccc2-gateway quiet`（状態・instructions・道具のエラーの文・つなぎ直さない）、`cargo test -p ccc2-mcp quiet`（mcp_status・mcp_auth_request）
   - 試験は本物の Keychain に触れない（試験の実行ファイルから Keychain の backend を呼ぶと止まる。`ccc2-secrets` の `refuse_in_tests`）
+- 古いビルドの入れ替え（5.1 節）: `cargo test -p ccc2 --bin ccc2 freshness`・`build_of`・`replace_stops`・`build_notes`・`stale_gateway`
 - 本物の claude（偽の API・偽の MCP）: `scripts/plugin-trial/gateway_trial.py`（道具の名前・hooks・先へ鍵を渡さない）、
   `scripts/plugin-trial/gateway_tui.py`（list_changed・gateway の起動し直し）。手順と結果は `docs/ccc2-plugin-claude-trial.md` の 10 章
 

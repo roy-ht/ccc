@@ -19,7 +19,8 @@ pub mod upstream;
 
 pub use gateway::{Config, Gateway, route};
 pub use model::{
-    Auth, Conn, ServerDef, ServerKey, ServerStatus, Status, StdioSpec, Transport, fingerprint,
+    Auth, Build, Conn, ServerDef, ServerKey, ServerStatus, Status, StdioSpec, Transport,
+    fingerprint,
 };
 
 use std::path::{Path, PathBuf};

@@ -262,6 +262,48 @@ pub struct Status {
     pub started_at: i64,
     pub updated_at: i64,
     pub servers: Vec<ServerStatus>,
+    /// gateway を動かしている実行ファイルの印（起動のときのもの。古い gateway は書かないので None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<Build>,
+}
+
+/// 実行ファイルの印（パス・大きさ・更新時刻・バージョン）。アプリを作り直すと大きさか更新時刻が変わるので、
+/// 動いている gateway が今のアプリと同じ実行ファイルから起動したかを見分けるのに使う（docs/ccc2-mcp-gateway.md 5.1 節）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Build {
+    /// 実行ファイルのパス
+    pub exe: String,
+    /// 大きさ（バイト）
+    pub size: u64,
+    /// 更新時刻（ミリ秒）
+    pub mtime: i64,
+    /// ccc2 のバージョン（Cargo.toml の version。画面に出すだけで、見分けには使わない）
+    #[serde(default)]
+    pub version: String,
+}
+
+impl Build {
+    /// `exe` の今の印（読めなければ None）。
+    pub fn of(exe: &std::path::Path, version: &str) -> Option<Build> {
+        let m = std::fs::metadata(exe).ok()?;
+        let mtime = m
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis() as i64;
+        Some(Build {
+            exe: exe.display().to_string(),
+            size: m.len(),
+            mtime,
+            version: version.to_string(),
+        })
+    }
+
+    /// 同じ実行ファイル（パス・大きさ・更新時刻が同じ）か。
+    pub fn same_binary(&self, other: &Build) -> bool {
+        self.exe == other.exe && self.size == other.size && self.mtime == other.mtime
+    }
 }
 
 impl Status {

@@ -4,6 +4,8 @@
 //! - 設定で切られたら止める
 //! - 人間のブラウザでの同意が要るサーバーが出たら、Main session に知らせ（`[ccc]`）、macOS の通知・Slack にも出す（中身は出さない）。
 //!   同意が済んだら Main session に知らせる（待っていたエージェントに続きを促すため）
+//! - 動いている gateway が今のアプリと違うビルド（アプリを作り直した後も古いものが動いている）なら、止めて同じポートと鍵で
+//!   起動し直す（起動し直しの回数には数えない。同じアプリの印に対しては 1 回だけ。結果は gw/replaced.json とログ）
 //! - 設定の `mcp_quiet` に載せたサーバー（人間が意図して同意していないもの）は、同意が要っても知らせない（起動・つなぎ直しのときも）
 
 use super::alerts::Alerter;
@@ -31,6 +33,23 @@ pub(super) struct GwWatch {
     started: bool,
     /// 起動し直しの上限に達したと記録した
     gave_up: bool,
+    /// 入れ替えを試したときの今のアプリの印（同じ印に対しては試し直さない。アプリを作り直すとまた試す）
+    replaced_for: Option<ccc2_gateway::Build>,
+}
+
+/// 入れ替えるか（`Some(理由)`）。同じアプリの印に対して一度試していれば入れ替えない。
+pub(super) fn replace_reason(
+    running: &Status,
+    current: Option<&ccc2_gateway::Build>,
+    tried: Option<&ccc2_gateway::Build>,
+    now: i64,
+) -> Option<String> {
+    match crate::gateway::freshness(running.build.as_ref(), current, now) {
+        crate::gateway::Freshness::Stale(why) => {
+            (tried.is_none() || tried != current).then_some(why)
+        }
+        _ => None,
+    }
 }
 
 /// 同意が要るサーバー（`<plugin>/<server>`）を、知らせるものと知らせを止めたもの（`mcp_quiet`）に分ける。
@@ -93,6 +112,9 @@ impl Orchestrator {
             self.start_gateway();
             return;
         };
+        if self.replace_if_stale(&status) {
+            return;
+        }
         let (open, hushed) = consent_lists(&status, &self.account);
         self.settle_consent(&open, &hushed);
     }
@@ -136,6 +158,54 @@ impl Orchestrator {
             shared.lock().unwrap().log(msg);
             flag.store(false, Ordering::SeqCst);
         });
+    }
+
+    /// 今のアプリと違うビルドの gateway なら入れ替える（裏のスレッドで）。入れ替えを始めたら true。
+    fn replace_if_stale(&mut self, status: &Status) -> bool {
+        if self.gw.starting.load(Ordering::SeqCst) {
+            return false;
+        }
+        let current = crate::gateway::current_build();
+        let Some(why) = replace_reason(
+            status,
+            current.as_ref(),
+            self.gw.replaced_for.as_ref(),
+            ccc2_board::now_ms(),
+        ) else {
+            return false;
+        };
+        self.gw.replaced_for = current;
+        self.gw.started = true;
+        self.gw.starting.store(true, Ordering::SeqCst);
+        self.log(format!(
+            "MCP の gateway（pid {}）は今のアプリと違うビルドなので入れ替えます: {why}",
+            status.pid
+        ));
+        let (paths, account, flag, old_pid) = (
+            self.paths.clone(),
+            self.account.clone(),
+            self.gw.starting.clone(),
+            status.pid,
+        );
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let r = crate::gateway::replace(&paths, &account, old_pid, Duration::from_secs(10));
+            let rec = crate::gateway::Replaced {
+                at: ccc2_board::now_ms(),
+                ok: r.is_ok(),
+                why,
+                error: r.as_ref().err().cloned(),
+                old_pid,
+                new_pid: r.as_ref().map(|s| s.pid).unwrap_or(0),
+            };
+            let mut line = rec.line();
+            if let Err(e) = rec.write(&paths) {
+                line.push_str(&format!("（記録を書けません: {e}）"));
+            }
+            shared.lock().unwrap().log(line);
+            flag.store(false, Ordering::SeqCst);
+        });
+        true
     }
 
     /// 同意が要るサーバーの知らせ（Main session・通知）を、今の状態に合わせる。
@@ -201,6 +271,34 @@ pub(super) fn settle_consent(
 mod tests {
     use super::*;
     use ccc2_gateway::{Conn, ServerStatus};
+
+    /// 見張りの判断: 今のアプリと違うビルドなら入れ替える。同じアプリの印で一度試したら試し直さない
+    /// （入れ替えても古いままのときに繰り返さない）。アプリを作り直せばまた試す
+    #[test]
+    fn stale_gateway_is_replaced_once_per_app_build() {
+        let now = 1_800_000_000_000;
+        let app = |size| ccc2_gateway::Build {
+            exe: "/Applications/ccc2.app/Contents/MacOS/ccc2".into(),
+            size,
+            mtime: now - 60_000,
+            version: "0.1.0".into(),
+        };
+        let old = Status {
+            pid: 9,
+            ..Default::default()
+        };
+        let cur = app(100);
+        let why = replace_reason(&old, Some(&cur), None, now).unwrap();
+        assert!(why.contains("古いビルド"));
+        assert!(replace_reason(&old, Some(&cur), Some(&cur), now).is_none());
+        assert!(replace_reason(&old, Some(&app(101)), Some(&cur), now).is_some());
+        let same = Status {
+            build: Some(cur.clone()),
+            ..old.clone()
+        };
+        assert!(replace_reason(&same, Some(&cur), None, now).is_none());
+        assert!(replace_reason(&old, None, None, now).is_none());
+    }
 
     #[test]
     fn consent_needs_are_listed_and_worded_without_values() {

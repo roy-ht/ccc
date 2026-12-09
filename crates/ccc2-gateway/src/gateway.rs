@@ -201,6 +201,8 @@ pub(crate) struct Inner {
     /// エージェントの作業ディレクトリとして受け付ける範囲（実体のパス。`set_cwd_roots`）
     cwd_roots: RwLock<Vec<PathBuf>>,
     started_at: i64,
+    /// 動かしている実行ファイルの印（`set_build`）
+    build: RwLock<Option<crate::model::Build>>,
 }
 
 /// 動いている gateway。
@@ -400,6 +402,7 @@ impl Gateway {
             pending: Mutex::new(HashMap::new()),
             cwd_roots: RwLock::new(vec![]),
             started_at: now_ms(),
+            build: RwLock::new(None),
         });
         let gw = Gateway { inner };
         gw.save_status();
@@ -500,7 +503,14 @@ impl Gateway {
             started_at: self.inner.started_at,
             updated_at: now_ms(),
             servers,
+            build: self.inner.build.read().unwrap().clone(),
         }
+    }
+
+    /// 動かしている実行ファイルの印を覚えて status.json に書く（GUI が古いビルドの gateway を見分けるため）。
+    pub fn set_build(&self, b: Option<crate::model::Build>) {
+        *self.inner.build.write().unwrap() = b;
+        self.save_status();
     }
 
     /// `gw/status.json` に書く（所有者だけが読める）。

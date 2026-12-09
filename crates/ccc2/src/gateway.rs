@@ -7,10 +7,12 @@
 //!   `${CLAUDE_PLUGIN_ROOT}`・`${CLAUDE_PLUGIN_DATA}`・`${ENV}`（アカウントの env と secret だけ）を展開する。
 //!   ccc2 の環境変数を丸ごとは渡さない。展開できないものは「使えません」にして先へつながない
 //! - GUI（オーケストレーター）は、gateway を使うアカウントで動いていなければ起動し、止まれば起動し直す
+//! - gateway は動かしている実行ファイルの印（`Build`）を status.json に書く。GUI は今のアプリの印と違えば
+//!   （アプリを作り直した後も古いビルドが動いている）止めて同じポートと鍵で起動し直す（`freshness`・`replace`）
 
 use crate::config::{Account, Config, Paths};
 use ccc2_board::Level;
-use ccc2_gateway::{ServerDef, ServerKey, State, Status, StdioSpec, Transport, control};
+use ccc2_gateway::{Build, ServerDef, ServerKey, State, Status, StdioSpec, Transport, control};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -387,6 +389,204 @@ pub fn ensure_running(paths: &Paths, account: &Account) -> Result<State, String>
     }
 }
 
+/// 今のアプリ（この実行ファイル）の印。gateway の起動もこの実行ファイルで行う（`ensure_running`）。
+pub fn current_build() -> Option<Build> {
+    Build::of(
+        Path::new(&crate::launch::self_exe()),
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+/// アプリを作り直している途中かもしれない間（実行ファイルの更新からこれだけ経つまでは入れ替えない）。
+pub const SETTLE_MS: i64 = 15_000;
+
+/// 動いている gateway が今のアプリと同じビルドか。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Freshness {
+    /// 同じ実行ファイル
+    Same,
+    /// 違う（理由）。入れ替える
+    Stale(String),
+    /// 違うが、アプリの実行ファイルが書き換わったばかり（作り直しの途中かもしれない）。少し待つ
+    Settling,
+    /// 今のアプリの印を読めないので決められない（入れ替えない）
+    Unknown,
+}
+
+/// 動いている gateway の印 `running` と今のアプリの印 `current` を比べる（`now` はミリ秒）。
+pub fn freshness(running: Option<&Build>, current: Option<&Build>, now: i64) -> Freshness {
+    let Some(cur) = current else {
+        return Freshness::Unknown;
+    };
+    let why = match running {
+        Some(r) if r.same_binary(cur) => return Freshness::Same,
+        None => "実行ファイルの印を書かない古いビルドの gateway です".to_string(),
+        Some(r) if r.exe != cur.exe => format!(
+            "gateway は別の場所の実行ファイル（{}）から起動しています。今のアプリは {}",
+            r.exe, cur.exe
+        ),
+        Some(r) => format!(
+            "アプリが作り直されています（gateway は {} のビルド、今のアプリは {} のビルド）",
+            crate::ui::ago_at(now, r.mtime),
+            crate::ui::ago_at(now, cur.mtime)
+        ),
+    };
+    if now - cur.mtime < SETTLE_MS {
+        return Freshness::Settling;
+    }
+    Freshness::Stale(why)
+}
+
+/// 入れ替えの記録（`gw/replaced.json`。画面に出す。値・鍵は含めない）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Replaced {
+    pub at: i64,
+    /// 入れ替えられたか
+    pub ok: bool,
+    /// 入れ替えた理由（古いと判断したわけ）
+    pub why: String,
+    /// 入れ替えられなかった理由
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub old_pid: u32,
+    #[serde(default)]
+    pub new_pid: u32,
+}
+
+impl Replaced {
+    fn path(paths: &Paths) -> std::path::PathBuf {
+        ccc2_gateway::dir_of(&paths.dir).join("replaced.json")
+    }
+    pub fn read(paths: &Paths) -> Option<Replaced> {
+        serde_json::from_str(&std::fs::read_to_string(Replaced::path(paths)).ok()?).ok()
+    }
+    pub fn write(&self, paths: &Paths) -> Result<(), String> {
+        ccc2_gateway::write_private(
+            &Replaced::path(paths),
+            &serde_json::to_string_pretty(self).unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())
+    }
+    /// 記録の 1 行（ログ・画面）。
+    pub fn line(&self) -> String {
+        match &self.error {
+            None => format!(
+                "MCP の gateway を今のアプリのビルドに入れ替えました（pid {} → {}。同じポートと鍵なので、動いているエージェントは自分でつなぎ直します。理由: {}）",
+                self.old_pid, self.new_pid, self.why
+            ),
+            Some(e) => format!(
+                "MCP の gateway を今のアプリのビルドに入れ替えられません: {e}（古いと判断した理由: {}）",
+                self.why
+            ),
+        }
+    }
+}
+
+/// 画面の文の調子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Dim,
+    Warn,
+    Danger,
+}
+
+/// 設定 → plugin の MCP の欄に出す、gateway のビルドと入れ替えの行（`now` はミリ秒）。入れ替えの記録は 1 日まで出す。
+pub fn build_notes(
+    st: &Status,
+    current: Option<&Build>,
+    replaced: Option<&Replaced>,
+    now: i64,
+) -> Vec<(Tone, String)> {
+    let mut out = vec![];
+    let ver = |b: &Build| {
+        format!(
+            "バージョン {}・{} の更新のビルド",
+            b.version,
+            crate::ui::ago_at(now, b.mtime)
+        )
+    };
+    out.push((
+        Tone::Dim,
+        format!(
+            "動いている gateway: pid {}・{}",
+            st.pid,
+            st.build
+                .as_ref()
+                .map(ver)
+                .unwrap_or_else(|| "ビルドの印なし（古いビルド）".into())
+        ),
+    ));
+    match freshness(st.build.as_ref(), current, now) {
+        Freshness::Stale(why) => out.push((
+            Tone::Warn,
+            match replaced {
+                Some(r) if r.error.is_some() => format!("今のアプリと違うビルドです: {why}"),
+                _ => format!("今のアプリと違うビルドです: {why}。ccc2 が入れ替えます"),
+            },
+        )),
+        Freshness::Settling => out.push((
+            Tone::Warn,
+            "アプリの実行ファイルが書き換わったばかりです。落ち着いたら gateway を入れ替えます"
+                .into(),
+        )),
+        Freshness::Same | Freshness::Unknown => {}
+    }
+    if let Some(r) = replaced.filter(|r| now - r.at < 86_400_000) {
+        let when = crate::ui::ago_at(now, r.at);
+        out.push(match &r.error {
+            None => (
+                Tone::Dim,
+                format!(
+                    "{when}に今のアプリのビルドへ入れ替えました（pid {} → {}。理由: {}）",
+                    r.old_pid, r.new_pid, r.why
+                ),
+            ),
+            Some(e) => (
+                Tone::Danger,
+                format!("{when}に入れ替えられませんでした: {e}"),
+            ),
+        });
+    }
+    out
+}
+
+/// 古いビルドの gateway（pid `old_pid`）を止めて、今のアプリで起動し直す（同じポートと鍵。トークンは Keychain、
+/// 同意の知らせの設定は config.json にあるので、どちらも失わない）。`wait` は止まるのを待つ長さ。
+pub fn replace(
+    paths: &Paths,
+    account: &Account,
+    old_pid: u32,
+    wait: Duration,
+) -> Result<State, String> {
+    // 制御の socket の stop（stdio の子を止めてから終わる）。答えなくても先へ進む
+    let _ = stop(paths);
+    if !wait_exit(old_pid, wait) {
+        // 答えない古い gateway: SIGTERM で終わらせる（自分の利用者のプロセス）
+        // SAFETY: pid にシグナルを送るだけ
+        unsafe {
+            libc::kill(old_pid as i32, libc::SIGTERM);
+        }
+        if !wait_exit(old_pid, wait) {
+            return Err(format!(
+                "古い gateway（pid {old_pid}）が止まりません（`kill {old_pid}` で止めると、ccc2 が起動し直します）"
+            ));
+        }
+    }
+    ensure_running(paths, account)
+}
+
+/// pid が終わるまで待つ（終わったら true）。
+fn wait_exit(pid: u32, wait: Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    while ccc2_gateway::alive(pid) {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
 /// 同じアカウントの gateway を 2 つ動かさない（`gw/lock` を掴んだまま動く）。
 fn lock(paths: &Paths) -> Result<std::fs::File, String> {
     use std::os::unix::io::AsRawFd;
@@ -515,6 +715,8 @@ fn serve(id: &str) -> i32 {
             gw.port()
         );
         gw.set_cwd_roots(cwd_roots(&paths, &account));
+        // 実行ファイルの印（GUI が古いビルドの gateway を見分けて入れ替えるため）
+        gw.set_build(current_build());
         let reload: control::Reload = {
             let id = id_s.clone();
             let gw = gw.clone();
@@ -579,6 +781,19 @@ fn print_status(s: &Status) {
         "gateway: アカウント {}・pid {}・ポート {}",
         s.account, s.pid, s.port
     );
+    let now = ccc2_board::now_ms();
+    match &s.build {
+        Some(b) => println!(
+            "  ビルド: {}（バージョン {}・{} の更新）",
+            b.exe,
+            b.version,
+            crate::ui::ago_at(now, b.mtime)
+        ),
+        None => println!("  ビルド: （印なし）"),
+    }
+    if let Freshness::Stale(why) = freshness(s.build.as_ref(), current_build().as_ref(), now) {
+        println!("  今のアプリと違うビルドです: {why}（GUI が入れ替えます）");
+    }
     for x in &s.servers {
         println!(
             "  {}/{}  {}  {}  {}{}{}{}",
@@ -738,6 +953,179 @@ pub fn exec_env(account_dir: &Path, agent: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build(exe: &str, size: u64, mtime: i64) -> Build {
+        Build {
+            exe: exe.into(),
+            size,
+            mtime,
+            version: "0.1.0".into(),
+        }
+    }
+
+    const NOW: i64 = 1_800_000_000_000;
+    const DAY: i64 = 86_400_000;
+
+    /// 動いている gateway の印と今のアプリの印を比べる: 同じなら入れ替えない。印のない古い gateway・
+    /// 作り直したアプリ（大きさか更新時刻が違う）・別の場所の実行ファイルなら入れ替える。
+    /// アプリの実行ファイルが書き換わったばかりなら待つ。今のアプリを読めなければ決めない
+    #[test]
+    fn freshness_compares_the_running_build_with_the_app() {
+        let app = "/Applications/ccc2.app/Contents/MacOS/ccc2";
+        let cur = build(app, 100, NOW - DAY);
+        assert_eq!(
+            freshness(Some(&build(app, 100, NOW - DAY)), Some(&cur), NOW),
+            Freshness::Same
+        );
+        // バージョンの文字だけ違っても同じ実行ファイル
+        let mut v = cur.clone();
+        v.version = "9".into();
+        assert_eq!(freshness(Some(&v), Some(&cur), NOW), Freshness::Same);
+        // 実際に起きたこと: 印を書かない古い gateway
+        assert!(matches!(
+            freshness(None, Some(&cur), NOW),
+            Freshness::Stale(w) if w.contains("古いビルド")
+        ));
+        // 作り直した（更新時刻・大きさが違う）
+        assert!(matches!(
+            freshness(Some(&build(app, 100, NOW - 5 * DAY)), Some(&cur), NOW),
+            Freshness::Stale(w) if w.contains("作り直され") && w.contains("5 日前")
+        ));
+        assert!(matches!(
+            freshness(Some(&build(app, 99, NOW - DAY)), Some(&cur), NOW),
+            Freshness::Stale(_)
+        ));
+        assert!(matches!(
+            freshness(Some(&build("/src/ccc2/target/debug/ccc2", 100, NOW - DAY)), Some(&cur), NOW),
+            Freshness::Stale(w) if w.contains("別の場所")
+        ));
+        // 書き換わったばかり（作り直しの途中かもしれない）
+        let fresh = build(app, 100, NOW - 3_000);
+        assert_eq!(freshness(None, Some(&fresh), NOW), Freshness::Settling);
+        assert_eq!(
+            freshness(None, Some(&fresh), NOW + SETTLE_MS),
+            Freshness::Stale("実行ファイルの印を書かない古いビルドの gateway です".into())
+        );
+        assert_eq!(freshness(None, None, NOW), Freshness::Unknown);
+    }
+
+    /// 本物のファイルの印: 書き直すと変わる
+    #[test]
+    fn build_of_a_file_changes_when_rewritten() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("ccc2");
+        std::fs::write(&f, b"old").unwrap();
+        let a = Build::of(&f, "0.1.0").unwrap();
+        assert!(a.same_binary(&Build::of(&f, "0.1.0").unwrap()));
+        std::fs::write(&f, b"new build").unwrap();
+        let b = Build::of(&f, "0.1.0").unwrap();
+        assert!(!a.same_binary(&b));
+        assert!(Build::of(&t.path().join("none"), "0.1.0").is_none());
+        // status.json の形: 印のない古いものも読める
+        let s: Status = serde_json::from_value(json!({
+            "account": "work", "pid": 1, "port": 2, "started_at": 0, "updated_at": 0, "servers": []
+        }))
+        .unwrap();
+        assert!(s.build.is_none());
+        let s2 = Status {
+            build: Some(b.clone()),
+            ..s
+        };
+        let back: Status = serde_json::from_str(&serde_json::to_string(&s2).unwrap()).unwrap();
+        assert_eq!(back.build, Some(b));
+    }
+
+    /// 入れ替え: 答えない古い gateway（偽のプロセス）でも SIGTERM で止めて、起動し直したもの（試験では state.json）を返す。
+    /// 同じポート・鍵（state.json）を保ち、記録（replaced.json）が読める
+    #[test]
+    fn replace_stops_the_old_process_and_keeps_the_port_and_key() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            dir: t.path().join("accounts/work"),
+        };
+        let state = State {
+            pid: 1,
+            port: 41234,
+            key: "k".repeat(64),
+            started_at: 0,
+        };
+        state.write(&paths.dir).unwrap();
+        let account: Account = serde_json::from_value(json!({"id": "work"})).unwrap();
+        // 偽の古い gateway（制御の socket に答えない）
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let reaper = std::thread::spawn(move || child.wait());
+        let got = replace(&paths, &account, pid, Duration::from_millis(500)).unwrap();
+        assert_eq!((got.port, got.key), (state.port, state.key.clone()));
+        reaper.join().unwrap().unwrap();
+        assert!(!ccc2_gateway::alive(pid));
+
+        let rec = Replaced {
+            at: NOW,
+            ok: true,
+            why: "x".into(),
+            error: None,
+            old_pid: pid,
+            new_pid: 7,
+        };
+        rec.write(&paths).unwrap();
+        assert_eq!(Replaced::read(&paths), Some(rec.clone()));
+        assert!(rec.line().contains("入れ替えました") && !rec.line().contains(&state.key));
+    }
+
+    /// 画面の行: 違うビルドなら warn で「入れ替えます」、入れ替えの記録（1 日まで）、入れ替えられない理由は danger
+    #[test]
+    fn build_notes_show_the_build_and_the_replacement() {
+        let app = "/Applications/ccc2.app/Contents/MacOS/ccc2";
+        let cur = build(app, 100, NOW - DAY);
+        let st = Status {
+            pid: 42,
+            build: Some(cur.clone()),
+            ..Default::default()
+        };
+        let n = build_notes(&st, Some(&cur), None, NOW);
+        assert_eq!(n.len(), 1);
+        assert!(n[0].1.contains("pid 42") && n[0].1.contains("バージョン 0.1.0"));
+
+        let old = Status {
+            pid: 42,
+            ..Default::default()
+        };
+        let n = build_notes(&old, Some(&cur), None, NOW);
+        assert_eq!(n[1].0, Tone::Warn);
+        assert!(n[1].1.contains("ccc2 が入れ替えます"), "{n:?}");
+
+        let failed = Replaced {
+            at: NOW - 60_000,
+            ok: false,
+            why: "w".into(),
+            error: Some("古い gateway（pid 42）が止まりません".into()),
+            old_pid: 42,
+            new_pid: 0,
+        };
+        let n = build_notes(&old, Some(&cur), Some(&failed), NOW);
+        assert!(!n[1].1.contains("入れ替えます"));
+        assert_eq!(n[2].0, Tone::Danger);
+        assert!(n[2].1.contains("1 分前") && n[2].1.contains("止まりません"));
+
+        let done = Replaced {
+            ok: true,
+            error: None,
+            new_pid: 43,
+            ..failed
+        };
+        let n = build_notes(&st, Some(&cur), Some(&done), NOW);
+        assert_eq!(n[1].0, Tone::Dim);
+        assert!(n[1].1.contains("42 → 43"));
+        // 1 日より前の記録は出さない
+        assert_eq!(
+            build_notes(&st, Some(&cur), Some(&done), NOW + 2 * DAY).len(),
+            1
+        );
+    }
 
     #[test]
     fn variables_are_expanded_from_the_account_only() {

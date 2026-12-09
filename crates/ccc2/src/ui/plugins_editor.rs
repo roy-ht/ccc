@@ -82,6 +82,10 @@ pub struct PluginsEditor {
     mkt_source: Entity<TextInput>,
     /// gateway の状態（動いていなければ None）と、最後に読んだ時刻
     gw: Option<Status>,
+    /// gateway の入れ替えの記録（gw/replaced.json）
+    gw_replaced: Option<crate::gateway::Replaced>,
+    /// 今のアプリの印（読み直すときに取る。描くたびに stat しない）
+    gw_current: Option<ccc2_gateway::Build>,
     gw_read: Option<Instant>,
     /// 最後に始めた同意の認可の URL（ブラウザが開けないときに貼り戻すため）
     consent_url: Arc<Mutex<Option<String>>>,
@@ -146,6 +150,8 @@ impl PluginsEditor {
             add_name,
             mkt_source: input(cx, "owner/repo・git の URL・手元のパス"),
             gw: None,
+            gw_replaced: None,
+            gw_current: None,
             gw_read: None,
             consent_url: Arc::default(),
             finish_url: input(
@@ -198,6 +204,8 @@ impl PluginsEditor {
     /// gateway の状態（`gw/status.json`。小さいので重くない）と、移す候補（/plugin で入れたもの）を読む。
     fn reload_gw(&mut self) {
         self.gw = self.paths.as_ref().and_then(crate::gateway::status);
+        self.gw_replaced = self.paths.as_ref().and_then(crate::gateway::Replaced::read);
+        self.gw_current = crate::gateway::current_build();
         self.gw_read = Some(Instant::now());
         if let Some(p) = &self.paths
             && let Some(root) = root_of(&p.dir)
@@ -1269,6 +1277,26 @@ impl PluginsEditor {
             Some(st) => {
                 if !on {
                     out.push(hint("（gateway はまだ動いています。少し後に止まります）"));
+                }
+                // ビルドと入れ替え（アプリを作り直した後に古い gateway が動き続けていないか）
+                for (tone, text) in crate::gateway::build_notes(
+                    st,
+                    self.gw_current.as_ref(),
+                    self.gw_replaced.as_ref(),
+                    ccc2_board::now_ms(),
+                ) {
+                    let color = match tone {
+                        crate::gateway::Tone::Dim => theme::dim(),
+                        crate::gateway::Tone::Warn => theme::warn(),
+                        crate::gateway::Tone::Danger => theme::danger(),
+                    };
+                    out.push(
+                        div()
+                            .text_xs()
+                            .text_color(color)
+                            .child(text)
+                            .into_any_element(),
+                    );
                 }
                 if st.servers.is_empty() {
                     out.push(hint("（中継するサーバーはありません）"));
