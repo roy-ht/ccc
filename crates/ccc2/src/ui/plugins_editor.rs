@@ -4,6 +4,8 @@
 //! 【要対応】（申請・起動し直しの確認・同意待ちの MCP・読めないときの理由）→ marketplace > plugin > plugin の設定
 //! （plugin_tree.rs）→ marketplace を追加 → 名前で探して追加（plugin_search.rs）→ plugin に属さない MCP → アカウント全体の設定 → 最近の依頼
 //! - Main session の道具が作った依頼も、ここで「入れる」で作った依頼も、同じ確認（中身・hooks の全文）を通る
+//! - 更新: plugin の設定の「更新を確かめる」で、手元の新しいバージョンとの差分の確認を作る（Main session の
+//!   plugin_update_request と同じ。ccc2_board::plugins::update）
 //! - 承認すると裏のスレッドで入れ（plugins.rs）、済んだら起動し直すかを聞く（D9）
 //! - レベルは人間だけが変える（台帳は全アカウント共通。上げると下のアカウントの束から外れる）
 //! - MCP（gateway）: アカウントの mcp_gateway の入り切りと、サーバーごとの状態・つなぎ直し・同意（値は出さない）。
@@ -23,7 +25,7 @@ use ccc2_board::plugins::migrate::{self as mg, Candidate as MoveCandidate};
 use ccc2_board::plugins::request::{NewPluginRequest, PluginRequest, RequestState};
 use ccc2_board::plugins::{
     Catalog, CatalogEntry, PluginOp, Selection, Target, Use, bundle, inspect, root_of, source,
-    usable,
+    update, usable,
 };
 use ccc2_board::{Board, Level};
 use ccc2_gateway::{Auth, ServerStatus, Status};
@@ -448,6 +450,44 @@ impl PluginsEditor {
         cx.notify();
     }
 
+    /// 「更新を確かめる」: 登録一覧より新しいバージョンが手元にあれば更新の確認（依頼）を作る。無ければ理由を出す。
+    /// ネットワークは使わない（git の marketplace の取り直しは「marketplace を追加」から）。
+    fn check_update(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let Some(root) = root_of(&paths.dir) else {
+            return;
+        };
+        let b = match self.board() {
+            Ok(b) => b,
+            Err(e) => return self.err(e),
+        };
+        match update::prepare(
+            &root,
+            &paths.dir,
+            self.level,
+            &key,
+            "人間が画面で更新を確かめた",
+        ) {
+            Ok(update::Prepared::Request(n)) => match b.add_plugin_request(&n) {
+                Ok(r) => {
+                    self.ok(format!(
+                        "{}（{}）の確認を出しました。上の【要対応】で差分を見て承認してください",
+                        r.label(),
+                        r.title()
+                    ));
+                    self.open_detail = Some(r.label());
+                }
+                Err(e) => self.err(e.to_string()),
+            },
+            Ok(update::Prepared::None(why)) => self.ok(why),
+            Err(e) => self.err(e),
+        }
+        self.reload();
+        cx.notify();
+    }
+
     /// marketplace を store に足す（ネットワークを使う。裏のスレッド）。
     fn add_marketplace(&mut self, cx: &mut Context<Self>) {
         let src = self.mkt_source.read(cx).text().trim().to_string();
@@ -819,6 +859,7 @@ impl PluginsEditor {
             "add" => {
                 self.add_key(rest.trim().to_string(), cx);
             }
+            "update" => self.check_update(rest.trim().to_string(), cx),
             _ => eprintln!("ccc2: unknown plugins command: {arg}"),
         }
         cx.notify();
@@ -878,13 +919,28 @@ fn detail_box(text: &str) -> AnyElement {
         .bg(theme::input_bg())
         .font_family(theme::mono())
         .text_xs()
-        .children(text.lines().map(|l| {
-            div().child(if l.is_empty() {
-                " ".to_string()
-            } else {
-                l.to_string()
-            })
-        }))
+        .children({
+            // ```diff の囲みの中は、消えた行（-）を赤、増えた行（+）を緑にする
+            let mut in_diff = false;
+            text.lines()
+                .map(|l| {
+                    let fence = l.starts_with("```");
+                    if fence {
+                        in_diff = !in_diff && l.trim() == "```diff";
+                    }
+                    let d = div().child(if l.is_empty() {
+                        " ".to_string()
+                    } else {
+                        l.to_string()
+                    });
+                    match (in_diff && !fence, l.chars().next()) {
+                        (true, Some('-')) => d.text_color(theme::danger()),
+                        (true, Some('+')) => d.text_color(theme::ok()),
+                        _ => d,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
         .into_any_element()
 }
 
@@ -898,12 +954,7 @@ impl PluginsEditor {
             .items_center()
             .gap_2()
             .child(chip(&label, theme::accent()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(format!("{} を{}", r.plugin, r.op.label())),
-            )
+            .child(div().flex_1().min_w_0().child(r.title()))
             .child(chip(r.state.label(), theme::dim()));
         let l2 = label;
         head = head.child(button(
@@ -991,10 +1042,9 @@ impl PluginsEditor {
             .bg(theme::warn_bg())
             .child(
                 div().flex_1().min_w_0().child(format!(
-                    "{}（{} を{}）を済ませました。動いている Main session を起動し直しますか？（Epic Agent は次に起動するときから効きます）",
+                    "{}（{}）を済ませました。動いている Main session を起動し直しますか？（Epic Agent は次に起動するときから効きます）",
                     r.label(),
-                    r.plugin,
-                    r.op.label()
+                    r.title()
                 )),
             )
             .child(button(
@@ -1090,6 +1140,13 @@ impl PluginsEditor {
                         cx,
                     );
                 }),
+            ));
+            let k = id.clone();
+            r = r.child(button(
+                &format!("pl-update-{i}"),
+                "更新を確かめる",
+                theme::dim(),
+                cx.listener(move |this, _, _, cx| this.check_update(k.clone(), cx)),
             ));
             let key = format!("plugin:{id}");
             let k2 = key;
@@ -1882,6 +1939,17 @@ impl PluginsEditor {
                                 &format!("レベル {}", e.level.label()),
                                 theme::violet(),
                             ))
+                            .child({
+                                let k = it.key.clone();
+                                button(
+                                    &format!("pl-item-update-{}", it.key),
+                                    "更新を確かめる",
+                                    theme::dim(),
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.check_update(k.clone(), cx)
+                                    }),
+                                )
+                            })
                             .child(button(
                                 &format!("pl-item-show-{}", it.key),
                                 if shown {
@@ -2174,10 +2242,9 @@ impl Render for PluginsEditor {
             if open {
                 for r in &self.recent {
                     body = body.child(hint(&format!(
-                        "{} {} を{}: {}{}",
+                        "{} {}: {}{}",
                         r.label(),
-                        r.plugin,
-                        r.op.label(),
+                        r.title(),
                         r.state.label(),
                         if r.result.is_empty() {
                             String::new()

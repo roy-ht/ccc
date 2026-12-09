@@ -274,7 +274,9 @@ pub fn install_detail(
     };
     // 登録一覧のものより新しいバージョンが手元にあれば知らせる（外して入れ直しても古いまま。Epic #243）
     let newer = match (&c.from, super::root_of(account_dir)) {
-        (From::Catalog, Some(root)) => super::update::newer_note(&root, account_dir, catalog, level, &c.key()),
+        (From::Catalog, Some(root)) => {
+            super::update::newer_note(&root, account_dir, catalog, level, &c.key())
+        }
         _ => String::new(),
     };
     format!(

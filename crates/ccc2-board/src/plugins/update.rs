@@ -94,7 +94,9 @@ pub fn found_copies(root: &Path, account_dir: &Path, name: &str, marketplace: &s
     for (n, m, path, version, sha) in installed_in(&claude) {
         if n == name && m == marketplace && path.is_dir() {
             let version = if version.is_empty() {
-                inspect::inspect(&path).map(|c| c.version).unwrap_or_default()
+                inspect::inspect(&path)
+                    .map(|c| c.version)
+                    .unwrap_or_default()
             } else {
                 version
             };
@@ -107,7 +109,10 @@ pub fn found_copies(root: &Path, account_dir: &Path, name: &str, marketplace: &s
             });
         }
     }
-    for (whose, conf) in [("store", store_dir(root)), ("このアカウントの claude", claude)] {
+    for (whose, conf) in [
+        ("store", store_dir(root)),
+        ("このアカウントの claude", claude),
+    ] {
         for (m, loc) in marketplaces_in(&conf) {
             if m != marketplace {
                 continue;
@@ -118,7 +123,9 @@ pub fn found_copies(root: &Path, account_dir: &Path, name: &str, marketplace: &s
                     continue;
                 }
                 // 本体の plugin.json のバージョンを先に使う（claude も本体のものを使う）
-                let body = inspect::inspect(&dir).map(|c| c.version).unwrap_or_default();
+                let body = inspect::inspect(&dir)
+                    .map(|c| c.version)
+                    .unwrap_or_default();
                 push(Found {
                     version: if body.is_empty() { version } else { body },
                     place: format!("{whose} の marketplace「{m}」（{}）", loc.display()),
@@ -137,9 +144,8 @@ pub fn found_copies(root: &Path, account_dir: &Path, name: &str, marketplace: &s
 pub enum Check {
     /// 新しいものがある（いちばん新しいもの）
     Newer {
-        current: CatalogEntry,
-        found: Found,
-        seen: Vec<Found>,
+        current: Box<CatalogEntry>,
+        found: Box<Found>,
     },
     /// 無い（理由）
     None(String),
@@ -153,7 +159,11 @@ pub fn check(
     level: crate::Level,
     key: &str,
 ) -> Check {
-    let Some(current) = catalog.find(key).filter(|e| level.can_read(e.level)).cloned() else {
+    let Some(current) = catalog
+        .find(key)
+        .filter(|e| level.can_read(e.level))
+        .cloned()
+    else {
         let (name, _) = split_key(key);
         return Check::None(format!(
             "plugin「{key}」は登録一覧にありません（まだ追加していないものは plugin_install_request で追加します。名前だけで複数の marketplace にあるときは「{name}@marketplace」で指定します）"
@@ -167,9 +177,8 @@ pub fn check(
         .cloned();
     match best {
         Some(found) if is_newer(&found.version, &current.version) => Check::Newer {
-            current,
-            found,
-            seen,
+            current: Box::new(current),
+            found: Box::new(found),
         },
         _ => {
             let list = if seen.is_empty() {
@@ -180,7 +189,11 @@ pub fn check(
                         format!(
                             "{}: バージョン {}",
                             f.place,
-                            if f.version.is_empty() { "不明" } else { &f.version }
+                            if f.version.is_empty() {
+                                "不明"
+                            } else {
+                                &f.version
+                            }
                         )
                     })
                     .collect::<Vec<_>>()
@@ -366,10 +379,12 @@ fn hook_scripts(hooks: &str) -> Vec<String> {
 /// hooks の定義を行ごとに比べられる形にする（JSON は整えて 1 行 1 項目に）。
 fn pretty_hooks(text: &str) -> String {
     text.split("\n\n")
-        .map(|part| match serde_json::from_str::<serde_json::Value>(part.trim()) {
-            Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| part.to_string()),
-            Err(_) => part.to_string(),
-        })
+        .map(
+            |part| match serde_json::from_str::<serde_json::Value>(part.trim()) {
+                Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| part.to_string()),
+                Err(_) => part.to_string(),
+            },
+        )
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -476,8 +491,13 @@ pub fn update_detail(
     // hooks（任意のコマンドを動かすので全文）
     s.push_str("\n#### hooks の変化\n\n");
     let old_hooks = old_c.as_ref().map(|c| c.hooks.as_str()).unwrap_or("");
-    match text_change(Some(&pretty_hooks(old_hooks)), Some(&pretty_hooks(&new_c.hooks))) {
-        Some(d) => s.push_str(&format!("定義（hooks/hooks.json と plugin.json の hooks）:\n{d}")),
+    match text_change(
+        Some(&pretty_hooks(old_hooks)),
+        Some(&pretty_hooks(&new_c.hooks)),
+    ) {
+        Some(d) => s.push_str(&format!(
+            "定義（hooks/hooks.json と plugin.json の hooks）:\n{d}"
+        )),
         None => s.push_str("- 定義は変わりません\n"),
     }
     let mut scripts = hook_scripts(old_hooks);
@@ -498,7 +518,9 @@ pub fn update_detail(
         }
     }
     for f in scripts {
-        let touched = changes.added.contains(&f) || changes.changed.contains(&f) || changes.removed.contains(&f);
+        let touched = changes.added.contains(&f)
+            || changes.changed.contains(&f)
+            || changes.removed.contains(&f);
         if !touched {
             continue;
         }
@@ -508,7 +530,9 @@ pub fn update_detail(
         );
         match text_change(o.as_deref(), n.as_deref()) {
             Some(d) => s.push_str(&format!("{f}:\n{d}")),
-            None => s.push_str(&format!("- {f}: 変わりました（文字のファイルとして読めません）\n")),
+            None => s.push_str(&format!(
+                "- {f}: 変わりました（文字のファイルとして読めません）\n"
+            )),
         }
     }
     // 同梱の MCP（見出し・環境変数は名前だけ。値は出さない）
@@ -532,7 +556,12 @@ pub fn update_detail(
 
 /// 承認された更新を行う: 新しい本体が確認のときと同じ中身かを確かめて写し、登録一覧を替える。新しい台帳の 1 件を返す。
 /// レベル・最初のアカウント・載せた時刻はそのまま。古い本体は消さない。
-pub fn apply_update(root: &Path, account: &str, key: &str, plan: &UpdatePlan) -> Result<CatalogEntry, String> {
+pub fn apply_update(
+    root: &Path,
+    account: &str,
+    key: &str,
+    plan: &UpdatePlan,
+) -> Result<CatalogEntry, String> {
     let cat = Catalog::load(root)?;
     let cur = cat
         .plugins
@@ -562,12 +591,16 @@ pub fn apply_update(root: &Path, account: &str, key: &str, plan: &UpdatePlan) ->
     if !dst.exists() {
         let part = dst.with_extension("part");
         let _ = std::fs::remove_dir_all(&part);
-        copy_body(src, &part).map_err(|e| format!("本体を写せません（{}）: {e}", part.display()))?;
+        copy_body(src, &part)
+            .map_err(|e| format!("本体を写せません（{}）: {e}", part.display()))?;
         if tree_digest(&part)? != plan.digest {
             let _ = std::fs::remove_dir_all(&part);
-            return Err("写している間に新しい本体の中身が変わりました。もう一度確かめてください".into());
+            return Err(
+                "写している間に新しい本体の中身が変わりました。もう一度確かめてください".into(),
+            );
         }
-        std::fs::rename(&part, &dst).map_err(|e| format!("本体を置けません（{}）: {e}", dst.display()))?;
+        std::fs::rename(&part, &dst)
+            .map_err(|e| format!("本体を置けません（{}）: {e}", dst.display()))?;
     }
     let contents = inspect::inspect(&dst)?;
     // 写している間にほかで台帳が変わっていても、この plugin の行だけを替える
@@ -663,7 +696,13 @@ fn is_sha(s: &str) -> bool {
 
 /// 追加の確認に添える注意: 登録一覧のものより新しいバージョンが手元にあるとき（外して入れ直しても古いバージョンのまま。
 /// Epic #243）。無ければ空。
-pub fn newer_note(root: &Path, account_dir: &Path, catalog: &Catalog, level: crate::Level, key: &str) -> String {
+pub fn newer_note(
+    root: &Path,
+    account_dir: &Path,
+    catalog: &Catalog,
+    level: crate::Level,
+    key: &str,
+) -> String {
     match check(root, account_dir, catalog, level, key) {
         Check::Newer { current, found, .. } => format!(
             "- **注意**: 登録一覧のものはバージョン {} です。手元に新しいバージョン {}（{}）があります。追加は登録一覧のバージョンで行います。\
@@ -716,7 +755,7 @@ pub fn prepare(
     match check(root, account_dir, &catalog, level, key) {
         Check::None(why) => Ok(Prepared::None(why)),
         Check::Newer { current, found, .. } => {
-            let plan = UpdatePlan::new(&current, found)?;
+            let plan = UpdatePlan::new(&current, *found)?;
             let others = users_of(root, &current.key(), &super::account_id_of(account_dir));
             Ok(Prepared::Request(super::request::NewPluginRequest {
                 op: Some(super::PluginOp::Update),
@@ -740,10 +779,16 @@ mod tests {
         assert_eq!(compare_versions("1.10.0", "1.9.9"), Ordering::Greater);
         assert_eq!(compare_versions("v1.2", "1.2.0"), Ordering::Equal);
         assert_eq!(compare_versions("1.0.0-rc.1", "1.0.0"), Ordering::Less);
-        assert_eq!(compare_versions("1.0.0-rc.2", "1.0.0-rc.10"), Ordering::Less);
+        assert_eq!(
+            compare_versions("1.0.0-rc.2", "1.0.0-rc.10"),
+            Ordering::Less
+        );
         assert!(is_newer("0.4.0", "0.1.1"));
         assert!(!is_newer("0.1.1", "0.1.1"));
-        assert!(is_newer("1.0.0", ""), "今が不明なら分かるものを新しいとする");
+        assert!(
+            is_newer("1.0.0", ""),
+            "今が不明なら分かるものを新しいとする"
+        );
         assert!(!is_newer("", "1.0.0"));
     }
 

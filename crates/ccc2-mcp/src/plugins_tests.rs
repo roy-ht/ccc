@@ -236,7 +236,10 @@ fn update_request_finds_a_newer_local_version_or_says_why_not() {
         json!({"plugin": "open-tool", "reason": "新しい機能を使う"}),
     );
     assert!(!err, "{text}");
-    assert!(text.contains("確認は出していません") && text.contains("1.0.0"), "{text}");
+    assert!(
+        text.contains("確認は出していません") && text.contains("1.0.0"),
+        "{text}"
+    );
     assert!(work.board.plugin_requests_active().unwrap().is_empty());
     // 手元の marketplace（source が directory）に 1.2.0 を置く
     let mkt = root.join("src-market");
@@ -265,7 +268,11 @@ fn update_request_finds_a_newer_local_version_or_says_why_not() {
     )
     .unwrap();
     // 理由は要る
-    let (err, _) = call(&work, "plugin_update_request", json!({"plugin": "open-tool"}));
+    let (err, _) = call(
+        &work,
+        "plugin_update_request",
+        json!({"plugin": "open-tool"}),
+    );
     assert!(err);
     let (err, text) = call(
         &work,
@@ -273,7 +280,10 @@ fn update_request_finds_a_newer_local_version_or_says_why_not() {
         json!({"plugin": "open-tool", "reason": "新しい機能を使う"}),
     );
     assert!(!err, "{text}");
-    assert!(text.contains("P1") && text.contains("1.0.0 → 1.2.0"), "{text}");
+    assert!(
+        text.contains("P1") && text.contains("1.0.0 → 1.2.0"),
+        "{text}"
+    );
     let r = work.board.get_plugin_request(1).unwrap();
     assert_eq!(r.op, ccc2_board::plugins::PluginOp::Update);
     assert_eq!(r.plugin, "open-tool@acme-market");
@@ -281,16 +291,24 @@ fn update_request_finds_a_newer_local_version_or_says_why_not() {
     assert_eq!(plan.found.version, "1.2.0");
     let lines: Vec<&str> = r.detail.lines().collect();
     assert!(
-        lines.iter().any(|l| l.starts_with("- ") && l.contains("\"echo started\"")),
+        lines
+            .iter()
+            .any(|l| l.starts_with("- ") && l.contains("\"echo started\"")),
         "{}",
         r.detail
     );
     assert!(
-        lines.iter().any(|l| l.starts_with("+ ") && l.contains("echo started v2")),
+        lines
+            .iter()
+            .any(|l| l.starts_with("+ ") && l.contains("echo started v2")),
         "{}",
         r.detail
     );
-    assert!(r.detail.contains("~ 変わった: hooks/hooks.json"), "{}", r.detail);
+    assert!(
+        r.detail.contains("~ 変わった: hooks/hooks.json"),
+        "{}",
+        r.detail
+    );
     // 同じ plugin に確認待ちがあれば断る
     let (err, text) = call(
         &work,

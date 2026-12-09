@@ -147,7 +147,11 @@ impl PluginRequest {
             Some(p) => format!(
                 "{} を更新（{} → {}）",
                 self.plugin,
-                if p.old_version.is_empty() { "不明" } else { &p.old_version },
+                if p.old_version.is_empty() {
+                    "不明"
+                } else {
+                    &p.old_version
+                },
                 p.found.version
             ),
             None => format!("{} を{}", self.plugin, self.op.label()),

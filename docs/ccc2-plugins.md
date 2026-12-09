@@ -13,7 +13,7 @@ ccc2 がアカウントごとに Claude Code の plugin を入れ・外し、Mai
 5. 済むと欄に「動いている Main session を起動し直しますか？」が出る（D9）。「いま起動し直す」か「次の起動から」を選ぶ。
    Epic Agent は次に起動するときから効く
 
-解除（`plugin_remove_request`）も同じ流れ。
+解除（`plugin_remove_request`）・更新（`plugin_update_request`。下の「更新」）も同じ流れ。
 
 ## 設定 → plugin の画面の構成（Epic #241）
 
@@ -29,7 +29,7 @@ plugin（アカウント: デモ・レベル B）
 marketplace（3）
 ▾ acme-market  [store に追加済み]  使用中 2・ほか 1        [確認待ち 1]
    ▾ ● acme-wiki 1.2.0 [出す先: 両方] [MCP 2] [同意待ち 1]
-       [出す先] [同梱の MCP] [レベル B] [中身] [解除]
+       [出す先] [同梱の MCP] [レベル B] [更新を確かめる] [中身] [解除]
        MCP（gateway）: サーバーごとの状態・共有・同意の知らせ・つなぎ直す・同意
    ▸ ◐ acme-slides [P2 追加の確認待ち]
    ▸ ○ acme-draw 1.2.0                               [確認して追加]
@@ -64,7 +64,8 @@ plugin に属さない MCP（profile/mcp.json の分など）
 | `~/.ccc2/plugins/imported/<marketplace>/<plugin>/<バージョン>/` | アカウントの claude に入っていた本体を写したもの | ccc2 |
 | `accounts/<ID>/profile/plugins.json` | このアカウントで使う plugin・出す先（main / worker / both）・同梱の MCP の ON / OFF（正） | ccc2・人間（画面） |
 | `accounts/<ID>/plugins/<main\|worker>/<世代>/<marketplace>/<plugin>/<バージョン>/` | プラグイン構成（写し）。起動の前と変更のときに作り直す | ccc2 |
-| board.db の `plugin_requests` | 追加・解除の確認（状態・中身・結果・起動し直しの答え） | Main session の道具・画面 |
+| board.db の `plugin_requests` | 追加・解除・更新の確認（状態・中身・結果・起動し直しの答え。更新は `source` に新しい本体・バージョン・中身の指紋を JSON で持つ） | Main session の道具・画面 |
+| `~/.ccc2/plugins/imported/<marketplace>/<plugin>/<新しいバージョン>/` | 更新で写した新しい本体（同じバージョンで中身の違うものが既にあれば `<バージョン>-<指紋の頭 12 文字>`） | ccc2（更新の承認の後） |
 
 エージェントは `~/.ccc2/plugins/**` と `accounts/<ID>/plugins/**` を Edit・Write できない（`profile/**` と同じく権限ルールで禁じる）。
 
@@ -77,6 +78,49 @@ plugin に属さない MCP（profile/mcp.json の分など）
 3. **store の marketplace** にある: 承認の後に `CLAUDE_CONFIG_DIR=~/.ccc2/plugins/store claude plugin install <name>@<marketplace> --scope user`。
    marketplace の外（git など）の plugin は取得するまで中身を読めないので、確認には「取得する前なので確かめられません」と出る。
    marketplace は人間が画面の「marketplace を追加」で追加する（押したときだけネットワークを使う）
+
+## 更新（Epic #243。`ccc2-board/src/plugins/update.rs`）
+
+登録一覧の plugin を、手元にある新しいバージョンに上げる。登録一覧は全アカウント共通なので、その plugin を使う全アカウントに効く。
+
+1. Main session が `plugin_update_request(plugin, reason)` を呼ぶか、人間が設定 → plugin の plugin の設定で **「更新を確かめる」** を押す
+2. ccc2 が手元の候補から、登録一覧のバージョンより新しいものを探す（ネットワークは使わない）
+   - このアカウントの claude に入っているもの（`claude/plugins/installed_plugins.json`）
+   - store とこのアカウントの claude が知っている marketplace の置き場所（`known_marketplaces.json` の `installLocation`。
+     source が手元のディレクトリならそのディレクトリそのもの）の中の、手元で読める plugin
+   - バージョンは本体の plugin.json を先に使い、無ければ marketplace.json のもの。比べ方は数の並び（`1.10.0` > `1.9.0`、`1.0.0` > `1.0.0-rc.1`）。
+     いちばん新しいものを選ぶ
+   - git の marketplace は store の写しが古いままのことがある（取り直しは人間が画面で行う）
+3. 新しいものが無ければ、理由（登録一覧のバージョンと、探した先ごとに見つかったバージョン）を返し、確認は作らない
+4. あれば確認（`P<n>`。「x を更新（0.1.1 → 0.4.0）」）を作る。確認の中身:
+   - 今と新しいバージョン、新しい本体の場所、git の sha（置き場所の git の HEAD）、レベル（受け継ぐ）、効く範囲（ほかに使うアカウント）
+   - 変わったファイルの一覧（増えた・消えた・変わった。`.git` は除く）
+   - hooks の定義の差分（hooks/hooks.json と plugin.json の hooks。JSON は整えて行ごとに比べる）と、hooks が呼ぶ本体の中のファイル
+     （`${CLAUDE_PLUGIN_ROOT}/…`）と `hooks/` の下の変わったファイルの差分（全文）
+   - 同梱の MCP の変化（サーバーごとに種類・先・見出しと環境変数の**名前**。値は出さない。トークンが直接書かれていることがあるため）
+   - 新しいバージョンの中身（skill・command・hooks の全文・同梱の MCP）
+   - 画面では差分の `-` 行を赤、`+` 行を緑で出す
+5. 人間が【要対応】で承認すると、ccc2 が:
+   - 新しい本体の中身の指紋（sha256）が確認を作ったときと同じかを確かめる（違えば入れずに失敗にする。もう一度確かめ直す）
+   - 本体を `imported/<marketplace>/<plugin>/<新しいバージョン>/` に写す（`.git` は写さない。手元の作業ディレクトリをそのまま指さない）
+   - 登録一覧の本体の場所・バージョン・sha・同梱の MCP の指紋を替える。**レベル・最初のアカウント・載せた時刻はそのまま**
+   - プラグイン構成を作り直す（本体の場所が変わるので新しい世代になる）。古い本体は消さず、古い世代も残る（動いているセッションが使うため）
+   - 済むと追加・解除と同じく、起動し直すかを画面で聞く。ほかのアカウントは次の起動から新しいバージョンになる
+
+**外して入れ直したとき**: 追加（`plugin_install_request`・画面の「確認して追加」）は登録一覧にあるものをそのまま使い、新しいバージョンは取らない
+（差分の確認を通さずに中身が変わるのを避けるため）。登録一覧より新しいものが手元にあるときは、追加の確認に「手元に新しいバージョン x があります。
+追加の後に更新で差分を確かめてください」と出す。
+
+### 本物での確かめ（llm-core 0.1.1 → 0.4.0。アプリを作り直した後に人間が行う）
+
+1. `just install` などでアプリを入れ替え、メニューバーの「アプリだけ終了」で古い画面を閉じてから開き直す（古い画面のプロセスが残ると新しい board.db を読めない。`docs/ccc2-plugin-request-missing.md`）
+2. 設定 → plugin で local-plugins の llm-core（0.1.1）を開き、「更新を確かめる」を押す（または Main session に「llm-core を最新にして」と頼む）
+3. 【要対応】に「llm-core@local-plugins を更新（0.1.1 → 0.4.0）」が出る。「中身」で、新しい本体が marketplace「local-plugins」の
+   `plugins/llm-core` であること・変わったファイル・hooks と同梱の MCP の変化を見て、承認する
+4. 済むと、登録一覧の llm-core が 0.4.0・本体が `~/.ccc2/plugins/imported/local-plugins/llm-core/0.4.0/` になっている（plugin の行のバージョンと「中身」の本体の場所で確かめる）。
+   レベルは前のまま
+5. 「いま起動し直す」を選び、Main session で llm-core の skill が 0.4.0 のものになっていることを確かめる
+6. もう一度「更新を確かめる」を押すと「新しいものは手元にありません」と出る
 
 ## レベル（D3）
 
@@ -113,11 +157,11 @@ plugin に属さない MCP（profile/mcp.json の分など）
 - 本物の claude で写しを確かめる: `docs/ccc2-plugin-claude-trial.md` の 9 章（偽の API・偽の MCP。127.0.0.1 だけ）
 - 画面: **必ず `CCC2_SECRETS=memory`**（Keychain に触れない。付けないと起動のたびにパスワードの窓が出る）と `CCC2_RUNTIME_BIN`・`CCC2_MCP_BIN`・`CCC2_CLAUDE_BIN=/usr/bin/false`、
   架空の `CCC2_HOME` で動かし、アカウントは開かない（アカウントを開いていなくても `settings-*` の命令は設定の窓に届く）。
-  `CCC2_DEV_CMD` の `settings <ID>` → `settings-section plugins` → `settings-plugins detail P1` / `approve P1` / `restart-later P1` / `add <name@marketplace>`、
+  `CCC2_DEV_CMD` の `settings <ID>` → `settings-section plugins` → `settings-plugins detail P1` / `approve P1` / `restart-later P1` / `add <name@marketplace>` / `update <name@marketplace>`（更新を確かめる）、
   `search <語>`・`search-down`・`search-up`・`search-enter`（名前で探して追加）/ `mkt <marketplace>`・`item <name@marketplace>`（開く・閉じる）/ `recent`（最近の依頼）、
   段階 ③ の `move-pick <name@marketplace>` / `move`（移す）/ `mcp-share <plugin>/<サーバー>`（stdio の共有）/ `connectors-toggle`（claude.ai のコネクタ）
 
 ## まだ無いもの
 
 - 依存する plugin（plugin.json の `dependencies`）を一緒に入れること（確認には出す。今は人間が別に入れる）
-- 更新（`plugin_update_request`）と、更新の差分の確認
+- 古い本体（更新の前のもの）の片付け（今は残す。動いているセッションの古い世代が指すため）
