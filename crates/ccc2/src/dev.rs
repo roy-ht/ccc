@@ -112,6 +112,16 @@ fn dev_command(line: &str, cx: &mut App) {
             let focus = (!rest.trim().is_empty()).then(|| rest.trim().to_string());
             workspace::open_settings(focus, cx);
         }
+        // settings-<命令>: アカウントを開いていなくても、開いている設定の窓へ渡す（架空の CCC2_HOME で画面を確かめるとき）
+        cmd if cmd.starts_with("settings-")
+            && cx.global::<Workspace>().open.is_empty()
+            && cx.global::<Workspace>().settings.is_some() =>
+        {
+            if let Some(h) = cx.global::<Workspace>().settings {
+                let sub = cmd.trim_start_matches("settings-").to_string();
+                let _ = h.update(cx, |v, _, cx| v.dev_command(&sub, rest.trim(), cx));
+            }
+        }
         // perf-type <回数> [mark|newline|stream]: Main session の入力欄に 1 文字ずつ入れ、そのたびに窓を描き直す時間を測って標準エラーに出す
         // （打鍵の遅れの測り。mark なら日本語入力の変換中として入れる。newline なら打鍵ごとに入力欄の行の数を 1 行・2 行と変える。
         // stream なら打鍵ごとに、書いている途中の返答（架空）に文字を足す）

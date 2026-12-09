@@ -1,26 +1,8 @@
 //! 設定ウィンドウの「plugin」（アカウントごと。docs/ccc2-plugins.md）。
 //!
-//! ```text
-//! ┌ plugin（アカウント: 会社・レベル A）                                                    ┐
-//! │ 確認待ち                                                                                 │
-//! │ ┌ P3 acme-bridge@acme-market を入れる（Main session から）  [中身] [承認] [拒否]        ┐ │
-//! │ │ 理由・出どころ・出す先・レベル・起動し直しの要否・skill・command・hooks の全文・同梱の MCP │ │
-//! │ └──────────────────────────────────────────────────────────────────┘ │
-//! │ 起動し直し: P3 を済ませました。動いている Main session を起動し直しますか？ [いま] [次から] │
-//! │ 使っている plugin                                                                        │
-//! │ acme-bridge@acme-market 0.6.0  [出す先: 両方] [MCP: ON] [レベル A] [中身] [解除]         │
-//! │ プラグインを追加: [name@marketplace        ] [確認して追加]                                │
-//! │ marketplace を追加（ネットワークを使う）: [owner/repo か URL     ] [追加]                │
-//! │ /plugin で追加した plugin を ccc2 の管理に移す                                             │
-//! │ [✓] acme-notes@acme-market 1.0.0  MCP: http 1（同意し直し）・stdio 1                    │
-//! │ 移した後の出す先: [両方]  [選んだものを移す]                                              │
-//! │ MCP（gateway）  [gateway を使う: ON]                                                     │
-//! │ acme-bridge/acme-bridge-wiki  http  https://wiki.acme.example  ツール 4                    │
-//! │   つながっています・同意待ち                     [つなぎ直す] [ブラウザで同意する]       │
-//! │ acme-tools/acme-local  stdio  node  プロセス 2  [共有: OFF]  [つなぎ直す]                 │
-//! │ claude.ai のコネクタ  [読み込む: ON]                                                     │
-//! └─────────────────────────────────────────────────────────────────────────┘
-//! ```
+//! 画面の構成は docs/ccc2-plugins.md の「設定 → plugin の画面の構成」:
+//! 【要対応】（申請・起動し直しの確認・同意待ちの MCP・読めないときの理由）→ marketplace > plugin > plugin の設定
+//! （plugin_tree.rs）→ marketplace を追加 → 名前で探して追加（plugin_search.rs）→ plugin に属さない MCP → アカウント全体の設定 → 最近の依頼
 //! - Main session の道具が作った依頼も、ここで「入れる」で作った依頼も、同じ確認（中身・hooks の全文）を通る
 //! - 承認すると裏のスレッドで入れ（plugins.rs）、済んだら起動し直すかを聞く（D9）
 //! - レベルは人間だけが変える（台帳は全アカウント共通。上げると下のアカウントの束から外れる）
@@ -31,7 +13,9 @@
 //! - claude.ai のコネクタ: アカウントごとの入り切り（既定は入。切ると ENABLE_CLAUDEAI_MCP_SERVERS=false で起動する）
 
 use super::components::{button, chip, section_title, toggle};
-use super::text_input::{TextInput, input};
+use super::plugin_search;
+use super::plugin_tree::{self, Group, Item};
+use super::text_input::{Down, Submitted, TextInput, Up, input, input_to};
 use super::theme;
 use crate::config::{Account, Config, Paths};
 use crate::orchestrator::Cmd;
@@ -43,7 +27,8 @@ use ccc2_board::plugins::{
 };
 use ccc2_board::{Board, Level};
 use ccc2_gateway::{Auth, ServerStatus, Status};
-use gpui::{AnyElement, Context, Entity, FontWeight, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, FontWeight, Subscription, Window, div, prelude::*, px};
+use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -71,6 +56,18 @@ pub struct PluginsEditor {
     /// 依頼を読めなかったときの理由（黙って「（なし）」にしないため。Epic #241）
     load_error: Option<String>,
     rows: Vec<Row>,
+    /// marketplace > plugin の並び（plugin_tree.rs）
+    tree: Vec<Group>,
+    /// marketplace・plugin を開いているか（人間が押して変えたものだけ。無ければ既定）
+    mkt_open: BTreeMap<String, bool>,
+    item_open: BTreeMap<String, bool>,
+    /// 最近の依頼を開いているか
+    recent_open: bool,
+    /// 「名前で探して追加」の候補（gateway と同じ間で読み直す。ネットワークは使わない）と、選んでいる位置・前の検索語
+    cands: Vec<source::Candidate>,
+    pick: usize,
+    last_query: String,
+    _subs: Vec<Subscription>,
     /// 中身を開いている依頼・plugin
     open_detail: Option<String>,
     rejecting: Option<i64>,
@@ -101,6 +98,25 @@ fn level_of(a: &Account) -> Level {
 
 impl PluginsEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let add_name = input_to(
+            cx,
+            "名前・説明・marketplace の一部で探す（↑↓ で選び ↩ で確認へ）",
+            "確認して追加",
+        );
+        let subs = vec![
+            cx.subscribe(&add_name, |this, _, ev: &Submitted, cx| {
+                this.search_enter(ev.0.clone(), cx)
+            }),
+            // 打つたびに候補を絞り直す（語が変わったら選びを先頭に戻す）
+            cx.observe(&add_name, |this: &mut Self, input, cx| {
+                let q = input.read(cx).text();
+                if q != this.last_query {
+                    this.last_query = q;
+                    this.pick = 0;
+                }
+                cx.notify()
+            }),
+        ];
         PluginsEditor {
             account: None,
             paths: None,
@@ -111,13 +127,21 @@ impl PluginsEditor {
             recent: vec![],
             load_error: None,
             rows: vec![],
+            tree: vec![],
+            mkt_open: BTreeMap::new(),
+            item_open: BTreeMap::new(),
+            recent_open: false,
+            cands: vec![],
+            pick: 0,
+            last_query: String::new(),
+            _subs: subs,
             open_detail: None,
             rejecting: None,
             confirm_remove: None,
             note: None,
             bg: Arc::default(),
             reject_reason: input(cx, "拒否の理由（任意）"),
-            add_name: input(cx, "name@marketplace（plugin の名前）"),
+            add_name,
             mkt_source: input(cx, "owner/repo・git の URL・手元のパス"),
             gw: None,
             gw_read: None,
@@ -177,6 +201,8 @@ impl PluginsEditor {
             && let Some(root) = root_of(&p.dir)
         {
             self.moves = mg::candidates(&root, &p.dir, self.level);
+            let cat = Catalog::load(&root).unwrap_or_default();
+            self.cands = source::visible_candidates(&root, &p.dir, &cat, self.level);
             let keys: Vec<String> = self.moves.iter().map(|c| c.key.clone()).collect();
             self.move_pick.retain(|k| keys.contains(k));
         }
@@ -224,6 +250,12 @@ impl PluginsEditor {
                 }
             })
             .collect();
+        let store: Vec<String> = source::marketplaces_in(&ccc2_board::plugins::store_dir(&root))
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
+        let used: Vec<String> = self.rows.iter().map(|r| r.u.id.clone()).collect();
+        self.tree = plugin_tree::build(&store, &cat, &used, &self.requests, self.level);
     }
 
     fn ok(&mut self, s: impl Into<String>) {
@@ -365,8 +397,11 @@ impl PluginsEditor {
     }
 
     /// 「入れる」: 確認（依頼）を作る。承認は同じ欄で行う。
-    fn add(&mut self, cx: &mut Context<Self>) {
-        let key = self.add_name.read(cx).text().trim().to_string();
+    fn add_key(&mut self, key: String, cx: &mut Context<Self>) {
+        let key = key.trim().to_string();
+        if key.is_empty() {
+            return;
+        }
         let Some(paths) = self.paths.clone() else {
             return;
         };
@@ -754,10 +789,35 @@ impl PluginsEditor {
                 }
             }
             "move" => self.migrate(cx),
+            "search" => self.add_name.update(cx, |t, cx| t.set_text(rest, cx)),
+            "search-down" => self.search_step(true, cx),
+            "search-up" => self.search_step(false, cx),
+            "search-enter" => {
+                let q = self.add_name.read(cx).text();
+                self.search_enter(q, cx);
+            }
+            "mkt" => {
+                let k = rest.trim().to_string();
+                let now = self
+                    .tree
+                    .iter()
+                    .find(|g| g.name == k)
+                    .is_some_and(|g| self.is_mkt_open(g));
+                self.mkt_open.insert(k, !now);
+            }
+            "item" => {
+                let k = rest.trim().to_string();
+                let now = self
+                    .tree
+                    .iter()
+                    .flat_map(|g| &g.items)
+                    .find(|i| i.key == k)
+                    .is_some_and(|i| self.is_item_open(i));
+                self.item_open.insert(k, !now);
+            }
+            "recent" => self.recent_open = !self.recent_open,
             "add" => {
-                self.add_name
-                    .update(cx, |t, cx| t.set_text(rest.trim(), cx));
-                self.add(cx);
+                self.add_key(rest.trim().to_string(), cx);
             }
             _ => eprintln!("ccc2: unknown plugins command: {arg}"),
         }
@@ -787,6 +847,19 @@ impl GwOp {
             GwOp::Consent => "同意を始められません",
             GwOp::Forget => "認証をやり直せません",
         }
+    }
+}
+
+/// 台帳の plugin の中身（本体の場所・最初に追加したアカウント・skill・hooks・同梱の MCP など）。
+fn entry_detail(e: &CatalogEntry) -> String {
+    match inspect(&e.path) {
+        Ok(c) => format!(
+            "- 本体: {}\n- 最初に追加したアカウント: {}\n{}",
+            e.path.display(),
+            e.first_account,
+            c.markdown()
+        ),
+        Err(err) => err,
     }
 }
 
@@ -939,32 +1012,10 @@ impl PluginsEditor {
             .into_any_element()
     }
 
+    /// 使っている plugin の設定（出す先・同梱の MCP・レベル・中身・解除）。名前と束に入らない理由は見出しの行に出す。
     fn plugin_row(&self, i: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let id = row.u.id.clone();
-        let mut r =
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .bg(theme::card())
-                .child(div().flex_1().min_w_0().font_family(theme::mono()).child(
-                    match &row.entry {
-                        Some(e) => format!("{}  {}", id, e.version),
-                        None => id.clone(),
-                    },
-                ));
-        if let Some(why) = &row.reason {
-            r = r.child(
-                div()
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child(why.clone()),
-            );
-        }
+        let mut r = div().flex().flex_wrap().items_center().gap_2();
         // 出す先（両方 → Main → Epic Agent の順に替える）
         let to = row.u.to;
         let a = id.clone();
@@ -1106,16 +1157,7 @@ impl PluginsEditor {
         if let Some(e) = &row.entry
             && self.open_detail.as_deref() == Some(format!("plugin:{id}").as_str())
         {
-            let text = match inspect(&e.path) {
-                Ok(c) => format!(
-                    "- 本体: {}\n- 最初に追加したアカウント: {}\n{}",
-                    e.path.display(),
-                    e.first_account,
-                    c.markdown()
-                ),
-                Err(err) => err,
-            };
-            col = col.child(detail_box(&text));
+            col = col.child(detail_box(&entry_detail(e)));
         }
         col.into_any_element()
     }
@@ -1173,48 +1215,10 @@ impl PluginsEditor {
                 }
                 if st.servers.is_empty() {
                     out.push(hint("（中継するサーバーはありません）"));
-                }
-                let account = self.account.clone();
-                let mut last_plugin: Option<&str> = None;
-                for (i, s) in st.servers.iter().enumerate() {
-                    let siblings: Vec<String> = st
-                        .servers
-                        .iter()
-                        .filter(|x| x.plugin == s.plugin)
-                        .map(|x| x.key().label())
-                        .collect();
-                    // 同じ plugin のサーバーが 2 つ以上なら、先頭に plugin のすべての知らせの入り切り
-                    if last_plugin != Some(s.plugin.as_str()) && siblings.len() > 1 {
-                        let all = format!("{}/*", s.plugin);
-                        let quiet_all =
-                            account.as_ref().is_some_and(|a| a.mcp_quiet.contains(&all));
-                        let sib = siblings.clone();
-                        out.push(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().text_xs().text_color(theme::dim()).child(format!(
-                                    "{} のすべて（{}）",
-                                    s.plugin,
-                                    siblings.len()
-                                )))
-                                .child(toggle(
-                                    &format!("pl-gw-quiet-all-{i}"),
-                                    "同意の知らせ",
-                                    !quiet_all,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.toggle_quiet(all.clone(), sib.clone(), cx)
-                                    }),
-                                ))
-                                .into_any_element(),
-                        );
-                    }
-                    last_plugin = Some(s.plugin.as_str());
-                    let quiet = account
-                        .as_ref()
-                        .is_some_and(|a| a.mcp_quiet_for(&s.plugin, &s.server));
-                    out.push(self.gw_row(i, s, quiet, siblings, cx));
+                } else {
+                    out.push(hint(
+                        "サーバーごとの状態・同意・共有・同意の知らせは、上の marketplace の中のその plugin を開くと出ます（plugin に属さないものは「plugin に属さない MCP」）。",
+                    ));
                 }
                 if st.servers.iter().any(|s| s.auth.needs_human() || s.quiet) {
                     out.push(hint(
@@ -1227,26 +1231,6 @@ impl PluginsEditor {
                     ));
                 }
             }
-        }
-        if let Some(url) = self.consent_url.lock().unwrap().clone() {
-            out.push(hint(
-                "ブラウザが開かないときは、次の URL を開いて同意し、戻った先の URL（つながらない画面になっても、アドレスの欄の URL）を下の欄に貼り付けて「送信」を押してください。",
-            ));
-            out.push(detail_box(&url));
-            out.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(360.)).child(self.finish_url.clone()))
-                    .child(button(
-                        "pl-gw-finish",
-                        "送信",
-                        theme::accent(),
-                        cx.listener(|this, _, _, cx| this.finish_consent(cx)),
-                    ))
-                    .into_any_element(),
-            );
         }
         out
     }
@@ -1452,6 +1436,7 @@ impl PluginsEditor {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .truncate()
                     .text_xs()
                     .text_color(theme::dim())
                     .child(s.host.clone()),
@@ -1525,6 +1510,567 @@ impl PluginsEditor {
     }
 }
 
+/// 開閉の印。
+fn caret(open: bool) -> &'static str {
+    if open { "▾" } else { "▸" }
+}
+
+impl PluginsEditor {
+    /// 「名前で探して追加」で Enter: 選んでいる候補の確認を出す（候補が無ければ打った文字のまま）。
+    fn search_enter(&mut self, query: String, cx: &mut Context<Self>) {
+        let hits = plugin_search::filter(&self.cands, &query);
+        let key = if query.trim().is_empty() {
+            return;
+        } else {
+            match hits.get(self.pick.min(hits.len().saturating_sub(1))) {
+                Some(&i) => self.cands[i].key(),
+                None => query,
+            }
+        };
+        self.pick = 0;
+        self.add_key(key, cx);
+    }
+
+    fn search_step(&mut self, down: bool, cx: &mut Context<Self>) {
+        let q = self.add_name.read(cx).text();
+        let n = plugin_search::filter(&self.cands, &q)
+            .len()
+            .min(SEARCH_SHOWN);
+        self.pick = plugin_search::step(self.pick, n, down);
+        cx.notify();
+    }
+
+    /// marketplace を開いているか（押して変えていなければ、使っているか申請中の plugin を含むときに開く）。
+    fn is_mkt_open(&self, g: &Group) -> bool {
+        self.mkt_open
+            .get(&g.name)
+            .copied()
+            .unwrap_or_else(|| g.open_by_default())
+    }
+
+    /// plugin の設定を開いているか（既定は、申請中か同意待ちの MCP があるときだけ開く）。
+    fn is_item_open(&self, it: &Item) -> bool {
+        self.item_open.get(&it.key).copied().unwrap_or_else(|| {
+            it.request.is_some()
+                || self
+                    .servers_of(&it.name)
+                    .iter()
+                    .any(|(_, s)| s.auth.needs_human() && !s.quiet)
+        })
+    }
+
+    /// その plugin の gateway のサーバー（`gw/status.json` の並びの添え字つき）。
+    fn servers_of(&self, plugin: &str) -> Vec<(usize, &ServerStatus)> {
+        self.gw
+            .as_ref()
+            .map(|st| {
+                st.servers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.plugin == plugin)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// サーバーの行（同じ plugin のサーバーが 2 つ以上なら、先頭に plugin のすべての「同意の知らせ」の入り切り）。
+    fn server_rows(
+        &self,
+        list: &[(usize, &ServerStatus)],
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let account = self.account.clone();
+        let mut out = vec![];
+        let mut last_plugin: Option<&str> = None;
+        for (i, s) in list {
+            let siblings: Vec<String> = list
+                .iter()
+                .filter(|(_, x)| x.plugin == s.plugin)
+                .map(|(_, x)| x.key().label())
+                .collect();
+            if last_plugin != Some(s.plugin.as_str()) && siblings.len() > 1 {
+                let all = format!("{}/*", s.plugin);
+                let quiet_all = account.as_ref().is_some_and(|a| a.mcp_quiet.contains(&all));
+                let sib = siblings.clone();
+                out.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_xs().text_color(theme::dim()).child(format!(
+                            "{} のすべて（{}）",
+                            s.plugin,
+                            siblings.len()
+                        )))
+                        .child(toggle(
+                            &format!("pl-gw-quiet-all-{i}"),
+                            "同意の知らせ",
+                            !quiet_all,
+                            cx.listener(move |this, _, _, cx| {
+                                this.toggle_quiet(all.clone(), sib.clone(), cx)
+                            }),
+                        ))
+                        .into_any_element(),
+                );
+            }
+            last_plugin = Some(s.plugin.as_str());
+            let quiet = account
+                .as_ref()
+                .is_some_and(|a| a.mcp_quiet_for(&s.plugin, &s.server));
+            out.push(self.gw_row(*i, s, quiet, siblings, cx));
+        }
+        out
+    }
+
+    /// 【要対応】の帯の中身（申請・起動し直しの確認・同意待ちの MCP・同意の URL の貼り戻し・読めないときの理由）。
+    fn attention(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = vec![];
+        if let Some(e) = &self.load_error {
+            out.push(
+                div()
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child(format!("依頼を読めません: {e}"))
+                    .into_any_element(),
+            );
+        }
+        if !self.requests.is_empty() {
+            out.push(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("確認待ち・作業中（{}）", self.requests.len()))
+                    .into_any_element(),
+            );
+        }
+        for r in self.requests.clone() {
+            out.push(self.request_card(&r, cx));
+        }
+        for r in self.restart.clone() {
+            out.push(self.restart_card(&r, cx));
+        }
+        if let Some(st) = &self.gw {
+            for (i, s) in st.servers.iter().enumerate() {
+                if !(s.auth.needs_human() && !s.quiet) {
+                    continue;
+                }
+                let l = s.key().label();
+                out.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_2()
+                        .rounded_md()
+                        .bg(theme::warn_bg())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(format!("MCP {l} が同意を待っています")),
+                        )
+                        .child(button(
+                            &format!("pl-att-consent-{i}"),
+                            "ブラウザで同意する",
+                            theme::accent(),
+                            cx.listener(move |this, _, _, cx| {
+                                this.gw_op(GwOp::Consent, l.clone(), cx)
+                            }),
+                        ))
+                        .into_any_element(),
+                );
+            }
+        }
+        if let Some(url) = self.consent_url.lock().unwrap().clone() {
+            out.push(hint(
+                "ブラウザが開かないときは、次の URL を開いて同意し、戻った先の URL（つながらない画面になっても、アドレスの欄の URL）を下の欄に貼り付けて「送信」を押してください。",
+            ));
+            out.push(detail_box(&url));
+            out.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(360.)).child(self.finish_url.clone()))
+                    .child(button(
+                        "pl-gw-finish",
+                        "送信",
+                        theme::accent(),
+                        cx.listener(|this, _, _, cx| this.finish_consent(cx)),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// marketplace > plugin の並び。
+    fn tree_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = vec![
+            div()
+                .mt_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("marketplace（{}）", self.tree.len()))
+                .into_any_element(),
+            hint(
+                "追加済みの marketplace と、その中で使っている plugin（●）・申請中のもの（◐）・登録一覧にあるが使っていないもの（○）です。plugin の行を押すと、その plugin の設定（出す先・同梱の MCP・レベル・MCP の状態など）が開きます。",
+            ),
+        ];
+        if self.tree.is_empty() {
+            out.push(hint("（なし）"));
+        }
+        for (gi, g) in self.tree.iter().enumerate() {
+            let open = self.is_mkt_open(g);
+            let others = g.items.len()
+                - g.items
+                    .iter()
+                    .filter(|i| i.used.is_some() || i.request.is_some())
+                    .count();
+            let name = g.name.clone();
+            let mut head = div()
+                .id(("pl-mkt", gi))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme::card())
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let now = this
+                        .tree
+                        .iter()
+                        .find(|g| g.name == name)
+                        .is_some_and(|g| this.is_mkt_open(g));
+                    this.mkt_open.insert(name.clone(), !now);
+                    cx.notify();
+                }))
+                .child(div().w(px(12.)).child(caret(open)))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_family(theme::mono())
+                        .child(g.name.clone()),
+                );
+            head = head.child(if g.in_store {
+                chip("store に追加済み", theme::dim())
+            } else {
+                chip("store にない", theme::dim())
+            });
+            head = head.child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child(format!("使用中 {}・ほか {}", g.used(), others)),
+            );
+            if g.requested() > 0 {
+                head = head.child(chip(&format!("確認待ち {}", g.requested()), theme::warn()));
+            }
+            out.push(head.into_any_element());
+            if !open {
+                continue;
+            }
+            let mut body = div().flex().flex_col().gap_1().pl_4();
+            if g.items.is_empty() {
+                body = body.child(hint("（使っている・登録している plugin はありません。下の「名前で探して追加」から追加できます）"));
+            }
+            for it in &g.items {
+                body = body.child(self.item_view(it, cx));
+            }
+            out.push(body.into_any_element());
+        }
+        out
+    }
+
+    /// plugin 1 つ（見出しの行と、開いたときの設定）。
+    fn item_view(&self, it: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.is_item_open(it);
+        let row = it.used.and_then(|i| self.rows.get(i).map(|r| (i, r)));
+        let servers = self.servers_of(&it.name);
+        let key = it.key.clone();
+        let mark = match (&row, &it.request) {
+            (Some(_), _) => "●",
+            (None, Some(_)) => "◐",
+            (None, None) => "○",
+        };
+        let mut head = div()
+            .id(gpui::SharedString::from(format!("pl-item-{}", it.key)))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme::card())
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let now = this
+                    .tree
+                    .iter()
+                    .flat_map(|g| &g.items)
+                    .find(|i| i.key == key)
+                    .is_some_and(|i| this.is_item_open(i));
+                this.item_open.insert(key.clone(), !now);
+                cx.notify();
+            }))
+            .child(div().w(px(12.)).child(caret(open)))
+            .child(div().child(mark))
+            .child(div().font_family(theme::mono()).child(it.name.clone()));
+        if !it.version.is_empty() {
+            head = head.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child(it.version.clone()),
+            );
+        }
+        if let Some((_, r)) = &row {
+            head = head.child(chip(&format!("出す先: {}", r.u.to.label()), theme::dim()));
+            if let Some(why) = &r.reason {
+                head = head.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::danger())
+                        .child(why.clone()),
+                );
+            }
+        }
+        if let Some(b) = &it.request {
+            head = head.child(chip(&b.text(), theme::warn()));
+        }
+        if !servers.is_empty() {
+            let waiting = servers.iter().filter(|(_, s)| s.auth.needs_human()).count();
+            head = head.child(chip(&format!("MCP {}", servers.len()), theme::dim()));
+            if waiting > 0 {
+                head = head.child(chip(&format!("同意待ち {waiting}"), theme::warn()));
+            }
+        }
+        if row.is_none() && it.request.is_none() && it.in_catalog {
+            let k = it.key.clone();
+            head = head.child(div().flex_1()).child(button(
+                &format!("pl-item-add-{}", it.key),
+                "確認して追加",
+                theme::accent(),
+                cx.listener(move |this, _, _, cx| this.add_key(k.clone(), cx)),
+            ));
+        }
+        let mut col = div().flex().flex_col().gap_1().child(head);
+        if !open {
+            return col.into_any_element();
+        }
+        let mut body = div().flex().flex_col().gap_1().pl_6();
+        match &row {
+            Some((i, r)) => body = body.child(self.plugin_row(*i, r, cx)),
+            None => {
+                if let Some(b) = &it.request {
+                    body = body.child(hint(&format!(
+                        "{} は上の【要対応】で承認・拒否できます。",
+                        b.label
+                    )));
+                }
+                if let Some(e) = self.catalog_entry(&it.key) {
+                    let k = format!("plugin:{}", it.key);
+                    let shown = self.open_detail.as_deref() == Some(k.as_str());
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(chip(
+                                &format!("レベル {}", e.level.label()),
+                                theme::violet(),
+                            ))
+                            .child(button(
+                                &format!("pl-item-show-{}", it.key),
+                                if shown {
+                                    "中身を閉じる"
+                                } else {
+                                    "中身"
+                                },
+                                theme::dim(),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_detail =
+                                        if this.open_detail.as_deref() == Some(k.as_str()) {
+                                            None
+                                        } else {
+                                            Some(k.clone())
+                                        };
+                                    cx.notify();
+                                }),
+                            )),
+                    );
+                    if shown {
+                        body = body.child(detail_box(&entry_detail(&e)));
+                    }
+                }
+            }
+        }
+        if !servers.is_empty() {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child("MCP（gateway）"),
+            );
+            body = body.children(self.server_rows(&servers, cx));
+        }
+        col = col.child(body);
+        col.into_any_element()
+    }
+
+    /// 台帳の 1 件（並びを作ったときに読んだもの。無ければ読み直す）。
+    fn catalog_entry(&self, key: &str) -> Option<CatalogEntry> {
+        let root = root_of(&self.paths.as_ref()?.dir)?;
+        Catalog::load(&root).ok()?.plugins.get(key).cloned()
+    }
+
+    /// 「plugin に属さない MCP」（profile/mcp.json の分など。並びのどの plugin にも当たらないサーバー）。
+    fn orphan_servers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(st) = &self.gw else {
+            return vec![];
+        };
+        let names: std::collections::BTreeSet<&str> = self
+            .tree
+            .iter()
+            .flat_map(|g| &g.items)
+            .map(|i| i.name.as_str())
+            .collect();
+        let list: Vec<(usize, &ServerStatus)> = st
+            .servers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !names.contains(s.plugin.as_str()))
+            .collect();
+        if list.is_empty() {
+            return vec![];
+        }
+        let mut out = vec![
+            div()
+                .mt_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("plugin に属さない MCP（{}）", list.len()))
+                .into_any_element(),
+            hint("profile/mcp.json のサーバーなど、上の plugin のどれにも入らないものです。"),
+        ];
+        out.extend(self.server_rows(&list, cx));
+        out
+    }
+
+    /// 「名前で探して追加」（打つたびに絞る。↑↓ で選び ↩ で確認へ）。
+    fn search_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let q = self.add_name.read(cx).text();
+        let hits = plugin_search::filter(&self.cands, &q);
+        let terms = plugin_search::terms(&q);
+        let mut out = vec![
+            div()
+                .mt_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("名前で探して追加")
+                .into_any_element(),
+            hint(
+                "登録一覧・このアカウントの claude に入っているもの・store の marketplace の一覧から、名前・説明・marketplace の一部で探します（打つたびに絞ります）。↑↓ で選び、↩ か「確認して追加」で確認を出します。中身を見てから承認します。",
+            ),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .on_action(cx.listener(|this, _: &Up, _, cx| this.search_step(false, cx)))
+                .on_action(cx.listener(|this, _: &Down, _, cx| this.search_step(true, cx)))
+                .child(div().w(px(420.)).child(self.add_name.clone()))
+                .child(button(
+                    "pl-add",
+                    "確認して追加",
+                    theme::accent(),
+                    cx.listener(|this, _, _, cx| {
+                        let q = this.add_name.read(cx).text();
+                        this.search_enter(q, cx)
+                    }),
+                ))
+                .into_any_element(),
+        ];
+        if q.trim().is_empty() {
+            return out;
+        }
+        if hits.is_empty() {
+            out.push(hint("（一致する候補はありません。name@marketplace の形で打てば、そのまま確認を出せます）"));
+            return out;
+        }
+        let pick = self.pick.min(hits.len().min(SEARCH_SHOWN) - 1);
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .w(px(560.))
+            .rounded_md()
+            .border_1()
+            .border_color(theme::border());
+        for (n, &i) in hits.iter().take(SEARCH_SHOWN).enumerate() {
+            let c = &self.cands[i];
+            let key = c.key();
+            let mut name = div().flex().font_family(theme::mono());
+            for (t, hit) in plugin_search::spans(&c.name, &terms) {
+                name = name.child(if hit {
+                    div()
+                        .text_color(theme::accent())
+                        .font_weight(FontWeight::BOLD)
+                        .child(t)
+                } else {
+                    div().child(t)
+                });
+            }
+            let mut mkt = div().flex().text_xs().text_color(theme::dim()).child("@");
+            for (t, hit) in plugin_search::spans(&c.marketplace, &terms) {
+                mkt = mkt.child(if hit {
+                    div()
+                        .text_color(theme::accent())
+                        .font_weight(FontWeight::BOLD)
+                        .child(t)
+                } else {
+                    div().child(t)
+                });
+            }
+            let k = key.clone();
+            list = list.child(
+                div()
+                    .id(gpui::SharedString::from(format!("pl-cand-{key}")))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .when(n == pick, |d| d.bg(theme::selection()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.add_key(k.clone(), cx)))
+                    .child(div().w(px(12.)).child(if n == pick { "›" } else { " " }))
+                    .child(name)
+                    .child(mkt)
+                    .child(chip(c.from.label(), theme::dim()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme::dim())
+                            .child(c.description.clone()),
+                    ),
+            );
+        }
+        out.push(list.into_any_element());
+        if hits.len() > SEARCH_SHOWN {
+            out.push(hint(&format!(
+                "ほか {} 件（もう少し打つと絞れます）",
+                hits.len() - SEARCH_SHOWN
+            )));
+        }
+        out
+    }
+}
+
+/// 「名前で探して追加」で並べる候補の数の上限
+const SEARCH_SHOWN: usize = 8;
+
 impl Render for PluginsEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = self
@@ -1541,10 +2087,7 @@ impl Render for PluginsEditor {
                 self.level.label()
             )))
             .child(hint(
-                "Main session に「X の plugin を追加して・削除して・一覧を見せて」と頼むと、ここに確認が出ます。承認すると ccc2 が追加し、プラグイン構成を再生成します。",
-            ))
-            .child(hint(
-                "いつ効くか: Epic Agent には次に起動するときから、動いている Main session には起動し直すと効きます（済んだ後に聞きます）。同梱の MCP は、下の「MCP（gateway）」で gateway を使うと ccc2 が中継します。",
+                "Main session に「X の plugin を追加して・削除して・一覧を見せて」と頼むと、上の【要対応】に確認が出ます。承認すると ccc2 が追加し、プラグイン構成を再生成します。Epic Agent には次に起動するときから、動いている Main session には起動し直すと効きます（済んだ後に聞きます）。",
             ))
             .when_some(self.note.clone(), |d, (ok, s)| {
                 d.child(
@@ -1554,79 +2097,31 @@ impl Render for PluginsEditor {
                         .child(s),
                 )
             });
-        for r in self.restart.clone() {
-            body = body.child(self.restart_card(&r, cx));
-        }
-        body = body.child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child(
-            match self.load_error {
-                Some(_) => "確認待ち・作業中（読めません）".to_string(),
-                None => format!("確認待ち・作業中（{}）", self.requests.len()),
-            },
-        ));
-        if let Some(e) = &self.load_error {
+        // 【要対応】（該当があるときだけ・一番上）
+        let att = self.attention(cx);
+        if !att.is_empty() {
             body = body.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child(format!("依頼を読めません: {e}")),
-            );
-        } else if self.requests.is_empty() {
-            body = body.child(hint("（なし）"));
-        }
-        for r in self.requests.clone() {
-            body = body.child(self.request_card(&r, cx));
-        }
-        body = body.child(
-            div()
-                .mt_2()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("使っている plugin（{}）", self.rows.len())),
-        );
-        if self.rows.is_empty() {
-            body = body.child(hint("（なし）"));
-        }
-        for (i, row) in self.rows.clone().iter().enumerate() {
-            body = body.child(self.plugin_row(i, row, cx));
-        }
-        if !self.recent.is_empty() {
-            body = body.child(
-                div()
-                    .mt_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("最近の依頼"),
-            );
-            for r in &self.recent {
-                body = body.child(hint(&format!(
-                    "{} {} を{}: {}{}",
-                    r.label(),
-                    r.plugin,
-                    r.op.label(),
-                    r.state.label(),
-                    if r.result.is_empty() {
-                        String::new()
-                    } else {
-                        format!("（{}）", r.result)
-                    }
-                )));
-            }
-        }
-        body.child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("プラグインを追加"))
-            .child(hint(
-                "手元にある候補（ccc2 の登録一覧・このアカウントの claude に入っているもの・store の marketplace）から選びます。「確認して追加」を押すと確認が出るので、中身を見てから承認します。",
-            ))
-            .child(
                 div()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap_2()
-                    .child(div().w(px(360.)).child(self.add_name.clone()))
-                    .child(button(
-                        "pl-add",
-                        "確認して追加",
-                        theme::accent(),
-                        cx.listener(|this, _, _, cx| this.add(cx)),
-                    )),
-            )
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::warn())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::warn())
+                            .child("【要対応】"),
+                    )
+                    .children(att),
+            );
+        } else {
+            body = body.child(hint("確認待ち・作業中の申請はありません。"));
+        }
+        body = body.children(self.tree_section(cx));
+        body = body
             .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("marketplace を追加"))
             .child(hint(
                 "store（~/.ccc2/plugins/store）に marketplace を追加します。押したときだけネットワークを使います（claude plugin marketplace add）。",
@@ -1643,10 +2138,57 @@ impl Render for PluginsEditor {
                         theme::accent(),
                         cx.listener(|this, _, _, cx| this.add_marketplace(cx)),
                     )),
-            )
-            .children(self.migrate_section(cx))
+            );
+        body = body.children(self.search_section(cx));
+        body = body.children(self.orphan_servers(cx));
+        body = body.child(
+            div()
+                .mt_4()
+                .pt_2()
+                .border_t_1()
+                .border_color(theme::border())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("アカウント全体の設定"),
+        );
+        body = body
             .children(self.gateway_section(cx))
             .children(self.connectors_section(cx))
+            .children(self.migrate_section(cx));
+        if !self.recent.is_empty() {
+            let open = self.recent_open;
+            body = body.child(
+                div()
+                    .id("pl-recent")
+                    .mt_2()
+                    .flex()
+                    .gap_2()
+                    .cursor_pointer()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.recent_open = !this.recent_open;
+                        cx.notify();
+                    }))
+                    .child(caret(open))
+                    .child(format!("最近の依頼（{}）", self.recent.len())),
+            );
+            if open {
+                for r in &self.recent {
+                    body = body.child(hint(&format!(
+                        "{} {} を{}: {}{}",
+                        r.label(),
+                        r.plugin,
+                        r.op.label(),
+                        r.state.label(),
+                        if r.result.is_empty() {
+                            String::new()
+                        } else {
+                            format!("（{}）", r.result)
+                        }
+                    )));
+                }
+            }
+        }
+        body
     }
 }
 

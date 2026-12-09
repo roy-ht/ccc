@@ -13,8 +13,47 @@ ccc2 がアカウントごとに Claude Code の plugin を入れ・外し、Mai
 5. 済むと欄に「動いている Main session を起動し直しますか？」が出る（D9）。「いま起動し直す」か「次の起動から」を選ぶ。
    Epic Agent は次に起動するときから効く
 
-解除（`plugin_remove_request`）も同じ流れ。人間は欄から直接「解除」「出す先」「同梱の MCP」（トグルスイッチ）「レベル」を変えられ、
-「プラグインを追加」に `name@marketplace` を書いて「確認して追加」で確認を出すこともできる。
+解除（`plugin_remove_request`）も同じ流れ。
+
+## 設定 → plugin の画面の構成（Epic #241）
+
+```text
+plugin（アカウント: デモ・レベル B）
+┌【要対応】（該当があるときだけ）──────────────────────────────┐
+│ 確認待ち・作業中（1）                                              │
+│ P2 acme-slides@acme-market を追加   [中身] [承認] [拒否]            │
+│ P1 を済ませました。起動し直しますか？ [いま起動し直す] [次の起動から] │
+│ MCP acme-wiki/acme-wiki-read が同意を待っています [ブラウザで同意する] │
+│ （読めないとき）依頼を読めません: 〈理由〉                          │
+└────────────────────────────────────────┘
+marketplace（3）
+▾ acme-market  [store に追加済み]  使用中 2・ほか 1        [確認待ち 1]
+   ▾ ● acme-wiki 1.2.0 [出す先: 両方] [MCP 2] [同意待ち 1]
+       [出す先] [同梱の MCP] [レベル B] [中身] [解除]
+       MCP（gateway）: サーバーごとの状態・共有・同意の知らせ・つなぎ直す・同意
+   ▸ ◐ acme-slides [P2 追加の確認待ち]
+   ▸ ○ acme-draw 1.2.0                               [確認して追加]
+▸ demo-market  [store にない]  使用中 1・ほか 0
+marketplace を追加: [owner/repo・URL・パス] [追加]
+名前で探して追加: [acme s            ] [確認して追加]
+   acme-notes @acme-market   （打つたびに絞る。一致した所を強調）
+ › acme-search @acme-market  （↑↓ で選び ↩ で確認へ）
+plugin に属さない MCP（profile/mcp.json の分など）
+アカウント全体の設定: MCP（gateway）の入り切り・起動 / claude.ai のコネクタ / /plugin で追加した plugin を移す
+▸ 最近の依頼（たたんである）
+```
+（名前はすべて架空）
+
+- marketplace: store に追加済みのもの（`store/plugins/known_marketplaces.json`）と、使っている・登録一覧にある・申請中の plugin の marketplace。
+  使っているか申請中の plugin を含むものは開いて出す
+- plugin: ● 使っている・◐ 申請中・○ 登録一覧にあるが使っていない（レベルで出せないものは並べない）。
+  store の marketplace の全 plugin は並べず、「名前で探して追加」に任せる。行を押すとその plugin の設定が開く（申請中・同意待ちのものは初めから開く）
+- 申請は【要対応】で承認・拒否し、plugin の行にはバッジを付ける
+- 「名前で探して追加」: 候補は登録一覧・アカウントの claude・store の marketplace の一覧（`source::visible_candidates`。ネットワークは使わない）。
+  空白で区切った語がすべて、名前・説明・marketplace のどこかに含まれるものを残す（大文字小文字は問わない）。
+  並びは名前の先頭に一致 → 名前に一致 → marketplace に一致 → 説明だけに一致。上位 8 件を出す。
+  候補に無い文字のまま ↩ を押すと、その文字（`name@marketplace`）で確認を出す
+- 並びと絞り込みは画面から切り離した関数（`ui/plugin_tree.rs`・`ui/plugin_search.rs`）で、試験がある
 
 ## 置き場所
 
@@ -72,7 +111,10 @@ ccc2 がアカウントごとに Claude Code の plugin を入れ・外し、Mai
 
 - 単体の試験: `cargo test -p ccc2-board plugins`・`cargo test -p ccc2-mcp plugins`・`cargo test -p ccc2 --bin ccc2 plugin`
 - 本物の claude で写しを確かめる: `docs/ccc2-plugin-claude-trial.md` の 9 章（偽の API・偽の MCP。127.0.0.1 だけ）
-- 画面: `CCC2_DEV_CMD` の `settings` → `settings-section plugins` → `settings-plugins detail P1` / `approve P1` / `restart-later P1` / `add <name@marketplace>`、
+- 画面: **必ず `CCC2_SECRETS=memory`**（Keychain に触れない。付けないと起動のたびにパスワードの窓が出る）と `CCC2_RUNTIME_BIN`・`CCC2_MCP_BIN`・`CCC2_CLAUDE_BIN=/usr/bin/false`、
+  架空の `CCC2_HOME` で動かし、アカウントは開かない（アカウントを開いていなくても `settings-*` の命令は設定の窓に届く）。
+  `CCC2_DEV_CMD` の `settings <ID>` → `settings-section plugins` → `settings-plugins detail P1` / `approve P1` / `restart-later P1` / `add <name@marketplace>`、
+  `search <語>`・`search-down`・`search-up`・`search-enter`（名前で探して追加）/ `mkt <marketplace>`・`item <name@marketplace>`（開く・閉じる）/ `recent`（最近の依頼）、
   段階 ③ の `move-pick <name@marketplace>` / `move`（移す）/ `mcp-share <plugin>/<サーバー>`（stdio の共有）/ `connectors-toggle`（claude.ai のコネクタ）
 
 ## まだ無いもの
