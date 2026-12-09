@@ -35,6 +35,8 @@ pub mod stop;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_auto_resume;
+#[cfg(test)]
 mod tests_reopen;
 #[cfg(test)]
 mod tests_resync;

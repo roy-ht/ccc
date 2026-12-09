@@ -469,11 +469,16 @@ impl Orchestrator {
                 // 確認待ち（完了を報告した）の Epic も、Main session が閉じるまでエージェントを動かしておく
                 EpicState::Running | EpicState::NeedsDecision | EpicState::Reported => {
                     if !live && let Some(a) = &agent {
-                        // 終わり方（エージェントだけが終わった・実行基盤ごと止まった）で失敗の理由の文を分ける
-                        let why = runtime::agent_end_failure(a.exit.as_ref());
-                        self.log(format!("Epic #{}: {why}", t.id));
-                        self.check(self.board.set_epic_state(t.id, EpicState::Failed));
-                        self.post(ccc_msg(Some(t.id), MessageKind::Failure, why).notify(true));
+                        // 実行基盤ごと止まったなら 1 回だけ自動で起こし直す。ほかは終わり方で失敗の理由の文を分ける
+                        match runtime::settle_gone_epic(&self.board, &t, a.exit.as_ref()) {
+                            Ok(runtime::GoneOutcome::AutoResumed(body)) => {
+                                self.log(format!("Epic #{}: {body}", t.id));
+                            }
+                            Ok(runtime::GoneOutcome::Failed(why)) => {
+                                self.log(format!("Epic #{}: {why}", t.id));
+                            }
+                            Err(e) => self.log(format!("Task Board に書けません: {e}")),
+                        }
                     }
                 }
                 EpicState::Cancelled => {

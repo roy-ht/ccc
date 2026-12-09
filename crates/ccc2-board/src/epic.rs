@@ -518,6 +518,29 @@ impl Board {
         Ok(())
     }
 
+    /// 実行基盤ごと止まって Epic Agent が終わった、動いていた Epic を、ccc2 が自動で起こし直す
+    /// （docs/ccc2-runtime-missed.md 6 章）。待機に戻し、自動で起こし直した回数を 1 つ増やし、
+    /// 起こし直した Epic Agent に止まった箇所を調べさせる説明（`retry_brief`）を残す。
+    /// 起動は ccc2 の見張りが、同時に動かせる数と優先度を守って行う（溢れたら待機のまま待つ）。
+    /// Task・完了条件・成果の積み上げはそのまま（終わった Epic のやり直しとは違い、続きから動かす）。
+    /// 起こし直せないとき（`auto_resume_blocker`）はエラーで理由を返し、何も変えない。
+    pub fn auto_resume_epic(&self, id: i64, why: &str) -> Result<Epic> {
+        let e = self.get_epic(id)?;
+        if let Some(no) = auto_resume_blocker(&e) {
+            return Err(Error::Invalid(no));
+        }
+        let brief = format!(
+            "この Epic は、実行基盤ごと止まったため（{why}）、ccc2 が自動で起こし直しました（自動の起こし直しは 1 回だけ）。"
+        );
+        self.conn.execute(
+            "UPDATE epics SET state = 'pending', agent = NULL, auto_resumed = auto_resumed + 1,
+                    retry_brief = ?2, updated_at = ?3
+             WHERE id = ?1",
+            params![id, brief, now_ms()],
+        )?;
+        self.get_epic(id)
+    }
+
     /// 依存がすべて完了している待機中の Epic（優先度の高い順、同じなら番号順）。
     pub fn ready_epics(&self) -> Result<Vec<Epic>> {
         let all = self.list_epics()?;
@@ -578,6 +601,31 @@ pub(crate) fn restart_blocker(e: &Epic) -> Option<String> {
         ));
     }
     None
+}
+
+/// 自動で起こし直せる回数（Epic ごと）。2 回目に止まったときは、今までどおり失敗にする
+/// （エージェント自身の不具合で落ちたものを起こし直し続けないため）。
+pub const AUTO_RESUME_LIMIT: i64 = 1;
+
+/// 実行基盤ごと止まった Epic を、自動で起こし直せない理由。起こし直せるなら None。
+/// 起こし直すのは、動いていた（実行中・要判断の）Epic で、まだ上限まで起こし直しておらず、
+/// 作業ディレクトリ（worktree）が残っているものだけ（`restart_blocker` と同じ判断）。
+pub fn auto_resume_blocker(e: &Epic) -> Option<String> {
+    if !matches!(e.state, EpicState::Running | EpicState::NeedsDecision) {
+        return Some(format!(
+            "Epic #{} は{}のため、自動では起こし直しません",
+            e.id,
+            e.state.label()
+        ));
+    }
+    if e.auto_resumed >= AUTO_RESUME_LIMIT {
+        return Some(format!(
+            "Epic #{} は自動で起こし直すのが {} 回目になるため、自動では起こし直しません（自動の起こし直しは {AUTO_RESUME_LIMIT} 回だけ）",
+            e.id,
+            e.auto_resumed + 1
+        ));
+    }
+    restart_blocker(e)
 }
 
 /// 終わった Epic（完了・失敗・中止）に入力を送ろうとしたときに返す文。開き直し・やり直しができるかを添える。

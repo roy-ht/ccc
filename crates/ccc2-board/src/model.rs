@@ -577,6 +577,9 @@ pub struct Epic {
     /// 凍結中（レビュー待ち）のブランチへのレビュー対応
     #[serde(default)]
     pub review_fix: bool,
+    /// 実行基盤ごと止まったときに、ccc2 が Epic Agent を自動で起こし直した回数（1 回まで）
+    #[serde(default)]
+    pub auto_resumed: i64,
 }
 
 impl Epic {
@@ -585,7 +588,7 @@ impl Epic {
         handoff, origin_account, origin_epic_id, origin_link_id, worktree_extras, worktree_done,
         cleanup_requested, change_registered, checkpoint_request, checkpoint_count, change_round,
         remote_notified, created_by, created_at, updated_at, finished_at, retry_brief, manual,
-        base_branch, branch_removed, hold, review_fix";
+        base_branch, branch_removed, hold, review_fix, auto_resumed";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(3)?;
@@ -641,6 +644,7 @@ impl Epic {
             branch_removed: r.get(37)?,
             hold: r.get::<_, i64>(38)? != 0,
             review_fix: r.get::<_, i64>(39)? != 0,
+            auto_resumed: r.get(40)?,
         })
     }
 

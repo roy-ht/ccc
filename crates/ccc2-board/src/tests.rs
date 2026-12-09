@@ -1121,7 +1121,8 @@ fn v30_outbox_reads_without_the_late_notice_mark() {
         let c = rusqlite::Connection::open(&path).unwrap();
         let steps = crate::schema::LAYOUT.steps;
         crate::migrate::Layout {
-            steps: &steps[..steps.len() - 1],
+            // 版 31（late_noticed_at）と、その後の版（32: auto_resumed）を除く
+            steps: &steps[..steps.len() - 2],
             ..crate::schema::LAYOUT
         }
         .apply(&c)
@@ -1821,4 +1822,33 @@ fn finished_epic_text_tells_how_to_continue() {
     b.set_epic_state(e.id, EpicState::Done).unwrap();
     let t = crate::finished_epic_text(&b.get_epic(e.id).unwrap());
     assert!(t.contains("開き直せません"), "{t}");
+}
+
+/// 版 31（自動で起こし直した回数の列が無い）の DB の Epic も、移行した後に読める（回数は 0）
+#[test]
+fn v31_epic_reads_with_zero_auto_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let id = {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let steps = crate::schema::LAYOUT.steps;
+        crate::migrate::Layout {
+            steps: &steps[..steps.len() - 1],
+            ..crate::schema::LAYOUT
+        }
+        .apply(&c)
+        .unwrap();
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 31);
+        c.execute_batch(
+            "INSERT INTO epics (title, goal, state, priority, cwd, created_by, created_at, updated_at)
+             VALUES ('古い Epic', 'g', 'running', 'normal', '/', 'main', 0, 0);",
+        )
+        .unwrap();
+        c.last_insert_rowid()
+    };
+    let b = Board::open(&path).unwrap();
+    assert_eq!(b.get_epic(id).unwrap().auto_resumed, 0);
 }

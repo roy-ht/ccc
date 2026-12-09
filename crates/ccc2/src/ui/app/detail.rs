@@ -328,6 +328,15 @@ impl BoardApp {
                 ),
             ))
         })
+        .when(t.auto_resumed > 0, |d| {
+            d.child(self.meta_row(
+                "自動の起こし直し",
+                format!(
+                    "{} 回（実行基盤ごと止まったため。次に止まったときは失敗にします）",
+                    t.auto_resumed
+                ),
+            ))
+        })
         .when_some(t.branch.clone(), |d, b| {
             d.child(self.meta_row("一時ブランチ", b))
         })

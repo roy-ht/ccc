@@ -287,6 +287,9 @@ pub(crate) const LAYOUT: Layout = Layout {
         // 31: 「届いていません」と Main session に知らせた時刻（orchestrator/notify.rs の notice_late・
         //     docs/ccc2-auth-retry.md）。知らせていなければ NULL。起動し直しても同じ入力を 2 回知らせないため
         "ALTER TABLE outbox ADD COLUMN late_noticed_at INTEGER;",
+        // 32: 実行基盤ごと止まったときに、ccc2 が Epic Agent を自動で起こし直した回数（1 回まで。
+        //     orchestrator/epics.rs の watch_epics・docs/ccc2-runtime-missed.md 6 章）
+        "ALTER TABLE epics ADD COLUMN auto_resumed INTEGER NOT NULL DEFAULT 0;",
     ],
 };
 

@@ -452,7 +452,7 @@ pub(super) fn apply_list(
 }
 
 /// エージェントの端末の終わり方の分類（実行基盤の `finished` の reason から）。
-/// 自動の起こし直し（docs/rex-investigation.md 4.2 のアイデア 1）を足すときは、`RuntimeGone` を手がかりにする。
+/// `RuntimeGone` なら、動いていた Epic を 1 回だけ自動で起こし直す（`settle_gone_epic`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentEnd {
     /// プログラムが自分で終わった（`exited`）
@@ -494,20 +494,10 @@ pub(super) fn agent_end_failure(exit: Option<&AgentExit>) -> String {
         AgentEnd::Killed => format!(
             "Epic Agent が報告をせずに止められました（実行基盤で端末が止められました。理由 killed{code}）。"
         ),
-        AgentEnd::RuntimeGone => {
-            let what = match reason {
-                Some("holder_lost") => "エージェントを動かすプロセス（holder）が無くなった",
-                Some("stopped_by_restart") => {
-                    "実行基盤が起動し直したときに、動かしていたものが無くなっていた"
-                }
-                Some("server_stop") => "実行基盤が止められた",
-                _ => "機械が終了した",
-            };
-            format!(
-                "実行基盤ごと止まったため、Epic Agent が報告をせずに終了しました（{what}。理由 {}）。エージェントの不具合ではありません。やり直すと続けられます。",
-                reason.unwrap_or("-")
-            )
-        }
+        AgentEnd::RuntimeGone => format!(
+            "実行基盤ごと止まったため、Epic Agent が報告をせずに終了しました（{}）。エージェントの不具合ではありません。やり直すと続けられます。",
+            runtime_gone_detail(exit)
+        ),
         AgentEnd::Unknown => match reason {
             Some(r) => format!("Epic Agent が報告をせずに終了しました（理由 {r}{code}）。"),
             None => {
@@ -515,4 +505,66 @@ pub(super) fn agent_end_failure(exit: Option<&AgentExit>) -> String {
             }
         },
     }
+}
+
+/// 実行基盤ごと止まったときの、止まり方の説明（「…。理由 holder_lost」）。
+fn runtime_gone_detail(exit: Option<&AgentExit>) -> String {
+    let reason = exit.and_then(|e| e.reason.as_deref());
+    let what = match reason {
+        Some("holder_lost") => "エージェントを動かすプロセス（holder）が無くなった",
+        Some("stopped_by_restart") => {
+            "実行基盤が起動し直したときに、動かしていたものが無くなっていた"
+        }
+        Some("server_stop") => "実行基盤が止められた",
+        _ => "機械が終了した",
+    };
+    format!("{what}。理由 {}", reason.unwrap_or("-"))
+}
+
+/// 報告をせずに Epic Agent が終わった Epic をどうしたか。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum GoneOutcome {
+    /// 実行基盤ごと止まったので、待機に戻して自動で起こし直す（本文は Epic の記録と Main への知らせ）
+    AutoResumed(String),
+    /// 今までどおり失敗にした（本文は失敗の理由）
+    Failed(String),
+}
+
+/// 動いていた Epic の Epic Agent が報告をせずに終わったときの扱い（`watch_epics` から呼ぶ）。
+/// 実行基盤ごと止まった（`AgentEnd::RuntimeGone`）なら、まだ自動で起こし直しておらず、作業ディレクトリが
+/// 残っているときに限り、待機に戻して同じ会話で起こし直す（起動は `start_ready_epics` が、同時に動かせる数と
+/// 優先度を守って行う）。そのことを Epic の記録に残し、Main session に答えの要らない知らせとして渡す。
+/// それ以外（エージェントだけが終了・止められた・不明・2 回目・作業ディレクトリが無い）は今までどおり失敗にする。
+/// docs/ccc2-runtime-missed.md 6 章。
+pub(super) fn settle_gone_epic(
+    board: &Board,
+    epic: &Epic,
+    exit: Option<&AgentExit>,
+) -> Result<GoneOutcome, String> {
+    let mut why = agent_end_failure(exit);
+    if AgentEnd::of(exit) == AgentEnd::RuntimeGone {
+        let detail = runtime_gone_detail(exit);
+        match board.auto_resume_epic(epic.id, &detail) {
+            Ok(_) => {
+                let body = format!(
+                    "実行基盤ごと止まったため（{detail}）、Epic Agent を同じ会話で自動で起こし直します（自動の起こし直しは {} 回だけ。次に止まったときは失敗にします）。同時に動かせる数を超えていれば、優先度の順に待ちます。答えは要りません。",
+                    ccc2_board::AUTO_RESUME_LIMIT
+                );
+                board
+                    .add_quiet_message(
+                        &ccc_msg(Some(epic.id), MessageKind::System, body.clone()).notify(true),
+                    )
+                    .map_err(|e| e.to_string())?;
+                return Ok(GoneOutcome::AutoResumed(body));
+            }
+            Err(e) => why.push_str(&format!("（自動では起こし直しません: {e}）")),
+        }
+    }
+    board
+        .set_epic_state(epic.id, EpicState::Failed)
+        .map_err(|e| e.to_string())?;
+    board
+        .add_message(&ccc_msg(Some(epic.id), MessageKind::Failure, why.clone()).notify(true))
+        .map_err(|e| e.to_string())?;
+    Ok(GoneOutcome::Failed(why))
 }
