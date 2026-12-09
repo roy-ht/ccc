@@ -38,9 +38,10 @@ just install      # just app のあと ~/Applications/ccc2.app に入れる（�
 ```
 
 署名は、中の実行ファイルに安定した identifier（`io.github.roy-ht.ccc2.runtime`・`io.github.roy-ht.ccc2.mcp`）と
-hardened runtime を付け、中から順に署名する。既定は ad-hoc。`CCC2_SIGN_IDENTITY="Developer ID Application: …"` を
-与えると、その証明書で署名する（secure timestamp を付けるので、Apple の時刻サーバーと通信する）。
-理由は `docs/ccc2-security.md`。
+hardened runtime を付け、中から順に署名する。identity は `CCC2_SIGN_IDENTITY` → キーチェーンの「ccc2 local signing」→
+「vvv local signing」の順に選び、どれも無ければ ad-hoc にして警告を出す（ad-hoc だと作り直すたびに macOS の許可が効かなくなる）。
+Developer ID のときだけ secure timestamp を付ける（Apple の時刻サーバーと通信する）。
+証明書の作り方と許可の付け直しは `docs/ccc2-signing.md`、理由は `docs/ccc2-security.md`。
 
 3 つの実行ファイルは同じ場所に置く必要がある（ccc2 は自分と同じ場所の `ccc2-mcp` と `ccc2-runtime` を使う）。
 実行基盤は、同梱の新しい `ccc2-runtime`（または `CCC2_RUNTIME_BIN` で指定したもの）が要る。以前のバージョンにあった、

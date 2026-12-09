@@ -176,7 +176,7 @@ EDR の検知ではないが、同じく「エージェントの環境がログ�
 | git の資格情報のヘルパー | ccc2 が自分で走らせる git には `-c credential.helper=` と `GIT_TERMINAL_PROMPT=0` を付ける（`ccc2_stack::local_git`） | ローカルだけで済む操作で、キーチェーンに触れる道を残さない。エージェントが動かす git（push など）は、利用者の設定どおりに動く（変えない） |
 | シェルを介した実行 | ログインシェルは残す。ただし、Finder などから起動したとき（`SHLVL` が無い）だけ、GUI の起動のときに 1 回、`$SHELL -l -c 'exec /usr/bin/env -0'` という決まった形で走らせる。端末から起動したときは走らせない。10 秒で応答が無ければあきらめる | エージェントの環境変数（PATH など）を、利用者が端末で使う環境（ログインシェル）と同じにするため。Finder から起動したアプリは launchd の最小限の環境しか持たず、そのままでは claude・git・ビルドの道具が見つからない、または別のバージョンが使われる。`/etc/paths` などから組み立てる方法では、`~/.zprofile` の設定（Nix・mise など）との差が出るため採らなかった。文字列を組み立ててシェルに渡すことはしない |
 | 設定で PATH に足すディレクトリ | 利用者が設定（`extra_path`）で指定したディレクトリを、エージェントと ccc2 が走らせる git の PATH の前に置く。シェルは走らせず、設定ファイルを読んで組み立てるだけ | ログインシェルの設定を変えずに、道具の場所を ccc2 にだけ足せるようにするため。足したディレクトリの同じ名前のコマンド（git など）が優先されるのは利用者の選択による |
-| 署名 | `just app` は `scripts/sign-app.sh` で署名する。中の実行ファイルに安定した identifier（`io.github.roy-ht.ccc2.runtime`・`io.github.roy-ht.ccc2.mcp`）を付け、hardened runtime を有効にし、中から順に署名する（`--deep` を使わない）。`CCC2_SIGN_IDENTITY` を与えれば、その証明書（Developer ID など）で署名する | ビルドごとに Identifier が変わらないようにし、バンドルとして一貫させる。Developer ID で署名して公証するかは、証明書が要るので別に決める（今は ad-hoc） |
+| 署名 | `just app` は `scripts/sign-app.sh` で署名する。中の実行ファイルに安定した identifier（`io.github.roy-ht.ccc2.runtime`・`io.github.roy-ht.ccc2.mcp`）を付け、hardened runtime を有効にし、中から順に署名する（`--deep` を使わない）。`CCC2_SIGN_IDENTITY`、無ければキーチェーンの手元の証明書（「ccc2 local signing」「vvv local signing」）で署名し、どれも無ければ ad-hoc にして警告を出す（`docs/ccc2-signing.md`） | ビルドごとに Identifier が変わらないようにし、バンドルとして一貫させる。手元の証明書なら指定要件が identifier と証明書に基づき、作り直しても macOS の許可が残る。Developer ID で署名して公証するかは、証明書が要るので別に決める |
 | 実行基盤の場所の渡し方 | core の状態と設定の場所は `HC_STATE_HOME` / `HC_CONFIG_HOME` で渡し、`XDG_*` は書き換えない。この 2 つは端末の中のプログラムに渡さない（herdr-core の `paths.rs`・`platform::program_env`） | エージェントの環境を、利用者のログインシェルと同じにするため（2.6） |
 | 置き場所 | `just install` で `~/Applications/ccc2.app` に入れ、そこから起動するのを標準にする | リポジトリの `dist/` や `target/` から直接動かさない |
 
@@ -191,6 +191,7 @@ EDR の検知ではないが、同じく「エージェントの環境がログ�
 | ccc2-mcp | `io.github.roy-ht.ccc2.mcp` | `0x10002(adhoc,runtime)` | adhoc |
 
 `codesign --verify --strict --deep` は「valid on disk / satisfies its Designated Requirement」。
+手元の証明書で署名したときは Signature が `Authority=<証明書の名前>` になり、指定要件は `identifier "…" and certificate leaf = H"…"`（`docs/ccc2-signing.md`）。
 `spctl -a -vv` は、Developer ID の署名が無い（ad-hoc）ので拒否される（Gatekeeper の評価は Apple の公証の確認に通信することがあるため、
 ここでは走らせていない）。Developer ID で署名して公証すれば通る。
 
@@ -232,6 +233,6 @@ export しておけば ccc2 が取り込む）が、設定のほうが起動の�
   git credential・利用者のコマンドを子プロセスとして起動して取り、メモリにだけ置く。ghtkn の agent は設定したときだけ
   切り離した子として起動しうる（launchd は使わない）。unlock は pty の中の `ghtkn agent unlock` にパスフレーズを書く（osascript は使わない）。
   push のときだけ、git に一時の credential helper（ccc2 自身を pipe 経由で）を渡す（1.5）
-- 署名: 今は ad-hoc（Apple の証明書は無い）。Developer ID で署名・公証すれば、署名が無効という印は消える
+- 署名: 手元の自己署名の証明書（無ければ ad-hoc）。Apple の証明書は無い。Developer ID で署名・公証すれば、署名が無効という印は消える
 - データの権限: `~/.ccc2` の下（会話・Task Board・画面のログなど）は本人だけが読める（ファイル 0600・ディレクトリ 0700）。
   起動のときに今あるものも直す（worktree の中と利用者のリポジトリは変えない）。`docs/ccc2-file-permissions.md`
