@@ -239,10 +239,10 @@ impl BoardApp {
         };
         let id = match self.scope {
             Scope::Summary => {
-                // 右端に「未完了だけ」の切り替え（オンで終わったもの〔完了・失敗・中止〕を出さない。ui.json に保存）
+                // 右端に「未完了だけ」の切り替え（オンで完了・中止を出さない。失敗はやり直し待ちとして出す。ui.json に保存）
                 let only = self.layout.summary_unfinished_only();
                 let sub = if only {
-                    "Project ごとの未完了の Epic（最大 5 件。完了・失敗・中止は出さない）"
+                    "Project ごとの未完了の Epic（最大 5 件。失敗を含み、完了・中止は出さない）"
                 } else {
                     "Project ごとの Epic（最大 5 件。終わったものも含む）"
                 };
@@ -261,7 +261,7 @@ impl BoardApp {
                                 }),
                             )
                             .tooltip(text_tip(
-                                "オンにすると、待機・実行中・要判断・確認待ちの Epic だけを出します",
+                                "オンにすると、待機・実行中・要判断・確認待ちと失敗（やり直し待ち）の Epic だけを出します",
                             )),
                         )
                         .into_any_element(),

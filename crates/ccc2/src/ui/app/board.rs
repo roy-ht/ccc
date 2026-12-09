@@ -622,7 +622,7 @@ impl BoardApp {
             );
         }
         let focus = self.focus.as_ref().map(|(p, _)| p.id);
-        // 見出しの「未完了だけ」がオンなら、終わったもの（完了・失敗・中止）を除いてから数え・並べる
+        // 見出しの「未完了だけ」がオンなら、完了・中止を除いてから数え・並べる（失敗はやり直し待ちとして残す）
         let only = self.layout.summary_unfinished_only();
         let mut groups: Vec<(Option<&Project>, Vec<&Epic>)> = self
             .projects
@@ -916,9 +916,11 @@ pub(super) fn summary_epics(
 }
 
 /// サマリーに出す対象か。`unfinished_only`（見出しの「未完了だけ」）がオンなら、終わっていない Epic
-/// （待機・実行中・要判断・確認待ち）だけ。終わったもの（完了・失敗・中止）は [`EpicState::is_finished`] で決める。
+/// （待機・実行中・要判断・確認待ち。[`EpicState::is_finished`] が偽のもの）と、やり直し待ちの失敗だけ。
+/// 完了・中止は出さない。並びは [`summary_epics`] のまま（切り替えても行の順は変えず、消えるものだけ消える。
+/// 失敗は終わったものの順位なので、待機の後に来る）。
 pub(super) fn shown_in_summary(t: &Epic, unfinished_only: bool) -> bool {
-    !unfinished_only || !t.state.is_finished()
+    !unfinished_only || !t.state.is_finished() || t.state == EpicState::Failed
 }
 
 /// Project のページのまとまり（人の手が要るもの・実行中・待機・終わったもの）。どのまとまりの中も
@@ -991,8 +993,8 @@ mod tests {
         assert_eq!(got.len(), 2);
     }
 
-    /// 「未完了だけ」をオンにすると、待機・実行中・要判断・確認待ちだけが残り、完了・失敗・中止は出ない。
-    /// オフならすべて出る
+    /// 「未完了だけ」をオンにすると、待機・実行中・要判断・確認待ちと、やり直し待ちの失敗が残り、
+    /// 完了・中止は出ない。オフならすべて出る
     #[test]
     fn summary_unfinished_only_keeps_open_states() {
         let v: Vec<Epic> = EpicState::ALL
@@ -1012,17 +1014,18 @@ mod tests {
                 EpicState::Pending,
                 EpicState::Running,
                 EpicState::NeedsDecision,
-                EpicState::Reported
+                EpicState::Reported,
+                EpicState::Failed
             ]
         );
         assert_eq!(shown(false).len(), EpicState::ALL.len());
-        // 絞った後に並べても、人の手が要るもの・実行中・待機の順は変わらない
+        // 絞った後に並べても、人の手が要るもの・実行中・待機・失敗の順は変わらない（失敗は待機の後）
         let refs: Vec<&Epic> = v.iter().filter(|t| shown_in_summary(t, true)).collect();
         let got: Vec<i64> = summary_epics(refs, |_| false)
             .iter()
             .map(|e| e.id)
             .collect();
-        assert_eq!(got, vec![4, 3, 2, 1]);
+        assert_eq!(got, vec![4, 3, 2, 1, 6]);
     }
 
     /// Project のページは終わったものを期間で切らずに全部入れ、20 件ずつのページに分ける
