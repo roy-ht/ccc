@@ -13,6 +13,8 @@ use serde::Serialize;
 pub enum PluginOp {
     Install,
     Remove,
+    /// 登録一覧のバージョンを上げる（update.rs）
+    Update,
 }
 
 impl PluginOp {
@@ -20,12 +22,14 @@ impl PluginOp {
         match self {
             PluginOp::Install => "install",
             PluginOp::Remove => "remove",
+            PluginOp::Update => "update",
         }
     }
     pub fn parse(s: &str) -> Option<PluginOp> {
         match s {
             "install" => Some(PluginOp::Install),
             "remove" => Some(PluginOp::Remove),
+            "update" => Some(PluginOp::Update),
             _ => None,
         }
     }
@@ -33,6 +37,7 @@ impl PluginOp {
         match self {
             PluginOp::Install => "追加",
             PluginOp::Remove => "解除",
+            PluginOp::Update => "更新",
         }
     }
 }
@@ -91,7 +96,7 @@ pub struct PluginRequest {
     pub target: String,
     /// 頼んだ理由（Main session が書く）
     pub reason: String,
-    /// どこで見つけたか（catalog / account / marketplace。外すときは空）
+    /// どこで見つけたか（catalog / account / marketplace。外すときは空。更新のときは update::UpdatePlan の JSON）
     pub source: String,
     /// 人間の確認に出す中身（Markdown。plugin の中身・hooks の全文・同梱の MCP・レベル・起動し直しの要否）
     pub detail: String,
@@ -127,6 +132,26 @@ impl PluginRequest {
     /// 「P3」の形の番号。
     pub fn label(&self) -> String {
         format!("P{}", self.id)
+    }
+
+    /// 更新の依頼なら、確認のときに決めた中身（新しい本体・バージョン・中身の指紋）。
+    pub fn update_plan(&self) -> Option<super::update::UpdatePlan> {
+        (self.op == PluginOp::Update)
+            .then(|| super::update::UpdatePlan::parse(&self.source))
+            .flatten()
+    }
+
+    /// 「x を追加」「x を更新（0.1.1 → 0.4.0）」。
+    pub fn title(&self) -> String {
+        match self.update_plan() {
+            Some(p) => format!(
+                "{} を更新（{} → {}）",
+                self.plugin,
+                if p.old_version.is_empty() { "不明" } else { &p.old_version },
+                p.found.version
+            ),
+            None => format!("{} を{}", self.plugin, self.op.label()),
+        }
     }
 }
 

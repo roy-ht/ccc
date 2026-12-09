@@ -98,7 +98,7 @@ pub fn marketplaces_in(config_dir: &Path) -> Vec<(String, PathBuf)> {
 }
 
 /// marketplace の置き場所から plugin の一覧を読む: (name, version, description, 手元の本体)。
-fn marketplace_plugins(loc: &Path) -> Vec<(String, String, String, Option<PathBuf>)> {
+pub(crate) fn marketplace_plugins(loc: &Path) -> Vec<(String, String, String, Option<PathBuf>)> {
     let Some(v) = read_json(&loc.join(".claude-plugin").join("marketplace.json")) else {
         return vec![];
     };
@@ -272,8 +272,13 @@ pub fn install_detail(
     } else {
         ""
     };
+    // 登録一覧のものより新しいバージョンが手元にあれば知らせる（外して入れ直しても古いまま。Epic #243）
+    let newer = match (&c.from, super::root_of(account_dir)) {
+        (From::Catalog, Some(root)) => super::update::newer_note(&root, account_dir, catalog, level, &c.key()),
+        _ => String::new(),
+    };
     format!(
-        "### {} を追加\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {lv}\n\
+        "### {} を追加\n\n- 理由: {reason}\n- 出どころ: marketplace「{}」・{}\n- 出す先: {}\n- レベル: {lv}\n{newer}\
          - 起動し直し: Main session に効かせるには起動し直しが要ります（済んだ後に聞きます）。Epic Agent は次に起動するときから\n\
          - 同梱の MCP: gateway を使うアカウントでは ccc2 が中継します（認証は ccc2 が持ち、同意は設定 → plugin の MCP の欄で行う）。使わないアカウントでは claude が直接つなぎます（認証は claude がこのアカウントで持つ）\n{twice}\n{contents}",
         c.key(),

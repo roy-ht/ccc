@@ -15,6 +15,7 @@ pub mod inspect;
 pub mod migrate;
 pub mod request;
 pub mod source;
+pub mod update;
 
 use crate::Level;
 use crate::files::write_atomic;

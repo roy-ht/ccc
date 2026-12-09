@@ -1,4 +1,4 @@
-//! plugin を入れる・外す（人間が画面で承認した後に ccc2 が行う。docs/ccc2-plugins.md）。
+//! plugin を入れる・外す・上げる（人間が画面で承認した後に ccc2 が行う。docs/ccc2-plugins.md）。
 //!
 //! - 台帳・選び・束は ccc2_board::plugins。ここは「本体を得る」と「承認された依頼を行う」ところ
 //! - 本体の得方（`source::From`）
@@ -11,6 +11,7 @@ use crate::config::Paths;
 use ccc2_board::Level;
 use ccc2_board::plugins::request::PluginRequest;
 use ccc2_board::plugins::source::{self, Candidate, From};
+use ccc2_board::plugins::update;
 use ccc2_board::plugins::{
     Catalog, CatalogEntry, Origin, PluginOp, Selection, Target, bundle, imported_dir, inspect,
     root_of, store_dir,
@@ -204,6 +205,31 @@ pub fn apply(a: &Account, r: &PluginRequest) -> Result<String, String> {
                 e.version,
                 e.level.label(),
                 to.label()
+            )
+        }
+        PluginOp::Update => {
+            let plan = r
+                .update_plan()
+                .ok_or("更新の中身を読めません（もう一度確かめてください）")?;
+            let cat = Catalog::load(&root)?;
+            let cur = cat
+                .plugins
+                .get(&r.plugin)
+                .ok_or_else(|| format!("{} は登録一覧にありません", r.plugin))?;
+            if !a.level.can_read(cur.level) {
+                return Err(format!(
+                    "plugin のレベル {} がこのアカウントのレベル {} より高いので上げられません",
+                    cur.level.label(),
+                    a.level.label()
+                ));
+            }
+            let e = update::apply_update(&root, a.id, &r.plugin, &plan)?;
+            format!(
+                "{} をバージョン {} → {} に上げました（レベル {} のまま。古い本体は残します）。",
+                e.key(),
+                if plan.old_version.is_empty() { "不明" } else { &plan.old_version },
+                e.version,
+                e.level.label()
             )
         }
         PluginOp::Remove => {
@@ -516,6 +542,120 @@ mod tests {
         );
         // もう候補に無い（2 回目は移すものが無い）
         assert!(migrate(&a, &["acme-bridge@acme-market".into()], Target::Both).is_err());
+    }
+
+    /// 更新: 承認すると登録一覧の本体・バージョン・sha が替わり、新しい世代の写しができる。レベル・古い本体・古い世代は残る。
+    /// 確認の後に中身が変わったら入れない
+    #[test]
+    fn approved_update_replaces_the_body_and_keeps_level_and_old_generation() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let paths = Paths {
+            dir: root.join("accounts/work"),
+        };
+        // 登録一覧に 0.6.0（レベル S）
+        let old = root.join("plugins/store/plugins/cache/acme-market/acme-bridge/0.6.0");
+        fake_plugin(&old, "acme-bridge");
+        let mut cat = Catalog::default();
+        cat.plugins.insert(
+            "acme-bridge@acme-market".into(),
+            CatalogEntry {
+                name: "acme-bridge".into(),
+                marketplace: "acme-market".into(),
+                version: "0.6.0".into(),
+                path: old.clone(),
+                git_sha: Some("1".repeat(40)),
+                level: Level::S,
+                first_account: "home".into(),
+                origin: Origin::Store,
+                added_at: 7,
+                mcp: vec![],
+            },
+        );
+        cat.save(root).unwrap();
+        let mut sel = Selection::default();
+        sel.upsert("acme-bridge@acme-market", Target::Both);
+        sel.save(&paths.dir).unwrap();
+        let a = Account {
+            id: "work",
+            paths: &paths,
+            level: Level::S,
+            gateway: false,
+        };
+        let before = bundle::build(root, &paths.dir, Level::S, ccc2_board::plugins::Agent::Main, None)
+            .unwrap()
+            .dir
+            .unwrap();
+        // 手元の marketplace（git の作業ディレクトリ）に 0.7.0
+        let mkt = root.join("src-market");
+        let body = mkt.join("plugins/acme-bridge");
+        fake_plugin(&body, "acme-bridge");
+        std::fs::write(
+            body.join(".claude-plugin/plugin.json"),
+            json!({"name": "acme-bridge", "version": "0.7.0"}).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(mkt.join(".git/refs/heads")).unwrap();
+        std::fs::write(mkt.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(mkt.join(".git/refs/heads/main"), format!("{}\n", "2".repeat(40))).unwrap();
+        std::fs::create_dir_all(mkt.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            mkt.join(".claude-plugin/marketplace.json"),
+            json!({"plugins": [{"name": "acme-bridge", "source": "./plugins/acme-bridge"}]}).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("plugins/store/plugins")).unwrap();
+        std::fs::write(
+            root.join("plugins/store/plugins/known_marketplaces.json"),
+            json!({"acme-market": {"installLocation": mkt}}).to_string(),
+        )
+        .unwrap();
+        let b = Board::open_in_memory().unwrap();
+        let ask = |reason: &str| match update::prepare(root, &paths.dir, Level::S, "acme-bridge", reason).unwrap() {
+            update::Prepared::Request(n) => b.add_plugin_request(&n).unwrap(),
+            update::Prepared::None(why) => panic!("{why}"),
+        };
+        // 確認の後に中身が変わったら入れない
+        let r = ask("試す");
+        std::fs::write(body.join("skills/wiki/SKILL.md"), "changed").unwrap();
+        let err = apply(&a, &r).unwrap_err();
+        assert!(err.contains("中身が変わりました"), "{err}");
+        assert_eq!(Catalog::load(root).unwrap().plugins["acme-bridge@acme-market"].version, "0.6.0");
+        b.withdraw_plugin_request(r.id).unwrap();
+
+        let r = ask("新しい skill を使う");
+        assert_eq!(r.title(), "acme-bridge@acme-market を更新（0.6.0 → 0.7.0）");
+        let text = apply(&a, &r).unwrap();
+        assert!(text.contains("0.6.0 → 0.7.0") && text.contains("レベル S"), "{text}");
+        let e = &Catalog::load(root).unwrap().plugins["acme-bridge@acme-market"];
+        assert_eq!(e.version, "0.7.0");
+        assert_eq!(e.git_sha.as_deref(), Some("2".repeat(40).as_str()));
+        assert_eq!(e.path, imported_dir(root).join("acme-market/acme-bridge/0.7.0"));
+        assert_eq!(e.level, Level::S, "レベルは受け継ぐ");
+        assert_eq!((e.first_account.as_str(), e.added_at), ("home", 7));
+        assert_eq!(
+            std::fs::read_to_string(e.path.join("skills/wiki/SKILL.md")).unwrap(),
+            "changed"
+        );
+        assert!(!e.path.join(".git").exists());
+        // 新しい世代ができ、古い本体と古い世代は残る
+        let after = bundle::build(root, &paths.dir, Level::S, ccc2_board::plugins::Agent::Main, None)
+            .unwrap()
+            .dir
+            .unwrap();
+        assert_ne!(before, after);
+        assert!(before.is_dir() && old.is_dir());
+        assert!(
+            std::fs::read_link(before.join("acme-market/acme-bridge/0.6.0/skills"))
+                .unwrap()
+                .starts_with(&old),
+            "古い世代は古い本体を指したまま"
+        );
+        // 2 回目は新しいものが無い
+        match update::prepare(root, &paths.dir, Level::S, "acme-bridge", "もう一度").unwrap() {
+            update::Prepared::None(why) => assert!(why.contains("0.7.0"), "{why}"),
+            update::Prepared::Request(_) => panic!("新しいものは無いはず"),
+        }
     }
 
     #[test]

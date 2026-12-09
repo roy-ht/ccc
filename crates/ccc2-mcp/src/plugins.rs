@@ -1,6 +1,6 @@
 //! plugin の道具（Main session だけ。docs/ccc2-plugins.md）。
 //!
-//! - 道具は「人間の確認」を作るだけで戻る。入れる・外すのは、人間が画面で承認した後の ccc2
+//! - 道具は「人間の確認」を作るだけで戻る。入れる・外す・上げるのは、人間が画面で承認した後の ccc2
 //! - 承認・拒否・結果は [ccc] の知らせで届く
 //! - アカウントのレベルより高い plugin は、一覧にも検索にも名前を出さない（D3）
 
@@ -9,6 +9,7 @@ use crate::tools::tool;
 use ccc2_board::files::read_levels;
 use ccc2_board::plugins::request::{NewPluginRequest, parse_request_ref};
 use ccc2_board::plugins::source::{self, Candidate};
+use ccc2_board::plugins::update;
 use ccc2_board::plugins::{Catalog, PluginOp, Selection, Target, Usable, split_key, usable};
 use ccc2_board::{Board, Level};
 use serde_json::{Value, json};
@@ -47,6 +48,15 @@ pub fn list() -> Vec<Value> {
                 "reason": s("外す理由"),
             }),
             &["plugin"],
+        ),
+        tool(
+            "plugin_update_request",
+            "登録一覧の plugin を新しいバージョンに上げる確認を人間に出す（手元の claude・marketplace の置き場所から新しいものを探す。ネットワークは使わない）。新しいものが無ければ理由を返す。上げるのは人間が画面で差分を見て承認した後の ccc2（すぐ戻る）。",
+            json!({
+                "plugin": s("plugin の名前（name か name@marketplace）"),
+                "reason": s("上げる理由（人間の確認に出す）"),
+            }),
+            &["plugin", "reason"],
         ),
         tool(
             "plugin_request_withdraw",
@@ -313,6 +323,29 @@ fn remove_request(board: &Board, p: &Peers, args: &Value) -> Result<String, Stri
     ))
 }
 
+fn update_request(board: &Board, p: &Peers, args: &Value) -> Result<String, String> {
+    let ctx = Ctx::load(p)?;
+    let key = args["plugin"].as_str().unwrap_or("").trim();
+    if key.is_empty() {
+        return Err("plugin（名前）が要ります".into());
+    }
+    let reason = args["reason"].as_str().unwrap_or("").trim();
+    if reason.is_empty() {
+        return Err("reason（上げる理由。人間の確認に出します）が要ります".into());
+    }
+    match update::prepare(&ctx.root, &ctx.account_dir, ctx.level, key, reason)? {
+        update::Prepared::None(why) => Ok(format!("確認は出していません。{why}")),
+        update::Prepared::Request(n) => {
+            let r = board.add_plugin_request(&n).map_err(e)?;
+            Ok(format!(
+                "人間に確認を出しました（{}: {}）。設定の画面の「plugin」の欄で差分を見て承認されたら、ccc2 が上げて [ccc] の知らせで伝えます（待たずに作業を続けてください）。人間には「設定 → plugin で確認してください」と伝えてください。",
+                r.label(),
+                r.title()
+            ))
+        }
+    }
+}
+
 /// plugin の道具。対象外の名前なら None。
 pub fn call(
     board: &Board,
@@ -325,6 +358,7 @@ pub fn call(
         "plugin_search" => plugin_search(peers, args),
         "plugin_install_request" => install_request(board, peers, args),
         "plugin_remove_request" => remove_request(board, peers, args),
+        "plugin_update_request" => update_request(board, peers, args),
         "plugin_request_withdraw" => (|| {
             let raw = args["request"].as_str().unwrap_or("");
             let id = parse_request_ref(raw).ok_or_else(|| format!("番号「{raw}」を読めません"))?;

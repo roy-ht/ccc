@@ -101,6 +101,7 @@ fn plugin_tools_are_only_for_main() {
         "plugin_search",
         "plugin_install_request",
         "plugin_remove_request",
+        "plugin_update_request",
         "plugin_request_withdraw",
     ] {
         assert!(n.contains(&x.to_string()), "{x}");
@@ -219,4 +220,98 @@ fn remove_request_needs_a_plugin_in_use() {
     assert!(!err && text.contains("外す"), "{text}");
     let r = work.board.get_plugin_request(1).unwrap();
     assert_eq!(r.op, ccc2_board::plugins::PluginOp::Remove);
+}
+
+/// 更新: store の marketplace（手元のディレクトリ）に新しいバージョンがあれば確認を作り、差分を出す。無ければ理由だけを返す。
+#[test]
+fn update_request_finds_a_newer_local_version_or_says_why_not() {
+    let t = setup();
+    let root = t.path();
+    let work = main_of(root, "work");
+    let home = main_of(root, "home");
+    // 新しいものがまだ無い
+    let (err, text) = call(
+        &work,
+        "plugin_update_request",
+        json!({"plugin": "open-tool", "reason": "新しい機能を使う"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("確認は出していません") && text.contains("1.0.0"), "{text}");
+    assert!(work.board.plugin_requests_active().unwrap().is_empty());
+    // 手元の marketplace（source が directory）に 1.2.0 を置く
+    let mkt = root.join("src-market");
+    let body = mkt.join("plugins/open-tool");
+    fake_plugin(&body, "open-tool");
+    std::fs::write(
+        body.join(".claude-plugin/plugin.json"),
+        json!({"name": "open-tool", "version": "1.2.0"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        body.join("hooks/hooks.json"),
+        json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo started v2"}]}]}}).to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(mkt.join(".claude-plugin")).unwrap();
+    std::fs::write(
+        mkt.join(".claude-plugin/marketplace.json"),
+        json!({"name": "acme-market", "plugins": [{"name": "open-tool", "version": "1.2.0", "source": "./plugins/open-tool"}]}).to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("plugins/store/plugins")).unwrap();
+    std::fs::write(
+        root.join("plugins/store/plugins/known_marketplaces.json"),
+        json!({"acme-market": {"source": {"source": "directory", "path": mkt}, "installLocation": mkt}}).to_string(),
+    )
+    .unwrap();
+    // 理由は要る
+    let (err, _) = call(&work, "plugin_update_request", json!({"plugin": "open-tool"}));
+    assert!(err);
+    let (err, text) = call(
+        &work,
+        "plugin_update_request",
+        json!({"plugin": "open-tool", "reason": "新しい機能を使う"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("P1") && text.contains("1.0.0 → 1.2.0"), "{text}");
+    let r = work.board.get_plugin_request(1).unwrap();
+    assert_eq!(r.op, ccc2_board::plugins::PluginOp::Update);
+    assert_eq!(r.plugin, "open-tool@acme-market");
+    let plan = r.update_plan().unwrap();
+    assert_eq!(plan.found.version, "1.2.0");
+    let lines: Vec<&str> = r.detail.lines().collect();
+    assert!(
+        lines.iter().any(|l| l.starts_with("- ") && l.contains("\"echo started\"")),
+        "{}",
+        r.detail
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("+ ") && l.contains("echo started v2")),
+        "{}",
+        r.detail
+    );
+    assert!(r.detail.contains("~ 変わった: hooks/hooks.json"), "{}", r.detail);
+    // 同じ plugin に確認待ちがあれば断る
+    let (err, text) = call(
+        &work,
+        "plugin_update_request",
+        json!({"plugin": "open-tool", "reason": "もう一度"}),
+    );
+    assert!(err && text.contains("P1"), "{text}");
+    // 下のアカウントには上のレベルの plugin が無いものとして扱う
+    let (err, text) = call(
+        &home,
+        "plugin_update_request",
+        json!({"plugin": "secret-tool", "reason": "試す"}),
+    );
+    assert!(!err && text.contains("登録一覧にありません"), "{text}");
+    // 入れ直す（追加の）確認には、登録一覧より新しいものが手元にあることを出す
+    let (err, text) = call(
+        &home,
+        "plugin_install_request",
+        json!({"plugin": "open-tool", "reason": "使う"}),
+    );
+    assert!(!err, "{text}");
+    let r = home.board.get_plugin_request(1).unwrap();
+    assert!(r.detail.contains("新しいバージョン 1.2.0"), "{}", r.detail);
 }

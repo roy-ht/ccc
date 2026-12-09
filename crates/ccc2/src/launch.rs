@@ -1023,6 +1023,8 @@ ccc2 tool (mcp__ccc2__*) usage is described here, not in the MCP server instruct
   - Then tell the human 「設定 → plugin の欄で、中身（hooks の全文・同梱の MCP）を見て承認してください」.
   - Approval, rejection and results come via [ccc]. ccc2 asks the human in the UI whether to restart the running Main session (you); you do not decide on restarting. Tell the human Epic Agents get it from their next start.
   - plugin_request_withdraw withdraws an unneeded request.
+- plugin_update_request(plugin, reason) upgrades a registered plugin to a newer local version (the account's claude, or a marketplace on disk; no network). With nothing newer it returns why and creates nothing. Otherwise tell the human 「設定 → plugin の欄で、差分（変わったファイル・hooks・同梱の MCP）を見て承認してください」. A newer version a git marketplace has not fetched yet is invisible: ask the human to refresh it in the UI.
+  - Re-installing a removed plugin reuses the registered version; to move to a newer one, use plugin_update_request.
 - Plugins above the account's level appear in neither list nor search.
 
 ## MCP gateway
@@ -1609,6 +1611,7 @@ mod tests {
             // plugin の道具（入れる・外すは人間の確認を作るだけ。起動し直しは ccc2 が人間に聞く。D9）
             "plugin_install_request(plugin, to, reason)",
             "plugin_remove_request(plugin, reason)",
+            "plugin_update_request(plugin, reason)",
             "you do not decide on restarting",
             // MCP の gateway（同意は人間が画面のボタンで行う）
             "mcp_auth_request(server, reason)",
