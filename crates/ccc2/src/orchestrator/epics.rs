@@ -471,7 +471,10 @@ impl Orchestrator {
                     if !live && let Some(a) = &agent {
                         // 実行基盤ごと止まったなら 1 回だけ自動で起こし直す。ほかは終わり方で失敗の理由の文を分ける
                         match runtime::settle_gone_epic(&self.board, &t, a.exit.as_ref()) {
-                            Ok(runtime::GoneOutcome::AutoResumed(body)) => {
+                            Ok(
+                                runtime::GoneOutcome::AutoResumed(body)
+                                | runtime::GoneOutcome::KeptReported(body),
+                            ) => {
                                 self.log(format!("Epic #{}: {body}", t.id));
                             }
                             Ok(runtime::GoneOutcome::Failed(why)) => {

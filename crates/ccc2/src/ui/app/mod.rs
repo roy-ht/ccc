@@ -1009,12 +1009,24 @@ impl BoardApp {
             .board
             .enqueue(&e.agent_name(), &format!("{about}{text}"))
         {
-            Ok(_) => self.flash(format!("Epic #{id} の Epic Agent に送りました")),
+            Ok(_) => {
+                self.wake_reported(&e);
+                self.flash(format!("Epic #{id} の Epic Agent に送りました"))
+            }
             Err(err) => self.flash(format!("送れませんでした: {err}")),
         }
         self.agent_task = None;
         self.reload();
         cx.notify();
+    }
+
+    /// 確認待ちの Epic で、実行基盤ごと止まって Epic Agent がいないなら、待機に戻して起こし直させる
+    /// （送った入力は送信待ちに残り、起こし直した後に届く。docs/ccc2-runtime-missed.md 6 章）。
+    /// Epic Agent が動いていれば、今までどおり確認待ちのままにする。
+    fn wake_reported(&self, e: &Epic) {
+        if e.state == EpicState::Reported && e.agent.is_none() {
+            let _ = self.board.resume_reported(e.id);
+        }
     }
 
     /// 右クリックのメニューを開く。
@@ -1074,7 +1086,10 @@ impl BoardApp {
                     .enqueue(&t.agent_name(), &format!("[ccc] 人間からの指示: {text}"))
             });
         match sent {
-            Ok(_) => self.flash(format!("Epic #{id} の Epic Agent に指示を送りました")),
+            Ok(_) => {
+                self.wake_reported(&t);
+                self.flash(format!("Epic #{id} の Epic Agent に指示を送りました"))
+            }
             Err(e) => self.flash(format!(
                 "Epic #{id} の Epic Agent に指示を送れませんでした: {e}"
             )),

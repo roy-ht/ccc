@@ -197,16 +197,57 @@ fn missing_workdir_fails_even_when_runtime_stopped() {
     assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Failed);
 }
 
-/// 完了を報告した（確認待ちの）Epic は、動いていた Epic ではないので起こし直さない（今までどおり失敗にする）
+/// 完了を報告した（確認待ちの）Epic は、実行基盤ごと止まっても失敗にせず確認待ちのまま残す。
+/// Epic Agent の名前を外し、記録と Main への答えの要らない知らせに残す。閉じることも、続けることもできる
 #[test]
-fn reported_epic_is_not_resumed() {
+fn reported_epic_stays_reported_after_runtime_stop() {
     let t = tempfile::tempdir().unwrap();
     let board = Board::open_in_memory().unwrap();
     let e = running(&board, t.path(), "e", Priority::Normal);
     board.set_epic_state(e.id, EpicState::Reported).unwrap();
     let e = board.get_epic(e.id).unwrap();
     let out = settle_gone_epic(&board, &e, Some(&exit(Some("holder_lost")))).unwrap();
+    let GoneOutcome::KeptReported(body) = out else {
+        panic!("確認待ちのまま残さなかった: {out:?}");
+    };
+    assert!(body.contains("確認待ちのまま残します"), "{body}");
+    assert!(body.contains("holder_lost"), "{body}");
+    let now = board.get_epic(e.id).unwrap();
+    assert_eq!(now.state, EpicState::Reported);
+    // 名前を外したので、見張りはこの Epic を見なくなる（知らせは 1 回だけ）
+    assert_eq!(now.agent, None);
+    assert_eq!(now.auto_resumed, 0);
+    let msgs = board.messages_for_epic(e.id).unwrap();
+    assert!(msgs.iter().all(|m| m.kind != MessageKind::Failure));
+    assert!(msgs.iter().any(|m| m.body == body && m.is_quiet()));
+    // 起動の対象ではない（Main が決めるまで待つ）
+    assert!(board.ready_epics().unwrap().is_empty());
+
+    // 続ける（epic_instruct・画面の入力・レビューの結果）: 待機に戻り、ccc2 が起こし直す
+    board.resume_reported(e.id).unwrap();
+    assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Pending);
+    assert_eq!(
+        board
+            .ready_epics()
+            .unwrap()
+            .iter()
+            .map(|x| x.id)
+            .collect::<Vec<_>>(),
+        vec![e.id]
+    );
+}
+
+/// 確認待ちの Epic でも、エージェントだけが終了・止められた・不明なら今までどおり失敗にする
+#[test]
+fn reported_epic_fails_when_only_the_agent_ended() {
+    let t = tempfile::tempdir().unwrap();
+    let board = Board::open_in_memory().unwrap();
+    let e = running(&board, t.path(), "e", Priority::Normal);
+    board.set_epic_state(e.id, EpicState::Reported).unwrap();
+    let e = board.get_epic(e.id).unwrap();
+    let out = settle_gone_epic(&board, &e, Some(&exit(Some("exited")))).unwrap();
     assert!(matches!(out, GoneOutcome::Failed(_)), "{out:?}");
+    assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Failed);
 }
 
 /// 起こし直す Epic も、同時に動かせる数（max_workers）と優先度を守って起動する。溢れたものは待機のまま待つ

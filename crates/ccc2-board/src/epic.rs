@@ -384,6 +384,7 @@ impl Board {
     }
 
     /// 終わった Epic を待機に戻す（開き直し・やり直しで共通）。Task はそのまま残す。
+    /// 人間（Main）が判断して再開したので、自動で起こし直した回数も 0 に戻す（改めて 1 回まで起こし直せる）。
     /// この Epic の最後の Change が既にマージ済み（か取り下げ）なら、次の成果は新しい Change にする。
     fn reset_to_pending(&self, id: i64) -> Result<()> {
         let last = self
@@ -396,7 +397,7 @@ impl Board {
         let tx = self.tx()?;
         tx.execute(
             "UPDATE epics SET state = 'pending', agent = NULL, finished_at = NULL, worktree_done = 0,
-                    cleanup_requested = 0, change_registered = 0, updated_at = ?2
+                    cleanup_requested = 0, change_registered = 0, auto_resumed = 0, updated_at = ?2
              WHERE id = ?1",
             params![id, now_ms()],
         )?;
@@ -541,6 +542,14 @@ impl Board {
         self.get_epic(id)
     }
 
+    /// 確認待ち（完了を報告した）の Epic を作業に戻す（指示・レビューの結果・PR の変化を届けるとき）。
+    /// Epic Agent が動いていれば実行中に、実行基盤ごと止まって Epic Agent がいない（名前を外した）なら待機に戻し、
+    /// ccc2 が同じ会話で起こし直す（届けるものは送信待ちに残り、起こし直した後に届く。docs/ccc2-runtime-missed.md 6 章）。
+    /// 確認待ちでなければ何もしない。
+    pub fn resume_reported(&self, id: i64) -> Result<()> {
+        resume_reported_sql(&self.conn, id)
+    }
+
     /// 依存がすべて完了している待機中の Epic（優先度の高い順、同じなら番号順）。
     pub fn ready_epics(&self) -> Result<Vec<Epic>> {
         let all = self.list_epics()?;
@@ -603,7 +612,17 @@ pub(crate) fn restart_blocker(e: &Epic) -> Option<String> {
     None
 }
 
-/// 自動で起こし直せる回数（Epic ごと）。2 回目に止まったときは、今までどおり失敗にする
+/// `Board::resume_reported` の中身（取引の中からも使う）。
+pub(crate) fn resume_reported_sql(conn: &rusqlite::Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE epics SET state = CASE WHEN agent IS NULL THEN 'pending' ELSE 'running' END, updated_at = ?2
+         WHERE id = ?1 AND state = 'reported'",
+        params![id, now_ms()],
+    )?;
+    Ok(())
+}
+
+/// 自動で起こし直せる回数（Epic ごと。人間がやり直し・開き直しをすると 0 に戻る）。2 回目に止まったときは、今までどおり失敗にする
 /// （エージェント自身の不具合で落ちたものを起こし直し続けないため）。
 pub const AUTO_RESUME_LIMIT: i64 = 1;
 

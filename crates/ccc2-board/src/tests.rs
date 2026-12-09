@@ -1852,3 +1852,60 @@ fn v31_epic_reads_with_zero_auto_resumed() {
     let b = Board::open(&path).unwrap();
     assert_eq!(b.get_epic(id).unwrap().auto_resumed, 0);
 }
+
+/// 自動で起こし直した回数は、人間（Main）がやり直し・開き直しをすると 0 に戻る（改めて 1 回まで起こし直せる）
+#[test]
+fn retry_and_reopen_reset_the_auto_resume_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = Board::open_in_memory().unwrap();
+    let e = b
+        .create_epic(&NewEpic {
+            cwd: dir.path().display().to_string(),
+            ..NewEpic::new("e", "g")
+        })
+        .unwrap();
+    let stop_once = || {
+        b.set_epic_agent(e.id, Some(&e.agent_name())).unwrap();
+        b.set_epic_state(e.id, EpicState::Running).unwrap();
+        let x = b.auto_resume_epic(e.id, "テスト").unwrap();
+        assert_eq!(x.auto_resumed, 1);
+        // 上限に達したので、次は起こし直さない
+        b.set_epic_state(e.id, EpicState::Running).unwrap();
+        assert!(b.auto_resume_epic(e.id, "テスト").is_err());
+    };
+
+    // やり直し（失敗から）
+    stop_once();
+    b.set_epic_state(e.id, EpicState::Failed).unwrap();
+    let x = b.retry_epic_by(e.id, "main", "").unwrap();
+    assert_eq!(x.auto_resumed, 0);
+    assert_eq!(x.state, EpicState::Pending);
+
+    // 開き直し（完了から）
+    stop_once();
+    b.set_epic_state(e.id, EpicState::Done).unwrap();
+    let x = b.reopen_epic_by(e.id, "main", "").unwrap();
+    assert_eq!(x.auto_resumed, 0);
+    // 0 に戻ったので、また 1 回起こし直せる
+    b.set_epic_agent(e.id, Some(&e.agent_name())).unwrap();
+    b.set_epic_state(e.id, EpicState::Running).unwrap();
+    assert_eq!(b.auto_resume_epic(e.id, "テスト").unwrap().auto_resumed, 1);
+}
+
+/// 確認待ちの Epic を作業に戻す: Epic Agent がいれば実行中、いなければ待機。確認待ちでなければ変えない
+#[test]
+fn resume_reported_depends_on_whether_the_agent_is_there() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&NewEpic::new("e", "g")).unwrap();
+    b.set_epic_agent(e.id, Some(&e.agent_name())).unwrap();
+    b.set_epic_state(e.id, EpicState::Reported).unwrap();
+    b.resume_reported(e.id).unwrap();
+    assert_eq!(b.get_epic(e.id).unwrap().state, EpicState::Running);
+    b.resume_reported(e.id).unwrap();
+    assert_eq!(b.get_epic(e.id).unwrap().state, EpicState::Running);
+
+    b.set_epic_agent(e.id, None).unwrap();
+    b.set_epic_state(e.id, EpicState::Reported).unwrap();
+    b.resume_reported(e.id).unwrap();
+    assert_eq!(b.get_epic(e.id).unwrap().state, EpicState::Pending);
+}

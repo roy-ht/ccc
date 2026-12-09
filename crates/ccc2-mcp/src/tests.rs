@@ -736,6 +736,10 @@ fn epic_agent_manages_tasks_and_main_closes_the_epic() {
     );
 
     // Main: 確認待ちの Epic に指示すると作業に戻る。Task を指した指示は Epic Agent に Task 付きで届く
+    // （Epic Agent が動いている確認待ち。いなければ待機に戻る: instructing_a_reported_epic_whose_agent_stopped_…）
+    w.board
+        .set_epic_agent(id, Some(&w.board.get_epic(id).unwrap().agent_name()))
+        .unwrap();
     let m = Server {
         board: w.board,
         role: Role::Main,
@@ -1053,6 +1057,10 @@ fn re_reporting_replaces_open_decisions_and_reports_without_them_close_as_before
     };
     let (err, text) = call(&w, "report_done", done(json!([{"text":"どちらにするか"}])));
     assert!(!err, "{text}");
+    // 報告した Epic Agent は動いている（いなければ epic_instruct は待機に戻して起こし直す）
+    w.board
+        .set_epic_agent(id, Some(&w.board.get_epic(id).unwrap().agent_name()))
+        .unwrap();
     let m = as_main(w);
     let (err, text) = call(
         &m,
@@ -3147,4 +3155,47 @@ fn epic_agent_withdraws_only_its_own_unsent_pr_drafts() {
         json!({"draft": new, "reason": "x"}),
     );
     assert!(err && text.contains("入れていません"), "{text}");
+}
+
+/// 確認待ちの Epic への epic_instruct（docs/ccc2-runtime-missed.md 6 章）: Epic Agent が動いていれば今までどおり
+/// 実行中に戻す。実行基盤ごと止まって Epic Agent がいない（名前を外した）なら待機に戻し、ccc2 が起こし直す。
+/// どちらも指示は送信待ちに入り、起こし直した後に届く
+#[test]
+fn instructing_a_reported_epic_whose_agent_stopped_with_the_runtime_resumes_it() {
+    let s = with_projects();
+    let (err, _) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"g","criteria":["c"]}),
+    );
+    assert!(!err);
+    let id = s.board.list_epics().unwrap()[0].id;
+    let agent = s.board.get_epic(id).unwrap().agent_name();
+
+    // Epic Agent が動いている確認待ち → 実行中
+    s.board.set_epic_agent(id, Some(&agent)).unwrap();
+    s.board.set_epic_state(id, EpicState::Reported).unwrap();
+    let (err, text) = call(&s, "epic_instruct", json!({"epic_id": id, "text":"続けて"}));
+    assert!(!err, "{text}");
+    assert_eq!(s.board.get_epic(id).unwrap().state, EpicState::Running);
+
+    // 実行基盤ごと止まって Epic Agent の名前を外した確認待ち → 待機（ccc2 が起こし直す）
+    s.board.set_epic_agent(id, None).unwrap();
+    s.board.set_epic_state(id, EpicState::Reported).unwrap();
+    let before = s.board.pending_outbox().unwrap().len();
+    let (err, text) = call(
+        &s,
+        "epic_instruct",
+        json!({"epic_id": id, "text":"もう一つ"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("起こし直してから届けます"), "{text}");
+    let e = s.board.get_epic(id).unwrap();
+    assert_eq!(e.state, EpicState::Pending);
+    assert!(s.board.ready_epics().unwrap().iter().any(|x| x.id == id));
+    let out = s.board.pending_outbox().unwrap();
+    assert_eq!(out.len(), before + 1);
+    let last = out.last().unwrap();
+    assert_eq!(last.target, agent);
+    assert!(last.text.contains("もう一つ"), "{}", last.text);
 }

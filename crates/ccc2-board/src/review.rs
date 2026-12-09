@@ -316,10 +316,7 @@ impl Board {
                 ),
             )?;
             if !approve && epic.state == EpicState::Reported {
-                tx.execute(
-                    "UPDATE epics SET state = 'running', updated_at = ?2 WHERE id = ?1",
-                    params![r.epic_id, now],
-                )?;
+                crate::epic::resume_reported_sql(&tx, r.epic_id)?;
             }
         }
         tx.commit()?;

@@ -252,6 +252,9 @@ pub(super) fn epic_instruct(board: &Board, args: &Value, author: &str) -> Result
         &epic,
         &format!("[ccc] Main session からの指示{about}: {text}"),
     )?;
+    if epic.state == EpicState::Reported && epic.agent.is_none() {
+        return Ok("指示を送信待ちに入れました。この Epic の Epic Agent は実行基盤ごと止まっていたため、ccc2 が同じ会話で起こし直してから届けます（同時に動かせる数を超えていれば、優先度の順に待ちます）。".into());
+    }
     if held_by_human(board, &epic.agent_name()) {
         return Ok("指示を送信待ちに入れました。ただし人間が Epic Agent を止めているので、人間が次の指示を送るか画面で解くまで届きません（急ぐなら人間に確かめてください）。".into());
     }
@@ -973,9 +976,8 @@ fn notify_agent(board: &Board, epic: &Epic, text: &str) -> Result<(), String> {
 fn notify_and_resume(board: &Board, epic: &Epic, text: &str) -> Result<(), String> {
     notify_agent(board, epic, text)?;
     if epic.state == EpicState::Reported {
-        board
-            .set_epic_state(epic.id, EpicState::Running)
-            .map_err(e)?;
+        // Epic Agent が実行基盤ごと止まっていれば、待機に戻して ccc2 が起こし直す
+        board.resume_reported(epic.id).map_err(e)?;
     }
     Ok(())
 }

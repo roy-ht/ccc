@@ -275,7 +275,7 @@ impl Hub {
         if let Some(e) = &epic {
             // 確認待ち（完了を報告した）なら作業中に戻す
             if e.state == EpicState::Reported {
-                let _ = self.board.set_epic_state(e.id, EpicState::Running);
+                let _ = self.board.resume_reported(e.id);
             }
             let _ = self.board.enqueue(
                 &e.agent_name(),

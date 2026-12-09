@@ -526,6 +526,8 @@ fn runtime_gone_detail(exit: Option<&AgentExit>) -> String {
 pub(super) enum GoneOutcome {
     /// 実行基盤ごと止まったので、待機に戻して自動で起こし直す（本文は Epic の記録と Main への知らせ）
     AutoResumed(String),
+    /// 完了を報告した（確認待ちの）Epic なので、確認待ちのまま残した（本文は Epic の記録と Main への知らせ）
+    KeptReported(String),
     /// 今までどおり失敗にした（本文は失敗の理由）
     Failed(String),
 }
@@ -534,6 +536,7 @@ pub(super) enum GoneOutcome {
 /// 実行基盤ごと止まった（`AgentEnd::RuntimeGone`）なら、まだ自動で起こし直しておらず、作業ディレクトリが
 /// 残っているときに限り、待機に戻して同じ会話で起こし直す（起動は `start_ready_epics` が、同時に動かせる数と
 /// 優先度を守って行う）。そのことを Epic の記録に残し、Main session に答えの要らない知らせとして渡す。
+/// 確認待ち（完了を報告した）の Epic は、実行基盤ごと止まっても確認待ちのまま残す。
 /// それ以外（エージェントだけが終了・止められた・不明・2 回目・作業ディレクトリが無い）は今までどおり失敗にする。
 /// docs/ccc2-runtime-missed.md 6 章。
 pub(super) fn settle_gone_epic(
@@ -542,6 +545,23 @@ pub(super) fn settle_gone_epic(
     exit: Option<&AgentExit>,
 ) -> Result<GoneOutcome, String> {
     let mut why = agent_end_failure(exit);
+    if AgentEnd::of(exit) == AgentEnd::RuntimeGone && epic.state == EpicState::Reported {
+        // 完了を報告した Epic は、失敗にせず確認待ちのまま残す。Epic Agent の名前を外し、Main が閉じるか、
+        // epic_instruct などで続けるとき（`Board::resume_reported`）に待機に戻して起こし直す
+        let body = format!(
+            "実行基盤ごと止まったため（{}）、Epic Agent が終了しました。完了は報告済みなので、確認待ちのまま残します。閉じるか、epic_instruct で続けてください（続けるときは ccc2 が Epic Agent を同じ会話で起こし直します）。",
+            runtime_gone_detail(exit)
+        );
+        board
+            .set_epic_agent(epic.id, None)
+            .map_err(|e| e.to_string())?;
+        board
+            .add_quiet_message(
+                &ccc_msg(Some(epic.id), MessageKind::System, body.clone()).notify(true),
+            )
+            .map_err(|e| e.to_string())?;
+        return Ok(GoneOutcome::KeptReported(body));
+    }
     if AgentEnd::of(exit) == AgentEnd::RuntimeGone {
         let detail = runtime_gone_detail(exit);
         match board.auto_resume_epic(epic.id, &detail) {
