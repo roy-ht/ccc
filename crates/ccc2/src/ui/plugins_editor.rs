@@ -68,6 +68,8 @@ pub struct PluginsEditor {
     requests: Vec<PluginRequest>,
     restart: Vec<PluginRequest>,
     recent: Vec<PluginRequest>,
+    /// 依頼を読めなかったときの理由（黙って「（なし）」にしないため。Epic #241）
+    load_error: Option<String>,
     rows: Vec<Row>,
     /// 中身を開いている依頼・plugin
     open_detail: Option<String>,
@@ -107,6 +109,7 @@ impl PluginsEditor {
             requests: vec![],
             restart: vec![],
             recent: vec![],
+            load_error: None,
             rows: vec![],
             open_detail: None,
             rejecting: None,
@@ -179,23 +182,30 @@ impl PluginsEditor {
         }
     }
 
-    fn board(&self) -> Option<Board> {
-        Board::open(&self.paths.as_ref()?.board_db()).ok()
+    /// このアカウントの Task Board を開く。開けなければ理由（バージョンの違いなど）を返す。
+    fn board(&self) -> Result<Board, String> {
+        let paths = self.paths.as_ref().ok_or("アカウントを選んでいません")?;
+        open_board(&paths.board_db())
     }
 
     fn reload(&mut self) {
         let Some(paths) = self.paths.clone() else {
             return;
         };
-        if let Some(b) = self.board() {
-            self.requests = b.plugin_requests_active().unwrap_or_default();
-            self.restart = b.plugin_restart_questions().unwrap_or_default();
-            self.recent = b
-                .plugin_requests_recent(5)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|r| !matches!(r.state, RequestState::Open | RequestState::Approved))
-                .collect();
+        match load_requests(&paths.board_db()) {
+            Ok(l) => {
+                self.requests = l.active;
+                self.restart = l.restart;
+                self.recent = l.recent;
+                self.load_error = None;
+            }
+            Err(e) => {
+                // 前に読めた分は残さない（古い一覧で承認させないため）。理由を画面に出す
+                self.requests.clear();
+                self.restart.clear();
+                self.recent.clear();
+                self.load_error = Some(e);
+            }
         }
         let Some(root) = root_of(&paths.dir) else {
             return;
@@ -228,8 +238,9 @@ impl PluginsEditor {
         let (Some(a), Some(paths)) = (self.account.clone(), self.paths.clone()) else {
             return;
         };
-        let Some(b) = self.board() else {
-            return self.err("Task Board を開けません");
+        let b = match self.board() {
+            Ok(b) => b,
+            Err(e) => return self.err(e),
         };
         let r = match b.approve_plugin_request(id) {
             Ok(r) => r,
@@ -269,14 +280,15 @@ impl PluginsEditor {
 
     fn reject(&mut self, id: i64, cx: &mut Context<Self>) {
         let reason = self.reject_reason.read(cx).text();
-        if let Some(b) = self.board() {
-            match b.reject_plugin_request(id, &reason, crate::launch::MAIN) {
-                Ok(r) => self.ok(format!(
-                    "{} を拒否しました（Main session に伝えます）",
-                    r.label()
-                )),
-                Err(e) => self.err(e.to_string()),
-            }
+        match self.board().and_then(|b| {
+            b.reject_plugin_request(id, &reason, crate::launch::MAIN)
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(r) => self.ok(format!(
+                "{} を拒否しました（Main session に伝えます）",
+                r.label()
+            )),
+            Err(e) => self.err(e),
         }
         self.reject_reason.update(cx, |t, cx| t.clear(cx));
         self.rejecting = None;
@@ -286,8 +298,14 @@ impl PluginsEditor {
 
     /// 起動し直しの答え（D9）。
     fn answer_restart(&mut self, id: i64, now: bool, cx: &mut Context<Self>) {
-        if let Some(b) = self.board() {
-            let _ = b.answer_plugin_restart(id, now);
+        if let Err(e) = self
+            .board()
+            .and_then(|b| b.answer_plugin_restart(id, now).map_err(|e| e.to_string()))
+        {
+            self.err(e);
+            self.reload();
+            cx.notify();
+            return;
         }
         if now {
             match &self.tx {
@@ -349,8 +367,12 @@ impl PluginsEditor {
     /// 「入れる」: 確認（依頼）を作る。承認は同じ欄で行う。
     fn add(&mut self, cx: &mut Context<Self>) {
         let key = self.add_name.read(cx).text().trim().to_string();
-        let (Some(paths), Some(b)) = (self.paths.clone(), self.board()) else {
+        let Some(paths) = self.paths.clone() else {
             return;
+        };
+        let b = match self.board() {
+            Ok(b) => b,
+            Err(e) => return self.err(e),
         };
         let Some(root) = root_of(&paths.dir) else {
             return;
@@ -1535,13 +1557,20 @@ impl Render for PluginsEditor {
         for r in self.restart.clone() {
             body = body.child(self.restart_card(&r, cx));
         }
-        body = body.child(
-            div()
-                .mt_2()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("確認待ち・作業中（{}）", self.requests.len())),
-        );
-        if self.requests.is_empty() {
+        body = body.child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child(
+            match self.load_error {
+                Some(_) => "確認待ち・作業中（読めません）".to_string(),
+                None => format!("確認待ち・作業中（{}）", self.requests.len()),
+            },
+        ));
+        if let Some(e) = &self.load_error {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child(format!("依頼を読めません: {e}")),
+            );
+        } else if self.requests.is_empty() {
             body = body.child(hint("（なし）"));
         }
         for r in self.requests.clone() {
@@ -1618,5 +1647,119 @@ impl Render for PluginsEditor {
             .children(self.migrate_section(cx))
             .children(self.gateway_section(cx))
             .children(self.connectors_section(cx))
+    }
+}
+
+/// Task Board を開く。開けない理由（新しいバージョンの ccc2 が上げた board.db など）を文にして返す。
+fn open_board(db: &std::path::Path) -> Result<Board, String> {
+    Board::open(db).map_err(|e| format!("Task Board（{}）を開けません: {e}", db.display()))
+}
+
+/// plugin の欄に出す依頼。
+#[derive(Debug, Default)]
+struct Loaded {
+    /// 確認待ち・作業中
+    active: Vec<PluginRequest>,
+    /// 起動し直しを聞いているもの
+    restart: Vec<PluginRequest>,
+    /// 最近の依頼（済んだもの・断ったものなど）
+    recent: Vec<PluginRequest>,
+}
+
+/// 依頼を読む。開けない・読めないときは Err（画面で「（なし）」にせず理由を出すため）。
+fn load_requests(db: &std::path::Path) -> Result<Loaded, String> {
+    let b = open_board(db)?;
+    let e = |e: ccc2_board::Error| format!("plugin の依頼を読めません: {e}");
+    Ok(Loaded {
+        active: b.plugin_requests_active().map_err(e)?,
+        restart: b.plugin_restart_questions().map_err(e)?,
+        recent: b
+            .plugin_requests_recent(5)
+            .map_err(e)?
+            .into_iter()
+            .filter(|r| !matches!(r.state, RequestState::Open | RequestState::Approved))
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ccc2_board::plugins::PluginOp;
+
+    fn request(b: &Board, plugin: &str) -> PluginRequest {
+        b.add_plugin_request(&NewPluginRequest {
+            op: Some(PluginOp::Install),
+            plugin: plugin.into(),
+            target: "both".into(),
+            reason: "試験".into(),
+            source: "catalog".into(),
+            detail: "中身".into(),
+        })
+        .unwrap()
+    }
+
+    /// Main の道具（ccc2-mcp）が書いた open の依頼が、画面の読み方で「確認待ち・作業中」に出る。
+    #[test]
+    fn open_request_is_listed() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("board.db");
+        {
+            let b = Board::open(&db).unwrap();
+            let p1 = request(&b, "a@m");
+            b.approve_plugin_request(p1.id).unwrap();
+            b.finish_plugin_request(p1.id, true, "済み", "main")
+                .unwrap();
+            request(&b, "b@m");
+        }
+        let l = load_requests(&db).unwrap();
+        assert_eq!(
+            l.active
+                .iter()
+                .map(|r| (r.plugin.as_str(), r.state))
+                .collect::<Vec<_>>(),
+            vec![("b@m", RequestState::Open)]
+        );
+        assert_eq!(l.recent.len(), 1);
+        assert_eq!(l.recent[0].plugin, "a@m");
+    }
+
+    /// Epic #241 の再現: 新しいバージョンの ccc2 が board.db を上げた後に、古い画面が開くと Board::open が失敗する。
+    /// 前はそれを握りつぶして「（0）（なし）」にしていた。今は理由を返す。
+    #[test]
+    fn newer_board_is_an_error_not_empty() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("board.db");
+        {
+            let b = Board::open(&db).unwrap();
+            request(&b, "b@m");
+        }
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            let v: i64 = c
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            c.pragma_update(None, "user_version", v + 1).unwrap();
+        }
+        let e = load_requests(&db).unwrap_err();
+        assert!(e.contains("新しいバージョン"), "{e}");
+    }
+
+    /// 表の作りが合わず依頼の行を読めないときも、空ではなく Err になる。
+    #[test]
+    fn unreadable_rows_are_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("board.db");
+        {
+            let b = Board::open(&db).unwrap();
+            request(&b, "b@m");
+        }
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute("UPDATE plugin_requests SET created_at = 'x'", [])
+                .unwrap();
+        }
+        let e = load_requests(&db).unwrap_err();
+        assert!(e.contains("plugin の依頼を読めません"), "{e}");
     }
 }

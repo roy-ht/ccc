@@ -46,6 +46,8 @@ objc = "0.2.7"
 [dev-dependencies]
 # テストの一時ディレクトリ（失敗しても片付く・名前が重ならない）
 tempfile = "3.27.0"
+# 試験で board.db の版・行を直接いじる（ccc2-board と同じ版）
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
 
 [lints]
 workspace = true

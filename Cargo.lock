@@ -813,6 +813,7 @@ dependencies = [
  "mermaid-rs-renderer",
  "objc",
  "roxmltree 0.21.1",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
