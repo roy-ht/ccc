@@ -5,13 +5,11 @@ use super::*;
 impl BoardApp {
     pub(super) fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let acct = &self.account;
-        let (rt_label, rt_color) = match &self.runtime {
-            RtState::Starting => ("実行基盤: 起動中".to_string(), theme::warn()),
-            RtState::Ready => ("実行基盤: 接続済み".to_string(), theme::ok()),
-            RtState::Error(e) => (
-                format!("実行基盤: {}", ccc2_board::text::first_line(e, 60)),
-                theme::danger(),
-            ),
+        let (rt_label, rt_tone) = runtime_label(&self.runtime, self.runtime_note.as_ref());
+        let rt_color = match rt_tone {
+            RtTone::Ok => theme::ok(),
+            RtTone::Warn => theme::warn(),
+            RtTone::Danger => theme::danger(),
         };
         let counts = |s: EpicState| self.epics.iter().filter(|t| t.state == s).count();
         let decide = counts(EpicState::NeedsDecision);
@@ -688,4 +686,76 @@ fn keep_awake_chip() -> Option<AnyElement> {
             )))
             .into_any_element(),
     )
+}
+
+/// ヘッダーの「実行基盤」の色の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RtTone {
+    Ok,
+    Warn,
+    Danger,
+}
+
+/// ヘッダーの「実行基盤」の文と色。つないだ後は、入れ替えた・入れ替えられない（古いビルドのまま）ことを添える
+/// （詳しい理由と手順は GUI の記録。docs/ccc2-long-lived-processes.md 2.2 節）。
+pub(super) fn runtime_label(rt: &RtState, note: Option<&RuntimeNote>) -> (String, RtTone) {
+    match rt {
+        RtState::Starting => ("実行基盤: 起動中".to_string(), RtTone::Warn),
+        RtState::Ready => match note {
+            Some(n) => (
+                format!("実行基盤: 接続済み・{}", n.short),
+                if n.warn { RtTone::Warn } else { RtTone::Ok },
+            ),
+            None => ("実行基盤: 接続済み".to_string(), RtTone::Ok),
+        },
+        RtState::Error(e) => (
+            format!("実行基盤: {}", ccc2_board::text::first_line(e, 60)),
+            RtTone::Danger,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(warn: bool, short: &str) -> RuntimeNote {
+        RuntimeNote {
+            warn,
+            short: short.into(),
+            text: "詳しい文".into(),
+        }
+    }
+
+    /// 入れ替えたこと・入れ替えられないことがヘッダーに出る
+    #[test]
+    fn the_header_tells_whether_the_runtime_was_replaced() {
+        assert_eq!(
+            runtime_label(&RtState::Ready, None),
+            ("実行基盤: 接続済み".to_string(), RtTone::Ok)
+        );
+        assert_eq!(
+            runtime_label(&RtState::Ready, Some(&note(false, "入れ替えました"))),
+            ("実行基盤: 接続済み・入れ替えました".to_string(), RtTone::Ok)
+        );
+        assert_eq!(
+            runtime_label(
+                &RtState::Ready,
+                Some(&note(true, "古いビルドのまま（入れ替えられません）"))
+            ),
+            (
+                "実行基盤: 接続済み・古いビルドのまま（入れ替えられません）".to_string(),
+                RtTone::Warn
+            )
+        );
+        // つながっていないときは、つながらない理由を出す（入れ替えの知らせより先）
+        assert_eq!(
+            runtime_label(
+                &RtState::Error("合いません".into()),
+                Some(&note(false, "x"))
+            )
+            .1,
+            RtTone::Danger
+        );
+    }
 }

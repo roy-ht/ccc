@@ -157,6 +157,12 @@ pub struct StatusResult {
     /// system package manager): it updates hc, `hc update` won't.
     /// Null for a replaceable plain install.
     pub installed_by: Option<String>,
+    /// ccc2: which build this core runs (`client::build_id`). A client that
+    /// bundles another build restarts it (`server.restart`).
+    pub build: String,
+    /// ccc2: the core ↔ holder wire version (`holder_proto::VERSION`). A core
+    /// of another version could not adopt the running holders.
+    pub holder_protocol: u32,
 }
 
 #[derive(Deserialize, JsonSchema)]

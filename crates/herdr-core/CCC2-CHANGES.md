@@ -33,3 +33,5 @@
 - `send_message`（`terminal.send`）: `state=blocked` でも `kind=auth` なら `force` なしで送る（`input.rs` の `dialog_open`）。
   Claude Code は 403（Please run /login）で回を終えると次の回まで `blocked`/`auth` を出し続けるが、確認の画面ではなく入力欄は使えるため。
   権限・質問の確認は今までどおり断る（`docs/ccc2-auth-retry.md`）
+- `server.status` に `build`（`client::build_id`）と `holder_protocol`（`holder_proto::VERSION`）を足す。
+  ccc2 が同梱の `ccc2-runtime` と違うビルドの core を見分けて `server restart` で入れ替えるため（`docs/ccc2-long-lived-processes.md` 2 章）

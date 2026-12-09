@@ -164,6 +164,12 @@ impl Client {
             .map(|_| ())
     }
 
+    /// core の状態（ビルドの印・holder など。`server.status`）。
+    pub fn server_status(&self) -> Result<crate::ServerStatus, RpcError> {
+        let v = self.call("server.status", json!({}))?;
+        serde_json::from_value(v).map_err(RpcError::io)
+    }
+
     /// やり取りの形を確かめる（`hello`）。合わなければ、人間に見せる理由を Err で返す。
     /// 前のバージョンの ccc2 が起動した実行基盤に、新しい ccc2 がつなぐとき（アプリだけを入れ替えたとき）に使う。
     pub fn check_compat(&self) -> Result<(), String> {
@@ -184,6 +190,7 @@ pub const GENERATION: u32 = 1;
 /// ccc2 が使う実行基盤の操作。実行基盤がこれを全部持っていなければ、つないでも動かない。
 pub const USED_METHODS: &[&str] = &[
     "server.status",
+    "server.restart",
     "events.subscribe",
     "terminal.run",
     "terminal.list",

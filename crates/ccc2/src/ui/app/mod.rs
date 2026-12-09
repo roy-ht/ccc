@@ -49,7 +49,7 @@ use crate::auth::AuthState;
 use crate::config::{Account, Paths};
 use crate::launch;
 use crate::msg::{CccMsg, human_msg};
-use crate::orchestrator::{AgentView, Cmd, RtState, SharedRef, stop};
+use crate::orchestrator::{AgentView, Cmd, RtState, RuntimeNote, SharedRef, stop};
 use crate::stack::{self, RepoStack};
 use ccc2_board::*;
 use gpui::{
@@ -195,6 +195,8 @@ pub struct BoardApp {
     diff_stats: HashMap<i64, String>,
     agents: HashMap<String, AgentView>,
     runtime: RtState,
+    /// 実行基盤の入れ替えの知らせ（ヘッダーに出す）
+    runtime_note: Option<RuntimeNote>,
     log: Vec<(i64, String)>,
     view: View,
     sel: Sel,
@@ -563,6 +565,7 @@ impl BoardApp {
             diff_stats: HashMap::new(),
             agents: HashMap::new(),
             runtime: RtState::Starting,
+            runtime_note: None,
             log: vec![],
             view: View::Board,
             sel: Sel::None,
@@ -808,6 +811,7 @@ impl BoardApp {
             )
         };
         self.profile_error = self.shared.lock().unwrap().profile_error.clone();
+        self.runtime_note = self.shared.lock().unwrap().runtime_note.clone();
         self.send_grace_ms = self.shared.lock().unwrap().send_grace_ms;
         self.auth = auth;
         self.auth_stalled = stalled;

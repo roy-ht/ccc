@@ -11,3 +11,16 @@ fn bundled_runtime_speaks_what_ccc2_uses() {
         );
     }
 }
+
+/// 動いている core を入れ替えるとき、新しい core が動いている holder を引き継げるか（holder とのやり取りのバージョン）と、
+/// ccc2 が同梱のファイルから作る印が、core が返す印（`build_id`）と同じ作り方か（docs/ccc2-long-lived-processes.md 2 章）。
+#[test]
+fn bundled_runtime_build_marks_match_what_ccc2_compares() {
+    assert_eq!(ccc2_rt::HOLDER_PROTOCOL, herdr_core::holder_proto::VERSION);
+    let exe = std::env::current_exe().unwrap();
+    let m = std::fs::metadata(&exe).unwrap();
+    assert_eq!(
+        ccc2_rt::build_of(&exe).unwrap().id,
+        herdr_core::platform::file_identity(&m)
+    );
+}

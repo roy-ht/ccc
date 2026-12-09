@@ -229,6 +229,8 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
         live,
         finished: st.reg.terminals.len() - live,
         installed_by: crate::client::installed_by().map(String::from),
+        build: crate::client::build_id(),
+        holder_protocol: crate::holder_proto::VERSION,
     })
 }
 

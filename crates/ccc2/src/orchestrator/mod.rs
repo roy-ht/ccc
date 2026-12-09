@@ -31,6 +31,8 @@ mod notify;
 #[cfg(test)]
 pub(crate) use notify::compose_notification;
 mod runtime;
+mod runtime_build;
+pub use runtime_build::RuntimeNote;
 pub mod stop;
 #[cfg(test)]
 mod tests;
@@ -92,7 +94,8 @@ pub enum Cmd {
     /// オーケストレーターを止める（ccc2 の終了時など。ウィンドウを閉じただけでは送らない）
     Shutdown,
     Rt(Box<Event>),
-    RtDisconnected(String),
+    /// 出来事の購読が切れた（購読を始めたときの `events_epoch` と理由。前の購読の切れ目は無視する）
+    RtDisconnected(u64, String),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -134,6 +137,8 @@ pub enum RtState {
 #[derive(Debug, Default)]
 pub struct Shared {
     pub runtime: RtState,
+    /// 実行基盤の入れ替えの知らせ（入れ替えた・入れ替えられない。runtime_build.rs）
+    pub runtime_note: Option<RuntimeNote>,
     pub agents: HashMap<String, AgentView>,
     pub log: VecDeque<(i64, String)>,
     /// 変更スタックの読み直し回数（GUI の再描画のきっかけ）
@@ -238,6 +243,10 @@ pub struct Orchestrator {
     stray_wanted: bool,
     /// MCP の gateway の見張り（gateway_watch.rs）
     gw: gateway_watch::GwWatch,
+    /// 実行基盤の core のビルドの見張り（runtime_build.rs）
+    rt_build: runtime_build::RtBuildWatch,
+    /// 出来事の購読の数え（入れ替えた後に、前の購読の切れ目を見分ける）
+    events_epoch: u64,
     /// 見回りのスレッドが動いている
     stray_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 中に別の worktree があって、片付けを待っている Epic
@@ -521,6 +530,8 @@ impl Orchestrator {
             // 起動して 1 分ほど経ってから最初に見回る（動いているエージェントを読み終えてから）
             last_stray_patrol: Instant::now().checked_sub(Duration::from_secs(3600 - 60)),
             gw: Default::default(),
+            rt_build: Default::default(),
+            events_epoch: 0,
             stray_wanted: false,
             stray_busy: Default::default(),
             base_tried: HashSet::new(),
@@ -605,7 +616,12 @@ impl Orchestrator {
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Rt(e) => self.on_event(*e),
-            Cmd::RtDisconnected(why) => self.drop_client(&why),
+            Cmd::RtDisconnected(epoch, why) => {
+                // 実行基盤を入れ替えた後に届く、前の core の購読の切れ目は無視する
+                if epoch == self.events_epoch {
+                    self.drop_client(&why)
+                }
+            }
             Cmd::Keys { agent, keys } => {
                 if let Some(c) = self.connect() {
                     let k: Vec<&str> = keys.iter().map(String::as_str).collect();
@@ -700,6 +716,8 @@ impl Orchestrator {
         // 人間への通知は Task Board だけを使うので、実行基盤につながっていなくても行う
         self.alerts();
         self.keep_awake();
+        // 同梱の ccc2-runtime が置き換わったばかりで待っていたら、実行基盤のビルドを確かめ直す
+        self.recheck_runtime_build();
         let Some(c) = self.connect() else {
             self.notice_late(Some("ccc2 が実行基盤につながっていないため、送れません"));
             return;

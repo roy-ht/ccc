@@ -6,9 +6,14 @@
 //! - core の起動環境から、claude の状態報告や作業記録を妨げる変数を取り除く
 //!   （`TMUX` / `TERM_PROGRAM` / `CLAUDE*`。docs/herdr-core-investigation.md 参照）
 
+mod build;
 mod client;
 mod types;
 
+pub use build::{
+    BundledBuild, Freshness, HOLDER_PROTOCOL, HolderStatus, SETTLE, ServerStatus, build_of,
+    freshness, short as short_build,
+};
 pub use client::{Client, EventStream, GENERATION, RpcError, USED_METHODS, compat_problem};
 pub use types::*;
 
@@ -123,6 +128,46 @@ impl Runtime {
                     return Err(format!("実行基盤に接続できません: {e}"));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+    }
+
+    /// 同梱の ccc2-runtime のビルドの印（読めなければ理由）。
+    pub fn bundled_build(&self) -> Result<BundledBuild, String> {
+        build_of(&self.bin).ok_or_else(|| format!("{} を読めません", self.bin.display()))
+    }
+
+    /// 動いている core を、同梱の ccc2-runtime で起動し直す（`server restart`）。
+    /// core は画面を保存して終わり、端末は holder に預けたまま動き続け、新しい core が引き継ぐ。
+    /// 古いビルドの holder は、預かった端末が無くなるまで動き続けて終わる（新しい端末は新しい holder が受け持つ）。
+    /// 起動し直した core につないだクライアントを返す。
+    pub fn replace(&self) -> Result<Client, String> {
+        let log_path = self.home.join("restart.log");
+        let log = ccc2_perm::options()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&log_path)
+            .map_err(|e| e.to_string())?;
+        let status = self
+            .command()
+            .args(["server", "restart"])
+            .stdout(Stdio::null())
+            .stderr(log)
+            .status()
+            .map_err(|e| format!("{}: {e}", self.bin.display()))?;
+        if !status.success() {
+            let err = std::fs::read_to_string(&log_path).unwrap_or_default();
+            return Err(format!("実行基盤を起動し直せませんでした: {}", err.trim()));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match self.probe() {
+                Some(c) => return Ok(c),
+                None if Instant::now() > deadline => {
+                    return Err("起動し直した実行基盤に接続できません".into());
+                }
+                None => std::thread::sleep(Duration::from_millis(100)),
             }
         }
     }

@@ -15,7 +15,9 @@ impl Orchestrator {
             return None;
         }
         // 前のバージョンの ccc2 が起動した実行基盤（アプリだけを入れ替えたとき）とは、やり取りの形を確かめてからつなぐ
+        // 同梱の ccc2-runtime と違うビルドの core なら、先に入れ替える（runtime_build.rs）
         let started = self.runtime.ensure_started().and_then(|c| {
+            let (c, _) = self.refresh_runtime(c)?;
             c.check_compat()
                 .map_err(|e| format!("{e}。{RUNTIME_MISMATCH_HINT}"))?;
             Ok(c)
@@ -43,6 +45,7 @@ impl Orchestrator {
     pub(super) fn spawn_events(&self) {
         let socket = self.runtime.socket();
         let tx = self.tx.clone();
+        let epoch = self.events_epoch;
         std::thread::Builder::new()
             .name("ccc2-events".into())
             .spawn(move || match EventStream::subscribe(&socket) {
@@ -54,13 +57,13 @@ impl Orchestrator {
                             }
                         }
                         Err(e) => {
-                            let _ = tx.send(Cmd::RtDisconnected(e.to_string()));
+                            let _ = tx.send(Cmd::RtDisconnected(epoch, e.to_string()));
                             return;
                         }
                     }
                 },
                 Err(e) => {
-                    let _ = tx.send(Cmd::RtDisconnected(e.to_string()));
+                    let _ = tx.send(Cmd::RtDisconnected(epoch, e.to_string()));
                 }
             })
             .ok();
