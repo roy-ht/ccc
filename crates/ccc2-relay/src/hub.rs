@@ -248,6 +248,7 @@ mod tests {
                 input: 0,
                 cache_read: 0,
                 cache_write: 0,
+                cache_write_1h: 0,
             },
         );
         hub.on_delta(1, Delta::Text("こん".into()));

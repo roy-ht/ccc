@@ -728,23 +728,18 @@ fn usage_is_summed_per_run_and_day() {
         .unwrap();
     b.record_usage("epic-1", Some(e.id), &sample(1.5, 3000, 20.0))
         .unwrap();
-    b.add_tokens(
-        "epic-1",
-        Some(e.id),
-        Tokens {
-            input: 10,
-            output: 5,
-            cache_read: 100,
-            cache_write: 1,
-        },
-    )
-    .unwrap();
-    // 起動し直すと claude の累計は 0 から数え直す
+    // 別の会話で起動し直すと claude の累計は 0 から数え直す
     b.start_run("epic-1", Some(e.id)).unwrap();
-    b.record_usage("epic-1", Some(e.id), &sample(0.25, 500, 5.0))
+    let other = |cost: f64, ms: i64| UsageSample {
+        session_id: Some("s2".into()),
+        ..sample(cost, ms, 5.0)
+    };
+    b.record_usage("epic-1", Some(e.id), &other(0.25, 500))
         .unwrap();
-    // 値が減ったら（起動を見ていなくても）起動し直したとみなす
-    b.record_usage("epic-1", Some(e.id), &sample(0.1, 100, 5.0))
+    // 1 回の起動の中で値が一時的に減っても、戻ったときに二重に数えない
+    b.record_usage("epic-1", Some(e.id), &other(0.1, 100))
+        .unwrap();
+    b.record_usage("epic-1", Some(e.id), &other(0.35, 700))
         .unwrap();
     b.end_run("epic-1").unwrap();
     let runs = b.runs_for_epic(e.id).unwrap();
@@ -752,12 +747,12 @@ fn usage_is_summed_per_run_and_day() {
     assert!((runs[0].cost_usd - 1.5).abs() < 1e-9);
     assert_eq!(runs[0].duration_ms, 3000);
     assert_eq!(runs[0].context_max_pct, Some(40.0));
-    assert_eq!(runs[0].tokens.cache_read, 100);
     assert!(runs[0].ended_at.is_some() && runs[1].ended_at.is_some());
     assert!((runs[1].cost_usd - 0.35).abs() < 1e-9);
+    assert_eq!(runs[1].duration_ms, 700);
     let total = &b.usage_by_epic().unwrap()[&e.id];
     assert!((total.cost_usd - 1.85).abs() < 1e-9);
-    assert_eq!((total.runs, total.tokens.input), (2, 10));
+    assert_eq!(total.runs, 2);
     // Main session は Epic に属さず、日ごとに足し込む
     b.record_usage("main", None, &sample(2.0, 10, 1.0)).unwrap();
     let days = b.usage_days(1).unwrap();
@@ -765,7 +760,127 @@ fn usage_is_summed_per_run_and_day() {
     assert!((main.cost_usd - 2.0).abs() < 1e-9);
     let epic_day = days.iter().find(|d| d.agent == "epic-1").unwrap();
     assert!((epic_day.cost_usd - 1.85).abs() < 1e-9);
-    assert_eq!((epic_day.epic_id, epic_day.tokens.output), (Some(e.id), 5));
+    assert_eq!(epic_day.epic_id, Some(e.id));
+}
+
+/// やり直し（epic_retry）で前の会話を再開すると、claude は前の会話の累計から数え始める。
+/// それを新しい起動の分として数え直さない（Epic #266: #262 の $278 → $417）。
+#[test]
+fn resumed_session_does_not_recount_the_previous_total() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("目標")).unwrap();
+    let sample = |sid: &str, cost: f64| UsageSample {
+        session_id: Some(sid.into()),
+        model: Some("Opus 5.5".into()),
+        cost_usd: cost,
+        duration_ms: 0,
+        context_pct: None,
+    };
+    b.start_run("epic-1", Some(e.id)).unwrap();
+    b.record_usage("epic-1", Some(e.id), &sample("a", 100.0))
+        .unwrap();
+    // 会話の移り（continued-in）で会話の ID が変わり、値が一度下がってから戻る
+    b.record_usage("epic-1", Some(e.id), &sample("b", 0.5))
+        .unwrap();
+    b.record_usage("epic-1", Some(e.id), &sample("b", 139.0))
+        .unwrap();
+    // やり直し: 新しい起動で会話 b を再開する
+    b.start_run("epic-1", Some(e.id)).unwrap();
+    b.record_usage("epic-1", Some(e.id), &sample("b", 139.0))
+        .unwrap();
+    b.record_usage("epic-1", Some(e.id), &sample("b", 144.5))
+        .unwrap();
+    let runs = b.runs_for_epic(e.id).unwrap();
+    assert!(
+        (runs[0].cost_usd - 139.0).abs() < 1e-9,
+        "{}",
+        runs[0].cost_usd
+    );
+    assert!(
+        (runs[1].cost_usd - 5.5).abs() < 1e-9,
+        "{}",
+        runs[1].cost_usd
+    );
+    assert!((b.usage_by_epic().unwrap()[&e.id].cost_usd - 144.5).abs() < 1e-9);
+}
+
+/// 中継が数えた料金（トークン数 × 単価）があれば、statusLine の累計より優先する。
+#[test]
+fn relay_cost_takes_precedence_over_status_line() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("目標")).unwrap();
+    b.start_run("epic-1", Some(e.id)).unwrap();
+    b.record_usage(
+        "epic-1",
+        Some(e.id),
+        &UsageSample {
+            session_id: Some("s".into()),
+            cost_usd: 9.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let t = Tokens {
+        input: 10,
+        output: 5,
+        cache_read: 100,
+        cache_write: 1,
+        cache_write_1h: 0,
+    };
+    b.add_tokens("epic-1", Some(e.id), t, 0.25).unwrap();
+    b.add_tokens("epic-1", Some(e.id), t, 0.5).unwrap();
+    let run = &b.runs_for_epic(e.id).unwrap()[0];
+    assert!((run.cost_usd - 0.75).abs() < 1e-9);
+    assert_eq!(run.tokens.input, 20);
+    let total = &b.usage_by_epic().unwrap()[&e.id];
+    assert!((total.cost_usd - 0.75).abs() < 1e-9);
+    let day = &b.usage_days(1).unwrap()[0];
+    assert!((day.cost_usd - 0.75).abs() < 1e-9);
+    assert_eq!(day.tokens.output, 10);
+}
+
+/// 料金を数え始める前の記録は、開いたときにトークン数 × 単価で埋める（5 分の書きとして）。
+#[test]
+fn old_rows_are_filled_from_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let b = Board::open(&path).unwrap();
+    let e = b.create_epic(&epic("目標")).unwrap();
+    b.start_run("epic-1", Some(e.id)).unwrap();
+    b.record_usage(
+        "epic-1",
+        Some(e.id),
+        &UsageSample {
+            session_id: Some("s".into()),
+            model: Some("Opus 5.5".into()),
+            cost_usd: 417.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // 古い ccc2 が書いた形（料金の列は NULL）
+    b.conn
+        .execute_batch(
+            "UPDATE usage_runs SET input_tokens = 1000000, output_tokens = 1000000,
+                    cache_read_tokens = 1000000, cache_write_tokens = 1000000;
+             INSERT INTO usage_daily (day, agent, epic_id, cost_usd, input_tokens)
+             VALUES ('2026-01-01', 'epic-1', 1, 417, 1000000);",
+        )
+        .unwrap();
+    drop(b);
+    let b = Board::open(&path).unwrap();
+    let run = &b.runs_for_epic(e.id).unwrap()[0];
+    // Opus 5.5: 4 + 20 + 0.2 + 5（5 分の書き）
+    assert!((run.cost_usd - 29.2).abs() < 1e-9, "{}", run.cost_usd);
+    let old: f64 = b
+        .conn
+        .query_row(
+            "SELECT api_cost_usd FROM usage_daily WHERE day = '2026-01-01'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!((old - 4.0).abs() < 1e-9);
 }
 
 #[test]
@@ -1121,8 +1236,8 @@ fn v30_outbox_reads_without_the_late_notice_mark() {
         let c = rusqlite::Connection::open(&path).unwrap();
         let steps = crate::schema::LAYOUT.steps;
         crate::migrate::Layout {
-            // 版 31（late_noticed_at）と、その後の版（32: auto_resumed）を除く
-            steps: &steps[..steps.len() - 2],
+            // 版 31（late_noticed_at）と、その後の版を除く
+            steps: &steps[..(30 - crate::schema::LAYOUT.base_version) as usize],
             ..crate::schema::LAYOUT
         }
         .apply(&c)
@@ -1833,7 +1948,8 @@ fn v31_epic_reads_with_zero_auto_resumed() {
         let c = rusqlite::Connection::open(&path).unwrap();
         let steps = crate::schema::LAYOUT.steps;
         crate::migrate::Layout {
-            steps: &steps[..steps.len() - 1],
+            // 版 32（auto_resumed）と、その後の版を除く
+            steps: &steps[..(31 - crate::schema::LAYOUT.base_version) as usize],
             ..crate::schema::LAYOUT
         }
         .apply(&c)

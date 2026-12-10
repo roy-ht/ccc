@@ -118,12 +118,15 @@ fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// トークン数を Task Board の利用量に足す（応答の終わりに 1 回）。
+/// トークン数と、それをモデルの単価で数えた料金を Task Board の利用量に足す（応答の終わりに 1 回）。
+/// 中継は API の応答を 1 回ずつ見るので、jsonl の行の重複（1 応答が複数行）や、会話の移りで写された
+/// 履歴、subagent の記録の数え方に左右されない（docs/ccc2-usage-cost.md）。
 struct TokenRecorder {
     board: Mutex<Option<Board>>,
     agent: String,
     epic: Option<i64>,
-    open: Mutex<HashMap<u64, Tokens>>,
+    /// 応答ごとの（モデル, トークン数）
+    open: Mutex<HashMap<u64, (String, Tokens)>>,
 }
 
 impl Sink for TokenRecorder {
@@ -131,22 +134,26 @@ impl Sink for TokenRecorder {
         let mut open = self.open.lock().unwrap();
         match d {
             Delta::Start {
+                model,
                 input,
                 cache_read,
                 cache_write,
-                ..
+                cache_write_1h,
             } => {
-                let t = open.entry(id).or_default();
+                let (m, t) = open.entry(id).or_default();
+                *m = model;
                 t.input = input;
                 t.cache_read = cache_read;
                 t.cache_write = cache_write;
+                t.cache_write_1h = cache_write_1h;
             }
-            Delta::Output(n) => open.entry(id).or_default().output = n,
+            Delta::Output(n) => open.entry(id).or_default().1.output = n,
             Delta::Stop => {
-                if let Some(t) = open.remove(&id)
+                if let Some((model, t)) = open.remove(&id)
                     && let Some(b) = self.board.lock().unwrap().as_ref()
                 {
-                    let _ = b.add_tokens(&self.agent, self.epic, t);
+                    let usd = ccc2_board::price::cost_usd(&model, &t);
+                    let _ = b.add_tokens(&self.agent, self.epic, t, usd);
                 }
             }
             _ => {}
@@ -463,10 +470,11 @@ mod tests {
         r.on_delta(
             1,
             Delta::Start {
-                model: "m".into(),
+                model: "claude-opus-5-5".into(),
                 input: 10,
                 cache_read: 100,
                 cache_write: 5,
+                cache_write_1h: 2,
             },
         );
         r.on_delta(1, Delta::Output(3));
@@ -482,9 +490,13 @@ mod tests {
                 input: 10,
                 output: 40,
                 cache_read: 100,
-                cache_write: 5
+                cache_write: 5,
+                cache_write_1h: 2,
             }
         );
+        // Opus 5.5: 入力 $4・5 分の書き $5・1 時間の書き $8・読み $0.20・出力 $20 /MTok
+        let want = (10.0 * 4.0 + 3.0 * 5.0 + 2.0 * 8.0 + 100.0 * 0.2 + 40.0 * 20.0) / 1e6;
+        assert!((day.cost_usd - want).abs() < 1e-12, "{}", day.cost_usd);
     }
 
     #[test]

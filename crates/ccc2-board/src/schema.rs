@@ -290,6 +290,12 @@ pub(crate) const LAYOUT: Layout = Layout {
         // 32: 実行基盤ごと止まったときに、ccc2 が Epic Agent を自動で起こし直した回数（1 回まで。
         //     orchestrator/epics.rs の watch_epics・docs/ccc2-runtime-missed.md 6 章）
         "ALTER TABLE epics ADD COLUMN auto_resumed INTEGER NOT NULL DEFAULT 0;",
+        // 33: 中継が数えたトークン数 × 単価の料金（NULL は未計算。usage.rs の fill_api_costs が埋める）と、
+        //     1 時間のキャッシュの書きのトークン数（docs/ccc2-usage-cost.md）
+        "ALTER TABLE usage_runs ADD COLUMN api_cost_usd REAL;
+         ALTER TABLE usage_runs ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE usage_daily ADD COLUMN api_cost_usd REAL;
+         ALTER TABLE usage_daily ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0;",
     ],
 };
 

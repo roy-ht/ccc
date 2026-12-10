@@ -871,7 +871,10 @@ pub struct Tokens {
     pub input: i64,
     pub output: i64,
     pub cache_read: i64,
+    /// キャッシュの書き（5 分と 1 時間の合計）
     pub cache_write: i64,
+    /// `cache_write` のうち 1 時間のキャッシュの書き（単価が違う）
+    pub cache_write_1h: i64,
 }
 
 /// エージェントを 1 回起動してから止まるまでの利用量。
@@ -885,6 +888,7 @@ pub struct UsageRun {
     pub started_at: i64,
     pub updated_at: i64,
     pub ended_at: Option<i64>,
+    /// 料金（中継が数えたトークン数 × 単価。中継が無かった起動は statusLine の累計から。docs/ccc2-usage-cost.md）
     pub cost_usd: f64,
     pub duration_ms: i64,
     pub context_max_pct: Option<f64>,
@@ -892,8 +896,10 @@ pub struct UsageRun {
 }
 
 impl UsageRun {
-    pub(crate) const COLUMNS: &'static str = "id, agent, epic_id, session_id, model, started_at, updated_at, ended_at,
-        cost_usd, duration_ms, context_max_pct, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens";
+    pub(crate) const COLUMNS: &'static str =
+        "id, agent, epic_id, session_id, model, started_at, updated_at, ended_at,
+        COALESCE(api_cost_usd, cost_usd), duration_ms, context_max_pct, input_tokens, output_tokens,
+        cache_read_tokens, cache_write_tokens, cache_write_1h_tokens";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(UsageRun {
@@ -913,6 +919,7 @@ impl UsageRun {
                 output: r.get(12)?,
                 cache_read: r.get(13)?,
                 cache_write: r.get(14)?,
+                cache_write_1h: r.get(15)?,
             },
         })
     }

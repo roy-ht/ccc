@@ -26,7 +26,10 @@ pub enum Delta {
         model: String,
         input: i64,
         cache_read: i64,
+        /// キャッシュの書き（5 分と 1 時間の合計）
         cache_write: i64,
+        /// `cache_write` のうち 1 時間のキャッシュの書き（`usage.cache_creation.ephemeral_1h_input_tokens`）
+        cache_write_1h: i64,
     },
     /// 文章の続き
     Text(String),
@@ -165,6 +168,7 @@ fn parse_event(v: &Value) -> Vec<Delta> {
                 input: n(&u["input_tokens"]),
                 cache_read: n(&u["cache_read_input_tokens"]),
                 cache_write: n(&u["cache_creation_input_tokens"]),
+                cache_write_1h: n(&u["cache_creation"]["ephemeral_1h_input_tokens"]),
             }];
             if u["output_tokens"].as_i64().is_some_and(|x| x > 0) {
                 out.push(Delta::Output(n(&u["output_tokens"])));
@@ -208,7 +212,7 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "event: message_start\n\
-data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":200,\"cache_creation_input_tokens\":5,\"output_tokens\":1}}}\n\
+data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":200,\"cache_creation_input_tokens\":5,\"cache_creation\":{\"ephemeral_5m_input_tokens\":3,\"ephemeral_1h_input_tokens\":2},\"output_tokens\":1}}}\n\
 \n\
 event: content_block_start\n\
 data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\
@@ -251,6 +255,7 @@ data: {\"type\":\"message_stop\"}\n\
                 input: 10,
                 cache_read: 200,
                 cache_write: 5,
+                cache_write_1h: 2,
             },
             Delta::Output(1),
             Delta::Text("こんに".into()),

@@ -32,6 +32,7 @@ pub mod pr_assets;
 pub mod pr_comments;
 pub mod pr_review;
 pub mod pr_verdict;
+pub mod price;
 mod project;
 mod review;
 mod schema;
@@ -138,7 +139,9 @@ impl Board {
         db::use_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         schema::LAYOUT.apply(&conn)?;
-        Ok(Board { conn })
+        let b = Board { conn };
+        b.fill_api_costs()?;
+        Ok(b)
     }
 
     /// 書き込みをまとめる。`f` が Err を返したら（途中までの書き込みも含めて）何も残さない。
