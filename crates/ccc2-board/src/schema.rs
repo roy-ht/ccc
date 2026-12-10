@@ -296,6 +296,9 @@ pub(crate) const LAYOUT: Layout = Layout {
          ALTER TABLE usage_runs ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE usage_daily ADD COLUMN api_cost_usd REAL;
          ALTER TABLE usage_daily ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0;",
+        // 34: このアカウントの決まりごとの渡す先（main: Main session だけ / all: すべて。claude/rules/ccc2-rules.md に書き出す。
+        //     docs/ccc2-profile-skills-design.md 3.2）。前からあるものは今までどおり Main
+        "ALTER TABLE rules ADD COLUMN target TEXT NOT NULL DEFAULT 'main';",
     ],
 };
 

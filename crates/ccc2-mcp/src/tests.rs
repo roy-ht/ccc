@@ -1592,6 +1592,25 @@ fn rules_and_memos_for_main() {
         json!({"action": "edit", "id": "a1", "text": "target/ と node_modules/"}),
     );
     assert!(!err && text.contains("node_modules"), "{text}");
+    // 渡す先を「すべて」にする（本文は省ける）。Epic Agent・両方は選べない
+    let (err, text) = call(
+        &s,
+        "rules",
+        json!({"action": "edit", "id": "a1", "target": "all"}),
+    );
+    assert!(
+        !err && text
+            .contains("[a1]（渡す先: すべて（サブエージェントにも））target/ と node_modules/"),
+        "{text}"
+    );
+    let (err, text) = call(
+        &s,
+        "rules",
+        json!({"action": "add", "text": "x", "target": "both"}),
+    );
+    assert!(err && text.contains("main か all"), "{text}");
+    let (err, text) = call(&s, "rules", json!({"action": "edit", "id": "a1"}));
+    assert!(err && text.contains("text か target"), "{text}");
     // 共通は書けない
     let c1 = format!("c{}", common.list().unwrap()[0].id);
     let (err, text) = call(&s, "rules", json!({"action": "remove", "id": c1}));

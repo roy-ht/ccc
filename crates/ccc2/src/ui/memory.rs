@@ -44,6 +44,8 @@ pub struct MemoryEditor {
     editing: Option<(RuleScope, i64)>,
     /// 足す共通の決まりごとの渡す先
     new_target: RuleTarget,
+    /// 足すアカウントの決まりごとの渡す先（Main / すべて）
+    new_rule_target: RuleTarget,
     note: Option<(bool, String)>,
     new_common: Entity<TextInput>,
     new_rule: Entity<TextInput>,
@@ -97,6 +99,7 @@ impl MemoryEditor {
             keepalive_hours: DEFAULT_KEEPALIVE_HOURS,
             editing: None,
             new_target: RuleTarget::Main,
+            new_rule_target: RuleTarget::Main,
             note: None,
             new_common,
             new_rule,
@@ -192,9 +195,10 @@ impl MemoryEditor {
                 .add(&text, self.new_target)
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
-            (RuleScope::Account, _, Some(b)) => {
-                b.add_rule(&text).map(|_| ()).map_err(|e| e.to_string())
-            }
+            (RuleScope::Account, _, Some(b)) => b
+                .add_rule_to(&text, self.new_rule_target)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
             _ => Err("決まりごとの保存場所を開けません".to_string()),
         };
         let ok = r.is_ok();
@@ -276,6 +280,23 @@ impl MemoryEditor {
             )
         };
         self.result(r, &msg);
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// このアカウントの決まりごとの渡す先を変える（Main / すべて）。
+    fn set_account_target(&mut self, id: i64, target: RuleTarget, cx: &mut Context<Self>) {
+        let r = match &self.board {
+            Some(b) => b.set_rule_target(id, target).map_err(|e| e.to_string()),
+            None => Err("決まりごとの保存場所を開けません".to_string()),
+        };
+        self.result(
+            r,
+            &format!(
+                "a{id} の渡す先を「{}」にしました（起動中の Main session に知らせ、次に起動するエージェントから効きます）",
+                target.label()
+            ),
+        );
         self.reload(cx);
         cx.notify();
     }
@@ -425,13 +446,26 @@ impl MemoryEditor {
                 }
             }
             "new-target" => self.new_target = RuleTarget::from_key(rest.trim()),
-            // import <番号> all|main: profile の候補（0 始まり）を共通の決まりごとに足す / retire <profile からの相対パス>
+            // import <番号> all|main [common]: profile の候補（0 始まり）を決まりごとに足す（既定はこのアカウント）/ retire <profile からの相対パス>
             "import" => {
-                let (n, t) = rest.split_once(' ').unwrap_or((rest, "all"));
+                let mut w = rest.split_whitespace();
+                let (n, t) = (w.next().unwrap_or(""), w.next().unwrap_or("all"));
+                let scope = if w.next() == Some("common") {
+                    RuleScope::Common
+                } else {
+                    RuleScope::Account
+                };
                 let cands =
                     crate::profile::import_candidates(&Paths::for_account(&self.account).profile());
-                if let Some(c) = n.trim().parse::<usize>().ok().and_then(|n| cands.get(n)) {
-                    self.import(&c.text.clone(), RuleTarget::from_key(t.trim()), cx)
+                if let Some(c) = n.parse::<usize>().ok().and_then(|n| cands.get(n)) {
+                    self.import(scope, &c.text.clone(), RuleTarget::from_key(t), cx)
+                }
+            }
+            // atarget a3 main|all: このアカウントの決まりごとの渡す先
+            "atarget" => {
+                let (r, t) = rest.split_once(' ').unwrap_or((rest, ""));
+                if let Some(id) = memory::parse_item_ref(r, 'a') {
+                    self.set_account_target(id, RuleTarget::from_key(t.trim()), cx)
                 }
             }
             "retire" => self.retire(rest.trim(), cx),
@@ -516,13 +550,21 @@ impl MemoryEditor {
                             .child(format!("{tag}{id}")),
                     )
                     .child(div().flex_1().min_w_0().child(item.text.clone()))
-                    .when(scope == RuleScope::Common, |d| {
-                        d.child(self.target_picker(
+                    .child(match scope {
+                        RuleScope::Common => self.target_picker(
                             &format!("rule-target-{id}"),
+                            &RuleTarget::ALL,
                             item.target,
                             cx,
                             move |this, t, cx| this.set_target(id, t, cx),
-                        ))
+                        ),
+                        RuleScope::Account => self.target_picker(
+                            &format!("rule-atarget-{id}"),
+                            &memory::ACCOUNT_TARGETS,
+                            item.target,
+                            cx,
+                            move |this, t, cx| this.set_account_target(id, t, cx),
+                        ),
                     })
                     .child(button(
                         &format!("rule-edit-{tag}{id}"),
@@ -553,16 +595,27 @@ impl MemoryEditor {
                     .items_start()
                     .gap_2()
                     .child(div().flex_1().child(input))
-                    .when(scope == RuleScope::Common, |d| {
-                        d.child(self.target_picker(
+                    .child(match scope {
+                        RuleScope::Common => self.target_picker(
                             "rule-new-target",
+                            &RuleTarget::ALL,
                             self.new_target,
                             cx,
                             |this, t, cx| {
                                 this.new_target = t;
                                 cx.notify();
                             },
-                        ))
+                        ),
+                        RuleScope::Account => self.target_picker(
+                            "rule-new-atarget",
+                            &memory::ACCOUNT_TARGETS,
+                            self.new_rule_target,
+                            cx,
+                            |this, t, cx| {
+                                this.new_rule_target = t;
+                                cx.notify();
+                            },
+                        ),
                     })
                     .child(button(
                         add_id,
@@ -578,12 +631,13 @@ impl MemoryEditor {
     fn target_picker(
         &self,
         id: &str,
+        choices: &[RuleTarget],
         current: RuleTarget,
         cx: &mut Context<Self>,
         on_pick: impl Fn(&mut Self, RuleTarget, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         let mut row = div().flex().flex_shrink_0().items_center().gap(px(2.));
-        for t in RuleTarget::ALL {
+        for &t in choices {
             let on = t == current;
             let f = on_pick.clone();
             row = row.child(
@@ -640,7 +694,11 @@ impl MemoryEditor {
                         )),
                 );
             }
-            let in_common = self.common.iter().any(|i| i.text.trim() == c.text.trim());
+            let in_common = self
+                .common
+                .iter()
+                .chain(self.rules.iter())
+                .any(|i| i.text.trim() == c.text.trim());
             let mut row = div()
                 .flex()
                 .items_start()
@@ -664,17 +722,26 @@ impl MemoryEditor {
                         .child("決まりごとにあります"),
                 );
             } else {
-                for t in [RuleTarget::All, RuleTarget::Main] {
+                for (scope, t) in [
+                    (RuleScope::Account, RuleTarget::All),
+                    (RuleScope::Account, RuleTarget::Main),
+                    (RuleScope::Common, RuleTarget::All),
+                    (RuleScope::Common, RuleTarget::Main),
+                ] {
                     let text = c.text.clone();
+                    let place = match scope {
+                        RuleScope::Common => "共通",
+                        RuleScope::Account => "このアカウント",
+                    };
                     row = row.child(button(
-                        &format!("import-{n}-{}", t.key()),
-                        &format!("共通（{}）に足す", t.label()),
+                        &format!("import-{n}-{place}-{}", t.key()),
+                        &format!("{place}（{}）に足す", t.label()),
                         if t == RuleTarget::All {
                             theme::accent()
                         } else {
                             theme::dim()
                         },
-                        cx.listener(move |this, _, _, cx| this.import(&text, t, cx)),
+                        cx.listener(move |this, _, _, cx| this.import(scope, &text, t, cx)),
                     ));
                 }
             }
@@ -695,14 +762,27 @@ impl MemoryEditor {
             .into_any_element()
     }
 
-    fn import(&mut self, text: &str, target: RuleTarget, cx: &mut Context<Self>) {
-        let r = match &self.common_db {
-            Some(c) => c.add(text, target).map(|_| ()).map_err(|e| e.to_string()),
-            None => Err("決まりごとの保存場所を開けません".to_string()),
+    fn import(&mut self, scope: RuleScope, text: &str, target: RuleTarget, cx: &mut Context<Self>) {
+        let r = match (scope, &self.common_db, &self.board) {
+            (RuleScope::Common, Some(c), _) => {
+                c.add(text, target).map(|_| ()).map_err(|e| e.to_string())
+            }
+            (RuleScope::Account, _, Some(b)) => b
+                .add_rule_to(text, target)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            _ => Err("決まりごとの保存場所を開けません".to_string()),
+        };
+        let place = match scope {
+            RuleScope::Common => "共通",
+            RuleScope::Account => "このアカウント",
         };
         self.result(
             r,
-            &format!("共通の決まりごと（渡す先: {}）に足しました", target.label()),
+            &format!(
+                "{place}の決まりごと（渡す先: {}）に足しました",
+                target.label()
+            ),
         );
         self.reload(cx);
         cx.notify();
@@ -810,7 +890,7 @@ impl Render for MemoryEditor {
                 rules.len()
             )))
             .child(hint(
-                "このアカウントの Main session だけが読みます（Epic Agent には渡しません）。Main session も、人間が承諾・指示したときだけ書きます。",
+                "渡す先は Main（このアカウントの Main session だけ。役割の説明に入れる）か すべて（このアカウントの Main・Epic Agent とそのサブエージェントが読むよう、claude/rules/ccc2-rules.md に書き出す。次に起動するエージェントから効く）です。Main session も、人間が承諾・指示したときだけ書きます。",
             ))
             .child(self.rule_list(RuleScope::Account, &rules, cx))
             .child(self.import_section(cx))

@@ -17,6 +17,7 @@ pub fn list() -> Vec<Value> {
             "rules",
             "決まりごと（長く守る約束）を一覧する・足す・直す・消す。一覧はアカウント共通（c<番号>）とこのアカウント（a<番号>）の両方。\
              アカウント共通の決まりごとには渡す先（Main / Epic Agent / 両方）があり、人間が画面で選ぶ。あなたが守るのは渡す先が Main・両方のものと、このアカウントのもの（Epic Agent にだけ渡すものは Epic Agent への約束）。\
+             このアカウントの決まりごとの渡す先は main（Main session だけ。既定）か all（すべて: Main・Epic Agent とそのサブエージェントが読むファイルに書き出す）。\
              足す・直す・消すのは、このアカウントの決まりごとだけで、人間が承諾・指示したときだけ使う（自分の判断で書かない。決まりごとにしたほうがよさそうなことは、まず人間に提案する）。\
              アカウント共通の決まりごとは全アカウントの Main session に見えるので、人間が ccc2 の画面で編集する（ここからは書けない）。\
              決まりごとは起動のときに渡され、人間が画面で変えたときは [ccc] の知らせで最新の一覧が届く。",
@@ -24,6 +25,7 @@ pub fn list() -> Vec<Value> {
                 "action": {"type": "string", "enum": ["list", "add", "edit", "remove"], "description": "list（一覧）/ add（足す）/ edit（直す）/ remove（消す）"},
                 "id": s("edit / remove のときの番号（例: a3）"),
                 "text": s("add / edit のときの本文（1 件 1 つの約束。短く具体的に）"),
+                "target": {"type": "string", "enum": ["main", "all"], "description": "add / edit のときの渡す先（main: Main session だけ。add の既定 / all: すべて〔サブエージェントにも。次に起動するエージェントから〕）。edit で省くと変えない"},
             }),
             &["action"],
         ),
@@ -44,6 +46,16 @@ pub fn list() -> Vec<Value> {
 
 fn e(err: impl std::fmt::Display) -> String {
     err.to_string()
+}
+
+/// rules の `target`（main / all。無ければ None）。
+fn rule_target(args: &Value) -> Result<Option<memory::RuleTarget>, String> {
+    match args.get("target").and_then(Value::as_str) {
+        None => Ok(None),
+        Some("main") => Ok(Some(memory::RuleTarget::Main)),
+        Some("all") => Ok(Some(memory::RuleTarget::All)),
+        Some(o) => Err(format!("target は main か all です（{o}）")),
+    }
 }
 
 fn common(root: Option<&Path>) -> Result<Vec<MemoryItem>, String> {
@@ -77,12 +89,27 @@ pub fn call(
             let msg = match arg_str(args, "action")? {
                 "list" => String::new(),
                 "add" => {
-                    let r = board.add_rule(arg_str(args, "text")?).map_err(e)?;
+                    let target = rule_target(args)?.unwrap_or(memory::RuleTarget::Main);
+                    let r = board
+                        .add_rule_to(arg_str(args, "text")?, target)
+                        .map_err(e)?;
                     format!("決まりごと a{} を足しました。\n", r.id)
                 }
                 "edit" => {
                     let id = item_id(args, 'a')?;
-                    board.edit_rule(id, arg_str(args, "text")?).map_err(e)?;
+                    // 本文か渡す先のどちらかがあればよい
+                    if args.get("text").and_then(Value::as_str).is_some() {
+                        board.edit_rule(id, arg_str(args, "text")?).map_err(e)?;
+                    }
+                    match rule_target(args)? {
+                        Some(t) => {
+                            board.set_rule_target(id, t).map_err(e)?;
+                        }
+                        None if args.get("text").and_then(Value::as_str).is_none() => {
+                            return Err("edit には text か target が要ります".to_string());
+                        }
+                        None => {}
+                    }
                     format!("決まりごと a{id} を直しました。\n")
                 }
                 "remove" => {

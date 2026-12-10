@@ -308,7 +308,8 @@ python3 -I scripts/skill-trial/mcp_trial.py ~/.local/share/claude/versions/<バ�
 | ③ 土台 | `plugins.json` の `load`・既定の読み込み方・写し（name-only は description を「-」に、on-demand は入れない）・skill の索引と置き換え（`ccc2-board/src/plugins/skills.rs`）・読む許可・`epic_create`／`epic_instruct` の置き換え | c5358b3 |
 | ③ 画面 | 設定 → plugin の「読み込み方」ボタン・入力欄（Main・Epic Agent・担当の Epic Agent に指示）の「/skill:」の候補と「skill」ボタン（`ui/app/skill_pick.rs`）・送るときの置き換え | f6f0a29 |
 
-- アカウントごとの決まりごと（a<n>）には渡す先の列が無いため、「すべて」は共通の決まりごと（c<n>）だけにした
+- アカウントごとの決まりごと（a<n>）にも渡す先（Main／すべて）を足した（F272。board.db の版 34。前からあるものは Main）。「すべて」は共通の「すべて」と合わせて、そのアカウントの `claude/rules/ccc2-rules.md` に書き出す。設定画面・Main の rules の道具（`target: main|all`）・「profile の CLAUDE.md・rules を決まりごとに移す」欄で選べる
+- アカウントの「すべて」を直したとき、起動中の Main には知らせるが、起動中の Epic Agent には知らせない（次に起動するときから効く）
 - 「/skill:」の候補は、入力欄の末尾が `/skill:<途中の名前>` のときに欄の下へ出す（↑↓ の選び方は無く、押して選ぶ）
 - 同じ skill の名前が 2 つの plugin にあるときは `plugin:skill` の形で選ぶ（名前だけでは置き換えない）
 - 本物の claude で、差し込んだ文から SKILL.md を読んで従うことは、まだ確かめていない（ccc2 を作り直した後に人間が試す）

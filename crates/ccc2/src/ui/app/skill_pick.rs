@@ -223,7 +223,10 @@ mod tests {
 
     #[test]
     fn finds_the_trailing_ref() {
-        assert_eq!(trailing_ref("作って /skill:de"), Some(("作って ".len(), "de")));
+        assert_eq!(
+            trailing_ref("作って /skill:de"),
+            Some(("作って ".len(), "de"))
+        );
         assert_eq!(trailing_ref("/skill:"), Some((0, "")));
         assert_eq!(
             trailing_ref("作って。/skill:acme-docs:de"),

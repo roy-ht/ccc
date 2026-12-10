@@ -172,12 +172,23 @@ pub fn retire_profile_file(paths: &Paths, rel: &str) -> Result<PathBuf, String> 
     Ok(dst)
 }
 
-/// 渡す先「すべて」の共通の決まりごとを書き出す中身（docs/ccc2-profile-skills-design.md 3.2）。
-/// 共通の決まりごとは ccc2 の保存場所の根（`accounts/<ID>` の 2 つ上）の rules.db にある。
+/// 渡す先「すべて」の決まりごと（共通の c<n> と、このアカウントの a<n>）を書き出す中身（docs/ccc2-profile-skills-design.md 3.2）。
+/// 共通の決まりごとは ccc2 の保存場所の根（`accounts/<ID>` の 2 つ上）の rules.db に、アカウントのものは board.db にある。
 fn all_rules(paths: &Paths) -> Option<String> {
-    let root = paths.dir.parent()?.parent()?;
-    let common = CommonRules::read(&memory::common_rules_path(root)).ok()?;
-    memory::all_rules_file(&common)
+    let common = paths
+        .dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|root| CommonRules::read(&memory::common_rules_path(root)).ok())
+        .unwrap_or_default();
+    let mine = if paths.board_db().exists() {
+        ccc2_board::Board::open(&paths.board_db())
+            .and_then(|b| b.list_rules())
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
+    memory::all_rules_file(&common, &mine)
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
@@ -795,9 +806,22 @@ mod tests {
         common
             .add("両方だけの約束", ccc2_board::RuleTarget::Both)
             .unwrap();
+        let board = ccc2_board::Board::open(&p.board_db()).unwrap();
+        board
+            .add_rule_to(
+                "架空のアカウントのすべての約束",
+                ccc2_board::RuleTarget::All,
+            )
+            .unwrap();
+        board.add_rule("架空の Main だけの約束").unwrap();
         sync_with(&p, "/x/ccc2", &no_peers()).unwrap();
         let body = std::fs::read_to_string(p.claude_dir().join("rules/ccc2-rules.md")).unwrap();
         assert!(body.contains("架空のすべてに渡す約束"));
+        assert!(body.contains("架空のアカウントのすべての約束"));
+        assert!(!body.contains("架空の Main だけの約束"));
+        for r in board.list_rules().unwrap() {
+            board.remove_rule(r.id).unwrap();
+        }
         assert!(!body.contains("両方だけの約束"));
         assert_eq!(
             std::fs::read_to_string(p.claude_dir().join("rules/own.md")).unwrap(),

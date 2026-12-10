@@ -106,7 +106,7 @@ PATH 以外の環境変数は、アカウントの `env`（secret でないも�
 - claude の設定の正は `~/.ccc2/accounts/<ID>/profile/`（settings.json・CLAUDE.md・rules/・skills/・agents/・commands/・output-styles/・mcp.json）。
   設定ウィンドウの「アカウント」の「claude の設定（profile）を開く」で開いて編集する。次に起動するエージェントから反映される
 - CLAUDE.md・rules に書いていた決まりは、ccc2 の「決まりごと」に移す（設定 → 決まりごと・記憶の「profile の CLAUDE.md・rules を決まりごとに移す」）。
-  渡す先「すべて」の決まりごとは、ccc2 が `claude/rules/ccc2-rules.md` に書き出し、Main・Epic Agent とそのサブエージェントが読む
+  渡す先「すべて」の決まりごと（共通の c<n> と、アカウントごとの a<n>）は、ccc2 がそのアカウントの `claude/rules/ccc2-rules.md` に書き出し、Main・Epic Agent とそのサブエージェントが読む
   （「Main」「Epic Agent」「両方」は役割の説明に入れるので、サブエージェントには届かない。`docs/ccc2-profile-skills-design.md` 3 章）
 - profile/skills の skill の一覧への出し方（説明も出す・名前だけ・人間の /名前 だけ・出さない）は、設定 → アカウントで選ぶ。
   選んだものは `profile/skills.json` に置き、`claude/settings.json` の `skillOverrides` に重ねる（plugin の skill には効かない）

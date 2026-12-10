@@ -277,6 +277,20 @@ fn list_common(conn: &Connection) -> Result<Vec<MemoryItem>> {
     )
 }
 
+/// アカウントの決まりごとの渡す先は Main か すべて（Epic Agent・両方は共通の決まりごとだけ）。
+pub const ACCOUNT_TARGETS: [RuleTarget; 2] = [RuleTarget::Main, RuleTarget::All];
+
+fn account_target_ok(target: RuleTarget) -> Result<()> {
+    if ACCOUNT_TARGETS.contains(&target) {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "このアカウントの決まりごとの渡す先は Main か すべて です（{}）",
+            target.label()
+        )))
+    }
+}
+
 /// Epic Agent に渡す共通の決まりごと（渡す先が Epic Agent・両方のもの）。
 pub fn epic_rules(common: &[MemoryItem]) -> Vec<MemoryItem> {
     common
@@ -287,15 +301,41 @@ pub fn epic_rules(common: &[MemoryItem]) -> Vec<MemoryItem> {
 }
 
 impl crate::Board {
-    /// このアカウントの決まりごと（古い順）。
+    /// このアカウントの決まりごと（渡す先を含む。古い順）。
     pub fn list_rules(&self) -> Result<Vec<MemoryItem>> {
-        list(&self.conn, "rules")
+        list_common(&self.conn)
     }
+    /// このアカウントの決まりごとを足す（渡す先は Main）。
     pub fn add_rule(&self, text: &str) -> Result<MemoryItem> {
-        add(&self.conn, "rules", text, MAX_RULES)
+        self.add_rule_to(text, RuleTarget::Main)
+    }
+    /// このアカウントの決まりごとを、渡す先を決めて足す（Main / すべて だけ）。
+    pub fn add_rule_to(&self, text: &str, target: RuleTarget) -> Result<MemoryItem> {
+        account_target_ok(target)?;
+        let id = add(&self.conn, "rules", text, MAX_RULES)?.id;
+        self.set_rule_target(id, target)
     }
     pub fn edit_rule(&self, id: i64, text: &str) -> Result<MemoryItem> {
-        edit(&self.conn, "rules", id, text)
+        edit(&self.conn, "rules", id, text)?;
+        self.rule(id)
+    }
+    /// このアカウントの決まりごとの渡す先を変える（Main / すべて だけ。本文と更新の時刻は変えない）。
+    pub fn set_rule_target(&self, id: i64, target: RuleTarget) -> Result<MemoryItem> {
+        account_target_ok(target)?;
+        let n = self.conn.execute(
+            "UPDATE rules SET target = ?2 WHERE id = ?1",
+            params![id, target.key()],
+        )?;
+        if n == 0 {
+            return Err(Error::NotFound(format!("決まりごと {id}")));
+        }
+        self.rule(id)
+    }
+    fn rule(&self, id: i64) -> Result<MemoryItem> {
+        self.list_rules()?
+            .into_iter()
+            .find(|i| i.id == id)
+            .ok_or_else(|| Error::NotFound(format!("決まりごと {id}")))
     }
     pub fn remove_rule(&self, id: i64) -> Result<()> {
         remove(&self.conn, "rules", id)
@@ -519,12 +559,34 @@ pub fn format_rules(common: &[MemoryItem], account: &[MemoryItem], view: RulesVi
             }
         }
     }
-    s.push_str("### このアカウント（Main session だけ）\n");
-    if account.is_empty() {
+    s.push_str("### このアカウント（渡す先: Main か すべて）\n");
+    let (mine, mine_in_file): (Vec<&MemoryItem>, Vec<&MemoryItem>) = account
+        .iter()
+        .partition(|i| view != RulesView::MainPrompt || i.target.injected());
+    if mine.is_empty() && mine_in_file.is_empty() {
         s.push_str("（なし）\n");
     }
-    for i in account {
-        s.push_str(&format!("- [a{}] {}\n", i.id, one_line(&i.text)));
+    if !mine_in_file.is_empty() {
+        s.push_str(&format!(
+            "（このほか、渡す先「すべて」の {} は、ユーザーの設定の rules（ccc2-rules.md）として読み込まれています。同じく必ず守ってください）\n",
+            mine_in_file
+                .iter()
+                .map(|i| format!("a{}", i.id))
+                .collect::<Vec<_>>()
+                .join("・")
+        ));
+    }
+    for i in mine {
+        if i.target == RuleTarget::All {
+            s.push_str(&format!(
+                "- [a{}]（渡す先: {}）{}\n",
+                i.id,
+                target_note(i.target),
+                one_line(&i.text)
+            ));
+        } else {
+            s.push_str(&format!("- [a{}] {}\n", i.id, one_line(&i.text)));
+        }
     }
     s
 }
@@ -589,7 +651,11 @@ fn main_entries(common: &[MemoryItem], account: &[MemoryItem]) -> Vec<DiffEntry>
     });
     let a = account.iter().map(|i| DiffEntry {
         label: format!("a{}", i.id),
-        note: String::new(),
+        note: if i.target == RuleTarget::All {
+            format!("（渡す先: {}）", target_note(i.target))
+        } else {
+            String::new()
+        },
         body: Some(one_line(&i.text)),
     });
     c.chain(a).collect()
@@ -653,10 +719,13 @@ pub const ALL_RULES_FILE: &str = "rules/ccc2-rules.md";
 
 /// 渡す先「すべて」の共通の決まりごとを書き出す中身（無ければ None）。
 /// Claude Code は `paths` の無い rules を CLAUDE.md と同じく会話の最初に読み、サブエージェントにも渡す。
-pub fn all_rules_file(common: &[MemoryItem]) -> Option<String> {
-    let rules: Vec<&MemoryItem> = common
+/// `account` はそのアカウントの決まりごと（`a<n>`。渡す先が すべて のものだけを書く）。
+pub fn all_rules_file(common: &[MemoryItem], account: &[MemoryItem]) -> Option<String> {
+    let rules: Vec<(char, &MemoryItem)> = common
         .iter()
-        .filter(|i| i.target == RuleTarget::All)
+        .map(|i| ('c', i))
+        .chain(account.iter().map(|i| ('a', i)))
+        .filter(|(_, i)| i.target == RuleTarget::All)
         .collect();
     if rules.is_empty() {
         return None;
@@ -666,8 +735,8 @@ pub fn all_rules_file(common: &[MemoryItem]) -> Option<String> {
          人間が ccc2 の設定の画面で「すべて」に渡すと決めた約束です（このファイルは ccc2 が書き出します。直すのは ccc2 の設定の画面だけ）。\
          必ず守ってください。ほかの指示より優先します。\n\n",
     );
-    for i in rules {
-        s.push_str(&format!("- [c{}] {}\n", i.id, one_line(&i.text)));
+    for (tag, i) in rules {
+        s.push_str(&format!("- [{tag}{}] {}\n", i.id, one_line(&i.text)));
     }
     Some(s)
 }
@@ -968,11 +1037,41 @@ mod tests {
         let e = epic_rules_section(&common);
         assert!(e.contains("Epic だけ") && !e.contains("すべての約束") && e.contains("c3"));
         // 書き出すファイル
-        let f = all_rules_file(&common).unwrap();
+        let f = all_rules_file(&common, &[]).unwrap();
         assert!(f.contains("- [c3] すべての約束\n  二行目\n"));
         assert!(!f.contains("Main だけ"));
-        assert!(all_rules_file(&common[..2]).is_none());
+        assert!(all_rules_file(&common[..2], &[]).is_none());
+        // アカウントの「すべて」も合わせて書く
+        let mine = vec![
+            mk(4, "アカウントの約束", RuleTarget::All),
+            mk(5, "Main の約束", RuleTarget::Main),
+        ];
+        let f = all_rules_file(&common, &mine).unwrap();
+        assert!(f.contains("- [c3] すべての約束") && f.contains("- [a4] アカウントの約束"));
+        assert!(!f.contains("Main の約束"));
+        let p = format_rules(&common, &mine, RulesView::MainPrompt);
+        assert!(p.contains("a4 は、ユーザーの設定の rules") && !p.contains("アカウントの約束"));
+        assert!(p.contains("[a5] Main の約束"));
+        let l = format_rules(&common, &mine, RulesView::List);
+        assert!(l.contains("[a4]（渡す先: すべて（サブエージェントにも））アカウントの約束"));
         // 知らせ（差分）には届く
         assert_eq!(epic_rules(&common).len(), 2);
+    }
+
+    #[test]
+    fn account_rules_have_main_or_all_targets() {
+        let b = crate::Board::open_in_memory().unwrap();
+        let a = b.add_rule("前からの約束").unwrap();
+        assert_eq!(a.target, RuleTarget::Main);
+        let all = b.add_rule_to("すべての約束", RuleTarget::All).unwrap();
+        assert_eq!(all.target, RuleTarget::All);
+        // Epic Agent・両方は共通の決まりごとだけ
+        assert!(b.add_rule_to("x", RuleTarget::Both).is_err());
+        assert!(b.set_rule_target(a.id, RuleTarget::Epic).is_err());
+        let a2 = b.set_rule_target(a.id, RuleTarget::All).unwrap();
+        assert_eq!(a2.target, RuleTarget::All);
+        // 直しても渡す先は変わらない
+        assert_eq!(b.edit_rule(a.id, "直した").unwrap().target, RuleTarget::All);
+        assert_eq!(b.list_rules().unwrap().len(), 2);
     }
 }
