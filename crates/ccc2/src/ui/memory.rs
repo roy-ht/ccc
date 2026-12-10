@@ -265,13 +265,17 @@ impl MemoryEditor {
             Some(c) => c.set_target(id, target).map_err(|e| e.to_string()),
             None => Err("決まりごとの保存場所を開けません".to_string()),
         };
-        self.result(
-            r,
-            &format!(
+        let msg = if target == RuleTarget::All {
+            format!(
+                "c{id} の渡す先を「すべて」にしました（起動中のエージェントに知らせ、次に起動するエージェントから claude/rules/ccc2-rules.md で読み込まれます。サブエージェントにも届きます）"
+            )
+        } else {
+            format!(
                 "c{id} の渡す先を「{}」にしました（起動中のエージェントに知らせ、次の起動から役割の説明に入ります）",
                 target.label()
-            ),
-        );
+            )
+        };
+        self.result(r, &msg);
         self.reload(cx);
         cx.notify();
     }
@@ -421,6 +425,16 @@ impl MemoryEditor {
                 }
             }
             "new-target" => self.new_target = RuleTarget::from_key(rest.trim()),
+            // import <番号> all|main: profile の候補（0 始まり）を共通の決まりごとに足す / retire <profile からの相対パス>
+            "import" => {
+                let (n, t) = rest.split_once(' ').unwrap_or((rest, "all"));
+                let cands =
+                    crate::profile::import_candidates(&Paths::for_account(&self.account).profile());
+                if let Some(c) = n.trim().parse::<usize>().ok().and_then(|n| cands.get(n)) {
+                    self.import(&c.text.clone(), RuleTarget::from_key(t.trim()), cx)
+                }
+            }
+            "retire" => self.retire(rest.trim(), cx),
             "edit" if rest.starts_with('c') => {
                 if let Some(i) = item(&self.common.clone(), rest, 'c') {
                     self.start_edit(RuleScope::Common, &i, cx)
@@ -591,6 +605,124 @@ impl MemoryEditor {
         row.into_any_element()
     }
 
+    /// profile の CLAUDE.md・rules を決まりごとに移す欄（docs/ccc2-profile-skills-design.md 3.4）。
+    /// 見出しごとの候補を、渡す先「すべて」か「Main」の共通の決まりごとに足し、済んだファイルを profile から外す。
+    fn import_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let paths = Paths::for_account(&self.account);
+        let cands = crate::profile::import_candidates(&paths.profile());
+        if cands.is_empty() {
+            return div().into_any_element();
+        }
+        let mut rows = div().flex().flex_col().gap_1();
+        let mut last_source = String::new();
+        for (n, c) in cands.iter().enumerate() {
+            if c.source != last_source {
+                last_source = c.source.clone();
+                let rel = c.source.clone();
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .mt_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_family(theme::mono())
+                                .text_xs()
+                                .child(format!("profile/{}", c.source)),
+                        )
+                        .child(button(
+                            &format!("import-retire-{n}"),
+                            "移し終えたので profile から外す",
+                            theme::dim(),
+                            cx.listener(move |this, _, _, cx| this.retire(&rel, cx)),
+                        )),
+                );
+            }
+            let in_common = self.common.iter().any(|i| i.text.trim() == c.text.trim());
+            let mut row = div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme::card())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .child(c.text.lines().take(6).collect::<Vec<_>>().join("\n")),
+                );
+            if in_common {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::ok())
+                        .child("決まりごとにあります"),
+                );
+            } else {
+                for t in [RuleTarget::All, RuleTarget::Main] {
+                    let text = c.text.clone();
+                    row = row.child(button(
+                        &format!("import-{n}-{}", t.key()),
+                        &format!("共通（{}）に足す", t.label()),
+                        if t == RuleTarget::All {
+                            theme::accent()
+                        } else {
+                            theme::dim()
+                        },
+                        cx.listener(move |this, _, _, cx| this.import(&text, t, cx)),
+                    ));
+                }
+            }
+            rows = rows.child(row);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(&format!(
+                "profile の CLAUDE.md・rules（{}）を決まりごとに移す",
+                self.label
+            )))
+            .child(hint(
+                "このアカウントの profile に置いた CLAUDE.md・rules です。見出しごとに、共通の決まりごとに足せます（足す前に直したいときは、足した後に「編集」で直します）。秘密・コマンドの禁止は、文に加えて profile/settings.json の permissions.deny にも書くと確実です。移し終えたファイルは「profile から外す」で logs/ に移します（消しません）。",
+            ))
+            .child(rows)
+            .into_any_element()
+    }
+
+    fn import(&mut self, text: &str, target: RuleTarget, cx: &mut Context<Self>) {
+        let r = match &self.common_db {
+            Some(c) => c.add(text, target).map(|_| ()).map_err(|e| e.to_string()),
+            None => Err("決まりごとの保存場所を開けません".to_string()),
+        };
+        self.result(
+            r,
+            &format!("共通の決まりごと（渡す先: {}）に足しました", target.label()),
+        );
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn retire(&mut self, rel: &str, cx: &mut Context<Self>) {
+        let r = crate::profile::retire_profile_file(&Paths::for_account(&self.account), rel);
+        self.note = Some(match r {
+            Ok(to) => (
+                true,
+                format!(
+                    "profile/{rel} を {} に移しました（次に起動するエージェントから読み込まれません）",
+                    to.display()
+                ),
+            ),
+            Err(e) => (false, e),
+        });
+        cx.notify();
+    }
+
     fn memo_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows = div().flex().flex_col().gap_1();
         if self.memos.is_empty() {
@@ -669,7 +801,7 @@ impl Render for MemoryEditor {
                 common.len()
             )))
             .child(hint(
-                "すべてのアカウントで使います。1 件ごとに渡す先を選びます（Main: Main session だけ／Epic Agent: 普通の Epic と手動の Epic の Epic Agent だけ／両方）。Epic Agent には起動・再起動・開き直しのたびに、そのときの一覧を役割の説明に追加して渡します。上のレベルのアカウントで知った内容は書かないでください（下のレベルのアカウントにも見えます）。Main session からは書けません。",
+                "すべてのアカウントで使います。1 件ごとに渡す先を選びます（Main: Main session だけ／Epic Agent: 普通の Epic と手動の Epic の Epic Agent だけ／両方: Main と Epic Agent。この 3 つは役割の説明に入れるので、Main や Epic Agent が起こすサブエージェントには届きません／すべて: サブエージェントにも届くよう、各アカウントの claude/rules/ccc2-rules.md に書き出します。直すと次に起動するエージェントから効きます）。Epic Agent には起動・再起動・開き直しのたびに、そのときの一覧を役割の説明に追加して渡します。上のレベルのアカウントで知った内容は書かないでください（下のレベルのアカウントにも見えます）。Main session からは書けません。",
             ))
             .child(self.rule_list(RuleScope::Common, &common, cx))
             .child(section_title(&format!(
@@ -681,6 +813,7 @@ impl Render for MemoryEditor {
                 "このアカウントの Main session だけが読みます（Epic Agent には渡しません）。Main session も、人間が承諾・指示したときだけ書きます。",
             ))
             .child(self.rule_list(RuleScope::Account, &rules, cx))
+            .child(self.import_section(cx))
             .child(section_title(&format!(
                 "短期の記憶（{}・{} / {MAX_MEMOS} 件）",
                 self.label,

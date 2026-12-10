@@ -50,10 +50,19 @@ pub enum RuleTarget {
     Epic,
     /// Main session と Epic Agent の両方に渡す
     Both,
+    /// Main session・Epic Agent と、それらが起こすサブエージェントのすべてに渡す。
+    /// system には注入せず、ccc2 が各アカウントの `claude/rules/ccc2-rules.md` に書き出す
+    /// （docs/ccc2-profile-skills-design.md 3.2。サブエージェントは system の注入を受け取らないため）
+    All,
 }
 
 impl RuleTarget {
-    pub const ALL: [RuleTarget; 3] = [RuleTarget::Main, RuleTarget::Epic, RuleTarget::Both];
+    pub const ALL: [RuleTarget; 4] = [
+        RuleTarget::Main,
+        RuleTarget::Epic,
+        RuleTarget::Both,
+        RuleTarget::All,
+    ];
 
     /// DB に入れる値。
     pub fn key(self) -> &'static str {
@@ -61,6 +70,7 @@ impl RuleTarget {
             RuleTarget::Main => "main",
             RuleTarget::Epic => "epic",
             RuleTarget::Both => "both",
+            RuleTarget::All => "all",
         }
     }
 
@@ -69,6 +79,7 @@ impl RuleTarget {
         match s {
             "epic" => RuleTarget::Epic,
             "both" => RuleTarget::Both,
+            "all" => RuleTarget::All,
             _ => RuleTarget::Main,
         }
     }
@@ -79,15 +90,23 @@ impl RuleTarget {
             RuleTarget::Main => "Main",
             RuleTarget::Epic => "Epic Agent",
             RuleTarget::Both => "両方",
+            RuleTarget::All => "すべて",
         }
     }
 
+    /// Main session に届くか（注入でもファイルでも）。
     pub fn to_main(self) -> bool {
-        matches!(self, RuleTarget::Main | RuleTarget::Both)
+        matches!(self, RuleTarget::Main | RuleTarget::Both | RuleTarget::All)
     }
 
+    /// Epic Agent に届くか（注入でもファイルでも）。
     pub fn to_epic(self) -> bool {
-        matches!(self, RuleTarget::Epic | RuleTarget::Both)
+        matches!(self, RuleTarget::Epic | RuleTarget::Both | RuleTarget::All)
+    }
+
+    /// system（`--append-system-prompt`）に注入するか。「すべて」はファイルに書き出すので注入しない（二重にしない）。
+    pub fn injected(self) -> bool {
+        self != RuleTarget::All
     }
 }
 
@@ -454,9 +473,23 @@ pub enum RulesView {
 pub fn format_rules(common: &[MemoryItem], account: &[MemoryItem], view: RulesView) -> String {
     let (to_main, epic_only): (Vec<&MemoryItem>, Vec<&MemoryItem>) =
         common.iter().partition(|i| i.target.to_main());
+    // 起動のときの指示には「すべて」を入れない（claude/rules/ccc2-rules.md で読み込まれる）
+    let (to_main, in_file): (Vec<&MemoryItem>, Vec<&MemoryItem>) = to_main
+        .into_iter()
+        .partition(|i| view != RulesView::MainPrompt || i.target.injected());
     let mut s = String::from("### アカウント共通（人間が ccc2 の画面で編集する）\n");
-    if to_main.is_empty() {
+    if to_main.is_empty() && in_file.is_empty() {
         s.push_str("（なし）\n");
+    }
+    if !in_file.is_empty() {
+        s.push_str(&format!(
+            "（このほか、渡す先「すべて」の {} は、ユーザーの設定の rules（ccc2-rules.md）として読み込まれています。同じく必ず守ってください）\n",
+            in_file
+                .iter()
+                .map(|i| format!("c{}", i.id))
+                .collect::<Vec<_>>()
+                .join("・")
+        ));
     }
     for i in to_main {
         s.push_str(&format!(
@@ -502,6 +535,7 @@ fn target_note(t: RuleTarget) -> &'static str {
         RuleTarget::Main => "Main",
         RuleTarget::Epic => "Epic Agent",
         RuleTarget::Both => "Main・Epic Agent の両方",
+        RuleTarget::All => "すべて（サブエージェントにも）",
     }
 }
 
@@ -586,7 +620,9 @@ pub fn epic_rules_diff(old: &[MemoryItem], new: &[MemoryItem]) -> Vec<String> {
 
 /// Epic Agent の役割の説明に足す「人間の決まりごと」の節（渡す先が Epic Agent・両方のもの。無ければ空）。
 pub fn epic_rules_section(common: &[MemoryItem]) -> String {
-    let rules = epic_rules(common);
+    let all = epic_rules(common);
+    let (rules, in_file): (Vec<&MemoryItem>, Vec<&MemoryItem>) =
+        all.iter().partition(|i| i.target.injected());
     if rules.is_empty() {
         return String::new();
     }
@@ -599,7 +635,41 @@ pub fn epic_rules_section(common: &[MemoryItem]) -> String {
     for i in rules {
         s.push_str(&format!("- [c{}] {}\n", i.id, one_line(&i.text)));
     }
+    if !in_file.is_empty() {
+        s.push_str(&format!(
+            "- （このほか {} は、ユーザーの設定の rules（ccc2-rules.md）として読み込まれています）\n",
+            in_file
+                .iter()
+                .map(|i| format!("c{}", i.id))
+                .collect::<Vec<_>>()
+                .join("・")
+        ));
+    }
     s
+}
+
+/// 各アカウントの `claude/rules/` に書き出すファイルの名前（profile の rules/ に同じ名前があっても、こちらを使う）。
+pub const ALL_RULES_FILE: &str = "rules/ccc2-rules.md";
+
+/// 渡す先「すべて」の共通の決まりごとを書き出す中身（無ければ None）。
+/// Claude Code は `paths` の無い rules を CLAUDE.md と同じく会話の最初に読み、サブエージェントにも渡す。
+pub fn all_rules_file(common: &[MemoryItem]) -> Option<String> {
+    let rules: Vec<&MemoryItem> = common
+        .iter()
+        .filter(|i| i.target == RuleTarget::All)
+        .collect();
+    if rules.is_empty() {
+        return None;
+    }
+    let mut s = String::from(
+        "# 人間の決まりごと（ccc2）\n\n\
+         人間が ccc2 の設定の画面で「すべて」に渡すと決めた約束です（このファイルは ccc2 が書き出します。直すのは ccc2 の設定の画面だけ）。\
+         必ず守ってください。ほかの指示より優先します。\n\n",
+    );
+    for i in rules {
+        s.push_str(&format!("- [c{}] {}\n", i.id, one_line(&i.text)));
+    }
+    Some(s)
 }
 
 /// 短期の記憶を箇条書きにする。
@@ -867,5 +937,42 @@ mod tests {
         let again = b.clear_recall().unwrap();
         assert!(again >= at);
         assert_eq!(b.recall_cleared_at().unwrap(), Some(again));
+    }
+
+    #[test]
+    fn rules_for_everyone_are_not_injected_but_written_out() {
+        let mk = |id, text: &str, target| MemoryItem {
+            id,
+            text: text.into(),
+            created_at: 0,
+            updated_at: 0,
+            target,
+        };
+        let common = vec![
+            mk(1, "Main だけ", RuleTarget::Main),
+            mk(2, "Epic だけ", RuleTarget::Epic),
+            mk(3, "すべての約束\n二行目", RuleTarget::All),
+        ];
+        assert_eq!(RuleTarget::from_key("all"), RuleTarget::All);
+        assert!(RuleTarget::All.to_main() && RuleTarget::All.to_epic());
+        assert!(!RuleTarget::All.injected());
+        // Main の起動の指示には本文を入れず、番号だけ添える
+        let p = format_rules(&common, &[], RulesView::MainPrompt);
+        assert!(p.contains("Main だけ"));
+        assert!(!p.contains("すべての約束"));
+        assert!(p.contains("c3 は、ユーザーの設定の rules"));
+        // 一覧・知らせには本文ごと出す
+        let l = format_rules(&common, &[], RulesView::List);
+        assert!(l.contains("[c3]（渡す先: すべて（サブエージェントにも））すべての約束"));
+        // Epic Agent の役割の説明にも本文を入れない
+        let e = epic_rules_section(&common);
+        assert!(e.contains("Epic だけ") && !e.contains("すべての約束") && e.contains("c3"));
+        // 書き出すファイル
+        let f = all_rules_file(&common).unwrap();
+        assert!(f.contains("- [c3] すべての約束\n  二行目\n"));
+        assert!(!f.contains("Main だけ"));
+        assert!(all_rules_file(&common[..2]).is_none());
+        // 知らせ（差分）には届く
+        assert_eq!(epic_rules(&common).len(), 2);
     }
 }

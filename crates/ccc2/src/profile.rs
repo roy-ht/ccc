@@ -7,6 +7,7 @@
 //! - `.claude.json` は初回の案内を済んだことにし、作業ディレクトリを信頼済みにする
 
 use crate::config::Paths;
+use ccc2_board::{CommonRules, memory};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -87,7 +88,96 @@ fn expected(paths: &Paths, exe: &str, peers: &Peers) -> Result<BTreeMap<String, 
     for d in DIRS {
         collect(&profile, &profile.join(d), &mut out);
     }
+    // 渡す先「すべて」の決まりごと（profile の rules/ に同じ名前があっても、こちらを使う）
+    if let Some(body) = all_rules(paths) {
+        out.insert(memory::ALL_RULES_FILE.to_string(), body.into_bytes());
+    }
     Ok(out)
+}
+
+/// profile の CLAUDE.md・rules/ を決まりごとへ移すときの候補 1 つ（docs/ccc2-profile-skills-design.md 3.4）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportCandidate {
+    /// 元のファイル（profile からの相対パス）
+    pub source: String,
+    /// 見出し（無ければ空）
+    pub title: String,
+    /// 決まりごとにする本文（見出しの行を含む）
+    pub text: String,
+}
+
+/// profile の CLAUDE.md と rules/*.md（ccc2 が書き出すものを除く）を、見出し（`#`・`##`）ごとに区切って候補にする。
+/// 1 件が決まりごとの上限の文字数を超えるときは、そのまま出す（人間が直してから足す）。
+pub fn import_candidates(profile: &Path) -> Vec<ImportCandidate> {
+    let mut files: Vec<String> = vec![];
+    if profile.join("CLAUDE.md").is_file() {
+        files.push("CLAUDE.md".into());
+    }
+    let mut rules = BTreeMap::new();
+    collect(profile, &profile.join("rules"), &mut rules);
+    files.extend(
+        rules
+            .into_keys()
+            .filter(|k| k.ends_with(".md") && k != memory::ALL_RULES_FILE),
+    );
+    let mut out = vec![];
+    for f in files {
+        let Ok(body) = std::fs::read_to_string(profile.join(&f)) else {
+            continue;
+        };
+        let mut cur: Option<(String, String)> = None;
+        let push = |c: Option<(String, String)>, out: &mut Vec<ImportCandidate>| {
+            if let Some((title, text)) = c
+                && !text.trim().is_empty()
+            {
+                out.push(ImportCandidate {
+                    source: f.clone(),
+                    title,
+                    text: text.trim().to_string(),
+                });
+            }
+        };
+        for line in body.lines() {
+            let h = line.trim_start();
+            let heading = (h.starts_with("# ") || h.starts_with("## "))
+                .then(|| h.trim_start_matches('#').trim().to_string());
+            if let Some(title) = heading {
+                push(cur.take(), &mut out);
+                cur = Some((title, format!("{line}\n")));
+            } else {
+                let c = cur.get_or_insert_with(|| (String::new(), String::new()));
+                c.1.push_str(line);
+                c.1.push('\n');
+            }
+        }
+        push(cur.take(), &mut out);
+    }
+    out
+}
+
+/// 移し終えた profile のファイルを外す（`logs/profile-moved-<時刻>/` へ移す。消さない）。移した先を返す。
+pub fn retire_profile_file(paths: &Paths, rel: &str) -> Result<PathBuf, String> {
+    if rel.contains("..") {
+        return Err(format!("{rel} は profile の中のファイルではありません"));
+    }
+    let src = paths.profile().join(rel);
+    let dst = paths
+        .logs()
+        .join(format!("profile-moved-{}", ccc2_board::now_ms()))
+        .join(rel);
+    if let Some(d) = dst.parent() {
+        ccc2_perm::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    std::fs::rename(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+    Ok(dst)
+}
+
+/// 渡す先「すべて」の共通の決まりごとを書き出す中身（docs/ccc2-profile-skills-design.md 3.2）。
+/// 共通の決まりごとは ccc2 の保存場所の根（`accounts/<ID>` の 2 つ上）の rules.db にある。
+fn all_rules(paths: &Paths) -> Option<String> {
+    let root = paths.dir.parent()?.parent()?;
+    let common = CommonRules::read(&memory::common_rules_path(root)).ok()?;
+    memory::all_rules_file(&common)
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
@@ -589,6 +679,79 @@ mod tests {
             v["skillOverrides"],
             json!({"acme-a": "off", "acme-b": "name-only"})
         );
+    }
+
+    #[test]
+    fn rules_for_everyone_are_written_to_claude_rules() {
+        let t = tempfile::tempdir().unwrap();
+        let p = Paths {
+            dir: t.path().join("accounts").join("acct"),
+        };
+        std::fs::create_dir_all(p.profile().join("rules")).unwrap();
+        // profile に同じ名前のファイルがあっても、決まりごとのほうを使う
+        std::fs::write(p.profile().join("rules/ccc2-rules.md"), "old\n").unwrap();
+        std::fs::write(p.profile().join("rules/own.md"), "own\n").unwrap();
+        let common = CommonRules::open(&memory::common_rules_path(t.path())).unwrap();
+        for r in common.list().unwrap() {
+            common.remove(r.id).unwrap();
+        }
+        common
+            .add("架空のすべてに渡す約束", ccc2_board::RuleTarget::All)
+            .unwrap();
+        common
+            .add("両方だけの約束", ccc2_board::RuleTarget::Both)
+            .unwrap();
+        sync_with(&p, "/x/ccc2", &no_peers()).unwrap();
+        let body = std::fs::read_to_string(p.claude_dir().join("rules/ccc2-rules.md")).unwrap();
+        assert!(body.contains("架空のすべてに渡す約束"));
+        assert!(!body.contains("両方だけの約束"));
+        assert_eq!(
+            std::fs::read_to_string(p.claude_dir().join("rules/own.md")).unwrap(),
+            "own\n"
+        );
+        // 「すべて」が無くなると、書き出したファイルも消える
+        for r in common.list().unwrap() {
+            common
+                .set_target(r.id, ccc2_board::RuleTarget::Main)
+                .unwrap();
+        }
+        std::fs::remove_file(p.profile().join("rules/ccc2-rules.md")).unwrap();
+        sync_with(&p, "/x/ccc2", &no_peers()).unwrap();
+        assert!(!p.claude_dir().join("rules/ccc2-rules.md").exists());
+    }
+
+    #[test]
+    fn splits_profile_memory_into_candidates_and_retires_files() {
+        let (_t, p) = tmp_paths();
+        std::fs::write(
+            p.profile().join("CLAUDE.md"),
+            "# 行動規範\n- 架空の決まり 1\n\n# 日本語の使い方\n- 架空の決まり 2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            p.profile().join("rules/policy.md"),
+            "前置き\n## Secret\n- 架空\n",
+        )
+        .unwrap();
+        std::fs::write(p.profile().join("rules/ccc2-rules.md"), "ccc2 のもの\n").unwrap();
+        let c = import_candidates(&p.profile());
+        let got: Vec<(&str, &str)> = c
+            .iter()
+            .map(|c| (c.source.as_str(), c.title.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("CLAUDE.md", "行動規範"),
+                ("CLAUDE.md", "日本語の使い方"),
+                ("rules/policy.md", ""),
+                ("rules/policy.md", "Secret"),
+            ]
+        );
+        assert_eq!(c[0].text, "# 行動規範\n- 架空の決まり 1");
+        let moved = retire_profile_file(&p, "CLAUDE.md").unwrap();
+        assert!(moved.is_file() && !p.profile().join("CLAUDE.md").exists());
+        assert!(retire_profile_file(&p, "../x").is_err());
     }
 
     #[test]
