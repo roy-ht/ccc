@@ -1,7 +1,7 @@
 # profile の設定画面での管理と、常用しない skill を呼んだときだけ使う仕組み（設計。Epic #269）
 
 ccc2 が管理するアカウントの profile（`~/.ccc2/accounts/<ID>/profile/`）の CLAUDE.md・rules/・skills/ を設定画面で扱えるようにし、
-ふだん使わない skill の説明を毎回読み込ませない仕組みの設計。**この文書は設計で、まだ実装していない**（人間の承認の後に実装する）。
+ふだん使わない skill の説明を毎回読み込ませない仕組みの設計。実装の進み具合は 10 章。
 
 ## 0. 結論（人間の判断 F270 を反映した設計）
 
@@ -298,3 +298,13 @@ python3 -I scripts/skill-trial/mcp_trial.py ~/.local/share/claude/versions/<バ�
 ```
 
 偽の API は 127.0.0.1:18451 だけを使う。材料は `<repo>/tmp/skill-trial/`、記録は `<repo>/tmp/skill-trial-logs/`（どちらも git に入れない）。
+
+## 10. 実装（Epic #269）
+
+| 段 | 中身 | コミット |
+|---|---|---|
+| ① | `crates/ccc2/src/skills.rs`・設定 → アカウントの「profile の skill の一覧への出し方」。`profile/skills.json` に置き、`skillOverrides` に重ねる | be1c473 |
+| ② | `RuleTarget::All`（すべて）・`claude/rules/ccc2-rules.md` への書き出し（`profile.rs`）・設定 → 決まりごとの「profile の CLAUDE.md・rules を決まりごとに移す」 | de9c535 |
+| ③ | plugin の読み込み方（`load`）・/skill: とボタン | 作業中 |
+
+- アカウントごとの決まりごと（a<n>）には渡す先の列が無いため、「すべて」は共通の決まりごと（c<n>）だけにした
