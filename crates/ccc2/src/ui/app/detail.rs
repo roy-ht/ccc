@@ -135,7 +135,15 @@ impl BoardApp {
         if !t.state.is_finished() {
             d = d
                 .child(self.sel_title("担当の Epic Agent に指示"))
-                .child(div().flex().child(self.instr_input.clone()));
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().child(self.instr_input.clone()))
+                        .child(self.skill_button(skill_pick::SkillBox::Instr, cx)),
+                )
+                .child(self.skill_suggest(skill_pick::SkillBox::Instr, cx));
         }
 
         // Epic Agent に直接話す（左のパネルがその Epic Agent の画面になる）

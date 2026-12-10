@@ -223,7 +223,15 @@ impl BoardApp {
                                 )),
                         )
                     })
-                    .child(div().flex().child(self.agent_input.clone())),
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_1()
+                            .child(div().flex_1().min_w_0().child(self.agent_input.clone()))
+                            .child(self.skill_button(skill_pick::SkillBox::Agent, cx)),
+                    )
+                    .child(self.skill_suggest(skill_pick::SkillBox::Agent, cx)),
             )
             .into_any_element()
     }
@@ -576,7 +584,15 @@ impl BoardApp {
                         },
                     )
                     .when_some(self.correcting_bar(cx), |d, b| d.child(b))
-                    .child(div().flex().child(self.main_input_box(cx))),
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_1()
+                            .child(self.main_input_box(cx))
+                            .child(self.skill_button(skill_pick::SkillBox::Main, cx)),
+                    )
+                    .child(self.skill_suggest(skill_pick::SkillBox::Main, cx)),
             )
     }
 }

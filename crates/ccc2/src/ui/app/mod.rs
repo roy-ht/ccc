@@ -34,6 +34,7 @@ mod quote;
 mod ref_links;
 mod review;
 mod side;
+mod skill_pick;
 mod stack_filter;
 mod text_select;
 mod tui;
@@ -259,6 +260,8 @@ pub struct BoardApp {
     detail_scroll: ScrollHandle,
     /// アカウントの保存場所（中継の状態・配信の socket）
     paths_dir: std::path::PathBuf,
+    /// 「skill」ボタンで候補を開いている入力欄（skill_pick.rs）
+    skill_open: Option<skill_pick::SkillBox>,
     /// 会話の履歴（開けなければ会話の画面は履歴なし）
     chat: Option<ChatStore>,
     chat_agent: Option<String>,
@@ -467,14 +470,21 @@ impl BoardApp {
                 this.flash("ログインの画面に送りました");
             }),
             cx.subscribe(&instr_input, |this, _, ev: &Submitted, cx| {
-                this.submit_instruction(ev.0.clone(), cx)
+                let t = this.expand_skills(skill_pick::SkillBox::Instr, ev.0.clone());
+                this.submit_instruction(t, cx)
             }),
             cx.subscribe(&main_input, |this, _, ev: &Submitted, cx| {
-                this.submit_main(ev.0.clone(), cx)
+                let t = this.expand_skills(skill_pick::SkillBox::Main, ev.0.clone());
+                this.submit_main(t, cx)
             }),
             cx.subscribe(&agent_input, |this, _, ev: &Submitted, cx| {
-                this.submit_agent(ev.0.clone(), cx)
+                let t = this.expand_skills(skill_pick::SkillBox::Agent, ev.0.clone());
+                this.submit_agent(t, cx)
             }),
+            // 入力欄の末尾の /skill: の候補を出すため、打つたびに描き直す（skill_pick.rs）
+            cx.observe(&instr_input, |_, _, cx| cx.notify()),
+            cx.observe(&main_input, |_, _, cx| cx.notify()),
+            cx.observe(&agent_input, |_, _, cx| cx.notify()),
             cx.subscribe(&review_input, |this, _, ev: &Submitted, cx| {
                 this.submit_review_comment(ev.0.clone(), cx)
             }),
@@ -601,6 +611,7 @@ impl BoardApp {
             pending: HashMap::new(),
             detail_scroll: ScrollHandle::new(),
             paths_dir: paths.dir.clone(),
+            skill_open: None,
             chat: ChatStore::open(&paths.chat_db()).ok(),
             chat_agent: None,
             chat_rev: u64::MAX,

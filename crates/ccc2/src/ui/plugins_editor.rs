@@ -24,8 +24,8 @@ use crate::orchestrator::Cmd;
 use ccc2_board::plugins::migrate::{self as mg, Candidate as MoveCandidate};
 use ccc2_board::plugins::request::{NewPluginRequest, PluginRequest, RequestState};
 use ccc2_board::plugins::{
-    Catalog, CatalogEntry, PluginOp, Selection, Target, Use, bundle, inspect, root_of, source,
-    update, usable,
+    Catalog, CatalogEntry, Load, PluginOp, Selection, Target, Use, bundle, inspect, root_of,
+    source, update, usable,
 };
 use ccc2_board::{Board, Level};
 use ccc2_gateway::{Auth, ServerStatus, Status};
@@ -1092,6 +1092,56 @@ impl PluginsEditor {
                     move |s, _| {
                         s.upsert(&a, next);
                         Ok(format!("{a} の出す先を {} にしました", next.label()))
+                    },
+                    cx,
+                );
+            }),
+        ));
+        // 読み込み方（常に読み込む → 名前だけ → 呼んだときだけ の順に替える。docs/ccc2-profile-skills-design.md 5.2）。
+        // hooks・MCP・command・agent のある plugin は「呼んだときだけ」を飛ばす（効かなくなるため）
+        let load = row.u.load;
+        let blockers = row
+            .entry
+            .as_ref()
+            .map(|e| ccc2_board::plugins::on_demand_blockers(&e.path))
+            .unwrap_or_default();
+        let a = id.clone();
+        r = r.child(button(
+            &format!("pl-load-{i}"),
+            &format!("読み込み方: {}", load.label()),
+            if load == Load::Always {
+                theme::dim()
+            } else {
+                theme::accent()
+            },
+            cx.listener(move |this, _, _, cx| {
+                let mut next = match load {
+                    Load::Always => Load::NameOnly,
+                    Load::NameOnly => Load::OnDemand,
+                    Load::OnDemand => Load::Always,
+                };
+                let skip = next == Load::OnDemand && !blockers.is_empty();
+                if skip {
+                    next = Load::Always;
+                }
+                let note = if skip {
+                    format!(
+                        "（{} があるので「呼んだときだけ」にはできません）",
+                        blockers.join("・")
+                    )
+                } else if next == Load::OnDemand {
+                    "（入力欄の /skill: か「skill」ボタンで呼びます）".to_string()
+                } else {
+                    String::new()
+                };
+                let a = a.clone();
+                this.change(
+                    move |s, _| {
+                        s.set_load(&a, next);
+                        Ok(format!(
+                            "{a} の読み込み方を「{}」にしました{note}",
+                            next.label()
+                        ))
                     },
                     cx,
                 );
