@@ -71,6 +71,7 @@ pub fn sentence(account: &str, ev: NotifyEvent, s: &Subject) -> String {
                 E::Review => format!("{e} が人間の判断待ち（レビューの依頼）"),
                 E::Conflict => format!("{e} の Change が衝突"),
                 E::WorktreeKept => format!("{e} の worktree が片付けの判断待ち"),
+                E::AuthExpired => format!("{e} が認証の欠落（401）で停止中（起こし直しが要る）"),
                 _ => format!("{e} が{}", ev.label()),
             }
         }
@@ -84,7 +85,12 @@ pub fn sentence(account: &str, ev: NotifyEvent, s: &Subject) -> String {
                 _ => format!("{b} が{}", ev.label()),
             }
         }
-        Subject::Main => "Main session が人間の判断待ち（権限の確認・質問）".to_string(),
+        Subject::Main => match ev {
+            E::AuthExpired => {
+                "Main session が認証の欠落（401）で停止中（起こし直しが要る）".to_string()
+            }
+            _ => "Main session が人間の判断待ち（権限の確認・質問）".to_string(),
+        },
         Subject::Account => match ev {
             E::AuthExpired => "認証が切れて停止中（ログインが要る）".to_string(),
             E::GithubAuth => "GitHub の認証が要ります".to_string(),

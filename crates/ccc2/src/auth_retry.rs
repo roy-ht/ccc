@@ -6,6 +6,8 @@
 //!
 //! ネットワークにつながっている目安: 止まった後に、ほかのエージェントがエラーなしで応答を終えた。
 //! 目安があれば最初の待ち時間で促し、無ければ決まった待ち時間まで待つ。
+//!
+//! 401（認証のヘッダーの欠落）は促さない（[`is_missing_auth`]。docs/ccc2-daemon-auth.md）。
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -13,6 +15,40 @@ use std::time::{Duration, Instant};
 /// 一時的な切断とみなす認証エラーか（`API Error: 403` を含む行）。
 pub fn is_transient(line: &str) -> bool {
     line.contains("403")
+}
+
+/// ログインで直る 401 の目印（ログインの期限切れ・取り消し）。これを含まない 401 は認証の欠落とみなす。
+const LOGIN_FIXES: &[&str] = &[
+    "OAuth",
+    "expired",
+    "revoked",
+    "Login expired",
+    "Not logged in",
+];
+
+/// 認証の欠落（`API Error: 401`。認証のヘッダーが無い・受け付けられない）か。
+///
+/// 促しても直らない（claude の要求に認証のヘッダーが載っていない）。多くは、claude が会話を claude daemon
+/// （`--origin transient`）に移し、ccc2 が環境変数で渡した認証のヘッダーが移った先に引き継がれなかったとき
+/// （docs/ccc2-daemon-auth.md）。ログインの期限切れの 401（OAuth の文言を含む）は含めない。
+pub fn is_missing_auth(text: &str) -> bool {
+    text.contains("401") && !LOGIN_FIXES.iter().any(|m| text.contains(m))
+}
+
+/// 認証の欠落で止まったことの知らせ（Epic のやり取り・ccc2 の記録に書く）。理由と立て直しの手順。
+pub fn missing_auth_notice(agent: &str, line: &str) -> String {
+    let restart = if agent == crate::launch::MAIN {
+        "Main session を起動し直してください（ccc2 の画面の Main の欄から）"
+    } else {
+        "Main session か人間が、この Epic を中止して「やり直す」で起こし直してください（epic_cancel → epic_retry。前の会話を続けます）"
+    };
+    format!(
+        "{agent} が認証の欠落の 401 で止まっています（{}）。ネットワークの一時的な切断ではないので、続きを促しません。\
+         主な原因: claude が会話を claude daemon（バックグラウンドの実行）に移し、移った先に認証のヘッダーが引き継がれなかった。\
+         立て直し: {restart}。claude daemon に残ったプロセスは、起こし直した後に止めてかまいません。\
+         確かめ方と詳しい手順は docs/ccc2-daemon-auth.md。",
+        line.trim()
+    )
 }
 
 /// 促し直すときに送る言葉。
@@ -175,6 +211,26 @@ mod tests {
     fn only_403_is_transient() {
         assert!(is_transient("Please run /login · API Error: 403 Forbidden"));
         assert!(!is_transient("Login expired · Please run /login"));
+    }
+
+    /// 認証の欠落の 401 は、403 の一時的な切断ともログインの期限切れとも見分ける（Epic #264）
+    #[test]
+    fn missing_auth_is_told_apart_from_403_and_login_expiry() {
+        let missing = "Please run /login · API Error: 401";
+        let detail = "API Error: 401 認証トークンが指定されていません。Authorization ヘッダーに `Bearer <token>` を設定してください。";
+        assert!(is_missing_auth(missing) && is_missing_auth(detail));
+        assert!(!is_transient(missing));
+        assert!(!is_missing_auth(
+            "Please run /login · API Error: 403 Forbidden"
+        ));
+        assert!(!is_missing_auth(
+            "Please run /login · API Error: 401 {\"type\":\"authentication_error\",\"message\":\"OAuth token has expired.\"}"
+        ));
+        assert!(!is_missing_auth("Login expired · Please run /login"));
+        let n = missing_auth_notice("epic-7", detail);
+        assert!(n.contains("epic-7") && n.contains("401") && n.contains("epic_retry"));
+        assert!(n.contains("claude daemon") && n.contains("docs/ccc2-daemon-auth.md"));
+        assert!(missing_auth_notice("main", missing).contains("Main session を起動し直して"));
     }
 
     #[test]

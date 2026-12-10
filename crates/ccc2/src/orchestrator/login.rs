@@ -124,6 +124,7 @@ impl Orchestrator {
             let reported = self.agent(&name).and_then(|a| a.status).filter(|s| {
                 s.state == "blocked" && crate::prompt::is_login_error(s.kind.as_deref())
             });
+            let reported_msg = reported.as_ref().and_then(|s| s.msg.clone());
             let on_screen = auth::find_error(&screen);
             let from_status = on_screen.is_none() && reported.is_some();
             let found = on_screen.or_else(|| {
@@ -140,8 +141,26 @@ impl Orchestrator {
                 if self.auth_retry.cleared(&name, Instant::now()) {
                     self.log(format!("{name}: 403 から戻りました"));
                 }
+                if self.auth_missing.remove(&name) {
+                    missing_auth_cleared(&self.alerter(), &name);
+                    self.log(format!("{name}: 認証の欠落の 401 から戻りました"));
+                }
                 continue;
             };
+            // 認証の欠落の 401: 促しても・ログインしても直らない。理由と立て直しの手順を 1 回だけ知らせる
+            let detail = format!("{} {}", err.line, reported_msg.as_deref().unwrap_or(""));
+            if auth_retry::is_missing_auth(&detail) {
+                self.auth_retry.forget(&name);
+                if self.auth_missing.insert(name.clone()) {
+                    // 文の詳しい方（状態の報告の文には上流の返事が入る）
+                    let line = reported_msg
+                        .filter(|m| m.contains("401"))
+                        .unwrap_or_else(|| err.line.clone());
+                    let text = missing_auth_found(&self.board, &self.alerter(), &name, &line);
+                    self.log(text);
+                }
+                continue;
+            }
             let mut gave_up = None;
             if (auth_retry::is_transient(&err.line) || from_status)
                 && !self.auth_stalled.contains(&name)
@@ -262,4 +281,42 @@ impl Orchestrator {
         }
         self.set_auth(self.auth.clone());
     }
+}
+
+/// 認証の欠落の 401 で止まったことを知らせる: Epic Agent なら Epic のやり取りに書いて Main に知らせ、
+/// 人間には通知（認証切れの種類。Epic か Main session あて）を出す。書いた文を返す。
+pub(super) fn missing_auth_found(
+    board: &Board,
+    al: &super::alerts::Alerter,
+    name: &str,
+    line: &str,
+) -> String {
+    let text = auth_retry::missing_auth_notice(name, line);
+    let subject = match launch::epic_id_of_agent(name) {
+        Some(epic_id) => {
+            if let Err(e) = board.add_message(
+                &ccc_msg(Some(epic_id), MessageKind::System, text.clone()).notify(true),
+            ) {
+                eprintln!("ccc2: Task Board に書けません: {e}");
+            }
+            al.epic_subject(epic_id)
+        }
+        None => crate::alerts::Subject::Main,
+    };
+    al.raise(
+        missing_auth_key(name),
+        NotifyEvent::AuthExpired,
+        &subject,
+        false,
+    );
+    text
+}
+
+/// 認証の欠落から戻った（人間への通知を片付ける）。
+pub(super) fn missing_auth_cleared(al: &super::alerts::Alerter, name: &str) {
+    al.settle(&missing_auth_key(name));
+}
+
+fn missing_auth_key(name: &str) -> String {
+    format!("auth-missing:{name}")
 }

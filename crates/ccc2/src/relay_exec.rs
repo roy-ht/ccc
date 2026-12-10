@@ -6,6 +6,9 @@
 //! - 中継の CA の証明書を `NODE_EXTRA_CA_CERTS` で claude に信頼させる
 //! - 応答から読み取った文章は画面へ socket で配り、トークン数は Task Board の利用量に足す
 //! - 中継を起動できなければ、元の URL のまま claude を動かし、理由を状態ファイルに残す（一文字ずつの表示は無効）
+//! - 認証のヘッダー（`ANTHROPIC_CUSTOM_HEADERS`）は claude の環境変数に入れず、中継が上流への要求に付ける。
+//!   claude が会話を claude daemon（`--origin transient`）に移すと、移った先へこの環境変数が引き継がれず、
+//!   すべての要求が 401 になるため（docs/ccc2-daemon-auth.md）。中継を使えないときだけ、今までどおり環境変数で渡す
 //! - 中継が壊れたら claude も止める（壊れた中継のポートを別のプロセスが奪っても、claude は証明書で拒むが、
 //!   動けない claude を残さないため）
 
@@ -21,6 +24,33 @@ pub struct RelayOpts {
     pub account_dir: PathBuf,
     pub agent: String,
     pub epic: Option<i64>,
+    /// 認証のヘッダー（`ANTHROPIC_CUSTOM_HEADERS` の値）。中継が付ける
+    pub custom_headers: Option<String>,
+}
+
+/// 中継が預かる認証のヘッダーの環境変数。
+pub const CUSTOM_HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
+
+/// 預かったヘッダーを中継で付けられるか決める。付けられれば上流にヘッダーを持たせて、claude の環境変数から外す。
+/// 付けられなければ（読めない形）、理由を返し、今までどおり claude の環境変数で渡す。
+fn hand_headers(
+    up: Upstream,
+    raw: Option<String>,
+    command: &mut std::process::Command,
+) -> (Upstream, Option<String>) {
+    let Some(raw) = raw else {
+        return (up, None);
+    };
+    match ccc2_relay::parse_custom_headers(&raw) {
+        Ok(h) => {
+            command.env_remove(CUSTOM_HEADERS);
+            (up.with_headers(h), None)
+        }
+        Err(why) => {
+            command.env(CUSTOM_HEADERS, raw);
+            (up, Some(why))
+        }
+    }
 }
 
 /// 中継まわりのファイルの場所。
@@ -187,8 +217,13 @@ pub fn run(opts: RelayOpts, mut command: std::process::Command) -> i32 {
     // 利用者が信頼させたい CA（環境変数と ccc2 の設定）。claude にも渡す
     let user_ca = user_ca_pem(std::env::var_os("NODE_EXTRA_CA_CERTS"), &extra_ca);
 
+    let custom_headers = opts.custom_headers;
     let started = rt.block_on(async {
         let up = Upstream::parse(&upstream_url(config_dir.as_deref())).map_err(str::to_string)?;
+        let (up, why) = hand_headers(up, custom_headers.clone(), &mut command);
+        if let Some(why) = why {
+            eprintln!("[ccc2] {why}。認証のヘッダーは中継で付けず、claude に渡します");
+        }
         let (relay, task) = ccc2_relay::start(up, Roots::Files(roots), sink, now())
             .await
             .map_err(|_| "中継を起動できません".to_string())?;
@@ -228,6 +263,10 @@ pub fn run(opts: RelayOpts, mut command: std::process::Command) -> i32 {
     if !state.enabled {
         // 元の URL のまま動かす（--settings のファイルは空の設定にする）
         let _ = write_private(&files.settings, "{}");
+        // 認証のヘッダーは、中継が付けられないので claude に渡す（中継を起こせなかったときに外していても戻す）
+        if let Some(raw) = custom_headers {
+            command.env(CUSTOM_HEADERS, raw);
+        }
         // claude が直接つなぐので、ccc2 の設定で足した CA は claude に渡す
         if !extra_ca.is_empty() && write_private(&files.ca, &user_ca).is_ok() {
             command.env("NODE_EXTRA_CA_CERTS", &files.ca);

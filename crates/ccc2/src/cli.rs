@@ -82,8 +82,15 @@ fn exec(args: &[String]) -> i32 {
             command.env(k, v);
         }
     }
+    // 認証のヘッダー（ANTHROPIC_CUSTOM_HEADERS）は、中継を使うなら claude に渡さず中継が付ける
+    // （claude が会話を claude daemon に移すと、この環境変数は引き継がれないため。docs/ccc2-daemon-auth.md）
+    let relayed = relay_dir.is_some();
+    let mut custom_headers = None;
     for (env, name) in pairs {
         match store.get(name) {
+            Ok(Some(v)) if relayed && env == crate::relay_exec::CUSTOM_HEADERS => {
+                custom_headers = Some(v);
+            }
             Ok(Some(v)) => {
                 command.env(env, v);
             }
@@ -105,6 +112,9 @@ fn exec(args: &[String]) -> i32 {
                 account_dir,
                 agent,
                 epic,
+                // secret で渡されなければ、ccc2 が受け継いだ環境変数のもの
+                custom_headers: custom_headers
+                    .or_else(|| std::env::var(crate::relay_exec::CUSTOM_HEADERS).ok()),
             },
             command,
         ),

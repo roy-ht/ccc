@@ -3,7 +3,9 @@
 //! 安全の決まり（specs/ccc2/chat.md 2.1）:
 //! - リクエストのヘッダーと本文は、hyper から上流へ受け渡すだけ。このコードはヘッダーの値を読まず、
 //!   複製も保存もしない。すべての値に「機密」の印を付ける（Debug 出力でも伏せられる）
-//! - 書き換えるのは、宛先（Host とパス）と、接続ごとのヘッダー（Connection など）だけ
+//! - 書き換えるのは、宛先（Host とパス）と、接続ごとのヘッダー（Connection など）と、
+//!   ccc2 が預かった認証のヘッダー（`ANTHROPIC_CUSTOM_HEADERS`。[`Upstream::with_headers`]）だけ。
+//!   預かったヘッダーは claude の送ったものより優先して付け、値はメモリにだけ置く（docs/ccc2-daemon-auth.md）
 //! - 本文は塊ごとに流し、全体を溜めない
 //! - エラーの文言は定型文だけにし、URL・ヘッダー・本文を含めない
 //! - 待ち受けは 127.0.0.1 だけ。パスの先頭の合言葉が合わない接続には何も流さない
@@ -42,6 +44,8 @@ pub struct Upstream {
     authority: Authority,
     /// パスの頭（末尾の / は除く。無ければ空）
     prefix: String,
+    /// 上流へのすべての要求に付けるヘッダー（値は機密の印つき。claude の送った同じ名前のものは除く）
+    headers: HeaderMap,
 }
 
 impl Upstream {
@@ -71,7 +75,14 @@ impl Upstream {
             scheme,
             authority,
             prefix: uri.path().trim_end_matches('/').to_string(),
+            headers: HeaderMap::new(),
         })
+    }
+
+    /// 上流へのすべての要求に `headers` を付ける（[`parse_custom_headers`] で読んだもの）。
+    pub fn with_headers(mut self, headers: HeaderMap) -> Upstream {
+        self.headers = headers;
+        self
     }
 
     fn uri(&self, rest: &str, query: Option<&str>) -> Result<Uri, http::Error> {
@@ -282,6 +293,41 @@ const HOP: &[&str] = &[
     "upgrade",
 ];
 
+/// `ANTHROPIC_CUSTOM_HEADERS` の形（1 行に「名前: 値」）を読む。値には機密の印を付ける。
+/// エラーの文言には何行目かだけを書き、名前も値も含めない。接続ごとのヘッダーと Host は受け付けない。
+pub fn parse_custom_headers(text: &str) -> Result<HeaderMap, String> {
+    let mut h = HeaderMap::new();
+    for (i, line) in text.split('\n').enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let bad = || format!("ANTHROPIC_CUSTOM_HEADERS の {} 行目を読めません", i + 1);
+        let (name, value) = line.split_once(':').ok_or_else(bad)?;
+        let name = HeaderName::from_bytes(name.trim().as_bytes()).map_err(|_| bad())?;
+        if HOP.contains(&name.as_str()) || name == header::HOST {
+            return Err(format!(
+                "ANTHROPIC_CUSTOM_HEADERS の {} 行目は中継で付けられないヘッダーです",
+                i + 1
+            ));
+        }
+        let mut value = HeaderValue::from_str(value.trim()).map_err(|_| bad())?;
+        value.set_sensitive(true);
+        h.append(name, value);
+    }
+    Ok(h)
+}
+
+/// 預かったヘッダーを付ける（同じ名前で claude が送ったものは除いて置き換える）。
+fn add_headers(h: &mut HeaderMap, extra: &HeaderMap) {
+    for name in extra.keys() {
+        h.remove(name);
+    }
+    for (name, value) in extra {
+        h.append(name.clone(), value.clone());
+    }
+}
+
 /// 接続ごとのヘッダーを除き、残りの値すべてに機密の印を付ける。値は読まない。
 fn scrub(h: &mut HeaderMap) {
     // Connection に列挙された名前も接続ごとのもの
@@ -368,6 +414,7 @@ async fn handle(state: &State, req: Request<Incoming>) -> Response<ProxyBody> {
         return plain(StatusCode::BAD_GATEWAY, "ccc2 relay: upstream error");
     };
     parts.headers.insert(header::HOST, host);
+    add_headers(&mut parts.headers, &state.upstream.headers);
     let up = Request::from_parts(parts, body.boxed());
     let res = match state.client.request(up).await {
         Ok(r) => r,
@@ -513,5 +560,37 @@ mod tests {
         assert!(v.is_sensitive());
         assert!(!format!("{v:?}").contains("CANARY"));
         assert!(!format!("{h:?}").contains("CANARY"));
+    }
+
+    /// 預かった認証のヘッダーは、claude の送った同じ名前のものを置き換えて付ける。値は伏せる
+    #[test]
+    fn custom_headers_are_parsed_and_replace_the_same_names() {
+        let extra =
+            parse_custom_headers("Authorization: Bearer CANARY-1\r\n\nX-Team: a\nx-team: b\n")
+                .unwrap();
+        assert!(extra.values().all(|v| v.is_sensitive()));
+        assert!(!format!("{extra:?}").contains("CANARY"));
+        let mut h = HeaderMap::new();
+        h.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer from-claude"),
+        );
+        h.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        add_headers(&mut h, &extra);
+        let auth: Vec<_> = h.get_all("authorization").iter().collect();
+        assert_eq!(auth, [&HeaderValue::from_static("Bearer CANARY-1")]);
+        assert_eq!(h.get_all("x-team").iter().count(), 2);
+        assert_eq!(h["anthropic-version"], "2023-06-01");
+        // 読めない行・付けてはいけないヘッダーは、何行目かだけを返す（値は出さない）
+        for (bad, line) in [
+            ("Authorization Bearer CANARY-2", "1 行目"),
+            ("X-Ok: 1\nHost: CANARY-2", "2 行目"),
+            ("X-Ok: 1\n\nConnection: CANARY-2", "3 行目"),
+            ("Bad Name: CANARY-2", "1 行目"),
+        ] {
+            let e = parse_custom_headers(bad).unwrap_err();
+            assert!(e.contains(line) && !e.contains("CANARY"), "{e}");
+        }
+        assert!(parse_custom_headers("").unwrap().is_empty());
     }
 }

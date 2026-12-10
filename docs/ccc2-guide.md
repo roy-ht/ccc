@@ -136,6 +136,9 @@ PATH 以外の環境変数は、アカウントの `env`（secret でないも�
   5. 促した後にエラーなしで応答を終えたら、回数を数え直す
   6. この間、claude は状態を「確認待ち」（`blocked`・`kind=auth`）と報告するが、確認の画面ではないので Epic を要判断にせず、
      促しも Main session の指示（epic_instruct）もふだんどおり届ける（[ccc2-auth-retry.md](ccc2-auth-retry.md)）
+- `API Error: 401` の付いた `Please run /login`（ログインの期限切れの文言が無いもの）は、認証のヘッダーの欠落とみなし、促さず、ログインもしない。
+  理由と立て直しの手順（Epic Agent は中止して「やり直す」、Main session は起動し直す）を Epic のやり取りに書いて Main session に知らせ、
+  人間にも通知する。主な原因は、claude が会話を claude daemon に移したこと（[ccc2-daemon-auth.md](ccc2-daemon-auth.md)）
 - Epic Agent への入力（指示・促し）が 2 分たっても届かないとき（確認の画面で止まっている・端末が動いていないなど）は、
   理由を Epic のやり取りに書いて Main session に知らせる。届いたら「届けました」と記録に残す
 - ログインし直しても同じエージェントの認証エラーが続くときは、自動のログインを繰り返さず画面で知らせる

@@ -34,6 +34,8 @@ ccc2-runtime は端末アプリと同じ立場で、エージェントの中で�
 - claude が Anthropic の API と話す。ccc2 は途中に 127.0.0.1 だけで待ち受ける中継を挟み、応答の文章を画面に流す
   （中継の証明書は起動ごとにメモリの中で作る使い捨てのもの。OS のキーチェーンや信頼の設定には入れない。
   claude には `NODE_EXTRA_CA_CERTS` で渡す）
+- 認証のヘッダー（secret の `ANTHROPIC_CUSTOM_HEADERS`）は、中継を使うときは claude の環境変数に入れず、中継が上流への要求に付ける
+  （値は `ccc2 exec` のメモリだけ。claude が会話を claude daemon に移すと環境変数が引き継がれないため。[ccc2-daemon-auth.md](ccc2-daemon-auth.md)）
 - 人間への状態の通知を Slack に送るよう設定したとき（2026-11 から）: GUI のプロセス（ccc2）が、利用者が貼った
   Slack の Incoming Webhook の URL（`https://hooks.slack.com/…`）へ HTTPS で POST する。詳しくは 1.3
 - GitHub の PR 連携を Project の設定で入れたとき（2026-11 から）: GUI のプロセス（ccc2）が、その Project のリポジトリの

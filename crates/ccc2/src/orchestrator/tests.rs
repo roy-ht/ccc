@@ -1615,3 +1615,49 @@ fn quiet_notifications_wait_for_the_next_input() {
         "infra の分は待つ"
     );
 }
+
+/// 認証の欠落の 401 は、Epic のやり取りに理由と立て直しの手順を書いて Main に知らせ、人間にも通知する。
+/// 戻ったら通知を片付ける。Main session なら Main あての通知だけ（Epic #264）
+#[test]
+fn missing_auth_401_is_told_with_the_reason_and_the_steps() {
+    use super::alerts::Alerter;
+    use super::login::{missing_auth_cleared, missing_auth_found};
+    let board = Board::open_in_memory().unwrap();
+    let e = board.create_epic(&NewEpic::new("e", "g")).unwrap();
+    board.set_epic_state(e.id, EpicState::Running).unwrap();
+    let al = Alerter {
+        board: &board,
+        account_id: "acct",
+        account_label: "acct",
+    };
+    let line = "API Error: 401 認証トークンが指定されていません。Authorization ヘッダーに `Bearer <token>` を設定してください。";
+    let text = missing_auth_found(&board, &al, &e.agent_name(), line);
+    let msgs = board.messages_for_epic(e.id).unwrap();
+    let m = msgs.iter().find(|m| m.body == text).unwrap();
+    assert_eq!(m.notify_main, 1);
+    assert!(m.body.contains("続きを促しません") && m.body.contains("epic_retry"));
+    assert!(!m.body.contains("403"));
+    // Epic を要判断にはしない（起こし直しは Main か人間が決める）
+    assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Running);
+    let open = board.notifications_open().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].event, NotifyEvent::AuthExpired);
+    assert!(
+        open[0].text.contains("認証の欠落（401）"),
+        "{}",
+        open[0].text
+    );
+    // 同じ key は重ねない
+    missing_auth_found(&board, &al, &e.agent_name(), line);
+    assert_eq!(board.notifications_open().unwrap().len(), 1);
+    missing_auth_cleared(&al, &e.agent_name());
+    assert!(board.notifications_open().unwrap().is_empty());
+    // Main session: やり取りには書かず、Main あての通知
+    missing_auth_found(&board, &al, launch::MAIN, line);
+    let open = board.notifications_open().unwrap();
+    assert!(
+        open[0].text.contains("Main session が認証の欠落（401）"),
+        "{}",
+        open[0].text
+    );
+}

@@ -262,6 +262,8 @@ pub struct Orchestrator {
     awaiting_work: HashSet<String>,
     /// 認証切れで止まっているエージェント（ログインの後に続きを促す）
     auth_stalled: HashSet<String>,
+    /// 認証の欠落の 401 で止まったと知らせたエージェント（促さない。エラーなしで応答を終えたら外す）
+    auth_missing: HashSet<String>,
     /// 画面に認証エラーが出ていないか確かめるエージェント
     auth_scan: HashSet<String>,
     /// 403 で止まって、促し直しを待っているエージェント（auth_retry.rs）
@@ -542,6 +544,7 @@ impl Orchestrator {
             resumed_at: HashMap::new(),
             awaiting_work: HashSet::new(),
             auth_stalled: HashSet::new(),
+            auth_missing: HashSet::new(),
             auth_scan: HashSet::new(),
             auth_retry: Default::default(),
             last_late_check: None,
