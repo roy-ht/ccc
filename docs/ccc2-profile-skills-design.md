@@ -3,14 +3,16 @@
 ccc2 が管理するアカウントの profile（`~/.ccc2/accounts/<ID>/profile/`）の CLAUDE.md・rules/・skills/ を設定画面で扱えるようにし、
 ふだん使わない skill の説明を毎回読み込ませない仕組みの設計。**この文書は設計で、まだ実装していない**（人間の承認の後に実装する）。
 
-## 0. 結論（推し）
+## 0. 結論（人間の判断 F270 を反映した設計）
 
-| 決めること | 推し | 理由（要点） |
+| 決めること | 決まったこと・推し | 状態 |
 |---|---|---|
-| D1 常用しない skill の呼び方 | **ccc2 の入力欄の「/skill:名前」と、入力欄のそばの「skill」ボタン**（同じ選び方の画面を開く）。ccc2 が「読み先」を入力に差し込む | 毎回読み込まれる量が 0。Main・Epic Agent の両方で使える。Claude Code の「/」のコマンドには届かない |
-| D2 skill の置き場所 | 自作の skill は **claude-plugins の plugin にする**。profile/skills/ は移した後に空にする | バージョン・差分の確認・承認を今の plugin の流れでそろえられる |
-| D3 plugin ごとの使い方 | アカウントの plugin ごとに「**常に読み込む**／**呼んだときだけ**」を選ぶ。自作の skill だけの plugin は「呼んだときだけ」を既定にする | 常用するもの（llm-core など）は今のまま、そのほかは 0 にできる |
-| D4 CLAUDE.md・rules | **分ける**: サブエージェントにも効かせたい決まり（秘密・コマンドの方針）は CLAUDE.md・rules に残し、設定画面で編集する。話し方・書き方などは ccc2 の「決まりごと」に移す | 決まりごとはサブエージェントに届かないことを実物で確かめた（2 章）。重なりを消して量も減らす |
+| D1 常用しない skill の呼び方 | ccc2 の入力欄の「/skill:名前」と、入力欄のそばの「skill」ボタン（同じ選び方の画面を開く）。ccc2 が「読み先」を入力に差し込む | 決まり（F270） |
+| D2 skill の置き場所 | 自作の skill は claude-plugins の plugin にする。profile/skills/ は移した後に空にする | 決まり（F270） |
+| D3 plugin ごとの読み込み方 | 設定画面で plugin ごとに選べるようにする（人間の意見）。**新しく入れたときの既定の案**: skill だけの plugin は「呼んだときだけ」、hooks・MCP・command・agent のある plugin は「常に読み込む」（5.2） | 既定の値を相談中 |
+| D4 CLAUDE.md・rules | **管理の画面は決まりごとに 1 つにまとめる**。渡す先に「すべて（サブエージェントにも）」を足し、その印の決まりごとだけ ccc2 が `claude/rules/` に書き出す（3 章）。CLAUDE.md・rules を直接編集する画面は作らない。禁止は settings.json の deny にも寄せる | 直した案を相談中 |
+| D4-2 「日本語の使い方」「行動規範」 | 決まりごとに移す（F270）。渡す先は「すべて」にすると、サブエージェントにも効く | 決まり（F270） |
+| D5 実装の順 | ① profile の skill の `skillOverrides` を画面で選ぶ → ② 決まりごとの「すべて」と移す手順 → ③ 読み込み方と /skill:・ボタン → ④ 自作の skill を claude-plugins へ移す | 決まり（F270） |
 
 ## 1. 今の形
 
@@ -56,44 +58,89 @@ claude 2.1.341 で確かめた。方法は 2 つ:
 - ccc2 は profile/settings.json の `skillOverrides` をそのまま `claude/settings.json` に写す（`settings_json` は statusLine と deny だけを足す）。
   つまり **profile の skill は、今でも settings.json に書けば name-only にできる**
 
-### 2.2 CLAUDE.md・rules・決まりごと（`memory_trial.py`）
+### 2.2 CLAUDE.md・rules・決まりごと（`memory_trial.py`・`memory_trial2.py`）
 
-| 置き場所 | 入る所 | Main | サブエージェント |
+| 置き場所 | 入る所 | 本筋（Main・Epic Agent） | サブエージェント |
 |---|---|---|---|
-| `CLAUDE.md`（`CLAUDE_CONFIG_DIR` の下） | 会話の最初（messages） | 入る | **入る** |
-| `rules/*.md`（`paths` の指定なし） | 会話の最初 | 入る | **入る** |
+| `CLAUDE.md`（`CLAUDE_CONFIG_DIR` の下。アカウントの分） | 会話の最初（messages） | 入る | **入る** |
+| `rules/*.md`（同じく。`paths` の指定なし） | 会話の最初 | 入る | **入る** |
 | `rules/*.md`（frontmatter に `paths`） | 最初には入らない（合うファイルを扱うときだけ） | ― | ― |
-| `--append-system-prompt`（ccc2 の決まりごと） | system | 入る | **入らない** |
+| プロジェクトの `CLAUDE.md`（作業ディレクトリ） | 会話の最初 | 入る | **入る** |
+| プロジェクトの `.claude/rules/*.md` | 会話の最初 | 入る | **入る** |
+| `--append-system-prompt`（ccc2 の役割の説明・決まりごと・Project の追加の指示） | system | 入る | **入らない** |
+| 会話の途中で `rules/` に書き足したもの | ― | 次の要求にも**入らない** | 後から起こしたサブエージェントにも**入らない** |
 
-どれも毎回の要求に入る（キャッシュは効く）。量はどちらに置いても同じで、違いは「どこまで届くか」と「渡す先を分けられるか」。
+- どれも毎回の要求に入る（キャッシュは効く）。量はどこに置いても同じで、違いは「どこまで届くか」「渡す先を分けられるか」「いつ効くか」
+- CLAUDE.md・rules は、セッションを始めるときに読んだものを使い続ける（`-p` で確かめた。TUI でも同じかは確かめていない）
+- サブエージェントの system は、サブエージェントの種類ごとの説明に置き換わる。そのため ccc2 が注入する文は届かない
 
-## 3. CLAUDE.md・rules の管理
+## 3. CLAUDE.md・rules の管理（決まりごとに 1 つにまとめる）
 
-### 3.1 候補
+### 3.1 問い (5) への答え: 決まりごとの「両方」はサブエージェントに届くか
 
-- **R1 profile のファイルのまま、設定画面で編集する**: 正は今の `profile/CLAUDE.md`・`profile/rules/*.md`。画面はそれを読み書きするだけ
-- **R2 ccc2 の決まりごとに移す**: CLAUDE.md・rules を c<n>・a<n> の項目にし、profile のファイルは空にする
-- **R3 分ける（推し）**: サブエージェントにも効かせたいものは R1、それ以外は R2
+**届かない。** 渡す先の「両方」は「Main session と Epic Agent の両方」という意味。
+決まりごとは、ccc2 が Main・Epic Agent を起動するときに system（`--append-system-prompt`）へ入れる。
+Main や Epic Agent が起こしたサブエージェント（Agent の道具。調べ物・レビューなどを任せる相手）は、
+system が自分用の説明に置き換わるので、決まりごとを受け取らない。
+偽の API で確かめると、本筋の要求には目印の文があり、サブエージェントの要求には無かった（2.2）。
+CLAUDE.md と rules/ は、本筋とサブエージェントの両方に入っていた。
 
-### 3.2 比べる
+### 3.2 設計: 渡す先に「すべて（サブエージェントにも）」を足す
 
-| 点 | R1 profile のファイル | R2 決まりごと | R3 分ける |
+比べた案: ① profile のファイルを設定画面で編集する ② 決まりごとに移す（今の渡す先だけ） ③ 分ける（1 回目の推し）。
+① は渡す先を分けられず、② はサブエージェントに届かない。③ は管理の画面が 2 つになる。
+そこで人間の案（F270 の (6)）に従い、② に「すべて」を足して、サブエージェントに届ける分だけファイルに書き出す。
+
+```text
+決まりごと（アカウント共通 c<n>・アカウントごと a<n>）
+  渡す先: [Main] [Epic Agent] [両方] [すべて（サブエージェントにも）]
+            └── system に注入（今のまま）──┘   └ claude/rules/ に書き出す
+```
+
+| 渡す先 | 届く所 | 渡し方 | 変えたときに効くまで |
 |---|---|---|---|
-| 毎回読み込まれる量 | 同じ（どちらも毎回入る） | 同じ | 重なりを消した分だけ減る |
-| 渡す先を分けられるか | 分けられない（アカウントの全セッション。サブエージェントにも入る） | Main・Epic Agent・両方。**サブエージェントには届かない** | 必要な所にだけ置ける |
-| 変えたときに効くまで | 次の起動から | 動いているエージェントにも知らせで伝わる | 項目による |
-| `paths` で条件つきに読む | できる（rules） | できない | rules に残したものはできる |
-| Claude Code の仕組みとの重なり | Claude Code そのもの。ccc2 の外で claude を動かしても同じ | ccc2 だけの仕組み。CLAUDE.md と同じことを書くと二重に読まれる | 置き場所の決まりを文書にして重ならないようにする |
+| Main・Epic Agent・両方（今のまま） | 選んだ本筋だけ | `--append-system-prompt` | 動いているものへ [ccc] の知らせ（今のまま）。次の起動から system にも入る |
+| **すべて**（新しい） | Main・Epic Agent・その全部のサブエージェント | ccc2 が `claude/rules/ccc2-rules.md` に書き出す。**system には入れない**（二重にしない） | 次に起動するエージェントから。動いている Main・Epic Agent へは今と同じく [ccc] の知らせで伝える（その会話のサブエージェントには、起動し直すまで届かない。2.2） |
 
-### 3.3 今の中身をどう移すか（R3 の場合。中身の例は max_plan のもの）
+- 書き出す先を `CLAUDE.md` でなく `rules/ccc2-rules.md` にするのは、移している間に profile の CLAUDE.md と同じファイルを取り合わないため。
+  `paths` の無い rules は CLAUDE.md と同じく最初に入る（2.2）
+- 書き出すファイルの頭に「ccc2 の決まりごと（設定画面で直す）。ほかの指示より優先する」と書く（今の注入の文の前置きと同じ意味を保つ）
+- `claude/` は ccc2 が配る場所なので、書き出しは今の配り方（`profile.rs` の `sync`）に入れる。書き換えられたら今と同じく戻す
+- アカウント共通（c<n>）の「すべて」は全アカウントの `claude/rules/` に、アカウントごと（a<n>）は そのアカウントだけに書く
+- **Main だけ・Epic Agent だけの決まりごとは、ファイルには書けない**（Main と Epic Agent は同じ `claude/` を使うため）。今の注入のままにする
+- 「両方」と「すべて」の違いは、画面の渡す先の説明に 1 行で出す（「すべて: サブエージェントにも効く。変えると次の起動から」）
+- `profile/rules/ccc2-rules.md` という名前は ccc2 が使うので、profile に同じ名前があれば配らずに画面で知らせる
 
-| 今の中身 | 移す先 | 理由 |
-|---|---|---|
-| base_policy の Secret Policy・Read Policy・Command Policy | **settings.json の permissions.deny に寄せ、文は CLAUDE.md（または rules）に残す** | サブエージェントにも効かせたい。文の決まりより、権限ルールのほうが確実に止まる（今も `sudo`・`chmod`・`env` などは deny にある） |
-| base_policy の Action Policy（AskUserQuestion・EnterPlanMode） | 決まりごと（Main だけ） | Epic Agent は ask で相談する決まりがあり、ぶつかるため |
-| CLAUDE.md の「行動規範」「日本語の使い方」 | 決まりごと（両方）に移すか、CLAUDE.md に残すか → **D4-2 で人間が決める** | サブエージェントが文書を書くこともあるので、残すほうが確実。決まりごとの c4・c5 と重なっている所はどちらかに寄せる |
+### 3.3 Claude Code の CLAUDE.md・rules の仕組みとの関係
 
-移す作業は、画面の「決まりごとに移す」（選んだ段落を c<n>・a<n> の候補にして、人間が直してから保存）と、元のファイルから消すことの 2 つ。
+| 層 | 置き場所 | 誰が書く | この設計で |
+|---|---|---|---|
+| アカウント（Claude Code の「ユーザー」の層） | `claude/CLAUDE.md`・`claude/rules/` | ccc2（profile から写す・決まりごとの「すべて」を書き出す） | 管理は決まりごとの画面だけにする。profile/CLAUDE.md・profile/rules/ は移した後に空にする |
+| プロジェクト | リポジトリの `CLAUDE.md`・`.claude/rules/`・`CLAUDE.local.md` | リポジトリの持ち主 | 変えない（ccc2 は触らない）。Epic Agent・サブエージェントにも入る（2.2） |
+| ccc2 の Project の追加の指示 | ccc2 の Project の設定 | 人間（ccc2 の画面） | 変えない（Epic Agent の system に注入。サブエージェントには届かない） |
+| 決まりごと（Main・Epic Agent・両方） | ccc2 の設定 | 人間（ccc2 の画面） | 今のまま |
+
+- 決まりごとの「すべて」は、Claude Code から見ると「ユーザーの層の rules」になる。プロジェクトの CLAUDE.md と食い違うときの扱いは
+  Claude Code が決める（どちらも会話の最初に並ぶ）。強く守らせたいものは、文ではなく settings.json の deny にする
+- Project の追加の指示をサブエージェントにも届けたいときは、同じ考えで Project ごとの「すべて」を作れるが、
+  worktree にファイルを置くことになるので、この設計には入れない（必要なら別に相談する）
+
+### 3.4 今の profile の CLAUDE.md・rules/ を決まりごとへ移す手順
+
+画面の「profile の CLAUDE.md・rules を移す」で行う。ccc2 が見出しごとに区切って決まりごとの候補にし、人間が渡す先と文を直して保存する。
+保存したものは profile から消す（消す前の写しを `logs/` に残す）。移し方の案（中身の例は max_plan のもの）:
+
+| 今の中身 | 移す先 | 渡す先 | 備考 |
+|---|---|---|---|
+| CLAUDE.md「行動規範」（3 行） | アカウントごとの決まりごと 1 件 | すべて | 「全てのドキュメントは日本語」は共通の c4（人間には日本語で話す）と重なる所を寄せる |
+| CLAUDE.md「日本語の使い方」（O07 の 8 行） | 決まりごと 1 件（8 行のまとまりのまま） | すべて（D4-2） | 共通の c5（「版」でなく「バージョン」）と同じ種類なので、c5 と並べる。共通にするかアカウントごとにするかは移すときに選ぶ |
+| base_policy「Secret Policy」 | 決まりごと 1 件 + settings.json の deny | すべて | `Read(**/.env*)`・`Read(**/*credential*)` などは既に deny にある |
+| base_policy「Read Policy」（.env を読まない） | deny だけで足りる（`Read(**/.env*)` がある） | ― | 文は Secret Policy に 1 行で残す |
+| base_policy「Command Policy」 | 決まりごと 1 件 + deny に足す案 | すべて | `sudo`・`chmod`・`env`・`printenv` は deny にある。ネットワークの `curl`・`aws`・`terraform`・`gh` を deny に足すかは人間が決める（`gh` を止めると、使う skill があれば動かなくなる）。`echo $TOKEN` のような形は deny で書き切れないので文で残す |
+| base_policy「Action Policy」（AskUserQuestion・EnterPlanMode） | 決まりごと 1 件 | **Main** | Epic Agent は ask で相談する決まりがあり、ぶつかるため |
+
+- settings.json の deny は、この設計では今のとおり profile/settings.json に人間が書く（設定画面で settings.json を編集する画面は範囲の外）
+- 移した後は、profile/CLAUDE.md と profile/rules/ が空になる。ccc2 は、profile に置いたものがあれば引き続き配るが、画面に「決まりごとに移してください」と出す
 
 ## 4. 常用しない skill を、必要なときだけ使う
 
@@ -172,51 +219,60 @@ TUI の画面に直接打つと ccc2 は置き換えられない（claude が「
 | `on-demand` | 写しを作らない。D・E の候補に出し、読む許可を足す。plugin に hooks・MCP・command・agent があると選べない（効かなくなるため。画面に理由を出す） |
 
 - 出す先（`to`）は今のまま main / worker / both。`on-demand` は「どの入力欄の候補に出すか」に使う
-- 確認の「中身」に、この plugin を `on-demand` にできるか（hooks・MCP などが無いか）を出す
+- 設定 → plugin の plugin の設定に「読み込み方」を足し、plugin ごとにいつでも変えられる（人間の意見）。変えると写しを作り直し、起動し直すかを今と同じく聞く
+- **新しく入れたときの既定（案）**:
+
+| plugin の中身 | 既定 | 理由 |
+|---|---|---|
+| skill だけ | `on-demand`（呼んだときだけ） | 毎回の量を 0 にするのが目的。使うときは /skill: で呼べる |
+| hooks・MCP・command・agent のどれかがある | `always`（常に読み込む） | `on-demand` では hooks・MCP などが効かない |
+| 今入っている plugin（この変更の前に入れたもの） | `always` | 今の動きを変えない |
+
+- 承認の画面（確認の「中身」）に、既定の読み込み方と、`on-demand` にできるか（hooks・MCP などが無いか）を出し、承認の前に変えられる
 
 ## 6. 設定画面の案
 
-設定 → アカウント の「claude の設定（profile）を開く」を、次の欄に替える（「開く」は「上級者向け」の所に残す）。
+CLAUDE.md・rules を直接編集する画面は作らない。決まりごとの画面と plugin の画面を広げる。
 
 ```text
-claude の設定（アカウント: デモ）              毎回読み込まれる量の目安: 2.3KB（CLAUDE.md 1.4KB・rules 0.7KB・skill の一覧 0.2KB）
-├ CLAUDE.md   [編集]（複数行の欄。保存すると次の起動から）
-├ rules       base_policy.md  [編集] [消す]   [rule を足す]   paths（任意）: [**/*.rs]
-│             [選んだ段落を決まりごとに移す]
-├ skill       （このアカウントで使える skill。plugin ごとにまとめる）
-│   llm-core@local-plugins       llm-core          [常に読み込む ▾]  説明 0.4KB
-│   pptx@anthropic-agent-skills  pptx              [呼んだときだけ ▾]  説明 0.6KB
-│   （profile/skills の skill：移す前のもの）  azoth  [常に ▾]  [plugin に移す手順を見る]
-└ 上級者向け: [profile を Finder で開く]
+設定 → 決まりごと・記憶
+  毎回読み込まれる量の目安（アカウント: デモ）: 本筋 2.1KB（うちサブエージェントにも 1.6KB）
+  共通の決まりごと  c4 …  渡す先 [両方 ▾]   c8 …  渡す先 [すべて ▾]
+  アカウントの決まりごと  a1 …  渡す先 [すべて ▾]
+  （profile に CLAUDE.md・rules が残っているとき）
+  ┌ profile の CLAUDE.md・rules を決まりごとに移してください  [移す]  ┐
+
+設定 → plugin → plugin の設定
+  読み込み方 [常に読み込む ▾]（常に読み込む / 名前だけ / 呼んだときだけ）
+  （profile/skills の skill：移す前のもの） azoth  [常に ▾]（skillOverrides。D5 の ①）
 ```
 
-- 量の目安は、CLAUDE.md・`paths` の無い rules・決まりごと（渡す先ごと）・一覧に出る skill の説明のバイト数を足したもの。サブエージェントにも入る分を分けて出す
-- CLAUDE.md・rules の編集は、今の決まりごとの欄と同じ複数行の入力（`ui/text_input.rs` の `multiline`）
-- profile の skill（移す前のもの）は、`skillOverrides`（常に／名前だけ／出さない）を画面で選べるようにする（移すまでのつなぎ）
+- 量の目安は、決まりごと（渡す先ごと）・profile に残っている CLAUDE.md と `paths` の無い rules・一覧に出る skill の説明のバイト数を足したもの
+- 設定 → アカウントの「claude の設定（profile）を開く」は、settings.json・agents などのために「上級者向け」として残す
 
 ## 7. 今の直接置いたファイルからの移し方
 
-1. **CLAUDE.md・rules**: ファイルはそのまま正として残す（移す作業なし）。画面で開いて、決まりごとに移すものを選んで移す（3.3）
+1. **CLAUDE.md・rules**: 3.4 の手順で決まりごとに移す。禁止は profile/settings.json の deny にも書く
 2. **skills（自作）**: 1 つずつ claude-plugins に plugin として足す（Epic で行う。`plugins/<名前>/skills/<名前>/` に写し、`marketplace.json` に足し、
-   `claude plugin validate`）。Main が `plugin_install_request` → 人間が承認 → `load` を選ぶ → profile/skills/ から消す
+   `claude plugin validate`）。Main が `plugin_install_request` → 人間が承認（読み込み方を選ぶ）→ profile/skills/ から消す
 3. **skills（第三者）**: 出どころの marketplace から plugin として入れ直し、profile/skills/ から消す
-4. 移している間は、profile の skill を画面の `skillOverrides` で「名前だけ」にしておける（今日から効く。2.1）
-5. 全部移したら、画面の skill 欄から「profile/skills の skill」の段を消す（profile/skills/ に置いたものは引き続き写すが、画面で「移してください」と出す）
+4. 移している間は、profile の skill を画面の `skillOverrides` で「名前だけ」にしておける（D5 の ①。2.1）
+5. 全部移したら、画面の「profile/skills の skill」の段は出なくなる
 
 ## 8. 人間に決めてほしいこと
 
-- D1 呼び方: D・E（/skill: とボタン）を推す。代わりの案は C（名前だけ。量は約 200 バイト、モデルが自分で選べる）
-- D2 置き場所: claude-plugins に移すのを推す。代わりは profile/skills/ に置いたまま画面で状態だけ扱う（バージョン・承認は無い）
-- D3 `on-demand` を既定にするか: 自作の skill だけの plugin は既定 `on-demand`、それ以外は `always` を推す
-- D4 CLAUDE.md・rules: R3（分ける）を推す
-  - D4-2: 「日本語の使い方」などを CLAUDE.md に残すか（サブエージェントにも効く）、決まりごとに移すか（Main・Epic Agent だけ）。推しは「残す」
-- D5 実装の順: ① profile の skill の `skillOverrides` を画面で選べるようにする（すぐ効く）→ ② CLAUDE.md・rules の編集 → ③ `load` と /skill:・ボタン → ④ 移す、を推す
+1 回目の相談（F270）で D1・D2・D4・D4-2・D5 は決まった。残りは次の 3 つ。
+
+- **3 章の設計（決まりごとに 1 つにまとめ、「すべて」を `claude/rules/ccc2-rules.md` に書き出す）でよいか**
+- **D3 の既定**: skill だけの plugin は `on-demand`、hooks・MCP などのあるものと今入っているものは `always`（5.2）
+- **Command Policy のネットワークのコマンド（`curl`・`aws`・`terraform`・`gh`）を deny に足すか**（3.4）。推しは「足す。使う skill が出たら、その skill の手順で人間に頼む」
 
 ## 9. 試し方（再現）
 
 ```sh
 python3 -I scripts/skill-trial/trial.py ~/.local/share/claude/versions/<バージョン>        # 2.1 の表
-python3 -I scripts/skill-trial/memory_trial.py ~/.local/share/claude/versions/<バージョン> # 2.2 の表
+python3 -I scripts/skill-trial/memory_trial.py ~/.local/share/claude/versions/<バージョン>  # 2.2 の表（アカウントの層）
+python3 -I scripts/skill-trial/memory_trial2.py ~/.local/share/claude/versions/<バージョン> # 2.2 の表（プロジェクトの層・途中で書き足したもの）
 ```
 
 偽の API は 127.0.0.1:18451 だけを使う。材料は `<repo>/tmp/skill-trial/`、記録は `<repo>/tmp/skill-trial-logs/`（どちらも git に入れない）。
