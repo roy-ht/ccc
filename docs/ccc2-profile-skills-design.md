@@ -9,10 +9,11 @@ ccc2 が管理するアカウントの profile（`~/.ccc2/accounts/<ID>/profile/
 |---|---|---|
 | D1 常用しない skill の呼び方 | ccc2 の入力欄の「/skill:名前」と、入力欄のそばの「skill」ボタン（同じ選び方の画面を開く）。ccc2 が「読み先」を入力に差し込む | 決まり（F270） |
 | D2 skill の置き場所 | 自作の skill は claude-plugins の plugin にする。profile/skills/ は移した後に空にする | 決まり（F270） |
-| D3 plugin ごとの読み込み方 | 設定画面で plugin ごとに選べるようにする（人間の意見）。**新しく入れたときの既定の案**: skill だけの plugin は「呼んだときだけ」、hooks・MCP・command・agent のある plugin は「常に読み込む」（5.2） | 既定の値を相談中 |
-| D4 CLAUDE.md・rules | **管理の画面は決まりごとに 1 つにまとめる**。渡す先に「すべて（サブエージェントにも）」を足し、その印の決まりごとだけ ccc2 が `claude/rules/` に書き出す（3 章）。CLAUDE.md・rules を直接編集する画面は作らない。禁止は settings.json の deny にも寄せる | 直した案を相談中 |
+| D3 plugin ごとの読み込み方 | 設定画面で plugin ごとに選ぶ。新しく入れたときの既定は、skill だけの plugin は「呼んだときだけ」、hooks・MCP・command・agent のある plugin と今入っている plugin は「常に読み込む」（5.2） | 決まり（F271） |
+| D4 CLAUDE.md・rules | **管理の画面は決まりごとに 1 つにまとめる**。渡す先に「すべて（サブエージェントにも）」を足し、その印の決まりごとだけ ccc2 が `claude/rules/` に書き出す（3 章）。CLAUDE.md・rules を直接編集する画面は作らない。禁止は settings.json の deny にも寄せる | 決まり（F271） |
 | D4-2 「日本語の使い方」「行動規範」 | 決まりごとに移す（F270）。渡す先は「すべて」にすると、サブエージェントにも効く | 決まり（F270） |
-| D5 実装の順 | ① profile の skill の `skillOverrides` を画面で選ぶ → ② 決まりごとの「すべて」と移す手順 → ③ 読み込み方と /skill:・ボタン → ④ 自作の skill を claude-plugins へ移す | 決まり（F270） |
+| D5 実装の順 | ① profile の skill の `skillOverrides` を画面で選ぶ → ② 決まりごとの「すべて」と移す手順 → ③ 読み込み方と /skill:・ボタン。④ 自作の skill を claude-plugins へ移すのは別の Epic | 決まり（F270・F271） |
+| ネットワークのコマンドの deny | 足さない。文の決まりのままにし、人間が許したときは使える（F271） | 決まり（F271） |
 
 ## 1. 今の形
 
@@ -136,7 +137,7 @@ CLAUDE.md と rules/ は、本筋とサブエージェントの両方に入っ�
 | CLAUDE.md「日本語の使い方」（O07 の 8 行） | 決まりごと 1 件（8 行のまとまりのまま） | すべて（D4-2） | 共通の c5（「版」でなく「バージョン」）と同じ種類なので、c5 と並べる。共通にするかアカウントごとにするかは移すときに選ぶ |
 | base_policy「Secret Policy」 | 決まりごと 1 件 + settings.json の deny | すべて | `Read(**/.env*)`・`Read(**/*credential*)` などは既に deny にある |
 | base_policy「Read Policy」（.env を読まない） | deny だけで足りる（`Read(**/.env*)` がある） | ― | 文は Secret Policy に 1 行で残す |
-| base_policy「Command Policy」 | 決まりごと 1 件 + deny に足す案 | すべて | `sudo`・`chmod`・`env`・`printenv` は deny にある。ネットワークの `curl`・`aws`・`terraform`・`gh` を deny に足すかは人間が決める（`gh` を止めると、使う skill があれば動かなくなる）。`echo $TOKEN` のような形は deny で書き切れないので文で残す |
+| base_policy「Command Policy」 | 決まりごと 1 件 | すべて | `sudo`・`chmod`・`env`・`printenv` は deny にある。ネットワークのコマンドは deny に足さず、文の決まりのままにする（人間が許したときは使える。F271） |
 | base_policy「Action Policy」（AskUserQuestion・EnterPlanMode） | 決まりごと 1 件 | **Main** | Epic Agent は ask で相談する決まりがあり、ぶつかるため |
 
 - settings.json の deny は、この設計では今のとおり profile/settings.json に人間が書く（設定画面で settings.json を編集する画面は範囲の外）
@@ -230,6 +231,29 @@ TUI の画面に直接打つと ccc2 は置き換えられない（claude が「
 
 - 承認の画面（確認の「中身」）に、既定の読み込み方と、`on-demand` にできるか（hooks・MCP などが無いか）を出し、承認の前に変えられる
 
+### 5.3 MCP のある plugin は、使わない会話でも何を読み込むか（`mcp_trial.py`。人間の問い F271）
+
+偽の API と偽の MCP（127.0.0.1 だけ。道具 5 つ、説明は長め、サーバーの instructions あり）で、最初の要求を比べた。
+
+| 形 | 毎回入るもの | 大きさ（試しの架空のサーバー） |
+|---|---|---|
+| `ENABLE_TOOL_SEARCH=true`（max_plan の profile/settings.json はこれ） | 道具の**名前だけ**（「ToolSearch で読める道具」の一覧に 1 行ずつ）と、サーバーの **instructions**（「# MCP Server Instructions」の節） | 名前 1 つ約 40 バイト。instructions はサーバーが返した長さのまま |
+| `ENABLE_TOOL_SEARCH=false` | 道具の定義（説明と schema）を全部 | 5 つで 4,835 バイト。instructions も入る |
+| サーバーが道具も instructions も返さない | 何も入らない | 0 |
+
+- 答え: tool search が効いていれば、道具の説明と schema は使うときにだけ読まれる。毎回入るのは「道具の名前」と「サーバーの instructions」で、
+  instructions はサーバーが決める（短いサーバーなら小さい）。仕様上 0 にはならないが、多くは名前の一覧の数百バイトにとどまる
+- skill と違い、plugin の MCP は「呼んだときだけ」の候補にしても 0 にはできない（写しに入れなければ道具そのものが無い）
+
+**「呼んだときだけ」にする方法（案。この Epic では作らない）**:
+
+- gateway（`mcp_gateway` が ON のアカウント）なら、サーバーを「眠らせて」おける。眠っている間、gateway は claude に道具 0・instructions 無しで答える（上の表の 3 行目。0 バイト）。
+  人間が /skill: で選んだとき（または plugin の行の「つなぐ」）に、gateway がそのエージェント（`X-Ccc2-Agent`）だけ起こし、`tools/list_changed` を送る。
+  claude は起動し直さずに道具を取り直す（`docs/ccc2-plugin-claude-trial.md` 10 章で確かめ済み）
+- 足りないもの: エージェントごとの「起きている」の記録（今の gateway の入り切りはアカウント単位）と、instructions の扱い
+  （claude は instructions を最初のつなぎのときにしか読まないと見られるので、起こしたときは差し込む文に instructions を入れる。確かめていない）
+- gateway が OFF のアカウントでは作れない（写しは起動のときに決まり、変えるには起動し直すか `/reload-plugins` が要る）。そのため 5.2 の既定は「常に読み込む」のまま
+
 ## 6. 設定画面の案
 
 CLAUDE.md・rules を直接編集する画面は作らない。決まりごとの画面と plugin の画面を広げる。
@@ -259,13 +283,10 @@ CLAUDE.md・rules を直接編集する画面は作らない。決まりごと�
 4. 移している間は、profile の skill を画面の `skillOverrides` で「名前だけ」にしておける（D5 の ①。2.1）
 5. 全部移したら、画面の「profile/skills の skill」の段は出なくなる
 
-## 8. 人間に決めてほしいこと
+## 8. 人間の判断
 
-1 回目の相談（F270）で D1・D2・D4・D4-2・D5 は決まった。残りは次の 3 つ。
-
-- **3 章の設計（決まりごとに 1 つにまとめ、「すべて」を `claude/rules/ccc2-rules.md` に書き出す）でよいか**
-- **D3 の既定**: skill だけの plugin は `on-demand`、hooks・MCP などのあるものと今入っているものは `always`（5.2）
-- **Command Policy のネットワークのコマンド（`curl`・`aws`・`terraform`・`gh`）を deny に足すか**（3.4）。推しは「足す。使う skill が出たら、その skill の手順で人間に頼む」
+- F270: D1・D2・D4・D4-2・D5
+- F271: 3 章の設計・D3 の既定・ネットワークのコマンドは deny に足さない（3.4 の Command Policy の行の deny の案は取りやめ）。実装に進む（①→②→③）
 
 ## 9. 試し方（再現）
 
@@ -273,6 +294,7 @@ CLAUDE.md・rules を直接編集する画面は作らない。決まりごと�
 python3 -I scripts/skill-trial/trial.py ~/.local/share/claude/versions/<バージョン>        # 2.1 の表
 python3 -I scripts/skill-trial/memory_trial.py ~/.local/share/claude/versions/<バージョン>  # 2.2 の表（アカウントの層）
 python3 -I scripts/skill-trial/memory_trial2.py ~/.local/share/claude/versions/<バージョン> # 2.2 の表（プロジェクトの層・途中で書き足したもの）
+python3 -I scripts/skill-trial/mcp_trial.py ~/.local/share/claude/versions/<バージョン>     # 5.3 の表（偽の MCP は 127.0.0.1:18452）
 ```
 
 偽の API は 127.0.0.1:18451 だけを使う。材料は `<repo>/tmp/skill-trial/`、記録は `<repo>/tmp/skill-trial-logs/`（どちらも git に入れない）。
