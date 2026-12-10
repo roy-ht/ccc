@@ -333,3 +333,97 @@ fn update_request_finds_a_newer_local_version_or_says_why_not() {
     let r = home.board.get_plugin_request(1).unwrap();
     assert!(r.detail.contains("新しいバージョン 1.2.0"), "{}", r.detail);
 }
+
+#[test]
+fn skill_refs_in_epic_text_become_reading_instructions() {
+    use ccc2_board::plugins::Load;
+    let t = setup();
+    let root = t.path();
+    // skill だけの plugin（B）を home で「呼んだときだけ」にする
+    let body = root.join("plugins/imported/acme-market/acme-docs/1.2.0");
+    std::fs::create_dir_all(body.join("skills/deck")).unwrap();
+    std::fs::write(
+        body.join("skills/deck/SKILL.md"),
+        "---\nname: deck\ndescription: スライドを作る\n---\n",
+    )
+    .unwrap();
+    let mut c = Catalog::load(root).unwrap();
+    c.plugins.insert(
+        "acme-docs@acme-market".into(),
+        CatalogEntry {
+            name: "acme-docs".into(),
+            marketplace: "acme-market".into(),
+            version: "1.2.0".into(),
+            path: body.clone(),
+            git_sha: None,
+            level: Level::B,
+            first_account: "home".into(),
+            origin: Origin::Store,
+            added_at: 0,
+            mcp: vec![],
+        },
+    );
+    c.save(root).unwrap();
+    let acc = root.join("accounts/home");
+    let mut s = Selection::default();
+    s.upsert("acme-docs@acme-market", Target::Both);
+    s.set_load("acme-docs@acme-market", Load::OnDemand);
+    s.save(&acc).unwrap();
+    let srv = main_of(root, "home");
+    srv.board
+        .create_project(&NewProject {
+            name: "web".into(),
+            host: None,
+            dir: "/src/web".into(),
+            shared: vec![],
+            copied: vec![],
+            cleanup: vec![],
+            instructions: String::new(),
+        })
+        .unwrap();
+    let (err, text) = call(
+        &srv,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"資料を作る。/skill:deck を使う /skill:nope","criteria":["c"]}),
+    );
+    assert!(!err, "{text}");
+    assert!(
+        text.contains(
+            "skill nope は見つかりません（呼んだときだけの skill の一覧: acme-docs:deck）"
+        ),
+        "{text}"
+    );
+    let epic = &srv.board.list_epics().unwrap()[0];
+    let want = format!(
+        "資料を作る。[skill deck（acme-docs@acme-market 1.2.0）] 手順は {}/SKILL.md 。まずこれを読んで従う。scripts/ などの相対パスは、この SKILL.md のあるディレクトリが基点。 を使う /skill:nope",
+        body.join("skills/deck").display()
+    );
+    assert_eq!(epic.goal, want);
+    // epic_instruct の文も置き換える（見つかれば何も添えない）
+    let (err, text) = call(
+        &srv,
+        "epic_instruct",
+        json!({"epic_id": epic.id, "text": "/skill:acme-docs:deck で直す"}),
+    );
+    assert!(!err && !text.contains("見つかりません"), "{text}");
+    let msgs = srv.board.messages_for_epic(epic.id).unwrap();
+    assert!(
+        msgs.iter().any(|m| m
+            .body
+            .starts_with("[skill deck（acme-docs@acme-market 1.2.0）]")),
+        "{msgs:?}"
+    );
+    // 出す先が Main だけなら Epic Agent へは置き換えない
+    let mut s = Selection::load(&acc).unwrap();
+    s.upsert("acme-docs@acme-market", Target::Main);
+    s.save(&acc).unwrap();
+    let (_, text) = call(
+        &srv,
+        "epic_instruct",
+        json!({"epic_id": epic.id, "text": "/skill:deck"}),
+    );
+    assert!(
+        text.contains("skill deck は見つかりません（呼んだときだけの skill の一覧: なし）"),
+        "{text}"
+    );
+}

@@ -18,6 +18,7 @@ mod peers;
 mod plugins;
 pub mod pr_review;
 pub mod shared;
+mod skills;
 mod tools;
 
 use ccc2_board::Board;
@@ -129,7 +130,20 @@ impl Server {
                             .and_then(|p| gateway::call(&self.board, p, name, &args))
                     })
                     .unwrap_or_else(|| {
-                        tools::call(&self.board, &self.seen, &self.role, name, &args)
+                        // Epic Agent に渡す文の「/skill:名前」を置き換える（Main session だけ）
+                        match self
+                            .peers()
+                            .and_then(|p| skills::expand_args(p, name, &args))
+                        {
+                            Some((args, note)) => {
+                                match tools::call(&self.board, &self.seen, &self.role, name, &args)
+                                {
+                                    Ok(t) => Ok(t + &note),
+                                    Err(e) => Err(e + &note),
+                                }
+                            }
+                            None => tools::call(&self.board, &self.seen, &self.role, name, &args),
+                        }
                     });
                 Ok(match r {
                     Ok(text) => json!({"content": [{"type": "text", "text": text}]}),

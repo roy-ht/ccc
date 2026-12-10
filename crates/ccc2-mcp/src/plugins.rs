@@ -97,7 +97,7 @@ impl Ctx {
 }
 
 /// アカウントの保存場所の名前（ccc2 の config::sanitize と同じ）。
-fn sanitize(s: &str) -> String {
+pub(crate) fn sanitize(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {

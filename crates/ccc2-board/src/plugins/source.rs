@@ -261,7 +261,7 @@ pub fn install_detail(
     };
     let contents = match &c.dir {
         Some(d) => match super::inspect(d) {
-            Ok(x) => x.markdown(),
+            Ok(x) => x.load_note() + &x.markdown(),
             Err(err) => format!("- 中身を読めません: {err}\n"),
         },
         None => "- 中身: 取得する前なので確かめられません（承認すると store に取得します。取得した中身は plugin の一覧の「中身」で見られます）\n"

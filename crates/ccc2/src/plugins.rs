@@ -197,13 +197,23 @@ pub fn apply(a: &Account, r: &PluginRequest) -> Result<String, String> {
                 ));
             }
             let to = Target::parse(&r.target).unwrap_or_default();
+            // 新しく入れるときの読み込み方の既定: skill だけなら呼んだときだけ、ほかは常に読み込む（設計 5.2）
+            let fresh = sel.get(&e.key()).is_none();
             sel.upsert(&e.key(), to);
+            let load = if fresh {
+                let l = ccc2_board::plugins::default_load(&e.path);
+                sel.set_load(&e.key(), l);
+                l
+            } else {
+                sel.get(&e.key()).map(|u| u.load).unwrap_or_default()
+            };
             sel.save(&a.paths.dir)?;
             format!(
-                "{}（バージョン {}・レベル {}）を {} に出します。",
+                "{}（バージョン {}・レベル {}・読み込み方 {}）を {} に出します。",
                 e.key(),
                 e.version,
                 e.level.label(),
+                load.label(),
                 to.label()
             )
         }
@@ -396,6 +406,9 @@ mod tests {
         assert!(e.path.join("skills/wiki/SKILL.md").is_file());
         let sel = Selection::load(&paths.dir).unwrap();
         assert_eq!(sel.plugins[0].to, Target::Main);
+        // skill だけの plugin は、新しく入れると「呼んだときだけ」になる
+        assert_eq!(sel.plugins[0].load, ccc2_board::plugins::Load::OnDemand);
+        assert!(text.contains("読み込み方 呼んだときだけ"), "{text}");
 
         // 下のレベルのアカウントは、台帳の A の plugin を入れられない
         let low_paths = Paths {

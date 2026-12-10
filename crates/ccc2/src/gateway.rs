@@ -878,6 +878,9 @@ pub fn command(args: &[String]) -> i32 {
                     for (k, why) in &b.skipped {
                         eprintln!("束に入れません: {k}: {why}");
                     }
+                    for (k, why) in &b.notes {
+                        eprintln!("{k}: {why}");
+                    }
                     println!(
                         "{}",
                         ccc2_board::plugins::bundle::plugin_dir_args(&b).join(" ")

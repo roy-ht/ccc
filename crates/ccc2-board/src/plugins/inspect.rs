@@ -111,6 +111,52 @@ impl Contents {
     }
 }
 
+impl Contents {
+    /// `on-demand`（呼んだときだけ）にできない理由。hooks・MCP・command・agent のどれかがあると効かなくなる。
+    pub fn on_demand_blockers(&self) -> Vec<String> {
+        let mut v = vec![];
+        if !self.hooks.is_empty() {
+            v.push("hooks".to_string());
+        }
+        if !self.mcp.is_empty() {
+            v.push("MCP".to_string());
+        }
+        if !self.commands.is_empty() {
+            v.push("command".to_string());
+        }
+        if !self.agents.is_empty() {
+            v.push("agent".to_string());
+        }
+        v
+    }
+
+    /// 新しく入れたときの読み込み方の既定（skill だけなら `on-demand`、ほかは `always`）。
+    pub fn default_load(&self) -> super::Load {
+        if !self.skills.is_empty() && self.on_demand_blockers().is_empty() {
+            super::Load::OnDemand
+        } else {
+            super::Load::Always
+        }
+    }
+
+    /// 人間の確認に出す、読み込み方の既定と「呼んだときだけ」にできるかの 1 行。
+    pub fn load_note(&self) -> String {
+        let d = self.default_load();
+        let can = match self.on_demand_blockers() {
+            b if b.is_empty() => "「呼んだときだけ」にできます".to_string(),
+            b => format!(
+                "{} があるので「呼んだときだけ」にはできません",
+                b.join("・")
+            ),
+        };
+        format!(
+            "- 読み込み方: 既定は{}（{}）。{can}。設定 → plugin でいつでも変えられます\n",
+            d.label(),
+            d.as_str()
+        )
+    }
+}
+
 pub(crate) fn read_json(p: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
 }

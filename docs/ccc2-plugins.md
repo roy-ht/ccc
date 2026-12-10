@@ -62,7 +62,7 @@ plugin に属さない MCP（profile/mcp.json の分など）
 | `~/.ccc2/plugins/catalog.json` | 登録一覧（全アカウント共通）: 本体の場所・バージョン・git の sha・**レベル**・最初に入れたアカウント・出どころ・同梱の MCP の指紋（値は持たない） | ccc2（承認の後）・人間（画面でレベル） |
 | `~/.ccc2/plugins/store/` | 導入に使う claude の設定のディレクトリ（`claude plugin install`・`marketplace add` をここで動かす） | ccc2 |
 | `~/.ccc2/plugins/imported/<marketplace>/<plugin>/<バージョン>/` | アカウントの claude に入っていた本体を写したもの | ccc2 |
-| `accounts/<ID>/profile/plugins.json` | このアカウントで使う plugin・出す先（main / worker / both）・同梱の MCP の ON / OFF（正） | ccc2・人間（画面） |
+| `accounts/<ID>/profile/plugins.json` | このアカウントで使う plugin・出す先（main / worker / both）・同梱の MCP の ON / OFF・読み込み方 `load`（always / name-only / on-demand。無ければ always。docs/ccc2-profile-skills-design.md 5.2）（正） | ccc2・人間（画面） |
 | `accounts/<ID>/plugins/<main\|worker>/<世代>/<marketplace>/<plugin>/<バージョン>/` | プラグイン構成（写し）。起動の前と変更のときに作り直す | ccc2 |
 | board.db の `plugin_requests` | 追加・解除・更新の確認（状態・中身・結果・起動し直しの答え。更新は `source` に新しい本体・バージョン・中身の指紋を JSON で持つ） | Main session の道具・画面 |
 | `~/.ccc2/plugins/imported/<marketplace>/<plugin>/<新しいバージョン>/` | 更新で写した新しい本体（同じバージョンで中身の違うものが既にあれば `<バージョン>-<指紋の頭 12 文字>`） | ccc2（更新の承認の後） |

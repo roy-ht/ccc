@@ -148,6 +148,112 @@ fn catalog_and_selection_round_trip() {
 }
 
 #[test]
+fn load_is_read_with_always_as_default_and_changed_by_set_load() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let acc = root.join("accounts/work");
+    // load の無い今の plugins.json は always（今の動きを変えない）
+    std::fs::create_dir_all(acc.join("profile")).unwrap();
+    std::fs::write(
+        selection_path(&acc),
+        r#"{"plugins":[{"id":"acme-bridge@acme-market","to":"both"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(Selection::load(&acc).unwrap().plugins[0].load, Load::Always);
+    // hooks などのある plugin は on-demand にできない
+    let body = root.join("body/acme-bridge");
+    fake_plugin(&body, "acme-bridge", "0.6.0");
+    let mut c = Catalog::default();
+    let e = entry("acme-bridge", "acme-market", &body, Level::B);
+    c.plugins.insert(e.key(), e);
+    c.save(root).unwrap();
+    let err = set_load(&acc, "acme-bridge@acme-market", Load::OnDemand).unwrap_err();
+    assert!(err.contains("hooks・MCP・command"), "{err}");
+    set_load(&acc, "acme-bridge@acme-market", Load::NameOnly).unwrap();
+    let raw = std::fs::read_to_string(selection_path(&acc)).unwrap();
+    assert!(raw.contains(r#""load": "name-only""#), "{raw}");
+    assert_eq!(
+        Selection::load(&acc).unwrap().plugins[0].load,
+        Load::NameOnly
+    );
+    assert!(set_load(&acc, "none@acme-market", Load::Always).is_err());
+    for l in Load::ALL {
+        assert_eq!(Load::parse(l.as_str()), Some(l));
+    }
+}
+
+#[test]
+fn skill_only_plugins_default_to_on_demand() {
+    let t = tempfile::tempdir().unwrap();
+    let full = t.path().join("acme-bridge");
+    fake_plugin(&full, "acme-bridge", "0.6.0");
+    assert_eq!(default_load(&full), Load::Always);
+    assert_eq!(on_demand_blockers(&full), vec!["hooks", "MCP", "command"]);
+    let only = t.path().join("acme-docs");
+    std::fs::create_dir_all(only.join("skills/deck")).unwrap();
+    std::fs::write(only.join("skills/deck/SKILL.md"), "---\nname: deck\n---\n").unwrap();
+    assert_eq!(default_load(&only), Load::OnDemand);
+    assert!(on_demand_blockers(&only).is_empty());
+    let note = inspect(&only).unwrap().load_note();
+    assert!(note.contains("既定は呼んだときだけ（on-demand）"), "{note}");
+    // agents/ があれば always
+    std::fs::create_dir_all(only.join("agents")).unwrap();
+    std::fs::write(only.join("agents/helper.md"), "x").unwrap();
+    assert_eq!(default_load(&only), Load::Always);
+    assert!(
+        inspect(&only)
+            .unwrap()
+            .load_note()
+            .contains("agent があるので")
+    );
+    // plugin.json の hooks も数える
+    let h = t.path().join("acme-hooked");
+    std::fs::create_dir_all(h.join("skills/deck")).unwrap();
+    std::fs::write(h.join("skills/deck/SKILL.md"), "x").unwrap();
+    std::fs::create_dir_all(h.join(".claude-plugin")).unwrap();
+    std::fs::write(
+        h.join(".claude-plugin/plugin.json"),
+        json!({"name": "acme-hooked", "hooks": {"Stop": []}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(default_load(&h), Load::Always);
+    // skill の無い空の plugin も always
+    let empty = t.path().join("acme-empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert_eq!(default_load(&empty), Load::Always);
+}
+
+#[test]
+fn on_demand_skills_are_indexed_with_levels_and_targets() {
+    use super::bundle::tests::add_skill_only;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let acc = root.join("accounts/work");
+    let body = add_skill_only(root, &acc, Load::OnDemand);
+    let idx = on_demand_skills(root, &acc, Level::B).unwrap();
+    let names: Vec<String> = idx.iter().map(|e| e.qualified()).collect();
+    assert_eq!(names, vec!["acme-docs:deck", "acme-docs:memo"]);
+    assert_eq!(idx[0].plugin_id, "acme-docs@acme-market");
+    assert_eq!(idx[0].version, "1.2.0");
+    assert_eq!(idx[0].dir, body.join("skills/deck"));
+    assert_eq!(idx[0].description, "スライドを 作る");
+    assert_eq!(idx[0].to, Target::Both);
+    // always にすると出さない
+    let mut s = Selection::load(&acc).unwrap();
+    s.set_load("acme-docs@acme-market", Load::Always);
+    s.save(&acc).unwrap();
+    assert!(on_demand_skills(root, &acc, Level::B).unwrap().is_empty());
+    // アカウントより高いレベルの plugin は出さない
+    s.set_load("acme-docs@acme-market", Load::OnDemand);
+    s.save(&acc).unwrap();
+    let mut c = Catalog::load(root).unwrap();
+    c.plugins.get_mut("acme-docs@acme-market").unwrap().level = Level::A;
+    c.save(root).unwrap();
+    assert!(on_demand_skills(root, &acc, Level::B).unwrap().is_empty());
+    assert_eq!(on_demand_skills(root, &acc, Level::A).unwrap().len(), 2);
+}
+
+#[test]
 fn levels_keep_higher_plugins_from_lower_accounts() {
     let t = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(t.path().join("body")).unwrap();
@@ -163,6 +269,7 @@ fn levels_keep_higher_plugins_from_lower_accounts() {
         id: "secret-tool@acme-market".into(),
         to: Target::Both,
         mcp: true,
+        load: Load::Always,
         added_at: 0,
     };
     assert!(matches!(usable(&c, &u, Level::A), Usable::Yes(_)));

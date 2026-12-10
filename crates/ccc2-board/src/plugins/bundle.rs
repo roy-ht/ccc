@@ -7,17 +7,20 @@
 //!     アカウントで同梱の MCP を切った plugin には作らない
 //! - 名前（plugin.json の name）と中の並びは元と同じなので、道具の名前（`mcp__plugin_<plugin>_<server>__*`）と
 //!   hooks の matcher はそのまま効く
+//! - 読み込み方（`profile/plugins.json` の `load`）: `on-demand` は束に入れない（hooks・MCP・command・agent があれば、
+//!   効かなくなるので `always` と同じに入れ、理由を `Built::notes` に返す）。`name-only` は写しの `skills/` と skill ごとの
+//!   ディレクトリを本当のディレクトリにし、`SKILL.md` だけを ccc2 が作る（description を「-」にする。中のほかの子は元へのリンク）
 //! - 世代: 中身が変わるたびに新しい世代のディレクトリを作り、動いているセッションが使う古い世代はすぐには消さない
 //!   （新しいものから `KEEP` 個を残す）
 
 use super::inspect::{manifest, mcp_definitions};
-use super::{Agent, Catalog, Selection, Usable, bundles_root, usable};
+use super::{Agent, Catalog, Load, Selection, Usable, bundles_root, usable};
 use crate::Level;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// 写しの作り方のバージョン（変えたら世代が変わり、作り直す）。
-const FORMAT: &str = "shadow-2";
+const FORMAT: &str = "shadow-3";
 /// ccc2 のアカウントの plugin の束の中の場所（`<世代>/ccc2/account`）。
 const ACCOUNT_DIR: &str = "account";
 /// 残す世代の数（今のものを含む）。
@@ -32,6 +35,8 @@ pub struct Built {
     pub plugins: Vec<PathBuf>,
     /// 束に入れなかったもの（`name@marketplace`, 理由）
     pub skipped: Vec<(String, String)>,
+    /// 選びと違う読み込み方で入れたもの（`name@marketplace`, 理由。例: on-demand だが hooks があるので常に読み込む）
+    pub notes: Vec<(String, String)>,
 }
 
 fn fnv(b: &[u8]) -> u64 {
@@ -48,12 +53,14 @@ fn fnv(b: &[u8]) -> u64 {
 /// - `.claude-plugin/` は、plugin.json に `mcpServers` があるか plugin.json が無いときだけ本当のディレクトリにし、
 ///   plugin.json を作る（`mcpServers` を外す・名前を足す）。それ以外はディレクトリごとリンク
 /// - `.mcp.json` だけは ccc2 が作る（リンクにしない）
+/// - `name_only` なら `skills/` と skill ごとのディレクトリを本当のディレクトリにし、`SKILL.md` だけを作る（`name_only_skills`）
 fn shadow(
     src: &Path,
     dst: &Path,
     name: &str,
     with_mcp: bool,
     gw: Option<&str>,
+    name_only: bool,
 ) -> std::io::Result<()> {
     ccc2_perm::create_dir_all(dst)?;
     let m = manifest(src);
@@ -63,6 +70,10 @@ fn shadow(
         let e = e?;
         let n = e.file_name();
         if n == ".mcp.json" || (rewrite && n == ".claude-plugin") {
+            continue;
+        }
+        if name_only && n == "skills" && e.path().is_dir() {
+            name_only_skills(&e.path(), &dst.join(&n))?;
             continue;
         }
         std::os::unix::fs::symlink(e.path(), dst.join(&n))?;
@@ -107,6 +118,49 @@ fn shadow(
         }
     }
     Ok(())
+}
+
+/// name-only の `skills/` を作る: skill ごとのディレクトリを本当のディレクトリにし、`SKILL.md` は description を「-」にして
+/// ccc2 が書く（設計 2.1 で、一覧が「- plugin:skill: -」になり呼べることを確かめた形）。ほかの子は元へのリンク。
+fn name_only_skills(src: &Path, dst: &Path) -> std::io::Result<()> {
+    ccc2_perm::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let n = e.file_name();
+        let md = e.path().join("SKILL.md");
+        if !(e.path().is_dir() && md.is_file()) {
+            std::os::unix::fs::symlink(e.path(), dst.join(&n))?;
+            continue;
+        }
+        let d = dst.join(&n);
+        ccc2_perm::create_dir_all(&d)?;
+        for c in std::fs::read_dir(e.path())? {
+            let c = c?;
+            if c.file_name() != "SKILL.md" {
+                std::os::unix::fs::symlink(c.path(), d.join(c.file_name()))?;
+            }
+        }
+        let body = std::fs::read_to_string(&md)?;
+        ccc2_perm::write(
+            d.join("SKILL.md"),
+            super::skills::with_dash_description(&body),
+        )?;
+    }
+    Ok(())
+}
+
+/// name-only の写しの中身の印（元の SKILL.md の中身が変われば世代を変える）。
+fn skills_digest(src: &Path) -> u64 {
+    let mut b = vec![];
+    if let Ok(rd) = std::fs::read_dir(src.join("skills")) {
+        let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        v.sort();
+        for p in v {
+            b.extend_from_slice(p.to_string_lossy().as_bytes());
+            b.extend(std::fs::read(p.join("SKILL.md")).unwrap_or_default());
+        }
+    }
+    fnv(&b)
 }
 
 /// 古い世代を消す（新しいものから `KEEP` 個と `current` を残す）。
@@ -155,6 +209,12 @@ pub struct Picked {
     pub mcp: bool,
     /// 束の中の並び（`<marketplace>/<plugin>/<バージョン>`）
     pub rel: PathBuf,
+    /// `name@marketplace`
+    pub id: String,
+    /// 写しの作り方（`always` か `name-only`。`on-demand` は束に入らない）
+    pub load: Load,
+    /// 選びと違う読み込み方で入れた理由
+    pub note: Option<String>,
 }
 
 /// エージェントの種類 `agent` の束に入れる plugin と、入れないもの（`name@marketplace`, 理由）。
@@ -179,6 +239,23 @@ pub fn pick(
         }
         match usable(&catalog, u, level) {
             Usable::Yes(e) => {
+                // 呼んだときだけの plugin は束に入れない。hooks などがあれば効かなくなるので常に読み込む
+                let (load, note) = match u.load {
+                    Load::OnDemand => {
+                        let why = super::on_demand_blockers(&e.path);
+                        if why.is_empty() {
+                            continue;
+                        }
+                        (
+                            Load::Always,
+                            Some(format!(
+                                "「呼んだときだけ」になっていますが、{} があるので常に読み込みます（呼んだときだけでは効かなくなるため）",
+                                why.join("・")
+                            )),
+                        )
+                    }
+                    l => (l, None),
+                };
                 let name = manifest(&e.path)
                     .get("name")
                     .and_then(Value::as_str)
@@ -205,6 +282,9 @@ pub fn pick(
                     path: e.path.clone(),
                     mcp: u.mcp,
                     rel,
+                    id: u.id.clone(),
+                    load,
+                    note,
                 });
             }
             other => skipped.push((u.id.clone(), other.reason().unwrap_or_default())),
@@ -247,6 +327,10 @@ pub fn build(
     let (picked, skipped) = pick(root, account_dir, level, agent)?;
     let mut out = Built {
         skipped,
+        notes: picked
+            .iter()
+            .filter_map(|p| Some((p.id.clone(), p.note.clone()?)))
+            .collect(),
         ..Default::default()
     };
     // gateway に載せる profile/mcp.json の http のサーバー（ccc2-<ID> の plugin に並べる）
@@ -282,6 +366,8 @@ pub fn build(
         path,
         mcp,
         rel,
+        load,
+        ..
     } in &picked
     {
         let defs = if *mcp {
@@ -290,10 +376,15 @@ pub fn build(
             String::new()
         };
         let m = serde_json::to_string(&manifest(path)).unwrap_or_default();
+        let skills = match load {
+            Load::NameOnly => format!("{:016x}", skills_digest(path)),
+            _ => String::new(),
+        };
         key.push_str(&format!(
-            "\n{name}\t{}\t{}\t{mcp}\t{defs}\t{m}",
+            "\n{name}\t{}\t{}\t{mcp}\t{defs}\t{m}\t{}\t{skills}",
             rel.display(),
-            path.display()
+            path.display(),
+            load.as_str()
         ));
     }
     let base = bundles_root(account_dir).join(agent.dir_name());
@@ -304,7 +395,16 @@ pub fn build(
         let _ = std::fs::remove_dir_all(&tmp);
         let made = picked
             .iter()
-            .try_for_each(|p| shadow(&p.path, &tmp.join(&p.rel), &p.name, p.mcp, gw))
+            .try_for_each(|p| {
+                shadow(
+                    &p.path,
+                    &tmp.join(&p.rel),
+                    &p.name,
+                    p.mcp,
+                    gw,
+                    p.load == Load::NameOnly,
+                )
+            })
             .and_then(|_| match &account {
                 Some((name, defs)) => account_plugin(&tmp.join(&account_rel), name, defs),
                 None => Ok(()),
@@ -350,7 +450,7 @@ pub fn plugin_dir_args(b: &Built) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::plugins::tests::fake_plugin;
     use crate::plugins::{CatalogEntry, Origin, Target};
@@ -569,7 +669,7 @@ mod tests {
         let src = t.path().join("bare-tool");
         std::fs::create_dir_all(src.join("commands")).unwrap();
         let dst = t.path().join("out/m/bare-tool/1.0.0");
-        shadow(&src, &dst, "bare-tool", true, None).unwrap();
+        shadow(&src, &dst, "bare-tool", true, None, false).unwrap();
         let m: Value = serde_json::from_str(
             &std::fs::read_to_string(dst.join(".claude-plugin/plugin.json")).unwrap(),
         )
@@ -579,6 +679,134 @@ mod tests {
             "写しの名前はバージョンなので書いておく"
         );
         assert!(!dst.join(".mcp.json").exists());
+    }
+
+    /// skill だけの架空の plugin（skill 2 つ。1 つは補助のファイル付き）を登録一覧と選びに足す。
+    pub(crate) fn add_skill_only(root: &Path, acc: &Path, load: Load) -> PathBuf {
+        let body = root.join("plugins/imported/acme-market/acme-docs/1.2.0");
+        std::fs::create_dir_all(body.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            body.join(".claude-plugin/plugin.json"),
+            r#"{"name":"acme-docs","version":"1.2.0"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(body.join("skills/deck/scripts")).unwrap();
+        std::fs::write(
+            body.join("skills/deck/SKILL.md"),
+            "---\nname: deck\ndescription: >\n  スライドを\n  作る\n---\n手順\n",
+        )
+        .unwrap();
+        std::fs::write(body.join("skills/deck/scripts/run.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::create_dir_all(body.join("skills/memo")).unwrap();
+        std::fs::write(
+            body.join("skills/memo/SKILL.md"),
+            "---\nname: memo\ndescription: メモを書く\n---\n",
+        )
+        .unwrap();
+        let mut c = Catalog::load(root).unwrap();
+        c.plugins.insert(
+            "acme-docs@acme-market".into(),
+            CatalogEntry {
+                name: "acme-docs".into(),
+                marketplace: "acme-market".into(),
+                version: "1.2.0".into(),
+                path: body.clone(),
+                git_sha: None,
+                level: Level::B,
+                first_account: "work".into(),
+                origin: Origin::Store,
+                added_at: 0,
+                mcp: vec![],
+            },
+        );
+        c.save(root).unwrap();
+        let mut s = Selection::load(acc).unwrap();
+        s.upsert("acme-docs@acme-market", Target::Both);
+        s.set_load("acme-docs@acme-market", load);
+        s.save(acc).unwrap();
+        body
+    }
+
+    #[test]
+    fn load_decides_how_each_plugin_enters_the_bundle() {
+        let (_t, root, acc) = setup(Level::A);
+        let body = add_skill_only(&root, &acc, Load::OnDemand);
+        // on-demand の skill だけの plugin は束に入らない（入れなかったものにも出さない）
+        let b = build(&root, &acc, Level::A, Agent::Main, None).unwrap();
+        assert_eq!(b.plugins.len(), 1, "{:?}", b.plugins);
+        assert!(b.skipped.is_empty() && b.notes.is_empty(), "{b:?}");
+        // hooks・MCP・command のある plugin を on-demand にしても、常に読み込み、理由を返す
+        let mut s = Selection::load(&acc).unwrap();
+        s.set_load("acme-bridge@acme-market", Load::OnDemand);
+        s.save(&acc).unwrap();
+        let b2 = build(&root, &acc, Level::A, Agent::Main, None).unwrap();
+        assert_eq!(b2.plugins, b.plugins);
+        assert_eq!(b2.notes[0].0, "acme-bridge@acme-market");
+        assert!(
+            b2.notes[0].1.contains("hooks・MCP・command"),
+            "{:?}",
+            b2.notes
+        );
+        // name-only: skills/ と skill のディレクトリは本当のディレクトリ。SKILL.md だけ作り、ほかはリンク
+        let mut s = Selection::load(&acc).unwrap();
+        s.set_load("acme-docs@acme-market", Load::NameOnly);
+        s.save(&acc).unwrap();
+        let b3 = build(&root, &acc, Level::A, Agent::Worker, None).unwrap();
+        assert_eq!(b3.plugins.len(), 1);
+        let sh = &b3.plugins[0];
+        let deck = sh.join("skills/deck");
+        for d in [sh.join("skills"), deck.clone()] {
+            assert!(
+                !d.symlink_metadata().unwrap().is_symlink(),
+                "{}",
+                d.display()
+            );
+        }
+        assert!(
+            deck.join("scripts")
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink()
+        );
+        let md = std::fs::read_to_string(deck.join("SKILL.md")).unwrap();
+        assert_eq!(md, "---\nname: deck\ndescription: \"-\"\n---\n手順\n");
+        assert!(
+            !deck
+                .join("SKILL.md")
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::read_to_string(body.join("skills/deck/SKILL.md"))
+                .unwrap()
+                .contains("スライドを"),
+            "元の本体は書き換えない"
+        );
+        // 読み込み方を always に戻すと世代が変わり、skills/ はリンクになる
+        let mut s = Selection::load(&acc).unwrap();
+        s.set_load("acme-docs@acme-market", Load::Always);
+        s.save(&acc).unwrap();
+        let b4 = build(&root, &acc, Level::A, Agent::Worker, None).unwrap();
+        assert_ne!(b4.dir, b3.dir);
+        assert!(
+            b4.plugins[0]
+                .join("skills")
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink()
+        );
+        // 元の SKILL.md が変われば name-only の世代も変わる
+        let mut s = Selection::load(&acc).unwrap();
+        s.set_load("acme-docs@acme-market", Load::NameOnly);
+        s.save(&acc).unwrap();
+        std::fs::write(
+            body.join("skills/memo/SKILL.md"),
+            "---\ndescription: 変えた\n---\n",
+        )
+        .unwrap();
+        let b5 = build(&root, &acc, Level::A, Agent::Worker, None).unwrap();
+        assert_ne!(b5.dir, b3.dir);
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod gateway;
 pub mod inspect;
 pub mod migrate;
 pub mod request;
+pub mod skills;
 pub mod source;
 pub mod update;
 
@@ -25,6 +26,10 @@ use std::path::{Path, PathBuf};
 
 pub use inspect::{Contents, McpServer, inspect};
 pub use request::{PluginOp, PluginRequest, RequestState};
+pub use skills::{
+    SkillEntry, expand_skill_refs, find_skill, on_demand_plugin_dirs, on_demand_skills,
+    skill_invocation_text,
+};
 
 /// plugin の置き場所の根（`~/.ccc2/plugins`）。
 pub fn plugins_root(root: &Path) -> PathBuf {
@@ -125,6 +130,61 @@ impl Target {
     }
 }
 
+/// plugin の読み込み方（`profile/plugins.json` の `load`。docs/ccc2-profile-skills-design.md 5.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Load {
+    /// 写しを作り `--plugin-dir` で渡す。skill は一覧に説明ごと出る（既定。今までと同じ）
+    #[default]
+    Always,
+    /// 写しを作り、写しの SKILL.md の description を「-」にする（一覧に名前だけ出る）
+    NameOnly,
+    /// 写しを作らない。「/skill:名前」で呼んだときだけ使う（hooks・MCP・command・agent があると選べない）
+    OnDemand,
+}
+
+impl Load {
+    pub const ALL: [Load; 3] = [Load::Always, Load::NameOnly, Load::OnDemand];
+
+    pub fn parse(s: &str) -> Option<Load> {
+        match s.trim() {
+            "always" | "" => Some(Load::Always),
+            "name-only" => Some(Load::NameOnly),
+            "on-demand" => Some(Load::OnDemand),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Load::Always => "always",
+            Load::NameOnly => "name-only",
+            Load::OnDemand => "on-demand",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Load::Always => "常に読み込む",
+            Load::NameOnly => "名前だけ",
+            Load::OnDemand => "呼んだときだけ",
+        }
+    }
+}
+
+/// `on-demand` にできない理由（本体にある hooks・MCP・command・agent。無ければ空）。
+pub fn on_demand_blockers(dir: &Path) -> Vec<String> {
+    match inspect(dir) {
+        Ok(c) => c.on_demand_blockers(),
+        Err(e) => vec![e],
+    }
+}
+
+/// 新しく入れたときの読み込み方の既定: skill だけの plugin は `on-demand`、ほかは `always`。
+pub fn default_load(dir: &Path) -> Load {
+    inspect(dir)
+        .map(|c| c.default_load())
+        .unwrap_or(Load::Always)
+}
+
 /// 本体をどこから得たか。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -220,6 +280,9 @@ pub struct Use {
     /// 同梱の MCP を束に入れるか（docs/ccc2-plugins.md。切るとその plugin の MCP は claude にも gateway にも載らない）
     #[serde(default = "yes")]
     pub mcp: bool,
+    /// 読み込み方（無ければ `always`。この項目より前に入れたものは今の動きのまま）
+    #[serde(default)]
+    pub load: Load,
     #[serde(default)]
     pub added_at: i64,
 }
@@ -272,8 +335,20 @@ impl Selection {
                 id: id.to_string(),
                 to,
                 mcp: true,
+                load: Load::Always,
                 added_at: crate::now_ms(),
             }),
+        }
+    }
+
+    /// 読み込み方を変える。使っていなければ false。
+    pub fn set_load(&mut self, id: &str, load: Load) -> bool {
+        match self.plugins.iter_mut().find(|u| u.id == id) {
+            Some(u) => {
+                u.load = load;
+                true
+            }
+            None => false,
         }
     }
 
@@ -283,6 +358,33 @@ impl Selection {
         self.plugins.retain(|u| u.id != id);
         n != self.plugins.len()
     }
+}
+
+/// アカウントの plugin の読み込み方を変えて保存する（設定 → plugin の画面から呼ぶ）。
+/// `on-demand` は、本体に hooks・MCP・command・agent があると断る（効かなくなるため）。
+/// 束の作り直し（`bundle::rebuild`）と、起動し直すかを聞くのは呼ぶ側が行う。
+pub fn set_load(account_dir: &Path, id: &str, load: Load) -> Result<(), String> {
+    let mut sel = Selection::load(account_dir)?;
+    if sel.get(id).is_none() {
+        return Err(format!("{id} はこのアカウントで使っていません"));
+    }
+    if load == Load::OnDemand {
+        let root = root_of(account_dir).ok_or("ccc2 の保存場所が分かりません")?;
+        let cat = Catalog::load(&root)?;
+        let e = cat
+            .plugins
+            .get(id)
+            .ok_or_else(|| format!("{id} は登録一覧にありません"))?;
+        let why = on_demand_blockers(&e.path);
+        if !why.is_empty() {
+            return Err(format!(
+                "{id} には {} があるので「呼んだときだけ」にできません（効かなくなるため）",
+                why.join("・")
+            ));
+        }
+    }
+    sel.set_load(id, load);
+    sel.save(account_dir)
 }
 
 /// 束に入れられるか（入れられないなら理由）。

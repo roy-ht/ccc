@@ -244,9 +244,49 @@ pub fn settings_json(paths: &Paths, exe: &str, peers: &Peers) -> Result<Vec<u8>,
             deny.push(r);
         }
     }
+    // 呼んだときだけの plugin の本体を読む許可（「/skill:名前」で SKILL.md と scripts を読む。設計 4.4）
+    let reads = read_rules(paths, peers);
+    if !reads.is_empty() {
+        let allow = obj_entry(obj, "permissions")
+            .entry("allow")
+            .or_insert_with(|| Value::Array(vec![]));
+        if !allow.is_array() {
+            *allow = Value::Array(vec![]);
+        }
+        let allow = allow.as_array_mut().unwrap();
+        for rule in reads {
+            let r = Value::String(rule);
+            if !allow.contains(&r) {
+                allow.push(r);
+            }
+        }
+    }
     let mut b = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
     b.push(b'\n');
     Ok(b)
+}
+
+/// このアカウントで「呼んだときだけ」（on-demand）の plugin の本体を読む許可（絶対パスは `//` で始める）。
+/// レベルが分からなければ足さない（上のレベルの plugin を読ませないため）。書き込みは protect_rules のまま禁じる。
+fn read_rules(paths: &Paths, peers: &Peers) -> Vec<String> {
+    let me = paths
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let Some(level) = peers
+        .accounts
+        .iter()
+        .find(|(id, _)| *id == me)
+        .map(|(_, l)| *l)
+    else {
+        return vec![];
+    };
+    ccc2_board::plugins::on_demand_plugin_dirs(&peers.root, &paths.dir, level)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| format!("Read(/{}/**)", d.display()))
+        .collect()
 }
 
 /// 設定を守る権限ルール（絶対パスは `//` で始める）。
@@ -679,6 +719,60 @@ mod tests {
             v["skillOverrides"],
             json!({"acme-a": "off", "acme-b": "name-only"})
         );
+    }
+
+    #[test]
+    fn on_demand_plugins_can_be_read() {
+        use crate::config::Level;
+        use ccc2_board::plugins::{Catalog, CatalogEntry, Load, Origin, Selection, Target};
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().to_path_buf();
+        let p = Paths {
+            dir: root.join("accounts").join("acct"),
+        };
+        std::fs::create_dir_all(p.profile()).unwrap();
+        let body = root.join("plugins/imported/acme-market/acme-docs/1.2.0");
+        std::fs::create_dir_all(body.join("skills/deck")).unwrap();
+        std::fs::write(body.join("skills/deck/SKILL.md"), "---\nname: deck\n---\n").unwrap();
+        let mut c = Catalog::default();
+        c.plugins.insert(
+            "acme-docs@acme-market".into(),
+            CatalogEntry {
+                name: "acme-docs".into(),
+                marketplace: "acme-market".into(),
+                version: "1.2.0".into(),
+                path: body.clone(),
+                git_sha: None,
+                level: Level::A,
+                first_account: "acct".into(),
+                origin: Origin::Store,
+                added_at: 0,
+                mcp: vec![],
+            },
+        );
+        c.save(&root).unwrap();
+        let mut s = Selection::default();
+        s.upsert("acme-docs@acme-market", Target::Both);
+        s.set_load("acme-docs@acme-market", Load::OnDemand);
+        s.save(&p.dir).unwrap();
+        let allow = |level: Level| {
+            let peers = Peers {
+                root: root.clone(),
+                accounts: vec![("acct".into(), level)],
+            };
+            let v: Value =
+                serde_json::from_slice(&settings_json(&p, "/x/ccc2", &peers).unwrap()).unwrap();
+            v["permissions"]["allow"].clone()
+        };
+        assert_eq!(
+            allow(Level::A),
+            json!([format!("Read(/{}/**)", body.display())])
+        );
+        // アカウントより高いレベルの plugin は読ませない
+        assert_eq!(allow(Level::B), Value::Null);
+        // always に戻すと足さない
+        ccc2_board::plugins::set_load(&p.dir, "acme-docs@acme-market", Load::Always).unwrap();
+        assert_eq!(allow(Level::A), Value::Null);
     }
 
     #[test]

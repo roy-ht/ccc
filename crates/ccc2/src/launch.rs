@@ -336,6 +336,9 @@ fn plugin_args(account: &Account, paths: &Paths, agent: PluginAgent) -> Vec<Stri
             for (id, why) in &b.skipped {
                 eprintln!("ccc2: plugin {id} を束に入れません: {why}");
             }
+            for (id, why) in &b.notes {
+                eprintln!("ccc2: plugin {id}: {why}");
+            }
             ccc2_board::plugins::bundle::plugin_dir_args(&b)
         }
         Err(e) => {
