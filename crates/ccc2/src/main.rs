@@ -31,6 +31,7 @@ mod quit;
 mod relay_exec;
 mod screen_reader;
 mod search_path;
+mod skills;
 mod stack;
 mod statusline;
 mod strays;

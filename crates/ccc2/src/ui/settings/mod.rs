@@ -653,6 +653,26 @@ impl Settings {
             "notify" => self.notify.update(cx, |p, cx| p.dev_command(arg, cx)),
             "tokens" => self.tokens.update(cx, |p, cx| p.dev_command(arg, cx)),
             "plugins" => self.plugins.update(cx, |p, cx| p.dev_command(arg, cx)),
+            // skill <名前> on|name-only|user-invocable-only|off: profile の skill の出し方のボタンを押したのと同じ
+            "skill" => {
+                let (name, key) = arg.trim().split_once(' ').unwrap_or((arg.trim(), "on"));
+                let l = match key.trim() {
+                    "on" => Some(crate::skills::Listing::On),
+                    k => crate::skills::Listing::from_key(k),
+                };
+                match l {
+                    Some(l) => match crate::skills::set_listing(
+                        &crate::config::Paths::for_account(&self.sel().id),
+                        name,
+                        l,
+                    ) {
+                        Ok(()) => self.ok(format!("skill {name} を「{}」にしました", l.label())),
+                        Err(e) => self.err(e),
+                    },
+                    None => eprintln!("ccc2: unknown skill listing: {key}"),
+                }
+                cx.notify();
+            }
             _ => eprintln!("ccc2: unknown settings command: {cmd}"),
         }
         self.reload_names();

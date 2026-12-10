@@ -133,6 +133,8 @@ pub fn settings_json(paths: &Paths, exe: &str, peers: &Peers) -> Result<Vec<u8>,
             ));
         }
     }
+    // profile の skill の一覧への出し方（設定画面で選んだもの。skills.rs）
+    crate::skills::apply_overrides(&paths.profile(), obj);
     // 状態は statusLine の仕組みで ccc2 が受け取る（画面には何も出さない）
     obj.insert(
         "statusLine".into(),
@@ -569,6 +571,23 @@ mod tests {
             std::fs::read_to_string(p.claude_dir().join("settings.json")).unwrap(),
             "{}",
             "残せなかったものは上書きしない"
+        );
+    }
+
+    #[test]
+    fn skill_listing_chosen_in_settings_reaches_claude_settings() {
+        let (_t, p) = tmp_paths();
+        std::fs::write(
+            p.profile().join("settings.json"),
+            r#"{"skillOverrides": {"acme-a": "off"}}"#,
+        )
+        .unwrap();
+        crate::skills::set_listing(&p, "acme-b", crate::skills::Listing::NameOnly).unwrap();
+        let v: Value =
+            serde_json::from_slice(&settings_json(&p, "/x/ccc2", &no_peers()).unwrap()).unwrap();
+        assert_eq!(
+            v["skillOverrides"],
+            json!({"acme-a": "off", "acme-b": "name-only"})
         );
     }
 

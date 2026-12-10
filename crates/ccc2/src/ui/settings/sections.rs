@@ -483,7 +483,8 @@ impl Settings {
                             )),
                     )
                     .child(self.auth_section(cx))
-                    .child(self.env_section(cx)),
+                    .child(self.env_section(cx))
+                    .child(self.profile_skills_section(cx)),
             )
             .into_any_element()
     }
@@ -615,6 +616,115 @@ impl Settings {
                         cx.listener(|this, _, _, cx| this.add_env(None, cx)),
                     )),
             )
+            .into_any_element()
+    }
+}
+
+impl Settings {
+    /// profile/skills の skill の一覧への出し方（skills.rs。docs/ccc2-profile-skills-design.md の D5 ①）。
+    /// 選ぶと profile/skills.json に保存し、次に起動するエージェントから効く。
+    pub(super) fn profile_skills_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sel = self.sel();
+        let paths = crate::config::Paths::for_account(&sel.id);
+        let profile = paths.profile();
+        let skills = crate::skills::profile_skills(&profile);
+        let settings: serde_json::Value = std::fs::read_to_string(profile.join("settings.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let now = crate::skills::effective(&profile, &settings);
+        let listed: usize = skills
+            .iter()
+            .filter(|s| {
+                now.get(&s.name)
+                    .copied()
+                    .unwrap_or(crate::skills::Listing::On)
+                    == crate::skills::Listing::On
+            })
+            .map(|s| s.desc_bytes)
+            .sum();
+        let mut rows = div().flex().flex_col().gap_1();
+        if skills.is_empty() {
+            rows = rows.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child("profile/skills に skill はありません"),
+            );
+        }
+        for sk in &skills {
+            let cur = now
+                .get(&sk.name)
+                .copied()
+                .unwrap_or(crate::skills::Listing::On);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme::card())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(theme::mono())
+                        .child(sk.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::dim())
+                        .child(format!("説明 {:.1}KB", sk.desc_bytes as f64 / 1024.0)),
+                );
+            for l in crate::skills::Listing::ALL {
+                let name = sk.name.clone();
+                let id = sel.id.clone();
+                let color = if l == cur {
+                    theme::accent()
+                } else {
+                    theme::dim()
+                };
+                let label = if l == cur {
+                    format!("● {}", l.label())
+                } else {
+                    l.label().to_string()
+                };
+                row = row.child(button(
+                    &format!("skill-{}-{}", sk.name, l.label()),
+                    &label,
+                    color,
+                    cx.listener(move |this, _, _, cx| {
+                        let paths = crate::config::Paths::for_account(&id);
+                        match crate::skills::set_listing(&paths, &name, l) {
+                            Ok(()) => this.ok(format!(
+                                "skill {name} を「{}」にしました（次に起動するエージェントから）",
+                                l.label()
+                            )),
+                            Err(e) => this.err(format!("保存できませんでした: {e}")),
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+            rows = rows.child(row);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title("profile の skill の一覧への出し方"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::dim())
+                    .child(format!(
+                        "説明は使わない会話でも毎回読み込まれます（いま説明を出している分 {:.1}KB）。「名前だけ」にすると、名前を言えば使えます。plugin の skill は 設定 → plugin で選びます",
+                        listed as f64 / 1024.0
+                    )),
+            )
+            .child(rows)
             .into_any_element()
     }
 }
