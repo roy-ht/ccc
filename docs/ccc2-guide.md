@@ -139,6 +139,8 @@ PATH 以外の環境変数は、アカウントの `env`（secret でないも�
 - `API Error: 401` の付いた `Please run /login`（ログインの期限切れの文言が無いもの）は、認証のヘッダーの欠落とみなし、促さず、ログインもしない。
   理由と立て直しの手順（Epic Agent は中止して「やり直す」、Main session は起動し直す）を Epic のやり取りに書いて Main session に知らせ、
   人間にも通知する。主な原因は、claude が会話を claude daemon に移したこと（[ccc2-daemon-auth.md](ccc2-daemon-auth.md)）
+- ccc2 が起動する claude（Main session・Epic Agent）は自分で更新しない（`DISABLE_AUTOUPDATER=1`）。新しいバージョンは、
+  人間のふだんの claude の更新か端末の `claude update` で入り、次に起動するエージェントから使う（[ccc2-daemon-auth.md](ccc2-daemon-auth.md) 3.2）
 - Epic Agent への入力（指示・促し）が 2 分たっても届かないとき（確認の画面で止まっている・端末が動いていないなど）は、
   理由を Epic のやり取りに書いて Main session に知らせる。届いたら「届けました」と記録に残す
 - ログインし直しても同じエージェントの認証エラーが続くときは、自動のログインを繰り返さず画面で知らせる

@@ -75,16 +75,34 @@ ccc2 の中継が上流へのすべての要求に付ける（`crates/ccc2/src/r
 対象は `ANTHROPIC_CUSTOM_HEADERS` だけ。`ANTHROPIC_AUTH_TOKEN`・`ANTHROPIC_API_KEY` を secret で渡す構成は、
 claude がそれで「認証済み」と判断するので中継に移せず、今までどおり（daemon に移ると同じ問題が起こりうる）。
 
-### 3.2 選ばなかった直し方 (a): daemon に移らないようにする
+### 3.2 作業中に自分で更新しない（直し方 (a)。人間の判断 F253 の D1）
 
-| 案 | 選ばなかった理由 |
-|---|---|
-| `DISABLE_AUTOUPDATER=1` をエージェントに渡す | 今回のきっかけ（自動の更新）は止まるが、ccc2 が起動する claude（Main も Epic Agent も）が更新されなくなる。人間が決めること |
-| `CLAUDE_CODE_DISABLE_BG_EXIT_HANDOFF`・`CLAUDE_DISABLE_ADOPT` を渡す | 実行ファイルに名前はあるが、どこまで止まるかを確かめられない（本物の更新を起こさないと試せない）。止めるとバックグラウンドの Workflow が失われる向きにも働きうる |
+ccc2 が起動する claude（Main session・Epic Agent）に `DISABLE_AUTOUPDATER=1` を渡す（`crates/ccc2/src/launch.rs` の `base_request`）。
+今回のきっかけ（作業中の自動の更新）を止め、更新のときにバックグラウンドの Workflow が失われること
+（今回の「adopt scriptPath rejected」）も避ける。
 
-(b) なら、移るかどうかによらず 401 にならない。移った後も、元の claude が画面をつないで表示するので、ccc2 の画面・状態の報告は続く
-（今回も 401 の画面が ccc2 に出ていた）。ただし移るときにバックグラウンドの Workflow は引き継がれないことがある（今回の
-「adopt scriptPath rejected」）。
+- アカウントの設定の env に `DISABLE_AUTOUPDATER` を書いても、ccc2 の値（`1`）を優先する
+- ログインの claude（`claude auth login`）には渡さない（すぐ終わるため）
+- 3.1 の直しと両方入れる。更新のほかのきっかけで移っても 401 にならない
+- 名前の似た `CLAUDE_CODE_DISABLE_BG_EXIT_HANDOFF`・`CLAUDE_DISABLE_ADOPT` は、どこまで止まるかを確かめられないので渡さない
+
+#### 自動の更新を止めても、新しいバージョンを使えるか
+
+使える。次に起動するエージェントから使う。根拠:
+
+- ccc2 は claude を `~/.local/bin/claude` という**パス**で起動する（`launch::claude_bin`。PATH で見つけたものか、無ければこのパス）。
+  起動のたびにパスをたどるので、その時点でリンクの指す先（`~/.local/share/claude/versions/<バージョン>`）が使われる
+- このリンクと versions のディレクトリは、使う人（macOS のユーザー）ごとに 1 つで、`CLAUDE_CONFIG_DIR` ごとではない。
+  今回、ccc2 のアカウントの設定で動く claude が更新したとき、`~/.local/bin/claude` の更新時刻が 11:06 に変わり、
+  指す先が 2.1.341 になっていた。人間のふだんの claude（別の設定のディレクトリ）が更新したときも、同じリンクが付け替わる
+- 動いているエージェントは、起動したときのバージョンのまま。新しいバージョンになるのは、起こし直した（やり直す・Main の起動し直し）とき
+
+人間が手でする必要があること:
+
+- ふだん、ccc2 の外でも claude を使っていて、その claude が自動で更新しているなら、何もしなくてよい
+- ccc2 の中でしか claude を使わない（またはふだんの claude も自動の更新を止めている）なら、自動では更新されない。
+  ときどき端末で `claude update` を動かす（ccc2 が起動したエージェントは止まらない。次に起動するものから新しいバージョンになる）
+- 確かめていないこと: 人間のふだんの claude の設定で自動の更新が入っているか（ほかの設定のディレクトリは、この Epic の権限では読めなかった）
 
 ### 3.3 自動の促しが認証の欠落の 401 を見分ける
 
@@ -131,6 +149,7 @@ claude がそれで「認証済み」と判断するので中継に移せず、�
 | 同 `without_the_relay_the_auth_header_goes_to_claude_as_before` | 中継を使えないときは、今までどおり環境変数で渡す |
 | `crates/ccc2-relay/src/proxy.rs` の `custom_headers_are_parsed_and_replace_the_same_names` | 形の読み取り、同じ名前の置き換え、値を伏せる、エラーに値を出さない |
 | `crates/ccc2/src/auth_retry.rs` の `missing_auth_is_told_apart_from_403_and_login_expiry` | 認証の欠落の 401 を、403 ともログインの期限切れの 401 とも見分ける。知らせの文に理由と手順がある |
+| `crates/ccc2/src/launch.rs` の `agents_do_not_update_claude_themselves` | Main session・Epic Agent に `DISABLE_AUTOUPDATER=1` を渡し、env に書いた値より優先する。ログインには渡さない |
 | `crates/ccc2/src/orchestrator/tests.rs` の `missing_auth_401_is_told_with_the_reason_and_the_steps` | Epic のやり取りに書いて Main に知らせ、人間への通知を 1 つ出し、戻ったら片付ける。Main session なら Main あての通知 |
 
 本物の社内の中継・本物の claude の更新では試していない。

@@ -359,6 +359,8 @@ pub fn agent_path(account: &Account, paths: &Paths) -> String {
 
 /// claude.ai のコネクタを読み込むかの環境変数（claude 2.1.333 の `ENABLE_CLAUDEAI_MCP_SERVERS`。false で `disableClaudeAiConnectors` と同じ）。
 pub const CLAUDE_AI_CONNECTORS_ENV: &str = "ENABLE_CLAUDEAI_MCP_SERVERS";
+/// claude の自動の更新を止める環境変数（Main session・Epic Agent に渡す）。
+pub const NO_AUTOUPDATE_ENV: &str = "DISABLE_AUTOUPDATER";
 
 fn base_request(
     account: &Account,
@@ -396,6 +398,12 @@ fn base_request(
     if !account.claude_ai_connectors && matches!(role, "main" | "worker") {
         req.env
             .insert(CLAUDE_AI_CONNECTORS_ENV.into(), "false".into());
+    }
+    // 作業中に claude が自分を更新しない（更新のときに会話を claude daemon に移し、バックグラウンドの Workflow が
+    // 失われうるため。docs/ccc2-daemon-auth.md 3.2）。更新は人間のふだんの claude か `claude update` に任せ、
+    // 次に起動するエージェントから新しいバージョン（~/.local/bin/claude の指す先）を使う。人間が env に書いた値より優先する
+    if matches!(role, "main" | "worker") {
+        req.env.insert(NO_AUTOUPDATE_ENV.into(), "1".into());
     }
     req.env.insert(
         "CLAUDE_CONFIG_DIR".into(),
@@ -2057,6 +2065,24 @@ mod tests {
         assert!(dirs[0].ends_with("ccc2/account"));
         let w = worker(&a, &p, &epic(None), None, &[], None).unwrap();
         assert!(w.argv.contains(&"--gateway".to_string()));
+    }
+
+    /// Main session・Epic Agent の claude は自分で更新しない（更新のときに会話を claude daemon に移すため。Epic #264 の D1）。
+    /// 人間が env に書いた値より優先する。ログインの claude には渡さない
+    #[test]
+    fn agents_do_not_update_claude_themselves() {
+        let t = tempfile::tempdir().unwrap();
+        let p = Paths {
+            dir: t.path().join("accounts").join("acct"),
+        };
+        let mut a = Account::new("acct", 0);
+        a.env.insert(NO_AUTOUPDATE_ENV.into(), "0".into());
+        let m = main_session(&a, &p, &empty_memory()).unwrap();
+        assert_eq!(m.env[NO_AUTOUPDATE_ENV], "1");
+        let w = worker(&a, &p, &epic(None), None, &[], None).unwrap();
+        assert_eq!(w.env[NO_AUTOUPDATE_ENV], "1");
+        let l = login(&Account::new("acct", 0), &p);
+        assert!(!l.env.contains_key(NO_AUTOUPDATE_ENV));
     }
 
     /// claude.ai のコネクタ（F68 の D7）: 既定は今のまま（何も渡さない）。切ったアカウントは Main session・Epic Agent に
