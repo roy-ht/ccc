@@ -483,7 +483,8 @@ impl BoardApp {
     /// 送る文に、絞り込んでいる Project の札を付ける（「すべて」「その他」では付けない）。
     pub(super) fn with_filter_tag(&self, text: String) -> String {
         match &self.chat_filter {
-            ChatFilter::Project(p) => format!("{} {text}", ccc2_board::topic::tag(p)),
+            // 先頭が `/名前`（skill）なら札はその後ろ（claude が skill として呼べるように。Epic #272）
+            ChatFilter::Project(p) => ccc2_board::topic::with_tag(p, &text),
             _ => text,
         }
     }

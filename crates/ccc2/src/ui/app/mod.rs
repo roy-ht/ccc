@@ -404,8 +404,6 @@ impl BoardApp {
                 .multiline()
                 .submit_label("送信")
                 .max_height_of_window(0.5)
-                // 右端に「訂正」「送信」のアイコンを縦に重ねる（欄の幅は変えない。correct.rs）
-                .pad_right(px(correct::ICONS_W))
         });
         let agent_input = cx.new(|cx| {
             // 会話の入力欄は、長い文でもウィンドウの高さの半分まで広げる（超えたら欄の中でスクロール）
@@ -481,10 +479,6 @@ impl BoardApp {
                 let t = this.expand_skills(skill_pick::SkillBox::Agent, ev.0.clone());
                 this.submit_agent(t, cx)
             }),
-            // 入力欄の末尾の /skill: の候補を出すため、打つたびに描き直す（skill_pick.rs）
-            cx.observe(&instr_input, |_, _, cx| cx.notify()),
-            cx.observe(&main_input, |_, _, cx| cx.notify()),
-            cx.observe(&agent_input, |_, _, cx| cx.notify()),
             cx.subscribe(&review_input, |this, _, ev: &Submitted, cx| {
                 this.submit_review_comment(ev.0.clone(), cx)
             }),
@@ -1022,8 +1016,11 @@ impl BoardApp {
         self.release_on_send(&e.agent_name());
         match self
             .board
-            .enqueue(&e.agent_name(), &format!("{about}{text}"))
-        {
+            // 先頭が `/名前`（skill）なら「（Task … について）」はその後ろ（Epic #272）
+            .enqueue(
+                &e.agent_name(),
+                &ccc2_board::topic::prefix_after_slash(&about, &text),
+            ) {
             Ok(_) => {
                 self.wake_reported(&e);
                 self.flash(format!("Epic #{id} の Epic Agent に送りました"))

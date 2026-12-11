@@ -87,6 +87,8 @@ impl BoardApp {
                         )
                         .multiline()
                         .max_rows(8)
+                        // 受け取る側がいないので、Shift+Enter で送ったことにして文を消さない（Epic #272）
+                        .no_submit()
                     })
                 })
                 .collect();
@@ -111,7 +113,8 @@ impl BoardApp {
                     _ => "短い文".to_string(),
                 };
                 let e = cx.new(|cx| {
-                    let mut t = TextInput::new(cx, placeholder);
+                    // Enter・Shift+Enter で送ったことにして文を消さない（受け取る側がいない。Epic #272）
+                    let mut t = TextInput::new(cx, placeholder).no_submit();
                     t.set_text(&init, cx);
                     t
                 });

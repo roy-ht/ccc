@@ -63,7 +63,7 @@ plugin の設定の「読み込み方」ボタンで、常に読み込む → �
 |---|---|
 | 常に読み込む（always。既定） | 今までどおり写しを `--plugin-dir` で渡す。skill は説明ごと一覧に出る |
 | 名前だけ（name-only） | 写しの SKILL.md の description を「-」にする。一覧は「- plugin:skill: -」になり、名前で呼べる |
-| 呼んだときだけ（on-demand） | 写しに入れない（毎回読み込まれる量は 0）。入力欄で「/skill:名前」と打つか「skill」ボタンで選ぶと、ccc2 が SKILL.md の場所を入力に差し込む。本体を読む許可（`Read(//<本体>/**)`）を ccc2 が足す |
+| 呼んだときだけ（on-demand） | 写しに入れない（毎回読み込まれる量は 0）。入力欄の上の「skill」ボタンで選ぶと（送る文に「/skill:名前」と書いても）、ccc2 が SKILL.md の場所を入力に差し込む。本体を読む許可（`Read(//<本体>/**)`）を ccc2 が足す |
 
 - 新しく入れたときの既定: skill だけの plugin は呼んだときだけ、hooks・MCP・command・agent のある plugin は常に読み込む（呼んだときだけにはできない）。今入っているものは常に読み込む
 - Main session が `epic_create`・`epic_instruct` に「/skill:名前」と書くと、ccc2 が Epic Agent に渡す前に同じ文に置き換える

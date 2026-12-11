@@ -1722,17 +1722,7 @@ pub(super) fn markdown_view(
     };
     let mut col = div().flex().flex_col().gap_1().min_w_0();
     for (i, mut b) in markdown::parse(text).into_iter().enumerate() {
-        match &mut b {
-            Block::Para(r) | Block::Quote(r) | Block::Item { body: r, .. } => {
-                refs::linkify(r, known)
-            }
-            Block::Table { header, rows, .. } => {
-                for r in header.iter_mut().chain(rows.iter_mut().flatten()) {
-                    refs::linkify(r, known)
-                }
-            }
-            Block::Heading(..) | Block::Code { .. } | Block::Rule => {}
-        }
+        linkify_block(&mut b, known);
         // まとまりの中の画像のファイル（Markdown の画像・リンクの行き先・文の中のパス）
         let found: Vec<PathBuf> = match (&b, images) {
             (Block::Para(r) | Block::Quote(r) | Block::Item { body: r, .. }, Some(ctx)) => {
@@ -1750,135 +1740,7 @@ pub(super) fn markdown_view(
         };
         // 発言と発言の間は空行、同じ発言の中のまとまりは改行でつなぐ
         let sep = if i == 0 { "\n\n" } else { "\n" };
-        let el: AnyElement = match b {
-            Block::Heading(level, r) => div()
-                .mt_1()
-                .font_weight(FontWeight::BOLD)
-                .text_size(match level {
-                    1 => px(17.),
-                    2 => px(15.),
-                    _ => px(14.),
-                })
-                .child(sel.text(next(), &r, sep, ""))
-                .into_any_element(),
-            Block::Para(r) => div()
-                .child(sel.text(next(), &r, sep, ""))
-                .into_any_element(),
-            Block::Item {
-                depth,
-                marker,
-                body,
-            } => div()
-                .flex()
-                .gap_1()
-                .pl(px(depth as f32 * 14.))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(theme::dim())
-                        .child(marker.clone()),
-                )
-                .child(div().flex_1().min_w_0().child(sel.text(
-                    next(),
-                    &body,
-                    sep,
-                    &format!("{}{marker} ", "  ".repeat(depth)),
-                )))
-                .into_any_element(),
-            Block::Code { lang, text } => {
-                let k = next();
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded_md()
-                    .bg(theme::card())
-                    .border_1()
-                    .border_color(theme::border())
-                    .child(
-                        div()
-                            .flex()
-                            .px_2()
-                            .pt(px(2.))
-                            .text_xs()
-                            .text_color(theme::muted())
-                            .child(lang.clone())
-                            .child(div().flex_1())
-                            .child(copy_link(
-                                format!("copy-code-{}-{}", k.0, k.1),
-                                "コピー",
-                                text.clone(),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .pb_1()
-                            .font_family(theme::mono())
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .child(sel.text(k, &Rich::plain(&text), sep, "")),
-                    )
-                    .into_any_element()
-            }
-            Block::Quote(r) => div()
-                .pl_2()
-                .border_l_2()
-                .border_color(theme::border())
-                .text_color(theme::dim())
-                .child(sel.text(next(), &r, sep, ""))
-                .into_any_element(),
-            Block::Table {
-                aligns,
-                header,
-                rows,
-            } => {
-                let mut t = div()
-                    .flex()
-                    .flex_col()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme::border());
-                for (ri, row) in std::iter::once(&header).chain(rows.iter()).enumerate() {
-                    let mut r = div()
-                        .flex()
-                        .when(ri > 0, |d| d.border_t_1().border_color(theme::border()))
-                        .when(ri == 0, |d| {
-                            d.bg(theme::card()).font_weight(FontWeight::BOLD)
-                        });
-                    for (ci, cell) in row.iter().enumerate() {
-                        let csep = match (i, ri, ci) {
-                            (_, _, c) if c > 0 => "\t",
-                            (0, 0, _) => "\n\n",
-                            _ => "\n",
-                        };
-                        let align = aligns.get(ci).copied().unwrap_or(Align::Left);
-                        r = r.child(
-                            // flex にすると文字が折り返さないので、寄せは文字の寄せで行う
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .px_1()
-                                .py(px(2.))
-                                .when(ci > 0, |d| d.border_l_1().border_color(theme::border()))
-                                .text_align(match align {
-                                    Align::Left => gpui::TextAlign::Left,
-                                    Align::Center => gpui::TextAlign::Center,
-                                    Align::Right => gpui::TextAlign::Right,
-                                })
-                                .child(sel.text(next(), cell, csep, "")),
-                        );
-                    }
-                    t = t.child(r);
-                }
-                t.into_any_element()
-            }
-            Block::Rule => div()
-                .my_1()
-                .h(px(1.))
-                .bg(theme::border())
-                .into_any_element(),
-        };
+        let el = chat_block(sel, b, sep, i == 0, &mut next, cx);
         col = col.child(el);
         for p in found {
             if shown.contains(&p) {
@@ -1894,6 +1756,245 @@ pub(super) fn markdown_view(
         }
     }
     col.into_any_element()
+}
+
+/// 本文・表の文の中の、実在する Epic・Task・レビューなどの番号をリンクにする（入れ子のまとまりの中も）。
+fn linkify_block(b: &mut Block, known: &dyn Fn(Ref) -> bool) {
+    match b {
+        Block::Para(r) | Block::Quote(r) | Block::Item { body: r, .. } => refs::linkify(r, known),
+        Block::Table { header, rows, .. } => {
+            for r in header.iter_mut().chain(rows.iter_mut().flatten()) {
+                refs::linkify(r, known)
+            }
+        }
+        Block::Alert { body, .. } | Block::Details { body, .. } => {
+            for b in body {
+                linkify_block(b, known)
+            }
+        }
+        Block::Footnotes(notes) => {
+            for (_, r) in notes {
+                refs::linkify(r, known)
+            }
+        }
+        Block::Heading(..) | Block::Code { .. } | Block::Rule => {}
+    }
+}
+
+/// 会話の本文の 1 つのまとまりを描く（Alerts・`<details>` の中身は入れ子で描く）。
+/// `first` は発言の初めのまとまりか（表の初めの枠の区切りを空行にする）。
+fn chat_block(
+    sel: &Selection,
+    b: Block,
+    sep: &'static str,
+    first: bool,
+    next: &mut dyn FnMut() -> (i64, u32),
+    cx: &mut Context<BoardApp>,
+) -> AnyElement {
+    match b {
+        Block::Heading(level, r) => div()
+            .mt_1()
+            .font_weight(FontWeight::BOLD)
+            .text_size(match level {
+                1 => px(17.),
+                2 => px(15.),
+                _ => px(14.),
+            })
+            .child(sel.text(next(), &r, sep, ""))
+            .into_any_element(),
+        Block::Para(r) => div()
+            .child(sel.text(next(), &r, sep, ""))
+            .into_any_element(),
+        Block::Item {
+            depth,
+            marker,
+            body,
+        } => div()
+            .flex()
+            .gap_1()
+            .pl(px(depth as f32 * 14.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(theme::dim())
+                    .child(marker.clone()),
+            )
+            .child(div().flex_1().min_w_0().child(sel.text(
+                next(),
+                &body,
+                sep,
+                &format!("{}{marker} ", "  ".repeat(depth)),
+            )))
+            .into_any_element(),
+        Block::Code { lang, text } => {
+            let k = next();
+            div()
+                .flex()
+                .flex_col()
+                .rounded_md()
+                .bg(theme::card())
+                .border_1()
+                .border_color(theme::border())
+                .child(
+                    div()
+                        .flex()
+                        .px_2()
+                        .pt(px(2.))
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .child(lang)
+                        .child(div().flex_1())
+                        .child(copy_link(
+                            format!("copy-code-{}-{}", k.0, k.1),
+                            "コピー",
+                            text.clone(),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .font_family(theme::mono())
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .child(sel.text(k, &Rich::plain(&text), sep, "")),
+                )
+                .into_any_element()
+        }
+        Block::Quote(r) => div()
+            .pl_2()
+            .border_l_2()
+            .border_color(theme::border())
+            .text_color(theme::dim())
+            .child(sel.text(next(), &r, sep, ""))
+            .into_any_element(),
+        Block::Table {
+            aligns,
+            header,
+            rows,
+        } => {
+            let mut t = div()
+                .flex()
+                .flex_col()
+                .rounded_md()
+                .border_1()
+                .border_color(theme::border());
+            for (ri, row) in std::iter::once(&header).chain(rows.iter()).enumerate() {
+                let mut r = div()
+                    .flex()
+                    .when(ri > 0, |d| d.border_t_1().border_color(theme::border()))
+                    .when(ri == 0, |d| {
+                        d.bg(theme::card()).font_weight(FontWeight::BOLD)
+                    });
+                for (ci, cell) in row.iter().enumerate() {
+                    let csep = match (first, ri, ci) {
+                        (_, _, c) if c > 0 => "\t",
+                        (true, 0, _) => "\n\n",
+                        _ => "\n",
+                    };
+                    let align = aligns.get(ci).copied().unwrap_or(Align::Left);
+                    r = r.child(
+                        // flex にすると文字が折り返さないので、寄せは文字の寄せで行う
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_1()
+                            .py(px(2.))
+                            .when(ci > 0, |d| d.border_l_1().border_color(theme::border()))
+                            .text_align(match align {
+                                Align::Left => gpui::TextAlign::Left,
+                                Align::Center => gpui::TextAlign::Center,
+                                Align::Right => gpui::TextAlign::Right,
+                            })
+                            .child(sel.text(next(), cell, csep, "")),
+                    );
+                }
+                t = t.child(r);
+            }
+            t.into_any_element()
+        }
+        Block::Rule => div()
+            .my_1()
+            .h(px(1.))
+            .bg(theme::border())
+            .into_any_element(),
+        Block::Alert { kind, body } => {
+            let c = kind.color();
+            let mut d = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .pl_2()
+                .border_l(px(3.))
+                .border_color(c)
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .text_color(c)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(div().flex_shrink_0().child(kind.icon()))
+                        .child(div().min_w_0().child(kind.title())),
+                );
+            for b in body {
+                d = d.child(chat_block(sel, b, "\n", false, next, cx));
+            }
+            d.into_any_element()
+        }
+        // 会話には開閉の状態を持たないので、summary を見出しにして中身を開いたまま出す
+        Block::Details { summary, body, .. } => {
+            let mut inner = div().flex().flex_col().gap_1().min_w_0().pl_3();
+            let head = div()
+                .flex()
+                .gap_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(div().flex_shrink_0().text_color(theme::dim()).child("▼"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(sel.text(next(), &summary, sep, "")),
+                );
+            for b in body {
+                inner = inner.child(chat_block(sel, b, "\n", false, next, cx));
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(head)
+                .child(inner)
+                .into_any_element()
+        }
+        Block::Footnotes(notes) => {
+            let mut col = div()
+                .mt_1()
+                .pt_1()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(theme::border())
+                .text_size(px(12.))
+                .text_color(theme::dim());
+            for (n, body) in notes {
+                let label = format!("{n}.");
+                col = col.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(div().flex_shrink_0().child(label.clone()))
+                        .child(div().flex_1().min_w_0().child(sel.text(
+                            next(),
+                            &body,
+                            sep,
+                            &format!("{label} "),
+                        ))),
+                );
+            }
+            col.into_any_element()
+        }
+    }
 }
 
 #[cfg(test)]

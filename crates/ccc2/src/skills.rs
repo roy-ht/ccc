@@ -63,6 +63,8 @@ pub struct ProfileSkill {
     pub name: String,
     /// 説明のバイト数（一覧に「説明も出す」で入る量の目安）
     pub desc_bytes: usize,
+    /// 説明（frontmatter の description。入力欄の「skill」ボタンの一覧に出す）
+    pub description: String,
 }
 
 /// SKILL.md の frontmatter から name と description を取る（YAML を簡単に読む: `key:` の行から次の最上位のキーまで）。
@@ -123,6 +125,7 @@ pub fn profile_skills(profile: &Path) -> Vec<ProfileSkill> {
             Some(ProfileSkill {
                 name: name.unwrap_or_else(|| e.file_name().to_string_lossy().into_owned()),
                 desc_bytes: desc.len(),
+                description: desc,
             })
         })
         .collect();
@@ -189,6 +192,22 @@ pub fn effective(profile: &Path, settings: &Value) -> BTreeMap<String, Listing> 
         .unwrap_or_default();
     out.extend(chosen(profile));
     out
+}
+
+/// 今呼び出せる profile の skill と、その出し方（名前の順。「出さない」は除く。入力欄の「skill」ボタンの一覧。Epic #272）。
+pub fn invocable(profile: &Path) -> Vec<(ProfileSkill, Listing)> {
+    let settings: Value = std::fs::read_to_string(profile.join("settings.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let now = effective(profile, &settings);
+    profile_skills(profile)
+        .into_iter()
+        .filter_map(|s| {
+            let l = now.get(&s.name).copied().unwrap_or(Listing::On);
+            (l != Listing::Off).then_some((s, l))
+        })
+        .collect()
 }
 
 /// 配る settings.json（`obj`）の `skillOverrides` に、画面で選んだものを重ねる。
@@ -262,11 +281,13 @@ mod tests {
             vec![
                 ProfileSkill {
                     name: "alpha-dir".into(),
-                    desc_bytes: 3
+                    desc_bytes: 3,
+                    description: "abc".into(),
                 },
                 ProfileSkill {
                     name: "beta".into(),
-                    desc_bytes: "架空の説明".len()
+                    desc_bytes: "架空の説明".len(),
+                    description: "架空の説明".into(),
                 },
             ]
         );
@@ -276,6 +297,22 @@ mod tests {
         let c = chosen(&profile);
         assert_eq!(c.get("beta"), Some(&Listing::NameOnly));
         assert_eq!(c.get("alpha-dir"), Some(&Listing::On));
+        // 呼び出せるもの（「出さない」は除く。Epic #272）
+        let names = |v: Vec<(ProfileSkill, Listing)>| {
+            v.into_iter().map(|(s, l)| (s.name, l)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(invocable(&profile)),
+            vec![
+                ("alpha-dir".to_string(), Listing::On),
+                ("beta".to_string(), Listing::NameOnly)
+            ]
+        );
+        set_listing(&paths, "beta", Listing::Off).unwrap();
+        assert_eq!(
+            names(invocable(&profile)),
+            vec![("alpha-dir".to_string(), Listing::On)]
+        );
     }
 
     #[test]

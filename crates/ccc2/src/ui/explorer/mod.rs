@@ -229,6 +229,8 @@ pub struct Explorer {
     pending_anchor: Option<String>,
     /// Project の「Explorer」ボタンで場所が切り替わるウィンドウか
     following: bool,
+    /// プレビューで開閉を切り替えた `<details>`（まとまりの番号と、その中の何番目か。ファイルを読むと空にする）
+    toggled_details: Vec<(usize, usize)>,
 }
 
 impl Explorer {
@@ -252,6 +254,7 @@ impl Explorer {
             back: vec![],
             pending_anchor: None,
             following: false,
+            toggled_details: vec![],
         };
         e.rebuild();
         e
@@ -276,6 +279,7 @@ impl Explorer {
         self.selected = None;
         self.content = Content::Empty;
         self.doc.clear();
+        self.toggled_details.clear();
         self.note = None;
         self.sel.clear();
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -326,6 +330,7 @@ impl Explorer {
     fn load(&mut self, path: &Path) {
         self.content = Content::Empty;
         self.doc.clear();
+        self.toggled_details.clear();
         self.note = None;
         self.sel.clear();
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -475,9 +480,32 @@ impl Explorer {
         self.rebuild();
     }
 
+    /// プレビューの `<details>` を開く・閉じる。
+    fn toggle_details(&mut self, id: (usize, usize)) {
+        match self.toggled_details.iter().position(|x| *x == id) {
+            Some(i) => {
+                self.toggled_details.remove(i);
+            }
+            None => self.toggled_details.push(id),
+        }
+        // 描くまとまりが変わるので、選択の鍵がずれないよう選択を外す
+        self.sel.clear();
+    }
+
     /// 見出しへ移る（プレビューで見ているとき）。見つかれば true。
+    /// 脚注の参照（`#fn-1` など）は、文書の末尾の脚注の並びへ移る。
     fn scroll_to_anchor(&mut self, anchor: &str) -> bool {
         let want = decode(anchor).to_lowercase();
+        if want.starts_with("fn-")
+            && let Some(i) = self
+                .doc
+                .iter()
+                .position(|(item, _)| matches!(item, DocItem::Block(Block::Footnotes(_))))
+        {
+            self.mode = Mode::Preview;
+            self.scroll.scroll_to_top_of_item(i);
+            return true;
+        }
         let mut seen: std::collections::HashMap<String, usize> = Default::default();
         for (i, (item, _)) in self.doc.iter().enumerate() {
             if let DocItem::Block(Block::Heading(_, r)) = item {
@@ -651,6 +679,17 @@ impl Explorer {
                 self.menu = None;
                 let p = self.root.join(rest);
                 self.select(p);
+            }
+            // details-first: プレビューの最初の `<details>`（とその中の入れ子）を押したのと同じ（開閉の見た目の確かめ用）
+            "details-first" => {
+                if let Some(bi) = self
+                    .doc
+                    .iter()
+                    .position(|(item, _)| matches!(item, DocItem::Block(Block::Details { .. })))
+                {
+                    self.toggle_details((bi, 0));
+                    self.toggle_details((bi, 1));
+                }
             }
             "mode" => {
                 let m = if rest == "source" {
@@ -838,15 +877,17 @@ impl Explorer {
     }
 
     /// Markdown のプレビュー（まとまりごとに 1 つ。見出しへ移るため、並びは doc と同じにする）。
-    fn preview_rows(&self) -> Vec<AnyElement> {
+    fn preview_rows(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         self.sel.begin();
         let sel = &self.sel;
+        let toggled = &self.toggled_details[..];
         self.doc
             .iter()
             .enumerate()
             .map(|(bi, (item, _))| {
                 let key = |sub: u32| -> Key { (bi as i64, sub) };
                 let sep = "\n";
+                let view = || View::new(sel, bi, toggled, cx);
                 let el: AnyElement = match item {
                     DocItem::Images(imgs) => {
                         let mut row = div().flex().flex_wrap().gap_2().py_1();
@@ -878,7 +919,7 @@ impl Explorer {
                         }
                         row.into_any_element()
                     }
-                    DocItem::Block(b) => block_view(sel, b, &mut |s| key(s), sep),
+                    DocItem::Block(b) => block_view(&mut view(), b),
                     DocItem::Mermaid(b) => {
                         let Block::Code { text, .. } = b else {
                             unreachable!()
@@ -894,7 +935,7 @@ impl Explorer {
                             Err(why) => failed(
                                 &format!("mermaid の図（{}）", crate::ui::diagram::mermaid_kind(text)),
                                 &why,
-                                block_view(sel, b, &mut |s| key(s), sep),
+                                block_view(&mut view(), b),
                             ),
                         }
                     }
@@ -905,13 +946,11 @@ impl Explorer {
                             "SVG",
                             &why,
                             block_view(
-                                sel,
+                                &mut view(),
                                 &Block::Code {
                                     lang: "svg".into(),
                                     text: text.clone(),
                                 },
-                                &mut |s| key(s),
-                                sep,
                             ),
                         ),
                     },
@@ -1133,18 +1172,58 @@ fn failed(what: &str, why: &str, source: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-fn block_view(
-    sel: &Selection,
-    b: &Block,
-    key: &mut dyn FnMut(u32) -> Key,
+/// プレビューの 1 つのまとまりを描くときに使うもの（文字の選択の鍵・`<details>` の開閉）。
+struct View<'a, 'c> {
+    sel: &'a Selection,
     sep: &'static str,
-) -> AnyElement {
-    let mut sub: u32 = 0;
-    let mut next = || {
-        let k = key(sub);
-        sub += 1;
+    /// まとまりの番号（選択の鍵の 1 つ目）
+    bi: usize,
+    /// 選択の鍵の 2 つ目（入れ子の中も通しで数える）
+    sub: u32,
+    /// まとまりの中の何番目の `<details>` か（閉じて描かない中身の分も数える）
+    details: usize,
+    /// 開閉を切り替えた `<details>`（まとまりの番号と、その中の何番目か）
+    toggled: &'a [(usize, usize)],
+    cx: &'a Context<'c, Explorer>,
+}
+
+impl<'a, 'c> View<'a, 'c> {
+    fn new(
+        sel: &'a Selection,
+        bi: usize,
+        toggled: &'a [(usize, usize)],
+        cx: &'a Context<'c, Explorer>,
+    ) -> Self {
+        View {
+            sel,
+            sep: "\n",
+            bi,
+            sub: 0,
+            details: 0,
+            toggled,
+            cx,
+        }
+    }
+
+    fn next(&mut self) -> Key {
+        let k = (self.bi as i64, self.sub);
+        self.sub += 1;
         k
-    };
+    }
+}
+
+/// 入れ子のまとまり（Alerts・`<details>` の中身）を縦に並べる。
+fn blocks_view(v: &mut View, body: &[Block]) -> gpui::Div {
+    let mut col = div().flex().flex_col().gap_1().min_w_0();
+    for b in body {
+        col = col.child(block_view(v, b));
+    }
+    col
+}
+
+fn block_view(v: &mut View, b: &Block) -> AnyElement {
+    let sel = v.sel;
+    let sep = v.sep;
     match b {
         Block::Heading(level, r) => div()
             .mt_2()
@@ -1158,9 +1237,11 @@ fn block_view(
             .when(*level <= 2, |d| {
                 d.pb_1().border_b_1().border_color(theme::border())
             })
-            .child(sel.text(next(), r, sep, ""))
+            .child(sel.text(v.next(), r, sep, ""))
             .into_any_element(),
-        Block::Para(r) => div().child(sel.text(next(), r, sep, "")).into_any_element(),
+        Block::Para(r) => div()
+            .child(sel.text(v.next(), r, sep, ""))
+            .into_any_element(),
         Block::Item {
             depth,
             marker,
@@ -1176,7 +1257,7 @@ fn block_view(
                     .child(marker.clone()),
             )
             .child(div().flex_1().min_w_0().child(sel.text(
-                next(),
+                v.next(),
                 body,
                 sep,
                 &format!("{}{marker} ", "  ".repeat(*depth)),
@@ -1222,7 +1303,7 @@ fn block_view(
                         .font_family(theme::mono())
                         .text_size(px(12.))
                         .line_height(px(17.))
-                        .child(sel.text(next(), &rich, sep, "")),
+                        .child(sel.text(v.next(), &rich, sep, "")),
                 )
                 .into_any_element()
         }
@@ -1231,7 +1312,7 @@ fn block_view(
             .border_l_2()
             .border_color(theme::border())
             .text_color(theme::dim())
-            .child(sel.text(next(), r, sep, ""))
+            .child(sel.text(v.next(), r, sep, ""))
             .into_any_element(),
         Block::Table {
             aligns,
@@ -1266,7 +1347,7 @@ fn block_view(
                                 Align::Center => gpui::TextAlign::Center,
                                 Align::Right => gpui::TextAlign::Right,
                             })
-                            .child(sel.text(next(), cell, csep, "")),
+                            .child(sel.text(v.next(), cell, csep, "")),
                     );
                 }
                 t = t.child(r);
@@ -1278,6 +1359,92 @@ fn block_view(
             .h(px(1.))
             .bg(theme::border())
             .into_any_element(),
+        Block::Alert { kind, body } => {
+            let c = kind.color();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .pl_2()
+                .py_1()
+                .border_l(px(3.))
+                .border_color(c)
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .text_color(c)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(div().flex_shrink_0().child(kind.icon()))
+                        .child(div().min_w_0().child(kind.title())),
+                )
+                .child(blocks_view(v, body))
+                .into_any_element()
+        }
+        Block::Details {
+            open,
+            summary,
+            body,
+        } => {
+            let id = (v.bi, v.details);
+            v.details += 1;
+            let shown = *open != v.toggled.contains(&id);
+            let head = div()
+                .id(SharedString::from(format!("xp-details-{}-{}", id.0, id.1)))
+                .flex()
+                .gap_1()
+                .cursor_pointer()
+                .hover(|d| d.text_color(theme::accent()))
+                // 押しても文字の選択を始めない
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(v.cx.listener(move |this, _, _, cx| {
+                    this.toggle_details(id);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(theme::dim())
+                        .child(if shown { "▼" } else { "▶" }),
+                )
+                .child(div().flex_1().min_w_0().child(summary.text.clone()));
+            let mut d = div().flex().flex_col().gap_1().child(head);
+            if shown {
+                d = d.child(blocks_view(v, body).pl_4());
+            } else {
+                // 描かない中身の <details> も数え、後ろの開閉の番号を変えない
+                v.details += markdown::count_details(body);
+            }
+            d.into_any_element()
+        }
+        Block::Footnotes(notes) => {
+            let mut col = div()
+                .mt_2()
+                .pt_1()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .border_t_1()
+                .border_color(theme::border())
+                .text_size(px(12.))
+                .text_color(theme::dim());
+            for (n, body) in notes {
+                let label = format!("{n}.");
+                col = col.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(div().flex_shrink_0().child(label.clone()))
+                        .child(div().flex_1().min_w_0().child(sel.text(
+                            v.next(),
+                            body,
+                            sep,
+                            &format!("{label} "),
+                        ))),
+                );
+            }
+            col.into_any_element()
+        }
     }
 }
 
@@ -1295,7 +1462,7 @@ impl Render for Explorer {
             (Content::Image(p), _) => {
                 vec![crate::ui::image_view::thumb("xp-image", p, "", IMAGE_MAX_H)]
             }
-            (Content::Text { .. }, Mode::Preview) => self.preview_rows(),
+            (Content::Text { .. }, Mode::Preview) => self.preview_rows(cx),
             (Content::Text { .. }, Mode::Source) => self.source_rows(),
             (Content::Empty, _) => vec![],
         };

@@ -106,7 +106,7 @@ const STOPPED_NOTE: &str = "訂正のため、作業を途中で止めました�
 /// 直した文に、元の入力の Project の札を付け直す（まだ渡していない入力を直したとき。印は付けない）。
 pub fn retag(tag: Option<&str>, new_text: &str) -> String {
     match tag {
-        Some(p) => format!("{} {}", ccc2_board::topic::tag(p), new_text.trim()),
+        Some(p) => ccc2_board::topic::with_tag(p, new_text.trim()),
         None => new_text.trim().to_string(),
     }
 }

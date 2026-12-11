@@ -4,12 +4,13 @@
 //! ┌ 送信待ちの欄（stop_bar）────────────────────────────────┐
 //! │ あと 7 秒  README を直して…         [取り消す] [今すぐ渡す] │  ← 猶予の間（まだ渡していない）
 //! └──────────────────────────────────────────────┘
-//! ┌ 「訂正」の欄（入力欄の ✎ で開く）──────────────────────┐
+//! ┌ 「訂正」の欄（入力欄の上の「訂正」で開く）──────────────────────┐
 //! │ 3 分前  README を直して…              [直して送り直す] │  ← 渡した入力
 //! │ [止めるだけ（送り直さない）]                       [閉じる] │
 //! └──────────────────────────────────────────────┘
-//! ┌ 入力欄 ───────────────────────────────────────┐✎ 訂正
-//! │ Main session に話しかける                              │➤ 送信
+//! （案内）                                          [skill] [訂正] [送信]
+//! ┌ 入力欄 ───────────────────────────────────────┐
+//! │ Main session に話しかける                                    │
 //! └──────────────────────────────────────────────┘
 //! ```
 //!
@@ -22,8 +23,6 @@
 use super::*;
 use crate::correction;
 
-/// 入力欄の右端に縦に重ねるアイコンの幅（欄はこの分だけ文の右に空きを取る。欄の幅は変えない）。
-pub(super) const ICONS_W: f32 = 18.;
 /// 「訂正」の欄に並べる、渡した入力の数。
 const READ_ROWS: usize = 3;
 
@@ -50,76 +49,21 @@ impl Correcting {
     }
 }
 
-/// 入力欄に重ねる小さなアイコン（押せる。マウスを重ねると説明が出る）。
-fn icon(
-    id: &str,
-    glyph: &str,
-    tip: &str,
-    color: Rgba,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(SharedString::from(id.to_string()))
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(ICONS_W - 2.))
-        .h(px(12.))
-        .text_size(px(11.))
-        .line_height(px(12.))
-        .text_color(color)
-        .cursor_pointer()
-        .hover(|d| d.text_color(theme::accent()))
-        .child(glyph.to_string())
-        .tooltip(text_tip(tip.to_string()))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
-        .into_any_element()
-}
-
 impl BoardApp {
-    /// Main session の入力欄と、右端に縦に重ねた「訂正」「送信」のアイコン。
-    pub(super) fn main_input_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.correct_open;
+    /// 入力欄の上の行の「訂正」ボタン（「訂正」の欄を開く・閉じる。skill_pick.rs の input_bar に並べる）。
+    pub(super) fn correct_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.correct_open || self.correcting.is_some();
         div()
-            .relative()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .child(self.main_input.clone())
-            .child(
-                div()
-                    .absolute()
-                    .top(px(3.))
-                    .bottom(px(3.))
-                    .right(px(2.))
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .child(icon(
-                        "main-correct",
-                        "✎",
-                        "訂正",
-                        if open || self.correcting.is_some() {
-                            theme::accent()
-                        } else {
-                            theme::dim()
-                        },
-                        cx.listener(|this, _, _, cx| {
-                            this.correct_open = !this.correct_open;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(icon(
-                        "main-send",
-                        "➤",
-                        "送信",
-                        theme::dim(),
-                        cx.listener(|this, _, _, cx| {
-                            this.main_input.update(cx, |i, cx| i.submit_now(cx));
-                        }),
-                    )),
-            )
+            .flex_none()
+            .child(button(
+                "main-correct",
+                "訂正",
+                if on { theme::accent() } else { theme::dim() },
+                cx.listener(|this, _, _, cx| {
+                    this.correct_open = !this.correct_open;
+                    cx.notify();
+                }),
+            ))
             .into_any_element()
     }
 
@@ -134,7 +78,7 @@ impl BoardApp {
         stop::should_send_esc(state)
     }
 
-    /// 「訂正」の欄（入力欄の ✎ で開く）。渡した入力を選んで直す・ただ止める。
+    /// 「訂正」の欄（入力欄の上の「訂正」で開く）。渡した入力を選んで直す・ただ止める。
     pub(super) fn correct_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.correct_open {
             return None;

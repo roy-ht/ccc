@@ -139,7 +139,47 @@ pub fn tag(project: &str) -> String {
     format!("{TAG_HEAD}{project}]")
 }
 
-/// 入力の頭の札の Project の名前（`[ccc]` の後ろ・貼り付けの包みの中も見る）。札が無ければ None。
+/// 文の先頭のスラッシュコマンド（`/名前` か `/plugin:名前` と、その後ろの空白まで）の長さ。無ければ None。
+/// claude は先頭の `/名前` だけを skill・コマンドとして呼ぶので、札はこの後ろに置く（Epic #272）。
+pub fn slash_head(text: &str) -> Option<usize> {
+    let rest = text.strip_prefix('/')?;
+    let n = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')))
+        .unwrap_or(rest.len());
+    if n == 0 {
+        return None;
+    }
+    let after = &rest[n..];
+    if !(after.is_empty() || after.starts_with(char::is_whitespace)) {
+        return None; // `/usr/bin` などのパス
+    }
+    let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+    Some(1 + n + spaces)
+}
+
+/// 送る文の頭に `head` を付ける。先頭がスラッシュコマンドならその後ろに付ける（`/名前 {head} 本文`）。
+/// claude は先頭の `/名前` だけを skill・コマンドとして呼ぶため（Epic #272）。`head` の後ろの空白は呼び出し側で決める。
+pub fn prefix_after_slash(head: &str, text: &str) -> String {
+    match slash_head(text) {
+        Some(n) => {
+            let cmd = text[..n].trim_end();
+            format!("{cmd} {head}{}", &text[n..])
+        }
+        None => format!("{head}{text}"),
+    }
+}
+
+/// 送る文に札を付ける。ふつうは頭に、先頭がスラッシュコマンドならその後ろに付ける（`/名前 [Project: web] 本文`）。
+pub fn with_tag(project: &str, text: &str) -> String {
+    let s = prefix_after_slash(&format!("{} ", tag(project)), text);
+    if s.ends_with(' ') {
+        s.trim_end().to_string()
+    } else {
+        s
+    }
+}
+
+/// 入力の頭の札の Project の名前（`[ccc]` の後ろ・貼り付けの包みの中・先頭のスラッシュコマンドの後ろも見る）。札が無ければ None。
 pub fn input_tag(text: &str) -> Option<&str> {
     let (_, name, _) = split_tag(text)?;
     Some(name)
@@ -161,6 +201,12 @@ fn split_tag(text: &str) -> Option<(&str, &str, &str)> {
     if body[start..].starts_with("[ccc]") {
         let after = &body[start + "[ccc]".len()..];
         start = body.len() - after.trim_start().len();
+    }
+    // 先頭のスラッシュコマンドの後ろの札（`/名前 [Project: web] 本文`。with_tag）
+    if !body[start..].starts_with(TAG_HEAD)
+        && let Some(n) = slash_head(&body[start..])
+    {
+        start += n;
     }
     let rest = body[start..].strip_prefix(TAG_HEAD)?;
     let end = rest.find(']')?;
@@ -530,6 +576,62 @@ mod tests {
     }
 
     #[test]
+    fn tags_go_after_a_leading_slash_command() {
+        assert_eq!(slash_head("/deck 資料"), Some("/deck ".len()));
+        assert_eq!(slash_head("/acme-docs:deck"), Some("/acme-docs:deck".len()));
+        assert_eq!(slash_head("/usr/bin を見て"), None);
+        assert_eq!(slash_head("/ 空"), None);
+        assert_eq!(slash_head("資料 /deck"), None);
+        assert_eq!(
+            with_tag("web", "資料を作って"),
+            "[Project: web] 資料を作って"
+        );
+        assert_eq!(
+            with_tag("web", "/deck 資料を作って"),
+            "/deck [Project: web] 資料を作って"
+        );
+        assert_eq!(with_tag("web", "/deck"), "/deck [Project: web]");
+        assert_eq!(
+            prefix_after_slash("（Task 3.1 について）", "/deck 直して"),
+            "/deck （Task 3.1 について）直して"
+        );
+        assert_eq!(
+            prefix_after_slash("（Task 3.1 について）", "直して"),
+            "（Task 3.1 について）直して"
+        );
+        // 付けた札は読み直せる（会話の絞り込みで正しい Project に出る）
+        for t in [
+            "資料を作って",
+            "/deck 資料を作って",
+            "/acme-docs:deck\n資料",
+        ] {
+            let s = with_tag("web", t);
+            assert_eq!(input_tag(&s), Some("web"), "{s}");
+        }
+    }
+
+    #[test]
+    fn slash_command_inputs_keep_their_project_turn() {
+        let msgs = vec![
+            msg(
+                1,
+                ChatRole::Human,
+                "/deck [Project: web] 資料を作って",
+                None,
+            ),
+            msg(2, ChatRole::Assistant, "作ります", None),
+        ];
+        let got = message_topics(&msgs, None, &|_| None);
+        for id in [1, 2] {
+            assert_eq!(
+                got.get(&id).and_then(|r| r.project.as_deref()),
+                Some("web"),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn tags_are_read_and_stripped() {
         assert_eq!(tag("web"), "[Project: web]");
         assert_eq!(input_tag("[Project: web] こんにちは"), Some("web"));
@@ -544,6 +646,15 @@ mod tests {
         assert_eq!(strip_tag("[Project: web] こんにちは"), "こんにちは");
         assert_eq!(strip_tag("[ccc] [Project: web] 知らせ"), "[ccc] 知らせ");
         assert_eq!(strip_tag("そのまま"), "そのまま");
+        // 先頭のスラッシュコマンドの後ろの札（skill ボタンで入れた `/名前`。Epic #272）
+        assert_eq!(input_tag("/deck [Project: web] 資料を作って"), Some("web"));
+        assert_eq!(input_tag("/acme-docs:deck [Project: web]"), Some("web"));
+        assert_eq!(
+            strip_tag("/deck [Project: web] 資料を作って"),
+            "/deck 資料を作って"
+        );
+        assert_eq!(input_tag("/usr/bin [Project: web] x"), None);
+        assert_eq!(input_tag("/deck 資料 [Project: web]"), None);
         assert_eq!(
             thread_post(
                 "mcp__ccc2__thread_post",

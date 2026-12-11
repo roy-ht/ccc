@@ -93,11 +93,8 @@ mod key_tests {
             key_hint_for(false, false, Some("追加")).as_deref(),
             Some("↩ 追加")
         );
-        // 複数行の欄: Shift+Enter で確定・Enter で改行
-        assert_eq!(
-            key_hint_for(true, false, Some("送信")).as_deref(),
-            Some("⇧↩ 送信・↩ 改行")
-        );
+        // 複数行の欄（Shift+Enter で確定・Enter で改行）: 欄の幅を食うので出さない
+        assert_eq!(key_hint_for(true, false, Some("送信")), None);
         // 確定しない欄（動詞を付けない）は出さない
         assert_eq!(key_hint_for(true, false, None), None);
         // 1 行で Shift+Enter だけの欄
@@ -155,14 +152,14 @@ pub struct TextInput {
     keep_after_submit: bool,
     /// 1 行の欄でも Enter では送らず、Shift+Enter だけで送る（書きかけで送ってしまわないため）
     shift_enter_only: bool,
+    /// 確定のキーで何もしない（受け取る側がいない欄。フォームの自由欄など。送ったことにして文を消さないため）
+    no_submit: bool,
     /// `max_height_frac` から求めた、今のウィンドウでの上限の行数（描くたびに求め直す）
     window_rows: Option<usize>,
     /// 前回描いたときに見えていた行数（窓が小さくなって欄が縮んだら、カーソルが見えるように送り直す）
     last_visible: usize,
-    /// 選んでいるときに右下に出す、確定のキーの案内の動詞（「送信」「保存」など）。付けたときだけ出す
+    /// 選んでいるときに右下に出す、確定のキーの案内の動詞（「送信」「保存」など）。付けた 1 行の欄だけに出す
     submit_label: Option<SharedString>,
-    /// 右端に重ねる部品のための空き（`pad_right`）
-    pad_right: Option<Pixels>,
 }
 
 struct LaidLine {
@@ -176,11 +173,12 @@ const MASK: char = '•';
 
 /// 確定のキーの案内の文（`TextInput::key_hint` の中身。テストのため分けてある）。
 fn key_hint_for(multiline: bool, shift_only: bool, label: Option<&str>) -> Option<String> {
-    let shift = multiline || shift_only;
+    // 複数行の欄（Shift+Enter で確定・Enter で改行）は出さない（入力欄の幅を食うため。Epic #272）
+    if multiline {
+        return None;
+    }
     let verb = label?;
-    Some(if multiline {
-        format!("⇧↩ {verb}・↩ 改行")
-    } else if shift {
+    Some(if shift_only {
         format!("⇧↩ {verb}")
     } else {
         format!("↩ {verb}")
@@ -228,7 +226,7 @@ pub fn input_to<V: 'static>(
     cx.new(|cx| TextInput::new(cx, placeholder).submit_label(verb))
 }
 
-/// 複数行の入力欄で、Shift+Enter で `verb` する欄を作る（選んでいるときに「⇧↩ 追加・↩ 改行」を出す）。
+/// 複数行の入力欄で、Shift+Enter で `verb` する欄を作る（案内は出さない。`verb` は欄の約束として持つ）。
 pub fn multiline_to<V: 'static>(
     cx: &mut Context<V>,
     placeholder: impl Into<SharedString>,
@@ -265,17 +263,11 @@ impl TextInput {
             max_height_frac: None,
             keep_after_submit: false,
             shift_enter_only: false,
+            no_submit: false,
             window_rows: None,
             last_visible: 0,
             submit_label: None,
-            pad_right: None,
         }
-    }
-
-    /// 欄の右端に、ほかの部品（送信のアイコンなど）を重ねるための空き。欄の幅は変えず、文がその下に入らないようにする。
-    pub fn pad_right(mut self, w: Pixels) -> Self {
-        self.pad_right = Some(w);
-        self
     }
 
     /// 確定のキーを押したときと同じように送る（送信のアイコンなど、外から送るとき）。
@@ -283,23 +275,34 @@ impl TextInput {
         if self.marked_range.is_some() {
             return; // 変換中
         }
-        let Some(text) = edit::submitted(&self.content, self.masked) else {
+        let Some((text, clear)) = edit::submit_plan(
+            &self.content,
+            self.masked,
+            self.no_submit,
+            self.keep_after_submit,
+        ) else {
             return;
         };
         cx.emit(Submitted(text));
-        if !self.keep_after_submit {
+        if clear {
             self.clear(cx);
         }
     }
 
-    /// 確定のキーの案内に出す動詞（例: 「送信」）。1 行の欄は「↩ 送信」、複数行の欄は「⇧↩ 送信・↩ 改行」を出す。
+    /// 確定のキー（Enter・Shift+Enter）で送らない欄にする（受け取る側がいない欄）。文はそのまま残す。
+    pub fn no_submit(mut self) -> Self {
+        self.no_submit = true;
+        self
+    }
+
+    /// 確定のキーの案内に出す動詞（例: 「送信」）。1 行の欄は「↩ 送信」を出す。複数行の欄は出さない（幅を食うため）。
     pub fn submit_label(mut self, label: impl Into<SharedString>) -> Self {
         self.submit_label = Some(label.into());
         self
     }
 
-    /// 選んでいるときに出す、確定のキーの案内（決まり: 1 行の欄は Enter で確定、
-    /// 複数行の欄は Shift+Enter で確定・Enter で改行）。出さないときは `None`。
+    /// 選んでいるときに出す、確定のキーの案内（決まり: 1 行の欄は Enter で確定。
+    /// 複数行の欄は Shift+Enter で確定・Enter で改行だが、欄の幅を食うので案内は出さない）。出さないときは `None`。
     pub fn key_hint(&self) -> Option<String> {
         key_hint_for(
             self.multiline,
@@ -1140,7 +1143,6 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .px_2()
-            .when_some(self.pad_right, |d, w| d.pr(w))
             .py_1()
             .rounded_md()
             .border_1()
@@ -1361,6 +1363,20 @@ mod edit {
         (!text.is_empty()).then(|| text.to_string())
     }
 
+    /// 確定のキーを押したときに送る文と、送った後に欄を空けるか。送らない欄（`no_submit`）と空の欄は None
+    /// （受け取る側がいない欄で送ったことにして文を消すと、書いた文が消える。Epic #272 のフォームの不具合）。
+    pub fn submit_plan(
+        content: &str,
+        masked: bool,
+        no_submit: bool,
+        keep: bool,
+    ) -> Option<(String, bool)> {
+        if no_submit {
+            return None;
+        }
+        submitted(content, masked).map(|t| (t, !keep))
+    }
+
     /// 変換中の文字を `start` に置いたときの選択（`sel_utf16` は変換中の文字の中の位置。無ければ末尾）。
     pub fn marked_selection(
         start: usize,
@@ -1434,6 +1450,24 @@ mod edit {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn submit_plan_keeps_text_in_boxes_without_a_receiver() {
+            // ふつうの欄: 送って空ける
+            assert_eq!(
+                submit_plan(" 書いた文 ", false, false, false),
+                Some(("書いた文".into(), true))
+            );
+            // 送った後も残す欄
+            assert_eq!(
+                submit_plan("書いた文", false, false, true),
+                Some(("書いた文".into(), false))
+            );
+            // 受け取る側がいない欄（フォームの自由欄・text の質問）: Enter・Shift+Enter で送らず、文も消さない
+            assert_eq!(submit_plan("書いた文", false, true, false), None);
+            // 空なら送らない
+            assert_eq!(submit_plan("  ", false, false, false), None);
+        }
 
         #[test]
         fn rows_follow_window_height() {

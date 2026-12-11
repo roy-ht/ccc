@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 pub use inspect::{Contents, McpServer, inspect};
 pub use request::{PluginOp, PluginRequest, RequestState};
 pub use skills::{
-    SkillEntry, expand_skill_refs, find_skill, on_demand_plugin_dirs, on_demand_skills,
-    skill_invocation_text,
+    SkillEntry, bundled_skills, expand_skill_refs, find_skill, on_demand_plugin_dirs,
+    on_demand_skills, skill_invocation_text,
 };
 
 /// plugin の置き場所の根（`~/.ccc2/plugins`）。

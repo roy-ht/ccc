@@ -243,6 +243,14 @@ fn on_demand_skills_are_indexed_with_levels_and_targets() {
     s.set_load("acme-docs@acme-market", Load::Always);
     s.save(&acc).unwrap();
     assert!(on_demand_skills(root, &acc, Level::B).unwrap().is_empty());
+    // 束に入る plugin の skill は bundled_skills に出る（skill ボタンの一覧。Epic #272）
+    let b = bundled_skills(root, &acc, Level::B, Agent::Main).unwrap();
+    let names: Vec<String> = b.iter().map(|e| e.qualified()).collect();
+    assert_eq!(names, vec!["acme-docs:deck", "acme-docs:memo"]);
+    assert_eq!(b[0].load, Load::Always);
+    assert_eq!(b[0].version, "1.2.0");
+    assert_eq!(b[0].to, Target::Main);
+    assert_eq!(b[0].description, "スライドを 作る");
     // アカウントより高いレベルの plugin は出さない
     s.set_load("acme-docs@acme-market", Load::OnDemand);
     s.save(&acc).unwrap();
@@ -251,6 +259,12 @@ fn on_demand_skills_are_indexed_with_levels_and_targets() {
     c.save(root).unwrap();
     assert!(on_demand_skills(root, &acc, Level::B).unwrap().is_empty());
     assert_eq!(on_demand_skills(root, &acc, Level::A).unwrap().len(), 2);
+    // on-demand の plugin は束に入らないので bundled_skills には出ない
+    assert!(
+        bundled_skills(root, &acc, Level::A, Agent::Worker)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

@@ -223,15 +223,8 @@ impl BoardApp {
                                 )),
                         )
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap_1()
-                            .child(div().flex_1().min_w_0().child(self.agent_input.clone()))
-                            .child(self.skill_button(skill_pick::SkillBox::Agent, cx)),
-                    )
-                    .child(self.skill_suggest(skill_pick::SkillBox::Agent, cx)),
+                    .child(self.input_bar(skill_pick::SkillBox::Agent, None, cx))
+                    .child(self.agent_input.clone()),
             )
             .into_any_element()
     }
@@ -571,28 +564,14 @@ impl BoardApp {
                                 )),
                         )
                     })
-                    .when_some(
-                        self.ask.is_none().then(|| self.chat_send_hint()).flatten(),
-                        |d, hint| {
-                            d.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::dim())
-                                    .truncate()
-                                    .child(hint),
-                            )
-                        },
-                    )
                     .when_some(self.correcting_bar(cx), |d, b| d.child(b))
-                    .child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap_1()
-                            .child(self.main_input_box(cx))
-                            .child(self.skill_button(skill_pick::SkillBox::Main, cx)),
-                    )
-                    .child(self.skill_suggest(skill_pick::SkillBox::Main, cx)),
+                    // 案内（Project で絞り込んでいるとき）の右に「skill」「訂正」「送信」（skill_pick.rs）
+                    .child(self.input_bar(
+                        skill_pick::SkillBox::Main,
+                        self.ask.is_none().then(|| self.chat_send_hint()).flatten(),
+                        cx,
+                    ))
+                    .child(self.main_input.clone()),
             )
     }
 }

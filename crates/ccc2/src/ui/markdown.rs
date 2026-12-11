@@ -2,11 +2,14 @@
 //!
 //! 扱うもの: 見出し・箇条書き（番号・チェック付きも）・コードブロック・表・引用・区切り線、
 //! 文中の太字・斜体・打ち消し・コード・リンク（`[文字](URL)`・`<URL>`・裸の http(s) の URL）。
-//! HTML は解釈しない（タグも文字のまま見せる）。画面は文字として描くだけなので、
+//! GitHub（GFM）の拡張のうち、Alerts（`> [!NOTE]` など）・`<details>`・脚注（`[^1]`）も扱い、
+//! `<!-- … -->` は見せない（コードブロック・文中のコードの中は除く）。
+//! ほかの HTML は解釈しない（タグも文字のまま見せる）。画面は文字として描くだけなので、
 //! claude の返答にタグや script が含まれていても動くことはない。
 //!
 //! 段落の中の改行はそのまま残す（会話では改行で区切って書くことが多いため）。
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// 文字の飾り。
@@ -104,6 +107,90 @@ pub enum Block {
         rows: Vec<Vec<Rich>>,
     },
     Rule,
+    /// GitHub の Alerts（`> [!NOTE]` など）。中身は Markdown のまとまり
+    Alert {
+        kind: AlertKind,
+        body: Vec<Block>,
+    },
+    /// `<details><summary>…</summary>…</details>`。`open` は `<details open>` のとき
+    Details {
+        open: bool,
+        summary: Rich,
+        body: Vec<Block>,
+    },
+    /// 文書の末尾に並べる脚注（番号と本文。本文で初めて参照した順）
+    Footnotes(Vec<(usize, Rich)>),
+}
+
+/// GitHub の Alerts の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertKind {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl AlertKind {
+    /// `[!NOTE]` などの印（大文字・小文字は問わない。GitHub と同じ）。
+    fn parse(t: &str) -> Option<AlertKind> {
+        let name = t.trim().strip_prefix("[!")?.strip_suffix(']')?;
+        Some(match name.to_ascii_uppercase().as_str() {
+            "NOTE" => AlertKind::Note,
+            "TIP" => AlertKind::Tip,
+            "IMPORTANT" => AlertKind::Important,
+            "WARNING" => AlertKind::Warning,
+            "CAUTION" => AlertKind::Caution,
+            _ => return None,
+        })
+    }
+
+    /// 見出し（GitHub と同じ英語）。
+    pub fn title(self) -> &'static str {
+        match self {
+            AlertKind::Note => "Note",
+            AlertKind::Tip => "Tip",
+            AlertKind::Important => "Important",
+            AlertKind::Warning => "Warning",
+            AlertKind::Caution => "Caution",
+        }
+    }
+
+    /// 見出しの前の印（文字）。
+    pub fn icon(self) -> &'static str {
+        match self {
+            AlertKind::Note => "ℹ",
+            AlertKind::Tip => "💡",
+            AlertKind::Important => "❗",
+            AlertKind::Warning => "⚠",
+            AlertKind::Caution => "⛔",
+        }
+    }
+
+    /// 枠と見出しの色（GitHub の青・緑・紫・黄・赤に近い、テーマの色）。
+    pub fn color(self) -> gpui::Rgba {
+        use super::theme;
+        match self {
+            AlertKind::Note => theme::accent(),
+            AlertKind::Tip => theme::ok(),
+            AlertKind::Important => theme::violet(),
+            AlertKind::Warning => theme::warn(),
+            AlertKind::Caution => theme::danger(),
+        }
+    }
+}
+
+/// まとまりの中の `<details>` の数（入れ子も数える）。閉じて中身を描かないときに、開閉の番号をそろえるため。
+pub fn count_details(blocks: &[Block]) -> usize {
+    blocks
+        .iter()
+        .map(|b| match b {
+            Block::Details { body, .. } => 1 + count_details(body),
+            Block::Alert { body, .. } => count_details(body),
+            _ => 0,
+        })
+        .sum()
 }
 
 /// 本文をまとまり（ブロック）に分ける。
@@ -113,7 +200,26 @@ pub fn parse(src: &str) -> Vec<Block> {
 
 /// 本文をまとまりに分け、それぞれが元の文字の何行目から何行目か（0 始まり・終わりは含まない）を添える。
 pub fn parse_lines(src: &str) -> Vec<(Block, Range<usize>)> {
-    let lines: Vec<&str> = src.lines().collect();
+    // コメントを取り除いた行（行の数は変えないので、行の範囲は元の文字のまま）
+    let cleaned = strip_comments(src);
+    let lines: Vec<&str> = cleaned.iter().map(String::as_str).collect();
+    let notes = collect_notes(&lines);
+    let mut out = blocks(&lines, &notes);
+    if !notes.body.is_empty() {
+        let items = notes
+            .body
+            .iter()
+            .enumerate()
+            .map(|(k, b)| (k + 1, inline_with(b, &notes)))
+            .collect();
+        out.push((Block::Footnotes(items), notes.lines));
+    }
+    out
+}
+
+/// 行をまとまりに分ける（Alerts・`<details>` の中身にも使う）。
+fn blocks(lines: &[&str], notes: &Notes) -> Vec<(Block, Range<usize>)> {
+    let inline = |s: &str| inline_with(s, notes);
     let mut out: Vec<(Block, Range<usize>)> = vec![];
     let mut para: Vec<&str> = vec![];
     let mut para_start = 0;
@@ -158,6 +264,32 @@ pub fn parse_lines(src: &str) -> Vec<(Block, Range<usize>)> {
                 },
                 from..i,
             ));
+            continue;
+        }
+        // 脚注の定義（本文の末尾にまとめて出すので、ここでは出さない）
+        if let Some((_, _, end)) = footnote_def(lines, i) {
+            flush(&mut para, &mut out, para_start);
+            i = end;
+            continue;
+        }
+        if indent < 4
+            && let Some((open, summary, body, end)) = details_at(lines, i)
+        {
+            flush(&mut para, &mut out, para_start);
+            let summary = if summary.is_empty() {
+                "Details".to_string()
+            } else {
+                summary
+            };
+            out.push((
+                Block::Details {
+                    open,
+                    summary: inline(&summary),
+                    body: strip_ranges(blocks(&body, notes)),
+                },
+                from..end,
+            ));
+            i = end;
             continue;
         }
         if indent < 4
@@ -212,6 +344,19 @@ pub fn parse_lines(src: &str) -> Vec<(Block, Range<usize>)> {
                 q.push(r.strip_prefix(' ').unwrap_or(r));
                 i += 1;
             }
+            // 1 行目が `[!NOTE]` などだけなら Alerts（中身は Markdown として読む）
+            if q.len() > 1
+                && let Some(kind) = AlertKind::parse(q[0])
+            {
+                out.push((
+                    Block::Alert {
+                        kind,
+                        body: strip_ranges(blocks(&q[1..], notes)),
+                    },
+                    from..i,
+                ));
+                continue;
+            }
             out.push((Block::Quote(inline(&q.join("\n"))), from..i));
             continue;
         }
@@ -251,6 +396,350 @@ pub fn parse_lines(src: &str) -> Vec<(Block, Range<usize>)> {
     }
     flush(&mut para, &mut out, para_start);
     out
+}
+
+fn strip_ranges(v: Vec<(Block, Range<usize>)>) -> Vec<Block> {
+    v.into_iter().map(|(b, _)| b).collect()
+}
+
+/// 文中のコード（`` `…` ``）の範囲（閉じていない ` は文字のまま）。
+fn code_spans(line: &str) -> Vec<Range<usize>> {
+    let b = line.as_bytes();
+    let mut out = vec![];
+    let mut k = 0;
+    while k < b.len() {
+        if b[k] != b'`' {
+            k += 1;
+            continue;
+        }
+        let n = b[k..].iter().take_while(|x| **x == b'`').count();
+        let fence = &line[k..k + n];
+        let mut j = k + n;
+        let mut end = None;
+        while let Some(p) = line[j..].find(fence) {
+            let at = j + p;
+            let run = b[at..].iter().take_while(|x| **x == b'`').count();
+            if run == n {
+                end = Some(at + n);
+                break;
+            }
+            j = at + run;
+        }
+        match end {
+            Some(e) => {
+                out.push(k..e);
+                k = e;
+            }
+            None => k += n,
+        }
+    }
+    out
+}
+
+/// 文中のコードの外で、`pat` が初めて出る位置。
+fn find_outside_code(line: &str, pat: &str) -> Option<usize> {
+    let spans = code_spans(line);
+    let mut from = 0;
+    while let Some(p) = line[from..].find(pat) {
+        let at = from + p;
+        match spans.iter().find(|r| r.contains(&at)) {
+            Some(r) => from = r.end,
+            None => return Some(at),
+        }
+    }
+    None
+}
+
+/// `<!-- … -->` を取り除く（複数行も）。コードブロック・文中のコードの中は残す。
+/// 行の数は変えない（コメントだけの行は空行になり、前後の段落を分ける。GitHub と同じ）。
+/// 行の頭から始まるコメントは閉じていなければ最後まで、文の途中のものは閉じているときだけ取り除く。
+fn strip_comments(src: &str) -> Vec<String> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = Vec::with_capacity(lines.len());
+    let mut fence: Option<(char, usize)> = None;
+    let mut in_comment = false;
+    for (idx, line) in lines.iter().enumerate() {
+        if let Some((ch, n)) = fence {
+            if fence_close(line.trim_start(), ch, n) {
+                fence = None;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        let mut rest: &str = line;
+        if in_comment {
+            match rest.find("-->") {
+                Some(p) => {
+                    rest = &rest[p + 3..];
+                    in_comment = false;
+                }
+                None => {
+                    out.push(String::new());
+                    continue;
+                }
+            }
+        } else {
+            let t = line.trim_start();
+            if line.len() - t.len() < 4
+                && let Some((ch, n, _)) = fence_open(t)
+            {
+                fence = Some((ch, n));
+                out.push(line.to_string());
+                continue;
+            }
+        }
+        let mut s = String::new();
+        while let Some(p) = find_outside_code(rest, "<!--") {
+            let after = &rest[p + 4..];
+            if let Some(q) = after.find("-->") {
+                s.push_str(&rest[..p]);
+                rest = &after[q + 3..];
+                continue;
+            }
+            // この行では閉じていない
+            let head = &rest[..p];
+            let at_line_start = s.is_empty() && head.trim().is_empty() && head.len() < 4;
+            let closes_later = lines[idx + 1..]
+                .iter()
+                .take_while(|l| !l.trim().is_empty())
+                .any(|l| l.contains("-->"));
+            if at_line_start || closes_later {
+                s.push_str(head);
+                in_comment = true;
+                rest = "";
+            }
+            break;
+        }
+        s.push_str(rest);
+        out.push(s);
+    }
+    out
+}
+
+/// 脚注（名前 → 番号と、番号の順の本文）。
+#[derive(Default)]
+struct Notes {
+    /// 名前（小文字）→ 番号（1 始まり。本文で初めて参照した順）
+    num: HashMap<String, usize>,
+    /// 番号の順の本文
+    body: Vec<String>,
+    /// 定義の行の範囲（初めの定義から終わりの定義まで）
+    lines: Range<usize>,
+}
+
+/// 脚注の定義（`[^名前]: 本文`。字下げした続きの行も本文）。名前（小文字）・本文・次の行。
+fn footnote_def(lines: &[&str], i: usize) -> Option<(String, String, usize)> {
+    let line = lines[i];
+    let t = line.trim_start();
+    if line.len() - t.len() >= 4 {
+        return None;
+    }
+    let r = t.strip_prefix("[^")?;
+    let close = r.find("]:")?;
+    let label = &r[..close];
+    if label.is_empty() || label.contains(|c: char| c.is_whitespace() || c == '[' || c == ']') {
+        return None;
+    }
+    let mut body = vec![r[close + 2..].trim()];
+    let mut j = i + 1;
+    while let Some(l) = lines.get(j) {
+        let lt = l.trim_start();
+        if lt.is_empty() || lt.len() == l.len() {
+            break;
+        }
+        body.push(lt);
+        j += 1;
+    }
+    Some((label.to_lowercase(), body.join("\n"), j))
+}
+
+/// 文書の脚注を集め、本文で初めて参照した順に番号を付ける（参照の無い定義は出さない。GitHub と同じ）。
+fn collect_notes(lines: &[&str]) -> Notes {
+    // コードブロックの外の行
+    let mut outside = vec![true; lines.len()];
+    let mut fence: Option<(char, usize)> = None;
+    for (k, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        match fence {
+            Some((ch, n)) => {
+                outside[k] = false;
+                if fence_close(t, ch, n) {
+                    fence = None;
+                }
+            }
+            None => {
+                if l.len() - t.len() < 4
+                    && let Some((ch, n, _)) = fence_open(t)
+                {
+                    outside[k] = false;
+                    fence = Some((ch, n));
+                }
+            }
+        }
+    }
+    let mut defs: HashMap<String, String> = HashMap::new();
+    let mut range: Option<Range<usize>> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        if outside[i]
+            && let Some((label, body, end)) = footnote_def(lines, i)
+        {
+            defs.entry(label).or_insert(body);
+            range = Some(range.map_or(i..end, |r| r.start..end));
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    let mut notes = Notes {
+        lines: range.unwrap_or(0..0),
+        ..Notes::default()
+    };
+    if defs.is_empty() {
+        return notes;
+    }
+    for (k, l) in lines.iter().enumerate() {
+        if !outside[k] {
+            continue;
+        }
+        // 定義の行の頭の `[^名前]:` は参照ではない
+        let mut rest: &str = match footnote_def(lines, k) {
+            Some(_) => l.split_once("]:").map_or("", |(_, r)| r),
+            None => l,
+        };
+        while let Some(p) = find_outside_code(rest, "[^") {
+            let r = &rest[p + 2..];
+            let Some(end) = r.find(']') else {
+                break;
+            };
+            let label = r[..end].to_lowercase();
+            if let Some(body) = defs.get(&label)
+                && !notes.num.contains_key(&label)
+            {
+                notes.body.push(body.clone());
+                notes.num.insert(label, notes.body.len());
+            }
+            rest = &r[end..];
+        }
+    }
+    notes
+}
+
+/// `<details>` の始まりの行から、開いているか・summary・中身の行・次の行。
+/// `</details>` が無ければ最後まで（書いている途中の返答のため）。
+fn details_at<'a>(lines: &[&'a str], i: usize) -> Option<(bool, String, Vec<&'a str>, usize)> {
+    let t: &'a str = lines[i].trim_start();
+    let r = t.strip_prefix("<details")?;
+    if !(r.starts_with('>') || r.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    let gt = r.find('>')?;
+    let open = r[..gt].split_whitespace().any(|a| {
+        let a = a.to_ascii_lowercase();
+        a == "open" || a.starts_with("open=")
+    });
+    let mut cur: &'a str = r[gt + 1..].trim_start();
+    let mut j = i + 1;
+    // summary（同じ行か、次の行から）
+    if cur.is_empty()
+        && let Some(l) = lines.get(j)
+        && l.trim_start().starts_with("<summary")
+    {
+        cur = l.trim_start();
+        j += 1;
+    }
+    let mut summary = String::new();
+    if let Some(s) = cur.strip_prefix("<summary")
+        && (s.starts_with('>') || s.starts_with(char::is_whitespace))
+        && let Some(gt) = s.find('>')
+    {
+        let mut s: &'a str = &s[gt + 1..];
+        let mut parts = vec![];
+        loop {
+            if let Some(p) = s.find("</summary>") {
+                parts.push(&s[..p]);
+                cur = s[p + "</summary>".len()..].trim_start();
+                break;
+            }
+            parts.push(s);
+            match lines.get(j) {
+                Some(l) => {
+                    s = l;
+                    j += 1;
+                }
+                None => {
+                    cur = "";
+                    break;
+                }
+            }
+        }
+        summary = parts
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    // 中身（入れ子の <details> を数え、対になる </details> まで。コードブロックの中は数えない）
+    let mut body: Vec<&'a str> = vec![];
+    let mut depth = 0usize;
+    let mut fence: Option<(char, usize)> = None;
+    let mut pending = (!cur.is_empty()).then_some(cur);
+    let mut idx = j;
+    loop {
+        let line: &'a str = match pending.take() {
+            Some(c) => c,
+            None => match lines.get(idx) {
+                Some(l) => {
+                    idx += 1;
+                    l
+                }
+                None => return Some((open, summary, body, idx)),
+            },
+        };
+        let lt = line.trim_start();
+        if let Some((ch, n)) = fence {
+            if fence_close(lt, ch, n) {
+                fence = None;
+            }
+            body.push(line);
+            continue;
+        }
+        if let Some((ch, n, _)) = fence_open(lt) {
+            fence = Some((ch, n));
+            body.push(line);
+            continue;
+        }
+        let mut k = 0;
+        loop {
+            let open_at = line[k..].find("<details").map(|p| k + p).filter(|&p| {
+                line[p + "<details".len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == '>' || c.is_whitespace())
+            });
+            let close_at = line[k..].find("</details>").map(|p| k + p);
+            match (open_at, close_at) {
+                (Some(o), c) if c.is_none_or(|c| o < c) => {
+                    depth += 1;
+                    k = o + 1;
+                }
+                (_, Some(c)) => {
+                    if depth == 0 {
+                        let head = &line[..c];
+                        if !head.trim().is_empty() {
+                            body.push(head);
+                        }
+                        return Some((open, summary, body, idx));
+                    }
+                    depth -= 1;
+                    k = c + 1;
+                }
+                _ => break,
+            }
+        }
+        body.push(line);
+    }
 }
 
 /// 画像だけの行（`![代わりの文字](場所)` を空白で区切って並べたもの）なら、その代わりの文字と場所。
@@ -423,16 +912,46 @@ fn cells(l: &str) -> Vec<String> {
     out
 }
 
-/// 文中の飾りを解く。
+/// 文中の飾りを解く（脚注の無い文として。テストで使う）。
+#[cfg(test)]
 pub fn inline(src: &str) -> Rich {
+    inline_with(src, &Notes::default())
+}
+
+/// 文中の飾りを解く（脚注の参照 `[^名前]` は、定義のあるものだけ番号のリンクにする）。
+fn inline_with(src: &str, notes: &Notes) -> Rich {
     let mut r = Rich::default();
-    walk(src, Style::default(), &mut r);
+    walk(src, Style::default(), &mut r, notes);
     r
+}
+
+/// 脚注の番号の文字（上付きの数字）。
+fn superscript(n: usize) -> String {
+    n.to_string()
+        .chars()
+        .map(|c| match c {
+            '0' => '⁰',
+            '1' => '¹',
+            '2' => '²',
+            '3' => '³',
+            '4' => '⁴',
+            '5' => '⁵',
+            '6' => '⁶',
+            '7' => '⁷',
+            '8' => '⁸',
+            _ => '⁹',
+        })
+        .collect()
+}
+
+/// 脚注の参照のリンクの行き先（`#fn-1` など。Explorer は脚注の並びへ移る）。
+pub fn footnote_anchor(n: usize) -> String {
+    format!("fn-{n}")
 }
 
 const ESCAPABLE: &str = "\\`*_{}[]()#+-.!|~<>";
 
-fn walk(s: &str, st: Style, out: &mut Rich) {
+fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
     let b = s.as_bytes();
     let mut i = 0;
     let mut lit = String::new();
@@ -485,12 +1004,27 @@ fn walk(s: &str, st: Style, out: &mut Rich) {
             i += 1 + used;
             continue;
         }
+        // 脚注の参照
+        if rest.starts_with("[^")
+            && let Some(end) = rest.find(']')
+            && let Some(n) = notes.num.get(&rest[2..end].to_lowercase())
+        {
+            flush(&mut lit, out);
+            push_link(
+                out,
+                &superscript(*n),
+                &format!("#{}", footnote_anchor(*n)),
+                st,
+            );
+            i += end + 1;
+            continue;
+        }
         if c == '['
             && let Some((label, url, used)) = link_parts(rest)
         {
             flush(&mut lit, out);
             let start = out.text.len();
-            walk(label, Style { link: true, ..st }, out);
+            walk(label, Style { link: true, ..st }, out, notes);
             out.links.push((start..out.text.len(), url.to_string()));
             i += used;
             continue;
@@ -525,7 +1059,7 @@ fn walk(s: &str, st: Style, out: &mut Rich) {
             && let Some(end) = closing(s, i + delim.len(), delim)
         {
             flush(&mut lit, out);
-            walk(&s[i + delim.len()..end], add, out);
+            walk(&s[i + delim.len()..end], add, out, notes);
             i = end + delim.len();
             continue;
         }
@@ -758,6 +1292,162 @@ mod tests {
         let src = "# 見出し\n\n段落の\n続き\n\n- a\n  続き\n- b\n\n```rs\nfn x() {}\n```\n> 引用\n\n| a | b |\n|---|---|\n| 1 | 2 |";
         let r: Vec<Range<usize>> = parse_lines(src).into_iter().map(|(_, r)| r).collect();
         assert_eq!(r, vec![0..1, 2..4, 5..7, 7..8, 9..12, 12..13, 14..17]);
+    }
+
+    #[test]
+    fn gfm_alerts() {
+        let b = parse(
+            "> [!NOTE]\n> 本文の **太字**\n>\n> - 項目\n\n> [!caution]\n> 注意\n\n> [!UNKNOWN]\n> ふつうの引用\n\n> [!TIP]",
+        );
+        let Block::Alert { kind, body } = &b[0] else {
+            panic!("{:?}", b[0]);
+        };
+        assert_eq!(*kind, AlertKind::Note);
+        assert_eq!(body[0], Block::Para(inline("本文の **太字**")));
+        assert!(matches!(&body[1], Block::Item { body, .. } if body.text == "項目"));
+        assert!(matches!(
+            &b[1],
+            Block::Alert {
+                kind: AlertKind::Caution,
+                ..
+            }
+        ));
+        // 知らない種類・中身の無いものはふつうの引用
+        assert_eq!(b[2], Block::Quote(Rich::plain("[!UNKNOWN]\nふつうの引用")));
+        assert_eq!(b[3], Block::Quote(Rich::plain("[!TIP]")));
+        for (k, t) in [
+            ("NOTE", "Note"),
+            ("TIP", "Tip"),
+            ("IMPORTANT", "Important"),
+            ("WARNING", "Warning"),
+            ("CAUTION", "Caution"),
+        ] {
+            let b = parse(&format!("> [!{k}]\n> x"));
+            assert!(matches!(&b[0], Block::Alert { kind, .. } if kind.title() == t));
+        }
+    }
+
+    #[test]
+    fn gfm_details() {
+        let src = "前\n<details>\n<summary>詳しく</summary>\n\n- a\n\n```\n</details>\n```\n</details>\n後";
+        let b = parse_lines(src);
+        assert_eq!(b[0].0, Block::Para(Rich::plain("前")));
+        let Block::Details {
+            open,
+            summary,
+            body,
+        } = &b[1].0
+        else {
+            panic!("{:?}", b[1]);
+        };
+        assert!(!open);
+        assert_eq!(summary.text, "詳しく");
+        assert!(matches!(&body[0], Block::Item { body, .. } if body.text == "a"));
+        // コードブロックの中の </details> では閉じない
+        assert_eq!(
+            body[1],
+            Block::Code {
+                lang: "".into(),
+                text: "</details>".into()
+            }
+        );
+        assert_eq!(b[1].1, 1..10);
+        assert_eq!(b[2].0, Block::Para(Rich::plain("後")));
+        // 1 行に書いたもの・入れ子・open・summary の無いもの・閉じていないもの
+        let b = parse(
+            "<details open><summary>外</summary>\n<details><summary>内</summary>中</details>\n</details>\n<details>\n本文",
+        );
+        let Block::Details {
+            open: true,
+            summary,
+            body,
+        } = &b[0]
+        else {
+            panic!("{:?}", b[0]);
+        };
+        assert_eq!(summary.text, "外");
+        assert!(
+            matches!(&body[0], Block::Details { open: false, summary, body } if summary.text == "内" && body == &vec![Block::Para(Rich::plain("中"))])
+        );
+        assert!(
+            matches!(&b[1], Block::Details { summary, body, .. } if summary.text == "Details" && body == &vec![Block::Para(Rich::plain("本文"))])
+        );
+        assert_eq!(count_details(&b), 3);
+    }
+
+    #[test]
+    fn gfm_footnotes() {
+        let src = "本文[^b]と[^a]、無い[^x]。`[^a]`\n\n[^a]: 注 A\n    続き\n[^b]: 注 **B**\n[^c]: 使わない注\n\n後";
+        let b = parse_lines(src);
+        let Block::Para(r) = &b[0].0 else {
+            panic!("{:?}", b[0]);
+        };
+        // 初めて参照した順に番号を付ける。定義の無いもの・コードの中は文字のまま
+        assert_eq!(r.text, "本文¹と²、無い[^x]。[^a]");
+        assert_eq!(r.links.len(), 2);
+        assert_eq!(r.links[0].1, "#fn-1");
+        assert_eq!(&r.text[r.links[1].0.clone()], "²");
+        // 定義の行は本文に出さず、末尾にまとめる
+        assert_eq!(b[1].0, Block::Para(Rich::plain("後")));
+        let Block::Footnotes(n) = &b[2].0 else {
+            panic!("{:?}", b[2]);
+        };
+        assert_eq!(n.len(), 2);
+        assert_eq!(n[0].0, 1);
+        assert_eq!(n[0].1.text, "注 B");
+        assert_eq!(n[1].1.text, "注 A\n続き");
+        assert_eq!(b[2].1, 2..6);
+        assert_eq!(b.len(), 3);
+        // コードブロックの中の定義・参照は扱わない
+        let b = parse("```\n[^a]: x\n```\n[^a]");
+        assert_eq!(b.len(), 2);
+    }
+
+    #[test]
+    fn html_comments_are_hidden() {
+        let b = parse("a <!-- 隠す --> b\n<!--\n複数行\n-->\nc <!-- 続く\n行 --> d");
+        assert_eq!(b[0], Block::Para(Rich::plain("a  b")));
+        assert_eq!(b[1], Block::Para(Rich::plain("c \nd")));
+        assert_eq!(b.len(), 2);
+        // 行の頭から始まり閉じていないコメントは最後まで隠す
+        assert_eq!(
+            parse("前\n\n<!-- 書きかけ\n後"),
+            vec![Block::Para(Rich::plain("前"))]
+        );
+        // 文の途中で閉じていないものは文字のまま
+        assert_eq!(
+            parse("a <!-- b"),
+            vec![Block::Para(Rich::plain("a <!-- b"))]
+        );
+    }
+
+    #[test]
+    fn html_comments_in_code_stay() {
+        let b = parse("```html\n<!-- 残す -->\n```\n`<!-- これも -->` 残す");
+        assert_eq!(
+            b[0],
+            Block::Code {
+                lang: "html".into(),
+                text: "<!-- 残す -->".into()
+            }
+        );
+        let Block::Para(r) = &b[1] else {
+            panic!("{:?}", b[1]);
+        };
+        assert_eq!(r.text, "<!-- これも --> 残す");
+    }
+
+    #[test]
+    fn unknown_html_stays_as_text() {
+        let b = parse(
+            "<div align=\"center\">\n<kbd>Ctrl</kbd> <img src=x onerror=alert(1)>\n</div>\n<detailsx>x</detailsx>",
+        );
+        assert_eq!(
+            b,
+            vec![Block::Para(Rich::plain(
+                "<div align=\"center\">\n<kbd>Ctrl</kbd> <img src=x onerror=alert(1)>\n</div>\n<detailsx>x</detailsx>"
+            ))]
+        );
     }
 
     #[test]

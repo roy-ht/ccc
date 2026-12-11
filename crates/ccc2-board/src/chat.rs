@@ -468,6 +468,8 @@ fn parse_value(v: &Value) -> Vec<Entry> {
             }
         }
         let text = input_text(content);
+        // 人間が先頭に `/名前 本文` と書いて呼んだ skill は、claude が包んで記録する。人間の入力として取り込む
+        let text = command_input(text.trim()).unwrap_or(text);
         let text = text.trim();
         if text.is_empty() || is_internal(text) {
             return out;
@@ -754,6 +756,20 @@ pub fn without_reminders(text: &str) -> String {
         .join("\n\n")
 }
 
+/// スラッシュコマンドの記録（`<command-name>/deck</command-name>` と `<command-args>本文</command-args>`）のうち、
+/// 本文のあるものを、人間が打った形（`/deck 本文`）に戻す。本文の無いもの（`/clear` など）は None（取り込まない）。
+/// skill ボタンで入れた `/名前` に、Project の札と本文が続く入力を会話に出すため（Epic #272）。
+fn command_input(text: &str) -> Option<String> {
+    let between = |open: &str, close: &str| {
+        let i = text.find(open)? + open.len();
+        let j = text[i..].find(close)? + i;
+        Some(text[i..j].trim())
+    };
+    let name = between("<command-name>", "</command-name>")?;
+    let args = between("<command-args>", "</command-args>")?;
+    (name.starts_with('/') && !args.is_empty()).then(|| format!("{name} {args}"))
+}
+
 /// claude が会話に差し込む内部向けの文章（スラッシュコマンドの記録など）。
 fn is_internal(text: &str) -> bool {
     [
@@ -823,6 +839,34 @@ mod tests {
             "timestamp": "2026-11-09T01:14:31Z",
             "message": {"role": "assistant", "content": content}
         }))
+    }
+
+    #[test]
+    fn slash_command_records_with_a_body_become_human_inputs() {
+        let rec = |c: &str| {
+            let v: Value = serde_json::from_str(
+                user("u1", serde_json::json!(c), serde_json::json!({})).trim(),
+            )
+            .unwrap();
+            parse_value(&v)
+                .into_iter()
+                .map(|e| (e.role, e.text))
+                .collect::<Vec<_>>()
+        };
+        // skill ボタンで入れた `/名前` に札と本文が続く入力（Epic #272）
+        let got = rec(
+            "<command-message>deck</command-message>\n<command-name>/deck</command-name>\n<command-args>[Project: web] 資料を作って</command-args>",
+        );
+        assert_eq!(
+            got,
+            vec![(
+                ChatRole::Human,
+                "/deck [Project: web] 資料を作って".to_string()
+            )]
+        );
+        assert_eq!(crate::topic::input_tag(&got[0].1), Some("web"));
+        // 本文の無いコマンド（/clear など）は今までどおり取り込まない
+        assert!(rec("<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>").is_empty());
     }
 
     #[test]

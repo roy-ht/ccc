@@ -7,7 +7,7 @@ ccc2 が管理するアカウントの profile（`~/.ccc2/accounts/<ID>/profile/
 
 | 決めること | 決まったこと・推し | 状態 |
 |---|---|---|
-| D1 常用しない skill の呼び方 | ccc2 の入力欄の「/skill:名前」と、入力欄のそばの「skill」ボタン（同じ選び方の画面を開く）。ccc2 が「読み先」を入力に差し込む | 決まり（F270） |
+| D1 常用しない skill の呼び方 | ccc2 の入力欄の上の「skill」ボタン（今呼び出せる skill すべての一覧。Epic #272 で「/skill:」の候補の表示は外した）。呼んだときだけの skill は ccc2 が「読み先」を入力に差し込む。送る文の「/skill:名前」の置き換えは残す | 決まり（F270・Epic #272） |
 | D2 skill の置き場所 | 自作の skill は claude-plugins の plugin にする。profile/skills/ は移した後に空にする | 決まり（F270） |
 | D3 plugin ごとの読み込み方 | 設定画面で plugin ごとに選ぶ。新しく入れたときの既定は、skill だけの plugin は「呼んだときだけ」、hooks・MCP・command・agent のある plugin と今入っている plugin は「常に読み込む」（5.2） | 決まり（F271） |
 | D4 CLAUDE.md・rules | **管理の画面は決まりごとに 1 つにまとめる**。渡す先に「すべて（サブエージェントにも）」を足し、その印の決まりごとだけ ccc2 が `claude/rules/` に書き出す（3 章）。CLAUDE.md・rules を直接編集する画面は作らない。禁止は settings.json の deny にも寄せる | 決まり（F271） |
@@ -172,9 +172,30 @@ C は D・E の補い（plugin に hooks があり「呼んだときだけ」に
 
 ### 4.3 D・E の動き
 
-1. 人間が入力欄（Main の欄・Epic Agent の欄・Epic を作る欄）で「/skill:」と打つか、「skill」ボタンを押す
-2. 候補を出す: このアカウントで「呼んだときだけ」の skill（名前・plugin・バージョン・説明の頭）。打つたびに絞る（`ui/plugin_search.rs` と同じ並び）
-3. 選ぶと、入力欄の「/skill:名前」を次の文に置き換える（送る前に人間が見られる）:
+（Epic #272 で改めた。人間の判断: 「/skill:」と打ったときの候補の表示は要らない。「skill」ボタンは、今呼び出せる skill すべての一覧にする）
+
+1. 人間が入力欄の上の行の「skill」ボタンを押す（Main の欄・Epic Agent の欄・「担当の Epic Agent に指示」の欄。ボタンは「〜の話題として送信します」の案内の右、「訂正」「送信」と並ぶ）
+2. 一覧を出す: その欄から渡る先（Main／Epic Agent）で今呼び出せる skill。並びは profile → 束に入る plugin → 呼んだときだけ の順
+   - profile/skills の skill（「出さない」は除く）
+   - plugin の skill（常に読み込む・名前だけ。束を作るときと同じ選び `bundle::pick`）
+   - plugin の skill（呼んだときだけ）
+3. 選ぶと、入力欄に次の形を入れる（送る前に人間が見られる）:
+
+   | 種類 | Main・Epic Agent の欄 | 「担当の Epic Agent に指示」の欄 |
+   |---|---|---|
+   | profile（説明も出す・名前だけ） | 先頭に `/名前 `（先頭に別の `/名前` があれば入れ替える） | 末尾に「skill `名前` を使う。」 |
+   | profile（人間の /名前 だけ） | 先頭に `/名前 ` | 一覧に出さない（モデルからは呼べないため） |
+   | plugin（常に読み込む・名前だけ） | 先頭に `/plugin:名前 ` | 末尾に「skill `plugin:名前` を使う。」 |
+   | plugin（呼んだときだけ） | 末尾に SKILL.md の読み先の文（下） | 同じ |
+
+   claude の `/名前` は文の先頭にあるときだけ skill として呼ばれる。「担当の Epic Agent に指示」の欄は送る文の頭に
+   「[ccc] 人間からの指示: 」が付くので、文で頼む（モデルが Skill ツールで呼ぶ）。
+   Main の欄で Project を絞り込んでいるときの札 `[Project: web]`、Epic Agent の欄で Task を選んでいるときの「（Task … について）」は、
+   先頭の `/名前` の後ろに付けて送る（`/名前 [Project: web] 本文`。`ccc2_board::topic::with_tag`・`prefix_after_slash`）。
+   会話の取り込みは、claude が記録したスラッシュコマンド（`<command-name>`・`<command-args>`）のうち本文のあるものを
+   人間の入力 `/名前 本文` として取り込み、札はコマンドの後ろも見る（会話の絞り込みが正しい Project に出す）。
+
+   呼んだときだけの skill の読み先の文:
 
    ```text
    [skill pptx（anthropic-skills 1.2.0）] 手順は /Users/<you>/.ccc2/plugins/imported/<marketplace>/<plugin>/<バージョン>/skills/pptx/SKILL.md 。
@@ -182,11 +203,11 @@ C は D・E の補い（plugin に hooks があり「呼んだときだけ」に
    ```
 
    本文を丸ごと差し込む案もあるが、長い skill（数 KB〜十数 KB）が会話の画面と記録に残るので、読み先を渡すほうを推す
-4. Epic Agent へ:
-   - 人間が Epic Agent の入力欄で使う: 同じ
+4. 「/skill:名前」の置き換え（候補の表示は無いが、仕組みは残す）:
+   - 入力欄から送る文に「/skill:名前」が残っていれば、呼んだときだけの skill の読み先の文に置き換える
    - Main の入力欄で「Epic を作って。/skill:pptx を使う」のように書く: 置き換えた文が Main に届き、Main は `epic_create`・`epic_instruct` の文にそのまま写す
    - Main が「/skill:pptx」の形のまま `epic_instruct` などに書いたとき: ccc2 が Epic Agent に渡す前に同じ文に置き換える（Main は skill の一覧を知らなくてよい）
-5. 送られなかった名前（候補に無い名前）は置き換えず、画面に「見つかりません」と出す
+5. 置き換えられなかった名前（呼んだときだけの skill に無い名前）は置き換えず、画面に「見つかりません」と出す
 
 TUI の画面に直接打つと ccc2 は置き換えられない（claude が「Unknown command」と返す）。案内に書く。
 
@@ -310,6 +331,14 @@ python3 -I scripts/skill-trial/mcp_trial.py ~/.local/share/claude/versions/<バ�
 
 - アカウントごとの決まりごと（a<n>）にも渡す先（Main／すべて）を足した（F272。board.db の版 34。前からあるものは Main）。「すべて」は共通の「すべて」と合わせて、そのアカウントの `claude/rules/ccc2-rules.md` に書き出す。設定画面・Main の rules の道具（`target: main|all`）・「profile の CLAUDE.md・rules を決まりごとに移す」欄で選べる
 - アカウントの「すべて」を直したとき、起動中の Main には知らせるが、起動中の Epic Agent には知らせない（次に起動するときから効く）
-- 「/skill:」の候補は、入力欄の末尾が `/skill:<途中の名前>` のときに欄の下へ出す（↑↓ の選び方は無く、押して選ぶ）
+- （Epic #272 で外した）「/skill:」の候補を入力欄の下に出す表示。今は「skill」ボタンの一覧だけ（4.3）
 - 同じ skill の名前が 2 つの plugin にあるときは `plugin:skill` の形で選ぶ（名前だけでは置き換えない）
 - 本物の claude で、差し込んだ文から SKILL.md を読んで従うことは、まだ確かめていない（ccc2 を作り直した後に人間が試す）
+
+### Epic #272 の改め
+
+| 中身 | 場所 |
+|---|---|
+| 「/skill:」の候補の表示を外し、「skill」ボタンを今呼び出せる skill すべての一覧にした（4.3 の表の形で入れる） | `ui/app/skill_pick.rs`・`ccc2-board/src/plugins/skills.rs`（`bundled_skills`）・`skills.rs`（`invocable`） |
+| 「skill」「訂正」「送信」を入力欄の上の行（案内の右）に並べ、入力欄を横幅いっぱいにした | `skill_pick.rs` の `input_bar`・`correct.rs` |
+| 先頭の `/名前` の後ろに札・「（Task … について）」を付ける。スラッシュコマンドの記録を人間の入力として取り込む | `ccc2-board/src/topic.rs`・`chat.rs` |

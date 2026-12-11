@@ -1,4 +1,5 @@
-//! 呼んだときだけ使う skill（`load` が `on-demand` の plugin の skill。docs/ccc2-profile-skills-design.md 4.3・4.4）。
+//! 呼んだときだけ使う skill（`load` が `on-demand` の plugin の skill。docs/ccc2-profile-skills-design.md 4.3・4.4）と、
+//! 束に入る plugin の skill の一覧（入力欄の「skill」ボタンの一覧。Epic #272）。
 //!
 //! - 索引: アカウントで `on-demand` の plugin の skill の一覧。本体は登録一覧の本体（`~/.ccc2/plugins/imported/...`）を指す。写しは作らない
 //! - 差し込む文: 「/skill:名前」を、SKILL.md の読み先を書いた 1〜2 行の文に置き換える（入力欄・Epic Agent へ渡す文）
@@ -6,7 +7,7 @@
 
 use super::bundle::enabled_by_claude;
 use super::inspect::manifest;
-use super::{Catalog, CatalogEntry, Load, Selection, Target, Usable, Use, usable};
+use super::{Agent, Catalog, CatalogEntry, Load, Selection, Target, Usable, Use, usable};
 use crate::Level;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,8 @@ pub struct SkillEntry {
     pub description: String,
     /// 出す先（どの入力欄の候補に出すか）
     pub to: Target,
+    /// plugin の読み込み方（`on-demand` は「/skill:」の置き換えで、ほかは claude の `/plugin:名前` で呼ぶ）
+    pub load: Load,
 }
 
 impl SkillEntry {
@@ -89,36 +92,85 @@ pub fn on_demand_skills(
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| e.name.clone());
-        let Ok(rd) = std::fs::read_dir(e.path.join("skills")) else {
-            continue;
-        };
-        let mut dirs: Vec<PathBuf> = rd
-            .flatten()
-            .map(|x| x.path())
-            .filter(|p| p.join("SKILL.md").is_file())
-            .filter(|p| {
-                !p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
-            })
-            .collect();
-        dirs.sort();
-        for d in dirs {
+        out.extend(skills_in(
+            &e.path,
+            &plugin,
+            &e.key(),
+            &e.version,
+            u.to,
+            Load::OnDemand,
+        ));
+    }
+    Ok(out)
+}
+
+/// エージェントの種類 `agent` の束に入る（常に読み込む・名前だけ）plugin の skill の一覧（束の順、plugin の中は名前の順）。
+/// どの plugin が入るかは束を作るときと同じ（`bundle::pick`）。claude の `/plugin名:skill名` で呼べる。
+pub fn bundled_skills(
+    root: &Path,
+    account_dir: &Path,
+    level: Level,
+    agent: Agent,
+) -> Result<Vec<SkillEntry>, String> {
+    let (picked, _) = super::bundle::pick(root, account_dir, level, agent)?;
+    let to = match agent {
+        Agent::Main => Target::Main,
+        Agent::Worker => Target::Worker,
+    };
+    Ok(picked
+        .iter()
+        .filter(|p| p.load != Load::OnDemand)
+        .flat_map(|p| {
+            let version = p
+                .rel
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            skills_in(&p.path, &p.name, &p.id, &version, to, p.load)
+        })
+        .collect())
+}
+
+/// plugin の本体 `path` の skills/ の下の skill（名前の順。SKILL.md の無いもの・`.` で始まるものは除く）。
+fn skills_in(
+    path: &Path,
+    plugin: &str,
+    plugin_id: &str,
+    version: &str,
+    to: Target,
+    load: Load,
+) -> Vec<SkillEntry> {
+    let Ok(rd) = std::fs::read_dir(path.join("skills")) else {
+        return vec![];
+    };
+    let mut dirs: Vec<PathBuf> = rd
+        .flatten()
+        .map(|x| x.path())
+        .filter(|p| p.join("SKILL.md").is_file())
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
+        .collect();
+    dirs.sort();
+    dirs.into_iter()
+        .map(|d| {
             let md = std::fs::read_to_string(d.join("SKILL.md")).unwrap_or_default();
-            out.push(SkillEntry {
+            SkillEntry {
                 name: d
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default(),
-                plugin: plugin.clone(),
-                plugin_id: e.key(),
-                version: e.version.clone(),
+                plugin: plugin.to_string(),
+                plugin_id: plugin_id.to_string(),
+                version: version.to_string(),
                 dir: d,
                 description: frontmatter_description(&md).unwrap_or_default(),
-                to: u.to,
-            });
-        }
-    }
-    Ok(out)
+                to,
+                load,
+            }
+        })
+        .collect()
 }
 
 /// 「/skill:名前」を置き換える文（設計 4.3 の 3）。
@@ -346,6 +398,7 @@ mod tests {
             )),
             description: String::new(),
             to: Target::Both,
+            load: Load::OnDemand,
         }
     }
 

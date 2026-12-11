@@ -6,7 +6,7 @@ Project ごとに、その Project で起動する Epic Agent にだけ渡す指
 ## 1. 書く・直す
 
 - 一覧の「＋ Project」（作るとき）か、Project の「編集」（あとから）の欄の **追加の指示** に書いて「作る」「保存」を押す
-  （欄の中は Enter で改行・Shift+Enter で保存。欄を選ぶと右下に「⇧↩ 保存・↩ 改行」と出る）
+  （欄の中は Enter で改行・Shift+Enter で保存）
 - 保存の場所は Task Board（`~/.ccc2/accounts/<ID>/board.db`）の `projects.instructions`。ほかの Project の設定と同じ所
 - 前後の空白は除いて保存する。空にすると何も渡さない。上限は 20,000 文字（毎回の起動で役割の説明に入るので）
 - Main session からは書けない（人間が画面で書く）
