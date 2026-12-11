@@ -742,6 +742,60 @@ fn details_at<'a>(lines: &[&'a str], i: usize) -> Option<(bool, String, Vec<&'a 
     }
 }
 
+/// 文書の頭の frontmatter（1 行目が `---`、`---` か `...` の行で閉じる YAML）の「キー・値」と、それが占める行の数。
+/// 上の段の `キー: 値` だけを項目にし、字下げした行・`- ` の行（入れ子・並び）は前の項目の値に改行で足す。
+/// 閉じていない・`キー:` の形でない行がある（区切り線と段落かもしれない）ときは None。
+/// 会話の本文には使わない（Explorer のプレビューだけ。`parse` は frontmatter を区切り線と段落のまま扱う）。
+pub fn frontmatter(src: &str) -> Option<(Vec<(String, String)>, usize)> {
+    let mut lines = src.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    let mut items: Vec<(String, String)> = vec![];
+    for (i, l) in lines.enumerate() {
+        let t = l.trim_end();
+        if t == "---" || t == "..." {
+            return Some((items, i + 2));
+        }
+        if t.trim().is_empty() || t.trim_start().starts_with('#') {
+            continue;
+        }
+        let top = !t.starts_with([' ', '\t']) && !t.starts_with("- ") && t != "-";
+        if top {
+            let (k, v) = t.split_once(':')?;
+            let k = k.trim();
+            if k.is_empty() {
+                return None;
+            }
+            let v = v.trim();
+            // 複数行の値の印（`|`・`>`）は見せない
+            let v = if matches!(v, "|" | ">" | "|-" | ">-") {
+                ""
+            } else {
+                v
+            };
+            items.push((unquote(k).to_string(), unquote(v).to_string()));
+        } else {
+            let (_, v) = items.last_mut()?;
+            if !v.is_empty() {
+                v.push('\n');
+            }
+            v.push_str(t.trim());
+        }
+    }
+    None
+}
+
+/// YAML の `"…"`・`'…'` を外す。
+fn unquote(s: &str) -> &str {
+    for q in ['"', '\''] {
+        if let Some(r) = s.strip_prefix(q).and_then(|r| r.strip_suffix(q)) {
+            return r;
+        }
+    }
+    s
+}
+
 /// 画像だけの行（`![代わりの文字](場所)` を空白で区切って並べたもの）なら、その代わりの文字と場所。
 pub fn images_only(line: &str) -> Option<Vec<(String, String)>> {
     let mut rest = line.trim();
@@ -1468,5 +1522,28 @@ mod tests {
         );
         assert_eq!(images_only("文 ![a](b.png)"), None);
         assert_eq!(images_only("[![a](b.png)](c)"), None);
+    }
+
+    #[test]
+    fn frontmatter_items() {
+        let src = "---\ntitle: \"架空の文書\"\ntags:\n  - a\n  - b\n# コメント\n\ndate: 2026-01-01\n---\n# 本文\n";
+        let (items, n) = frontmatter(src).unwrap();
+        assert_eq!(n, 9);
+        assert_eq!(
+            items,
+            vec![
+                ("title".to_string(), "架空の文書".to_string()),
+                ("tags".to_string(), "- a\n- b".to_string()),
+                ("date".to_string(), "2026-01-01".to_string()),
+            ]
+        );
+        // 閉じていない・キーの形でない・頭でないものは frontmatter にしない
+        assert_eq!(frontmatter("---\ntitle: a\n"), None);
+        assert_eq!(frontmatter("---\nただの段落\n---\n"), None);
+        assert_eq!(frontmatter("# 見出し\n---\na: b\n---\n"), None);
+        // 空の frontmatter
+        assert_eq!(frontmatter("---\n---\n本文"), Some((vec![], 2)));
+        // 会話の解析（parse）は今までどおり区切り線と段落
+        assert_eq!(parse("---\na: b\n---\n")[0], Block::Rule);
     }
 }

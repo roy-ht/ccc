@@ -65,7 +65,19 @@ pub(super) fn resolve_local(root: &Path, doc: &Path, link: &str) -> Option<PathB
 /// `<svg>` は図にする）。
 pub(super) fn build_doc(src: &str, path: &Path, root: &Path) -> Vec<(DocItem, Range<usize>)> {
     let lines: Vec<&str> = src.lines().collect();
-    let blocks = markdown::parse_lines(src);
+    let mut out = vec![];
+    // 頭の frontmatter は 1 つのまとまりにし、その行は空にしてから解析する（行の番号は変えない）
+    let blocks = match markdown::frontmatter(src) {
+        Some((items, n)) => {
+            out.push((DocItem::Frontmatter(items), 0..n));
+            let rest: Vec<&str> = (0..n)
+                .map(|_| "")
+                .chain(lines[n..].iter().copied())
+                .collect();
+            markdown::parse_lines(&rest.join("\n"))
+        }
+        None => markdown::parse_lines(src),
+    };
     let closes = |r: &Range<usize>| {
         lines
             .get(r.clone())
@@ -73,7 +85,6 @@ pub(super) fn build_doc(src: &str, path: &Path, root: &Path) -> Vec<(DocItem, Ra
             .iter()
             .any(|l| l.contains("</svg>"))
     };
-    let mut out = vec![];
     let mut i = 0;
     while i < blocks.len() {
         let (b, r) = &blocks[i];

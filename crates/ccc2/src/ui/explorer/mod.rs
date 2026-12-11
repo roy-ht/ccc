@@ -199,6 +199,8 @@ enum DocItem {
     Mermaid(Block),
     /// 文書に直接書いた `<svg>…</svg>`（元の文字）
     Svg(String),
+    /// 文書の頭の frontmatter（キーと値。既定は閉じた折りたたみ）
+    Frontmatter(Vec<(String, String)>),
 }
 
 enum MenuKind {
@@ -231,6 +233,8 @@ pub struct Explorer {
     following: bool,
     /// プレビューで開閉を切り替えた `<details>`（まとまりの番号と、その中の何番目か。ファイルを読むと空にする）
     toggled_details: Vec<(usize, usize)>,
+    /// プレビューで frontmatter を開いているか（既定は閉じる。ファイルを読むと閉じる）
+    frontmatter_open: bool,
 }
 
 impl Explorer {
@@ -255,6 +259,7 @@ impl Explorer {
             pending_anchor: None,
             following: false,
             toggled_details: vec![],
+            frontmatter_open: false,
         };
         e.rebuild();
         e
@@ -280,6 +285,7 @@ impl Explorer {
         self.content = Content::Empty;
         self.doc.clear();
         self.toggled_details.clear();
+        self.frontmatter_open = false;
         self.note = None;
         self.sel.clear();
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -761,6 +767,13 @@ impl Explorer {
                 self.menu = Some((MenuKind::Content, gpui::point(px(520.), px(200.))));
             }
             "link" => self.follow(rest, cx),
+            // frontmatter の開閉
+            "frontmatter" => self.frontmatter_open = !self.frontmatter_open,
+            // scroll <px>: プレビューを上から px だけ下へ送る
+            "scroll" => {
+                let y: f32 = rest.parse().unwrap_or(0.);
+                self.scroll.set_offset(gpui::point(px(0.), px(-y)));
+            }
             "quote" => {
                 let d = if rest == "main" {
                     Some(Dest::Main)
@@ -920,6 +933,9 @@ impl Explorer {
                         row.into_any_element()
                     }
                     DocItem::Block(b) => block_view(&mut view(), b),
+                    DocItem::Frontmatter(items) => {
+                        frontmatter_view(&mut view(), items, self.frontmatter_open)
+                    }
                     DocItem::Mermaid(b) => {
                         let Block::Code { text, .. } = b else {
                             unreachable!()
@@ -955,7 +971,14 @@ impl Explorer {
                         ),
                     },
                 };
-                div().pb_2().child(el).into_any_element()
+                // 続く箇条書きの項目の間は詰める（ほかのまとまりの間は空ける）
+                let item = |i: usize| {
+                    matches!(self.doc.get(i), Some((DocItem::Block(Block::Item { .. }), _)))
+                };
+                div()
+                    .map(|d| if item(bi) && item(bi + 1) { d.pb(px(4.)) } else { d.pb_3() })
+                    .child(el)
+                    .into_any_element()
             })
             .collect()
     }
@@ -1221,24 +1244,166 @@ fn blocks_view(v: &mut View, body: &[Block]) -> gpui::Div {
     col
 }
 
+/// テーマの色に透明度を付ける（色の値は theme から取る）。
+fn tint(c: gpui::Rgba, a: f32) -> gpui::Rgba {
+    gpui::Rgba { a, ..c }
+}
+
+/// プレビューの本文のフォント（Mac はヒラギノ角ゴシック、無ければ Noto Sans JP、どちらも無ければ OS の既定）。
+fn doc_font(cx: &App) -> SharedString {
+    static FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let names = cx.text_system().all_font_names();
+        DOC_FONTS
+            .iter()
+            .copied()
+            .find(|f| names.iter().any(|n| n == f))
+            .unwrap_or(".SystemUIFont")
+    })
+    .to_string()
+    .into()
+}
+
+/// 本文のフォントの候補（先にあるものほど優先）。
+const DOC_FONTS: &[&str] = &["Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP"];
+
+/// 本文の文字の大きさと行の高さ（px）。
+const DOC_TEXT: (f32, f32) = (15., 26.);
+/// コードの文字の大きさと行の高さ（px）。
+const DOC_CODE: (f32, f32) = (13., 20.);
+
+/// 見出しの文字の大きさ（px）と、上の余白（px）。
+fn heading_size(level: u8) -> (f32, f32) {
+    match level {
+        1 => (28., 8.),
+        2 => (22., 20.),
+        3 => (18., 14.),
+        4 => (16., 10.),
+        _ => (15., 8.),
+    }
+}
+
+/// 表（見出しの行と中身の行）。列の幅は中身に合わせて詰め、左に寄せる。広い中身のときだけ横幅まで広げて折り返す。
+fn table_view(v: &mut View, aligns: &[Align], header: &[Rich], rows: &[Vec<Rich>]) -> AnyElement {
+    let sel = v.sel;
+    let n = std::iter::once(header.len())
+        .chain(rows.iter().map(Vec::len))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let line = theme::border();
+    let mut g = div()
+        .grid()
+        .grid_cols_max_content(n as u16)
+        .min_w_0()
+        .max_w_full()
+        .border_1()
+        .border_color(line)
+        .rounded_lg()
+        .overflow_hidden();
+    for (ri, row) in std::iter::once(header)
+        .chain(rows.iter().map(Vec::as_slice))
+        .enumerate()
+    {
+        for ci in 0..n {
+            let align = aligns.get(ci).copied().unwrap_or(Align::Left);
+            let mut cell = div()
+                .min_w_0()
+                .px_3()
+                .py(px(5.))
+                .when(ri > 0, |d| d.border_t_1().border_color(line))
+                .text_align(match align {
+                    Align::Left => gpui::TextAlign::Left,
+                    Align::Center => gpui::TextAlign::Center,
+                    Align::Right => gpui::TextAlign::Right,
+                });
+            cell = if ri == 0 {
+                cell.font_weight(FontWeight::BOLD).bg(theme::card())
+            } else if ri % 2 == 0 {
+                // 偶数の行に薄い縞
+                cell.bg(theme::panel())
+            } else {
+                cell
+            };
+            if let Some(c) = row.get(ci) {
+                let csep = if ci > 0 { "\t" } else { "\n" };
+                cell = cell.child(sel.text(v.next(), c, csep, ""));
+            }
+            g = g.child(cell);
+        }
+    }
+    div().flex().child(g).into_any_element()
+}
+
+/// frontmatter（既定は閉じた折りたたみ。開くと「キー | 値」の表）。
+fn frontmatter_view(v: &mut View, items: &[(String, String)], open: bool) -> AnyElement {
+    let head = div()
+        .id("xp-frontmatter")
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py(px(2.))
+        .rounded_md()
+        .text_size(px(13.))
+        .text_color(theme::dim())
+        .cursor_pointer()
+        .hover(|d| d.bg(theme::card()).text_color(theme::accent()))
+        // 押しても文字の選択を始めない
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(v.cx.listener(|this, _, _, cx| {
+            this.frontmatter_open = !this.frontmatter_open;
+            cx.notify();
+        }))
+        .child(div().flex_shrink_0().child(if open { "▼" } else { "▶" }))
+        .child(format!("メタデータ（frontmatter・{} 項目）", items.len()));
+    let mut d = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().flex().child(head));
+    if open {
+        let rows: Vec<Vec<Rich>> = items
+            .iter()
+            .map(|(k, val)| vec![Rich::plain(k), Rich::plain(val)])
+            .collect();
+        d = d.child(
+            div()
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .child(table_view(
+                    v,
+                    &[Align::Left, Align::Left],
+                    &[Rich::plain("キー"), Rich::plain("値")],
+                    &rows,
+                )),
+        );
+    }
+    d.into_any_element()
+}
+
 fn block_view(v: &mut View, b: &Block) -> AnyElement {
     let sel = v.sel;
     let sep = v.sep;
     match b {
-        Block::Heading(level, r) => div()
-            .mt_2()
-            .font_weight(FontWeight::BOLD)
-            .text_size(match level {
-                1 => px(22.),
-                2 => px(18.),
-                3 => px(15.),
-                _ => px(14.),
-            })
-            .when(*level <= 2, |d| {
-                d.pb_1().border_b_1().border_color(theme::border())
-            })
-            .child(sel.text(v.next(), r, sep, ""))
-            .into_any_element(),
+        Block::Heading(level, r) => {
+            let (size, top) = heading_size(*level);
+            let accent = theme::accent();
+            div()
+                .mt(px(top))
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(size))
+                .line_height(px((size * 1.4).round()))
+                // 見出し 1・2 は左に色の帯、見出し 3 は色の文字
+                .map(|d| match *level {
+                    1 => d.pl_3().border_l(px(5.)).border_color(accent),
+                    2 => d.pl_3().border_l(px(3.)).border_color(tint(accent, 0.6)),
+                    3 => d.text_color(accent),
+                    _ => d,
+                })
+                .child(sel.text(v.next(), r, sep, ""))
+                .into_any_element()
+        }
         Block::Para(r) => div()
             .child(sel.text(v.next(), r, sep, ""))
             .into_any_element(),
@@ -1248,12 +1413,15 @@ fn block_view(v: &mut View, b: &Block) -> AnyElement {
             body,
         } => div()
             .flex()
-            .gap_1()
-            .pl(px(*depth as f32 * 16.))
+            .gap(px(6.))
+            .pl(px(4. + *depth as f32 * 20.))
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_color(theme::dim())
+                    .min_w(px(12.))
+                    // ヒラギノの「•」「☑」は小さいので、印だけ OS の既定のフォントで描く
+                    .font_family(".SystemUIFont")
+                    .text_color(theme::accent())
                     .child(marker.clone()),
             )
             .child(div().flex_1().min_w_0().child(sel.text(
@@ -1282,15 +1450,15 @@ fn block_view(v: &mut View, b: &Block) -> AnyElement {
             div()
                 .flex()
                 .flex_col()
-                .rounded_md()
+                .rounded_lg()
                 .bg(theme::card())
                 .border_1()
                 .border_color(theme::border())
                 .when(!lang.is_empty(), |d| {
                     d.child(
                         div()
-                            .px_2()
-                            .pt(px(2.))
+                            .px_3()
+                            .pt_1()
                             .text_xs()
                             .text_color(theme::muted())
                             .child(lang.clone()),
@@ -1298,18 +1466,22 @@ fn block_view(v: &mut View, b: &Block) -> AnyElement {
                 })
                 .child(
                     div()
-                        .px_2()
-                        .py_1()
+                        .px_3()
+                        .pb_2()
+                        .pt(px(if lang.is_empty() { 8. } else { 2. }))
                         .font_family(theme::mono())
-                        .text_size(px(12.))
-                        .line_height(px(17.))
+                        .text_size(px(DOC_CODE.0))
+                        .line_height(px(DOC_CODE.1))
                         .child(sel.text(v.next(), &rich, sep, "")),
                 )
                 .into_any_element()
         }
         Block::Quote(r) => div()
-            .pl_2()
-            .border_l_2()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .bg(theme::panel())
+            .border_1()
             .border_color(theme::border())
             .text_color(theme::dim())
             .child(sel.text(v.next(), r, sep, ""))
@@ -1318,44 +1490,9 @@ fn block_view(v: &mut View, b: &Block) -> AnyElement {
             aligns,
             header,
             rows,
-        } => {
-            let mut t = div()
-                .flex()
-                .flex_col()
-                .rounded_md()
-                .border_1()
-                .border_color(theme::border());
-            for (ri, row) in std::iter::once(header).chain(rows.iter()).enumerate() {
-                let mut r = div()
-                    .flex()
-                    .when(ri > 0, |d| d.border_t_1().border_color(theme::border()))
-                    .when(ri == 0, |d| {
-                        d.bg(theme::card()).font_weight(FontWeight::BOLD)
-                    });
-                for (ci, cell) in row.iter().enumerate() {
-                    let csep = if ci > 0 { "\t" } else { "\n" };
-                    let align = aligns.get(ci).copied().unwrap_or(Align::Left);
-                    r = r.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_1()
-                            .py(px(2.))
-                            .when(ci > 0, |d| d.border_l_1().border_color(theme::border()))
-                            .text_align(match align {
-                                Align::Left => gpui::TextAlign::Left,
-                                Align::Center => gpui::TextAlign::Center,
-                                Align::Right => gpui::TextAlign::Right,
-                            })
-                            .child(sel.text(v.next(), cell, csep, "")),
-                    );
-                }
-                t = t.child(r);
-            }
-            t.into_any_element()
-        }
+        } => table_view(v, aligns, header, rows),
         Block::Rule => div()
-            .my_1()
+            .my_2()
             .h(px(1.))
             .bg(theme::border())
             .into_any_element(),
@@ -1534,7 +1671,10 @@ impl Render for Explorer {
                     .line_height(px(17.))
             })
             .when(mode == Mode::Preview, |d| {
-                d.text_size(px(14.)).line_height(px(21.)).px_6()
+                d.font_family(doc_font(cx))
+                    .text_size(px(DOC_TEXT.0))
+                    .line_height(px(DOC_TEXT.1))
+                    .px_8()
             })
             .children(body);
         div()
@@ -1775,5 +1915,23 @@ mod tests {
         // 閉じていない <svg> はふつうの段落のまま
         assert!(matches!(doc[3].0, DocItem::Block(Block::Para(_))));
         assert_eq!(doc.len(), 5);
+    }
+
+    #[test]
+    fn preview_folds_frontmatter() {
+        let root = Path::new("/r");
+        let src = "---\ntitle: 架空\ntags: [a, b]\n---\n# 見出し\n\n本文\n";
+        let doc = build_doc(src, &root.join("a.md"), root);
+        let DocItem::Frontmatter(items) = &doc[0].0 else {
+            panic!("frontmatter")
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1], ("tags".to_string(), "[a, b]".to_string()));
+        assert_eq!(doc[0].1, 0..4);
+        // 後ろのまとまりの行の範囲は元の文字のまま
+        assert!(matches!(doc[1].0, DocItem::Block(Block::Heading(1, _))));
+        assert_eq!(doc[1].1, 4..5);
+        assert_eq!(doc[2].1, 6..7);
+        assert_eq!(doc.len(), 3);
     }
 }
