@@ -67,6 +67,10 @@ Python と pipe、localhost の TCP、unix socket（守る場所の外）、`scu
 （読めはしないが、使っている最中に外す妨害はできる）。`diskarbitrationd` への `mach-lookup` を止めると
 `diskutil unmount` が失敗し、git・`df`・`claude --version` は動いたままだった。
 
+`diskutil unmount` で外したものは、ボリュームだけが外れ、イメージのデバイス（`/dev/diskN`）は復号されたまま
+接続が残っていた（`hdiutil info` に出る）。この状態では鍵なしでマウントし直せるので、ccc2 が外すときは必ず
+`hdiutil detach`（デバイスごと切り離す）を使い、外した後に `hdiutil info` で残りが無いことを確かめる。
+
 許可のあるアカウント（sandbox なし）からは、普通のファイルとして読め、pipe でも流せた。
 
 ### 2.3 抜け道（sandbox の外で動くものに頼む）
