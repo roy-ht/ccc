@@ -1,0 +1,220 @@
+# アカウントごとの workspace（暗号化フォルダ）の設計（Epic #281・案）
+
+プライバシー情報などを置く作業場所を、ccc2 のアカウントごとに 1 つ用意する。Project を横断して使え、
+そのアカウントの Main session・Epic Agent はどの Project の作業からでも読み書きできる。
+情報レベル A・S のアカウントの workspace は暗号化し、B は暗号化しない（置き場所・口・許可の持ち方は同じ）。
+
+この文書は設計の案。試作の結果は [ccc2-secure-workspace-poc.md](ccc2-secure-workspace-poc.md)。
+本実装は、人間が試作の結果を見てから決める。
+
+## 1. 目的と、人間と決めた方向
+
+| 目的 | やり方 |
+|---|---|
+| 盗難対策: Mac が盗まれても、ログインのパスワードだけでは開けない | macOS の暗号化ディスクイメージ（APFS の sparsebundle・AES-256。hdiutil）。鍵は Keeper（推し）か AWS KMS から、人間のログインのセッションの間だけ取り出す |
+| アカウントの仕切り: 許可したアカウントの作業だけが読み書きできる | ほかのアカウントの Main・Epic Agent を seatbelt（sandbox-exec）で起動し、workspace のパスを OS の側で止める |
+| 人間が見る・出し入れする口 | コマンド（`ccc2 workspace …`）・Explorer・Finder。ccc2 本体が仲立ちする |
+
+- 鍵（ディスクイメージのパスワード）は ccc2 が OS の暗号用の乱数で作る 256 ビットの値。平文はどこにも保存せず、人間も知らない。
+  中身は元から作り直せるので、鍵を失ったときの復旧の口は作らない（作り直す）
+- 鍵は hdiutil に標準入力（`-stdinpass`）で渡す。コマンドライン・環境変数・ログ・ファイルに出さない
+
+## 2. 脅威のモデル
+
+### 2.1 守るもの
+
+| 場面 | 守れるか | 理由 |
+|---|---|---|
+| 外した状態で Mac が盗まれる（ログインのパスワードも知られる） | 守れる | イメージは AES-256。鍵は Keeper にあり、取り出すには人間の Keeper のログイン（マスターパスワード＋2 段階認証、または SSO）が要る。ただし persistent login を使うと守れなくなる（4.3） |
+| 外した状態で、イメージのファイル（`bands/`）を写される | 守れる | 同上。Time Machine などのバックアップにも暗号化されたまま入る |
+| 許可の無いアカウントの Agent（claude とその子の Bash・Python など）が読む・書く・写す | 守れる | seatbelt。リンク・`/.vol`・生のデバイス・入れ子の sandbox でも止まることを確かめた |
+| 許可の無いアカウントの Agent が外す（妨害） | 守れる | DiskArbitration への接続と `hdiutil detach` を止める |
+| Spotlight の索引に中身が入る | 守れる | `-nobrowse` でマウントすると索引が無効 |
+
+### 2.2 守れないもの（残るすき間）
+
+| 場面 | なぜ守れないか・どう減らすか |
+|---|---|
+| マウントしている間に、画面のロックを外された Mac を盗まれる | 同じ利用者のプロセスからは普通のファイル。使っていなければ自動で外し、画面のロック・スリープ・ccc2 の終了でも外す（6.3） |
+| マウントしている間の、sandbox の外の同じ利用者のプロセス（ほかのアプリ・マルウェア） | OS の利用者の権限は同じ。seatbelt は ccc2 が起動したものにしか掛からない |
+| 生きた Keeper のセッション（persistent login のトークン・ログインしたままの `keeper shell`）を盗まれる | セッションの間は鍵を取り出せる。persistent login を使わず、ログアウトまでの時間を短くする（4.3） |
+| 許可のあるアカウントの Agent が読んだ中身 | claude の会話の記録（`accounts/<ID>/claude/projects/`）・ccc2 の chat.db・画面のログに平文で残り、Anthropic の API にも送られる。ディスクは FileVault 頼み。workspace の中身を扱うのは A・S のアカウントなので、アカウントのディレクトリ全体をほかのアカウントの sandbox で止める（5.2） |
+| 許可のあるアカウントの Agent が、workspace の中身を worktree・Project に写して git に入れる | OS では止められない（読める以上は写せる）。指示と確かめで減らす（7 章） |
+| 許可の無いアカウントの Agent が、sandbox の外で動くものに頼む | `open`（LaunchServices）・Apple Events・launchd のジョブ・ccc2 の実行基盤の socket・MCP の gateway 経由のサーバー。実行基盤の socket は止められた。`open`・`osascript`・`launchctl` の起動も止められるが、同じ API を直接呼ぶ自作のプログラムは止めきれない（試作 2.3）。本実装の 1 段目で詰める |
+| 人間が Finder などで取り出したもの・アプリが作る写し（プレビューの一時ファイル・自動保存） | workspace の外に出たものは守れない。画面で注意を出す |
+| root の権限を持つ攻撃者・ccc2 本体の書き換え | 対象外 |
+
+## 3. 構成
+
+### 3.1 置き場所（推し）
+
+```
+~/.ccc2/accounts/<ID>/
+  workspace/                 ← 作業の場所（A・S はマウント先。B は普通のディレクトリ）
+  workspace.sparsebundle/    ← A・S だけ。暗号化イメージ（中身は暗号化された bands）
+  workspace.json             ← 設定と状態（鍵の取り出し先・自動で外す時間・最後に使った時刻。秘密は入れない）
+```
+
+- アカウントのディレクトリ（0700）の下に置く。Project の外なので、どの Project の作業からも同じパスで使え、git の管理の外になる
+- パスは、レベルに関わらず同じ。B は暗号化しないだけで、口（パス・コマンド・Explorer・許可）は同じにする
+- `CCC2_HOME` を変えたとき（試験・画面の確認）は、その下に作る
+- 起動のときの権限の直し（`restrict_data_root`）は `workspace/` の中をたどらない（マウントしたボリュームの中を書き換えないため）
+- マウント先の根は 0700 にする
+
+案として、`~/.ccc2` の外（例: `~/ccc2-workspace/<ID>/`）に置くことも比べた。人間が Finder でたどりやすいが、
+`~/.ccc2` の 0700 の門の外になり、ほかの Mac の利用者の権限の守りが別に要るので採らない。人間の入口はコマンドと Explorer にする。
+
+### 3.2 プロセスと役割
+
+| 役割 | 誰が | 内容 |
+|---|---|---|
+| 作る・マウントする・外す | ccc2 の GUI（本体） | 鍵を取り出し、hdiutil の標準入力へ流してすぐ手放す |
+| 鍵の取り出し | `KeySource`（差し替えられる口。4 章） | Keeper / AWS KMS |
+| 仕切り | `ccc2 exec`（Agent の直前に挟まるプロセス） | 許可の無いアカウントの workspace を止める profile で `sandbox-exec` を挟んで claude を起こす |
+| 人間の口 | `ccc2 workspace …`・Explorer | 本体に頼んでマウントし、本体の権限で読み書きする |
+
+## 4. 鍵の流れ
+
+### 4.1 取り出し先の口（KeySource）
+
+```rust
+// 本実装の形（案）
+trait KeySource {
+    /// 新しい鍵を作り、取り出し先に預ける。返す値はメモリだけで使い、すぐ zeroize する
+    fn create(&self, account: &str) -> Result<Secret>;
+    /// 預けた鍵を取り出す。人間のログインのセッションが無ければ NeedLogin を返す
+    fn fetch(&self, account: &str) -> Result<Secret, KeyError>;
+}
+```
+
+`workspace.json` の `key_source` で選ぶ: `{"kind": "keeper", "record": "<レコードの UID>"}` / `{"kind": "kms", "key_id": "…", "region": "…"}`。
+
+### 4.2 流れ
+
+```
+作る:  乱数 32 バイト ─→ 16 進 64 文字 ─→ KeySource::create（Keeper のレコードに入れる / KMS で包む）
+                                    └→ hdiutil create -stdinpass（標準入力）→ 手放す
+マウント: KeySource::fetch ─→ hdiutil attach -stdinpass -nobrowse -owners on -mountpoint …/workspace → 手放す
+```
+
+- 鍵は ccc2 のプロセスのメモリにだけ、マウントの間の数秒置く。ログ・エラー文・`Debug` に写さない（API の中継と同じ扱い）
+- 取り出し先のコマンドの出力（Keeper の `get --format json`・`aws kms decrypt`）はパイプで受け、画面にもファイルにも出さない
+- 鍵を変える: 新しい鍵で `hdiutil chpass -oldstdinpass -newstdinpass` …（本実装で確かめる）
+
+### 4.3 Keeper Commander（推し）
+
+- 鍵は Keeper のレコード（アカウントごとに 1 つ。例: フォルダ「ccc2」の「ccc2-workspace-<ID>」）の secret の欄に入れる
+- Commander は、ログインしたセッションの中でしか値を読めない。別のプロセスから続けて使う方法は 2 つ:
+  - **(a) ccc2 が `keeper shell` を持ち続ける（推し）**: ccc2 の画面の端末で `keeper shell` を起こし、人間がそこでログインする
+    （マスターパスワード・2 段階認証・SSO は人間が端末に打つ。ccc2 は見ない）。ccc2 はその端末に `get <UID> --format json` を送って
+    応答を読む。セッションはそのプロセスのメモリだけにあり、ディスクに残らない。Keeper の「ログアウトまでの時間」で切れる
+  - (b) persistent login: デバイスのトークンを Keychain（Commander 18 の既定）か `config.json` に置き、次からマスターパスワード無しで開く。
+    手軽だが、Mac とログインのパスワードを持つ人が Keeper を開けてしまい、盗難対策（1 章）が崩れる。採らない
+- セッションが切れていたら、ccc2 は「Keeper にログインしてください」と画面に出し、マウントしない（Agent には workspace が無いと伝わる）
+- 実機の結果（会社の設定で止まる所）は試作の記録の 4 章
+
+### 4.4 AWS KMS（差し替えの例）
+
+- 作る: `GenerateDataKey`（AES_256）→ 平文の鍵を hdiutil へ、暗号化された鍵（CiphertextBlob）を `workspace.key.kms` に置く
+- マウント: `Decrypt(CiphertextBlob)` → 平文の鍵を hdiutil へ
+- 守りは AWS の認証（SSO の短いセッション）。暗号化された鍵のファイルを盗まれても、AWS の認証が無ければ戻せない
+- 呼び出しは SDK か `aws kms decrypt --output text --query Plaintext` をパイプで受ける（今回は試していない）
+
+## 5. アカウントの許可
+
+### 5.1 持ち方
+
+- 自分のアカウントの workspace は、そのアカウントの Main・Epic Agent が普通のファイルとして読み書きできる（pipeline もそのまま流せる）
+- ほかのアカウントの workspace には、既定で届かない。この「届かない」を seatbelt で作る
+- 設定は `config.json` のアカウントに `workspace: {enabled, auto_unmount_min, key_source}` を足す。許可の表は 5.3 の案で決まる
+
+### 5.2 seatbelt の掛け方
+
+- `ccc2 exec … -- claude …` を `ccc2 exec … -- /usr/bin/sandbox-exec -f <profile> -- claude …` にする（`launch.rs` の `wrap`）。
+  `ccc2 exec`（API の中継）は sandbox の外に残し、claude から下だけに掛ける
+- profile はアカウントごとに起動のときに作る（`accounts/<ID>/sandbox.sb`・0600）。止めるもの:
+  - ほかのアカウントのディレクトリ全体（`~/.ccc2/accounts/<他>/`）: workspace・イメージだけでなく、会話の記録・chat.db・画面のログにも中身が入りうるため
+  - 生のデバイス（`^/dev/r?disk[0-9]`）・DiskArbitration への接続（外す妨害）
+  - 抜け道: ccc2 の実行基盤の socket（自分のアカウントの `rt/` も。新しい端末を sandbox の外で起こせるため）、`job-creation`、
+    `appleevent-send`、`/usr/bin/open`・`/usr/bin/osascript`・`/bin/launchctl` の起動
+- MCP の gateway（アカウントごとの常駐）が起こす MCP サーバーも、同じ profile で起こす（gateway 経由で読めないように）
+- claude が会話を claude daemon に移すとき、daemon は claude の子として起きるので sandbox を引き継ぐ。
+  launchd のサービスとして入れた daemon（`claude daemon install`）は引き継がないので、ccc2 のアカウントでは使わない（本実装で確かめる）
+- seatbelt（sandbox-exec）は Apple が「非推奨」としているが、macOS 26.7 で動き、Chrome・Bazel なども使っている。動かなくなったら
+  workspace の機能を止めて理由を出す（代わりの作りを重ねない）
+
+### 5.3 レベルの違うアカウントの間（案。決めるのは人間）
+
+決まりごと「高いレベルで知ったことを低いレベルに渡さない」（`Level::can_read`: 自分以下を読める、`can_write`: 自分以上へ書ける）との兼ね合い。
+
+| 案 | 内容 | 決まりとの兼ね合い | 作りやすさ |
+|---|---|---|---|
+| **1. 自分の分だけ（推し・最初の版）** | どのアカウントも、ほかの workspace に届かない | 流れが起きないので必ず守れる | 一番簡単。profile は「ほかの全部を止める」だけ |
+| 2. 上が下を読むだけ | S は A・B の、A は B の workspace を読める（書けない） | `can_read` と同じ向き。上の Agent が下のデータを使う作業（例: B の集計を S の分析で使う）ができる | 下が A のときは、下の鍵でマウントが要る（下のアカウントの許可を兼ねる）。profile は `file-write*` だけ止める |
+| 3. 下から上への受け取り箱 | 下のアカウントは上の workspace の `inbox/` にだけ書ける（読めない） | `can_write` と同じ向き | profile が細かくなる。上の側で inbox を確かめる手順が要る |
+
+推しは「まず案 1 で作り、必要になったら案 2 を足す」。案 2 でも、下の Agent が上を読む向き（S → B の流れ）は作らない。
+どの案でも、人間が Explorer・Finder でアカウントをまたいで写すことは止めない（人間の判断に任せ、画面で注意を出す）。
+
+## 6. 人間の口（見る・出し入れする）
+
+### 6.1 コマンド
+
+```
+ccc2 workspace status [--account <ID>]       マウントしているか・最後に使った時刻・使っているプロセス
+ccc2 workspace mount | umount [--force]       （mount は Keeper のセッションが要る）
+ccc2 workspace ls [パス]
+ccc2 workspace put <手元> [workspace の中のパス]   入れる（フォルダごとも）
+ccc2 workspace get <workspace の中のパス> <手元>   取り出す
+ccc2 workspace mv | rm <workspace の中のパス>
+ccc2 workspace open                           Finder で開く
+```
+
+- コマンドは GUI（本体）に頼んで動く（鍵を扱うのは本体だけ）。workspace の外を指すパス（`..`・リンクの先）は拒む
+- `--account` が無いときは、今のアカウント（`CCC2_ACCOUNT`。Agent の中からは使わせない）
+- 試作の `scripts/secure-folder-poc/secure_cli.py` がこの形（入れる・取り出す・消す・自動で外すを確かめた）
+
+### 6.2 Explorer と Finder
+
+- Explorer の根に「workspace（<アカウント>）」を足す。外していれば「マウント」のボタン（Keeper のログインを促す）
+- 一覧・プレビュー（Markdown など今の Explorer のまま）、ドラッグ＆ドロップで入れる、右クリックで「取り出す…」「消す」「Finder で開く」
+- 「選んだ範囲を引用して入力欄に入れる」は、同じアカウントの Main・Epic Agent にだけ出す（ほかのアカウントに渡さない）
+- Finder: `open <マウント先>`。`-nobrowse` なのでサイドバーには出ないが、開けば普通に出し入れできる
+
+### 6.3 人間が開いている間と、閉じ忘れ
+
+- 人間が開いている間も、ほかのアカウントの Agent は sandbox の中なので届かない（profile はマウントの有無に関わらず同じ）
+- 自動で外す:
+  - 最後に使ってから N 分（既定 30 分）。使ったことは、ccc2 の口の操作と、マウント先の FSEvents（Finder・Agent の読み書き）で数える
+  - そのアカウントの Epic Agent・Main が動いている間は外さない（使う途中で消えないように）。止まって N 分たったら外す
+  - 画面のロック・スリープ・ccc2 の終了のとき
+  - 外せない（使用中）ときは強制せず、使っているプロセスの名前を画面に出して、少しずつ待ってやり直す（試作で確かめた）
+- 外した後に Agent が使おうとしたら、パスは空のディレクトリ（書けないように 0500 にしておく）。マウントを人間に頼むよう、ccc2 の指示に書く
+
+## 7. Epic の worktree・共有するディレクトリとの関係
+
+- Agent への渡し方: (1) claude の起動の引数 `--add-dir ~/.ccc2/accounts/<ID>/workspace`（作業の場所として認め、毎回の確認を出さない）、
+  (2) 環境変数 `CCC2_WORKSPACE`、(3) Epic Agent・Main の役割の説明に「workspace の場所と決まり」を足す
+- worktree の中にリンクは置かない（共有するディレクトリの `.shared` と違い、git の作業の場所に置くと `cp -L`・`rsync` などで中身が worktree に写りうるため）
+- 決まり（指示に書く）: workspace の中身とそこから作ったデータは worktree・Project に写さない。成果物は workspace の中に置き、
+  `artifact_add` に workspace のパスで記録する。コードや設定に workspace の絶対パスを書かず `CCC2_WORKSPACE` を使う
+- 確かめ（本実装の 4 段目・任意）: Epic の終わり（マージの前）に、差分の中に workspace のファイルと同じ中身（ハッシュ）が無いかを見る
+- 共有するディレクトリ（`.shared` など）は Project ごとで、ほかのアカウントの Agent も同じ Project なら使う。workspace の代わりにはしない
+
+## 8. 本実装の段取りと見積もり
+
+| 段 | 内容 | 大きさ |
+|---|---|---|
+| 1 | seatbelt を Main・Epic Agent の起動に入れる（profile の生成・`wrap`・gateway の MCP サーバー・claude daemon の確かめ）。抜け道（open・Apple Events・launchd）を詰める。ccc2-mcp・gateway・plugin がほかのアカウントのディレクトリを読まないことを確かめる。`docs/ccc2-security.md` に追記（EDR に見える振る舞いが増える） | Epic 1〜2 |
+| 2 | workspace の作成・マウント・外す（B は普通のディレクトリ）。`KeySource` と Keeper（ccc2 の端末で持つ `keeper shell`）。自動で外す | Epic 1〜2 |
+| 3 | `ccc2 workspace` のコマンドと、Agent への渡し方（`--add-dir`・環境変数・指示） | Epic 1 |
+| 4 | Explorer の口（根・マウントのボタン・出し入れ）と、git に入れないための確かめ | Epic 1 |
+| 5 | （必要なら）レベルの違うアカウントの間の案 2・KMS | Epic 1 |
+
+段 1 は workspace が無くても意味がある（アカウントの仕切りを OS の側で強める）ので、先に入れて普段の作業が壊れないかを見るのがよい。
+
+## 9. 決めること（人間）
+
+- レベルの違うアカウントの間をどうするか（5.3。推しは案 1）
+- Keeper の持ち方（4.3。推しは ccc2 が `keeper shell` を持つ。persistent login は使わない）
+- 置き場所（3.1。推しは `~/.ccc2/accounts/<ID>/workspace/`）と、自動で外すまでの時間（推し 30 分）
