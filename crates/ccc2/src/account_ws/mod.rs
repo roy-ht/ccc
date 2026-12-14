@@ -33,6 +33,10 @@ pub struct Settings {
     /// 鍵の取り出し先（A・S のとき）
     #[serde(default)]
     pub key_source: KeySourceConfig,
+    /// 画面のロックの扱い（既定 keep: 終えない・外さない。end: keeper shell を終え、外せる workspace を外す）。
+    /// スリープ・ccc2 の終了ではいつも終える
+    #[serde(default)]
+    pub on_lock: session_watch::OnLock,
 }
 
 impl Default for Settings {
@@ -42,6 +46,7 @@ impl Default for Settings {
             auto_unmount_min: default_idle_min(),
             size_gb: default_size_gb(),
             key_source: KeySourceConfig::default(),
+            on_lock: session_watch::OnLock::Keep,
         }
     }
 }

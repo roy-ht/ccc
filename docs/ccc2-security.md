@@ -128,7 +128,11 @@ config.json のアカウントに `workspace` を書いたアカウントに、�
   鍵は標準入力で渡し、コマンドラインに出さない。使っているプロセスを調べるのに `/usr/sbin/lsof` を動かす（マウントしている間、30 秒ごと）
 - 鍵は Keeper Commander から取り出す。ccc2 の実行基盤の端末で `keeper shell` を起こし（sandbox の外）、人間がそこで SSO のログインをする。
   ccc2 はその端末に `get <UID> --format password` を打ち込み、画面から鍵を読む。レコードは Commander の乱数（`$GEN`）で作らせる
-- 画面のロック・スリープ・ccc2 の終了で keeper shell を終える（ロックは CoreGraphics の `CGSessionCopyCurrentDictionary` を 2 秒ごとに見る）
+- スリープ・ccc2 の終了で keeper shell を終え、外せる workspace を外す。画面のロックでは既定で終えない（Agent がロックの間も使えるように）。
+  設定 `on_lock: "end"` でロックでも終える（ロックは CoreGraphics の `CGSessionCopyCurrentDictionary` を 2 秒ごとに見る）
+- 「ロックでは終えない」設定のとき、ロック中は workspace がマウントされたまま（復号された状態）で、keeper shell はログインしたまま
+  Keeper の this-device timeout が切れるまで鍵を取り出せる。ロック中の守りは画面ロック（ログインのパスワード）だけになり、終わるのは
+  スリープ・ccc2 の終了・Keeper の時間切れのとき（`docs/ccc2-workspace.md` 7 章）
 - sandbox（1.6）の profile に、自分のアカウントの暗号化イメージ・状態のファイルへの書き込みと、ボリュームを外すこと（`file-unmount`）の禁止を足した
 
 EDR に見える振る舞いが増える: `hdiutil` によるディスクイメージの作成・マウント（Finder のサイドバー・Spotlight には出さない `-nobrowse`）、

@@ -35,7 +35,9 @@ pub(super) struct WsWatch {
     /// 開くのを頼まれている（いつから）
     pending: Option<Instant>,
     /// 見たロック・スリープの番号
-    epoch: Option<u64>,
+    epoch: Option<(u64, u64)>,
+    /// 自動で外した後で、Agent が作業を始めたら keeper shell から鍵を取り出してマウントし直してよい
+    remount: bool,
     /// 前の回の ccc2 が残した keeper shell を片付けたか
     leftover_done: bool,
     last_busy_log: Option<Instant>,
@@ -66,21 +68,30 @@ impl Orchestrator {
             return;
         };
         session_watch::start();
-        let e = session_watch::epoch();
-        match self.ws.epoch {
-            Some(old) if old != e => {
-                self.ws.epoch = Some(e);
-                let why = session_watch::reason();
-                self.end_keeper(why);
-                if self.ws.pending.take().is_some() {
-                    ws.set_need_login(false);
-                    ws.record("mount", false, format!("{why}のため、マウントをやめました"));
-                }
-                self.close_for(&ws, why);
-                self.ws.last_check = None;
+        let now = session_watch::counts();
+        let before = self.ws.epoch.replace(now).unwrap_or(now);
+        for ev in session_watch::events_between(before, now) {
+            if !session_watch::ends_keeper(ev, ws.settings.on_lock) {
+                continue;
             }
-            None => self.ws.epoch = Some(e),
-            _ => {}
+            let why = ev.label();
+            self.end_keeper(why);
+            self.ws.remount = false;
+            if self.ws.pending.take().is_some() {
+                ws.set_need_login(false);
+                ws.record("mount", false, format!("{why}のため、マウントをやめました"));
+            }
+            self.close_for(&ws, why);
+            self.ws.last_check = None;
+            break;
+        }
+        // 人間が外した（ccc2 workspace umount）なら、自動ではマウントし直さない
+        if self.ws.remount && ws.load_state().last.is_some_and(|o| o.op != "auto-umount") {
+            self.ws.remount = false;
+        }
+        if self.ws.remount && self.ws.pending.is_none() && self.workspace_busy() {
+            self.ws.remount = false;
+            self.remount(&ws);
         }
         if ws.take_request() && self.ws.pending.is_none() {
             self.ws.pending = Some(Instant::now());
@@ -109,6 +120,7 @@ impl Orchestrator {
                     );
                     ws.record("auto-umount", true, m.clone());
                     self.log(m);
+                    self.ws.remount = true;
                 }
                 Idle::Busy(u) => {
                     if due(&mut self.ws.last_busy_log, Duration::from_secs(600)) {
@@ -236,6 +248,51 @@ impl Orchestrator {
                 self.ws.pending = None;
                 ws.set_need_login(false);
                 let m = format!("workspace をマウントできません: {e}");
+                ws.record("mount", false, m.clone());
+                self.log(m);
+            }
+        }
+        self.update_ws_view(ws);
+    }
+
+    /// 自動で外した後、このアカウントの Agent が作業を始めたので、keeper shell から鍵を取り出してマウントし直す。
+    /// keeper shell が無い・ログインしていない・セッションが切れていれば、人間にログインを頼まずにやめる（記録に出す）。
+    fn remount(&mut self, ws: &Ws) {
+        if ws.kind != Kind::Encrypted
+            || !matches!(ws.settings.key_source, KeySourceConfig::Keeper { .. })
+            || ws.is_mounted().unwrap_or(true)
+        {
+            return;
+        }
+        let skip = |o: &Self, why: &str| {
+            o.log(format!(
+                "Agent が作業を始めましたが、{why}ため、workspace を自動ではマウントし直しません（ccc2 workspace mount で開けます）"
+            ))
+        };
+        if !self.agent(keeper::TERMINAL).is_some_and(|a| a.live) {
+            return skip(self, "keeper shell が動いていない");
+        }
+        let Some(c) = self.connect() else {
+            return;
+        };
+        let mut src = KeeperSource::new(RtTerm(&c));
+        if !matches!(src.prompt(), Ok(Prompt::Ready(_))) {
+            return skip(self, "Keeper にログインしていない");
+        }
+        self.hide_keeper_screen();
+        let r = ws.open(Some(&mut src));
+        self.hide_keeper_screen();
+        match r {
+            Ok(_) => {
+                let m = "Agent が作業を始めたので、workspace をマウントし直しました";
+                ws.record("mount", true, m);
+                self.log(m);
+            }
+            Err(OpenError::Key(KeyError::NeedLogin | KeyError::NotYet)) => {
+                skip(self, "Keeper のセッションが切れている")
+            }
+            Err(e) => {
+                let m = format!("workspace を自動でマウントし直せません: {e}");
                 ws.record("mount", false, m.clone());
                 self.log(m);
             }

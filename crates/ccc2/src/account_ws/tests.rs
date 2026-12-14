@@ -18,6 +18,9 @@ fn settings_default_and_serde() {
     assert_eq!(s, Settings::default());
     assert!(s.enabled);
     assert_eq!(s.auto_unmount_min, 30);
+    assert_eq!(s.on_lock, session_watch::OnLock::Keep);
+    let e: Settings = serde_json::from_str(r#"{"on_lock":"end"}"#).unwrap();
+    assert_eq!(e.on_lock, session_watch::OnLock::End);
     let k: Settings = serde_json::from_str(
         r#"{"key_source":{"kind":"keeper","record":"AbCdEfGhIjKlMnOpQrStUv"}}"#,
     )

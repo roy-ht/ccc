@@ -1,16 +1,17 @@
-//! 画面のロック・スリープを見つける（keeper shell を終え、workspace を外すきっかけ。docs/ccc2-secure-workspace.md 6.3）。
+//! 画面のロック・スリープを見つける（keeper shell を終え、workspace を外すきっかけ。docs/ccc2-workspace.md 3.3）。
 //!
 //! - ロック: 2 秒ごとに `CGSessionCopyCurrentDictionary` の `CGSSessionScreenIsLocked` を見る
 //! - スリープ: 壁の時計（`SystemTime`）と、スリープの間は進まない時計（`Instant`。macOS では CLOCK_UPTIME_RAW）の進みの差で知る
-//! - 見つけるたびに番号（epoch）を 1 つ進める。アカウントごとのオーケストレーターが番号の変わりを見て動く
+//! - 見つけるたびに、ロック・スリープそれぞれの番号を 1 つ進める。アカウントごとのオーケストレーターが番号の変わりを見て、
+//!   `ends_keeper`（設定の `on_lock` による）で keeper shell を終えるかを決める
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-static EPOCH: AtomicU64 = AtomicU64::new(0);
+static LOCKS: AtomicU64 = AtomicU64::new(0);
+static SLEEPS: AtomicU64 = AtomicU64::new(0);
 static STARTED: OnceLock<()> = OnceLock::new();
-static REASON: std::sync::Mutex<&'static str> = std::sync::Mutex::new("");
 
 const EVERY: Duration = Duration::from_secs(2);
 /// 壁の時計がこれ以上先に進んでいたら、スリープしていたとみなす。
@@ -25,19 +26,56 @@ pub fn start() {
     });
 }
 
-/// ロック・スリープの番号（変わったら、前に見たとき以降にロック・スリープがあった）。
-pub fn epoch() -> u64 {
-    EPOCH.load(Ordering::SeqCst)
+/// 起きたこと。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    Lock,
+    Sleep,
 }
 
-/// 最後に進めた理由（「画面のロック」「スリープ」）。
-pub fn reason() -> &'static str {
-    *REASON.lock().unwrap()
+impl Event {
+    pub fn label(self) -> &'static str {
+        match self {
+            Event::Lock => "画面のロック",
+            Event::Sleep => "スリープ",
+        }
+    }
 }
 
-fn bump(why: &'static str) {
-    *REASON.lock().unwrap() = why;
-    EPOCH.fetch_add(1, Ordering::SeqCst);
+/// 画面のロックの扱い（config.json の workspace.on_lock）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnLock {
+    /// 終えない（既定）。ロックの間も Agent は workspace を使える
+    #[default]
+    Keep,
+    /// keeper shell を終え、外せる workspace を外す（盗難への守りを強める）
+    End,
+}
+
+/// その出来事で keeper shell を終え、workspace を外すか。スリープはいつも終える。
+pub fn ends_keeper(e: Event, on_lock: OnLock) -> bool {
+    match e {
+        Event::Sleep => true,
+        Event::Lock => on_lock == OnLock::End,
+    }
+}
+
+/// ロック・スリープの番号（変わったら、前に見たとき以降にそれがあった）。
+pub fn counts() -> (u64, u64) {
+    (LOCKS.load(Ordering::SeqCst), SLEEPS.load(Ordering::SeqCst))
+}
+
+/// 前に見た番号と今の番号から、その間に起きたこと（スリープを先に）。
+pub fn events_between(before: (u64, u64), now: (u64, u64)) -> Vec<Event> {
+    let mut v = vec![];
+    if now.1 != before.1 {
+        v.push(Event::Sleep);
+    }
+    if now.0 != before.0 {
+        v.push(Event::Lock);
+    }
+    v
 }
 
 fn run() {
@@ -47,12 +85,12 @@ fn run() {
         std::thread::sleep(EVERY);
         let (w, m) = (SystemTime::now(), Instant::now());
         if slept(wall, mono, w, m) {
-            bump("スリープ");
+            SLEEPS.fetch_add(1, Ordering::SeqCst);
         }
         (wall, mono) = (w, m);
         let locked = screen_locked();
         if locked && !was_locked {
-            bump("画面のロック");
+            LOCKS.fetch_add(1, Ordering::SeqCst);
         }
         was_locked = locked;
     }
@@ -139,6 +177,27 @@ mod tests {
             w,
             m + Duration::from_secs(2)
         ));
+    }
+
+    #[test]
+    fn lock_keeps_keeper_by_default_and_sleep_always_ends_it() {
+        assert_eq!(OnLock::default(), OnLock::Keep);
+        assert!(!ends_keeper(Event::Lock, OnLock::Keep));
+        assert!(ends_keeper(Event::Lock, OnLock::End));
+        assert!(ends_keeper(Event::Sleep, OnLock::Keep));
+        assert!(ends_keeper(Event::Sleep, OnLock::End));
+        let k: OnLock = serde_json::from_str("\"end\"").unwrap();
+        assert_eq!(k, OnLock::End);
+    }
+
+    #[test]
+    fn events_are_told_apart() {
+        assert!(events_between((1, 1), (1, 1)).is_empty());
+        assert_eq!(events_between((1, 1), (2, 1)), vec![Event::Lock]);
+        assert_eq!(
+            events_between((1, 1), (2, 2)),
+            vec![Event::Sleep, Event::Lock]
+        );
     }
 
     #[test]
