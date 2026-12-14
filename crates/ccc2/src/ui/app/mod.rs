@@ -366,6 +366,10 @@ pub struct BoardApp {
     instr_input: Entity<TextInput>,
     main_input: Entity<TextInput>,
     login_input: Entity<TextInput>,
+    /// keeper shell に打ち込む欄（workspace のマウントで Keeper のログインを待つ間。keeper_banner）
+    keeper_input: Entity<TextInput>,
+    /// アカウントの workspace の状態（使う設定のときだけ）
+    workspace_view: Option<crate::orchestrator::WsView>,
     auth: AuthState,
     auth_stalled: Vec<String>,
     profile_error: Option<String>,
@@ -413,6 +417,11 @@ impl BoardApp {
                 .max_height_of_window(0.5)
         });
         let login_input = input_to(cx, "コードを求められたら、ここに貼り付ける", "送信");
+        let keeper_input = input_to(
+            cx,
+            "keeper shell に打ち込む（login <メール>・選択肢・SSO のトークンなど）",
+            "送信",
+        );
         let reopen_input = multiline_to(cx, "開き直す理由と、続けてやること", "開き直す");
         let retry_input = multiline_to(cx, "やり直す理由と追加の指示（任意）", "やり直す");
         let drop_input = multiline_to(
@@ -466,6 +475,13 @@ impl BoardApp {
                     text: ev.0.clone(),
                 });
                 this.flash("ログインの画面に送りました");
+            }),
+            cx.subscribe(&keeper_input, |this, _, ev: &Submitted, _| {
+                let _ = this.tx.send(Cmd::Send {
+                    agent: crate::account_ws::keeper::TERMINAL.into(),
+                    text: ev.0.clone(),
+                });
+                this.flash("keeper shell に送りました");
             }),
             cx.subscribe(&instr_input, |this, _, ev: &Submitted, cx| {
                 let t = this.expand_skills(skill_pick::SkillBox::Instr, ev.0.clone());
@@ -671,6 +687,8 @@ impl BoardApp {
             instr_input,
             main_input,
             login_input,
+            keeper_input,
+            workspace_view: None,
             auth: AuthState::Unknown,
             auth_stalled: vec![],
             profile_error: None,
@@ -818,6 +836,7 @@ impl BoardApp {
         self.profile_error = self.shared.lock().unwrap().profile_error.clone();
         self.runtime_note = self.shared.lock().unwrap().runtime_note.clone();
         self.send_grace_ms = self.shared.lock().unwrap().send_grace_ms;
+        self.workspace_view = self.shared.lock().unwrap().workspace.clone();
         self.auth = auth;
         self.auth_stalled = stalled;
         let data_changed = v != self.data_version || stack_rev != self.stack_rev;
@@ -848,6 +867,13 @@ impl BoardApp {
         self.sync_prompts(cx);
         if self.auth == AuthState::LoggingIn {
             self.request_read(launch::LOGIN, Duration::from_millis(1000));
+        }
+        // keeper shell の画面は、Keeper のログインを待つ間だけ読む（ログインの後は鍵が出るので読まない）
+        if self.workspace_view.as_ref().is_some_and(|w| w.need_login) {
+            self.request_read(
+                crate::account_ws::keeper::TERMINAL,
+                Duration::from_millis(1000),
+            );
         }
         if let Side::Agent(id) = self.side {
             self.request_read(&format!("epic-{id}"), Duration::from_millis(1000));
@@ -1398,6 +1424,7 @@ impl Render for BoardApp {
             .child(self.header(cx))
             .children(self.profile_banner(cx))
             .children(self.auth_banner(cx))
+            .children(self.keeper_banner(cx))
             .child(
                 div()
                     .flex()

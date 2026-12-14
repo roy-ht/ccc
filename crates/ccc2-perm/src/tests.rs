@@ -218,3 +218,17 @@ fn sweep_of_a_missing_root_is_empty() {
         SweepReport::default()
     );
 }
+
+#[test]
+fn sweep_does_not_enter_an_account_workspace() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("home");
+    let ws = root.join("accounts/a1/workspace");
+    fs::create_dir_all(&ws).unwrap();
+    fs::write(ws.join("a.txt"), "").unwrap();
+    chmod(&ws.join("a.txt"), 0o644);
+    chmod(&ws, 0o755);
+    sweep_data_root(&root);
+    assert_eq!(mode(&ws), 0o755);
+    assert_eq!(mode(&ws.join("a.txt")), 0o644);
+}

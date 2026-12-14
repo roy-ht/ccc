@@ -119,6 +119,10 @@ pub struct Account {
     /// （docs/ccc2-security.md・sandbox.rs）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<bool>,
+    /// アカウントの workspace（A・S は暗号化 sparsebundle、B は普通のディレクトリ）。書いたアカウントだけに作る
+    /// （docs/ccc2-workspace.md・account_ws）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<crate::account_ws::Settings>,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -223,6 +227,7 @@ impl Account {
             cache_keepalive: true,
             cache_keepalive_hours: default_keepalive_hours(),
             sandbox: None,
+            workspace: None,
         }
     }
 

@@ -6,6 +6,7 @@
 //!   `--gateway <アカウントの保存場所>` があれば MCP の gateway のポート・鍵を環境変数（`CCC2_GW_*`）で渡す
 //! - `ccc2 gateway <serve|start|stop|status|reload|reconnect|consent> --account <ID>`: MCP の gateway（gateway.rs）
 //! - `ccc2 secret list` / `ccc2 secret set <名前>`（値は標準入力から）/ `ccc2 secret rm <名前>`（割り当ても外す）
+//! - `ccc2 workspace <status|mount|umount>`: アカウントの workspace（account_ws/cli.rs）
 //! - `ccc2 statusline`: claude の statusLine から呼ばれ、状態を ccc2 に渡す
 //! - `ccc2 --help-migration`: 初めて使うときの設定の用意の手順（エージェントに読ませる）
 
@@ -21,6 +22,8 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
         // MCP の gateway（アカウントごとの常駐の中継。docs/ccc2-mcp-gateway.md）
         Some("gateway") => Some(crate::gateway::command(&args[2..])),
         Some("sandbox") => Some(crate::sandbox::command(&args[2..])),
+        // アカウントの workspace（状態・マウント・外す。account_ws/cli.rs）
+        Some("workspace") => Some(crate::account_ws::cli::command(&args[2..])),
         // ccc2 が push するときに git が起こす credential helper（親の ccc2 が渡した pipe から読む。github/mod.rs）
         Some("github-credential") => Some(ccc2_github::push::credential_helper_main(
             args.get(2).map(String::as_str).unwrap_or(""),

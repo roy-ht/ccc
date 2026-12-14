@@ -93,6 +93,19 @@ pub fn profile(spec: &Spec) -> String {
     s.push_str(";; 生のディスクのデバイス（復号されたブロックを読めるため）と、外す妨害（diskutil unmount）\n");
     s.push_str("(deny file-read* file-write* (regex #\"^/dev/r?disk[0-9]\"))\n");
     s.push_str("(deny mach-lookup (global-name \"com.apple.DiskArbitration.diskarbitrationd\"))\n");
+    s.push_str(";; ボリュームを外すこと（自分の workspace も。hdiutil detach はボリュームだけを外し、復号されたデバイスを残しうる）\n");
+    s.push_str("(deny file-unmount)\n");
+    s.push_str(";; 自分のアカウントの workspace の暗号化イメージ（壊す・写す）と、状態・マウントの頼み（Agent からは頼ませない）。\n");
+    s.push_str(";; workspace/ の中は読み書きできる\n");
+    s.push_str(&format!(
+        "(deny file-read* file-write* (subpath {}))\n",
+        quote(&mine.join("workspace.sparsebundle"))
+    ));
+    s.push_str(&format!(
+        "(deny file-write* (literal {}) (literal {}))\n",
+        quote(&mine.join("workspace.json")),
+        quote(&mine.join("workspace.request"))
+    ));
     s.push_str(";; 抜け道: 自分のアカウントの実行基盤（sandbox の外で新しい端末を起こせる）\n");
     s.push_str(&format!(
         "(deny network-outbound (subpath {}))\n",
@@ -275,12 +288,21 @@ mod tests {
             "(deny file-read* file-write* (subpath \"/U/x/Library/Application Support/.keeper\"))"
         ));
         assert!(p.contains("com.apple.DiskArbitration.diskarbitrationd"));
+        assert!(p.contains("(deny file-unmount)"));
         for e in BLOCKED_EXECS {
             assert!(p.contains(&format!("(literal \"{e}\")")), "{e}");
         }
         assert!(p.contains("(deny job-creation)"));
         assert!(p.contains("(deny lsopen)"));
         assert!(p.contains("(deny appleevent-send)"));
+        // 自分の workspace の暗号化イメージ・状態・頼みは止め、workspace/ の中は止めない
+        assert!(p.contains(
+            "(deny file-read* file-write* (subpath \"/U/x/.ccc2/accounts/work/workspace.sparsebundle\"))"
+        ));
+        assert!(p.contains(
+            "(deny file-write* (literal \"/U/x/.ccc2/accounts/work/workspace.json\") (literal \"/U/x/.ccc2/accounts/work/workspace.request\"))"
+        ));
+        assert!(!p.contains("accounts/work/workspace\")"));
         // 例外が無ければ allow は既定の 1 つだけ
         assert_eq!(p.matches("(allow ").count(), 1);
     }

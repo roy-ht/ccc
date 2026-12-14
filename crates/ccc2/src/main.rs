@@ -6,6 +6,7 @@
 //!   メニューの「新しいウィンドウを開く」（⌘N）か Dock のアイコンの右クリックから開く
 //! - 画面を開かないコマンド（`ccc2 exec` / `ccc2 secret` / `ccc2 statusline` / `ccc2 --help-migration`）は cli.rs
 
+mod account_ws;
 mod alerts;
 mod answer;
 mod auth;
@@ -109,6 +110,8 @@ fn main() {
         cx.on_app_quit(|cx| {
             // ccc2 が起動した ghtkn の agent は既定で止めない（設定で止めるとしたときだけ止める）
             github::ghtkn::on_quit();
+            // keeper shell を終え、外せる workspace を外す（実行基盤を止める前に）
+            account_ws::on_app_quit();
             workspace::on_quit(quit::stop_agents(), cx);
             async {}
         })

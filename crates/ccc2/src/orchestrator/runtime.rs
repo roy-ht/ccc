@@ -202,7 +202,11 @@ impl Orchestrator {
         // 手が止まったら、認証エラーで止まっていないか画面を確かめる
         if status.is_some_and(|s| s.state == "working") {
             self.awaiting_work.remove(name);
-        } else if name != launch::LOGIN && status.is_some() && !self.awaiting_work.contains(name) {
+        } else if name != launch::LOGIN
+            && name != crate::account_ws::keeper::TERMINAL
+            && status.is_some()
+            && !self.awaiting_work.contains(name)
+        {
             self.auth_scan.insert(name.to_string());
         }
         if name == launch::MAIN {
@@ -237,7 +241,11 @@ impl Orchestrator {
             let s = self.shared();
             s.agents
                 .iter()
-                .filter(|(n, a)| a.live && n.as_str() != launch::LOGIN)
+                .filter(|(n, a)| {
+                    a.live
+                        && n.as_str() != launch::LOGIN
+                        && n.as_str() != crate::account_ws::keeper::TERMINAL
+                })
                 .filter_map(|(n, a)| {
                     let every = match a.status.as_ref() {
                         None => Duration::from_secs(2),

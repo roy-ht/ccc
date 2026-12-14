@@ -43,6 +43,8 @@ mod tests_reopen;
 #[cfg(test)]
 mod tests_resync;
 mod watch;
+mod workspace;
+pub use workspace::WsView;
 
 /// GUI から頼む操作（実行基盤を触るもの）。Task Board への書き込みは GUI が直接行う。
 #[derive(Debug, Clone)]
@@ -74,6 +76,8 @@ pub enum Cmd {
         agent: String,
     },
     RestartMain,
+    /// workspace のマウント（Keeper のログイン待ち）をやめ、keeper shell を終える（画面のボタン）
+    CancelWorkspaceMount,
     /// 直近の会話の記憶を消して Main session を起動し直す（人間が確認の窓で「消す」を押したとき。specs/ccc2/memory.md 4.3）
     ClearRecallAndRestartMain,
     /// 変更スタックを読み直す
@@ -159,6 +163,8 @@ pub struct Shared {
     /// 入力欄から Main session に送った入力を、渡す前に送信待ちに置く時間（ミリ秒。設定の `main_send_grace_secs`）。
     /// 画面の残り時間に使う
     pub send_grace_ms: i64,
+    /// アカウントの workspace（使う設定のときだけ。orchestrator/workspace.rs）
+    pub workspace: Option<WsView>,
 }
 
 impl Shared {
@@ -276,6 +282,8 @@ pub struct Orchestrator {
     info_mtime: HashMap<String, std::time::SystemTime>,
     /// 作業ディレクトリ → (ブランチ, 読んだ時刻)
     branches: HashMap<String, (Option<String>, Instant)>,
+    /// アカウントの workspace の見張り（orchestrator/workspace.rs）
+    ws: workspace::WsWatch,
 }
 
 /// 起動中の Main session が知っている決まりごと: 起動のときに渡した、または前に知らせた一覧と、その指紋。
@@ -554,6 +562,7 @@ impl Orchestrator {
                 .ok(),
             info_mtime: HashMap::new(),
             branches: HashMap::new(),
+            ws: Default::default(),
         };
         Ok((o, tx))
     }
@@ -587,6 +596,8 @@ impl Orchestrator {
         // 前の回から残っている、終わった Epic あての送信待ちを片付ける（届かないのに「届いていません」と知らせないよう）
         self.drop_finished_outbox();
         self.run_loop();
+        // keeper shell を終え、外せる workspace を外す（orchestrator/workspace.rs）
+        self.shutdown_workspace();
         // 終わるときは、このアカウントの分のスリープの止めを外す（プロセスが終われば OS も外す）
         crate::keep_awake::report(&self.account.id, Vec::new());
     }
@@ -694,6 +705,7 @@ impl Orchestrator {
                 }
             }
             Cmd::CheckAuth => self.check_auth(),
+            Cmd::CancelWorkspaceMount => self.cancel_workspace_mount(),
             Cmd::Shutdown => {}
             Cmd::AccountUpdated(a) => {
                 self.account = *a;
@@ -721,6 +733,8 @@ impl Orchestrator {
         self.keep_awake();
         // 同梱の ccc2-runtime が置き換わったばかりで待っていたら、実行基盤のビルドを確かめ直す
         self.recheck_runtime_build();
+        // アカウントの workspace（頼まれたマウント・自動で外す・ロックとスリープ。keeper shell は実行基盤が要る）
+        self.watch_workspace();
         let Some(c) = self.connect() else {
             self.notice_late(Some("ccc2 が実行基盤につながっていないため、送れません"));
             return;

@@ -189,11 +189,24 @@ fn is_worktree_root(root: &Path, path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// `path` がアカウントの workspace（`accounts/<ID>/workspace`）か。
+fn is_account_workspace(root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return false;
+    };
+    let parts: Vec<_> = rel.components().collect();
+    parts.len() == 3 && parts[0].as_os_str() == "accounts" && parts[2].as_os_str() == "workspace"
+}
+
 fn walk(path: &Path, md: &Metadata, root: &Path, r: &mut SweepReport) {
     if md.file_type().is_symlink() {
         return;
     }
     if md.is_dir() && path != root && is_worktree_root(root, path) {
+        return;
+    }
+    // アカウントの workspace（マウントしたボリュームの中は書き換えない。ccc2 の account_ws が根の権限を決める）
+    if md.is_dir() && is_account_workspace(root, path) {
         return;
     }
     r.seen += 1;

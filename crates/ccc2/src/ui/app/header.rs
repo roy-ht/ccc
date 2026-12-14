@@ -350,6 +350,55 @@ impl BoardApp {
         )
     }
 
+    /// workspace のマウントで Keeper のログインを待つ間の欄（keeper shell の画面と、打ち込む欄）。
+    /// 画面を出すのはログインを待つ間だけ（ログインの後は鍵が出るので出さない）
+    pub(super) fn keeper_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let w = self.workspace_view.as_ref().filter(|w| w.need_login)?;
+        let screen = self
+            .agents
+            .get(crate::account_ws::keeper::TERMINAL)
+            .filter(|a| a.live)
+            .and_then(|a| a.screen.clone())
+            .unwrap_or_default();
+        let el = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .mx_4()
+            .mt_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme::warn())
+            .bg(theme::panel())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Keeper にログインしてください"),
+                    )
+                    .child(div().flex_1().min_w_0().text_xs().child(format!(
+                        "workspace（{}）のマウントを待っています。下の keeper shell で SSO のログインをすると、続けてマウントします",
+                        w.path
+                    )))
+                    .child(button(
+                        "banner-keeper-cancel",
+                        "やめる",
+                        theme::dim(),
+                        cx.listener(|this, _, _, _| {
+                            let _ = this.tx.send(Cmd::CancelWorkspaceMount);
+                        }),
+                    )),
+            )
+            .child(div().h(px(150.)).child(screen_box(&screen, 9)))
+            .child(div().flex().child(self.keeper_input.clone()));
+        Some(el.into_any_element())
+    }
+
     pub(super) fn auth_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let stalled = if self.auth_stalled.is_empty() {
             None
