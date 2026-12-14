@@ -427,6 +427,16 @@ impl BoardApp {
             ("login", _) => {
                 let _ = self.tx.send(Cmd::Login);
             }
+            // keeper-type <文字>: workspace のマウントで Keeper のログインを待つ欄から keeper shell に打ち込む
+            ("keeper-type", _) => {
+                let _ = self.tx.send(Cmd::Send {
+                    agent: crate::account_ws::keeper::TERMINAL.into(),
+                    text: format!("{b} {c}").trim().to_string(),
+                });
+            }
+            ("keeper-cancel", _) => {
+                let _ = self.tx.send(Cmd::CancelWorkspaceMount);
+            }
             ("login-code", _) => {
                 let _ = self.tx.send(Cmd::Send {
                     agent: launch::LOGIN.into(),
