@@ -1923,6 +1923,7 @@ pub(super) mod tests {
             instructions: String::new(),
             auto_cleanup_off: false,
             keepalive_off: false,
+            notify_title_off: false,
             created_by: "human".into(),
             trunk: Some("main".into()),
             trunk_merge: true,

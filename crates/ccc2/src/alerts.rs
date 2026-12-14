@@ -1,7 +1,8 @@
 //! 人間への状態の通知（macOS の通知・Slack の Incoming Webhook）の、文の組み立てと送り出し。
 //!
 //! - 出来事を拾って台帳（board.db の notifications）に書くのはオーケストレーター（orchestrator/alerts.rs）
-//! - 文は「[アカウントの表示名] Project の #番号 が状態」だけ。Epic の題名・本文・相談の中身・ファイル名は入れない
+//! - 文は「[アカウントの表示名] Project の #番号「Epic の題名」が状態」。題名は TITLE_MAX 字で切る。
+//!   Project の設定（notify_title_off）・アカウントのレベル S では題名を入れない。本文・相談の中身・ファイル名は入れない
 //! - macOS の通知は GUI のスレッドが出す（共有の状態の `mac_alerts` に積む）
 //! - Slack は専用のスレッドで送る。URL は Keychain の ccc2 の項目から読み、ログ・画面・設定ファイル・board.db に出さない。
 //!   送れなくても ccc2 は止めない（記録に理由だけを残す）
@@ -19,11 +20,15 @@ pub enum Subject {
     Epic {
         project: Option<String>,
         id: i64,
+        /// Epic の題名（入れないときは None）
+        title: Option<String>,
     },
     /// Epic の成果（Change）のマージ
     Change {
         project: Option<String>,
         id: i64,
+        /// 元の Epic の番号と題名（分からないときは None。題名を入れないときは題名だけ None）
+        epic: Option<(i64, Option<String>)>,
     },
     /// Main session
     Main,
@@ -40,17 +45,55 @@ fn clean(s: &str) -> String {
         .to_string()
 }
 
-fn epic_label(project: &Option<String>, id: i64) -> String {
-    match project.as_deref().map(clean).filter(|p| !p.is_empty()) {
-        Some(p) => format!("{p} の #{id}"),
+/// 通知に入れる Epic の題名の最大の字数（超えたら切って「…」を付ける）。
+pub const TITLE_MAX: usize = 30;
+
+/// 題名を通知に入れる形にする（制御文字を除き、TITLE_MAX 字で切る）。空なら None。
+pub fn short_title(title: &str) -> Option<String> {
+    let t = clean(title);
+    if t.is_empty() {
+        return None;
+    }
+    if t.chars().count() <= TITLE_MAX {
+        return Some(t);
+    }
+    let cut: String = t.chars().take(TITLE_MAX).collect();
+    Some(format!("{}…", cut.trim_end()))
+}
+
+/// 「#番号「題名」」（題名が無ければ「#番号」）。
+fn numbered(id: i64, title: &Option<String>) -> String {
+    match title.as_deref().and_then(short_title) {
+        Some(t) => format!("#{id}「{t}」"),
         None => format!("#{id}"),
     }
 }
 
-fn change_label(project: &Option<String>, id: i64) -> String {
+fn epic_label(project: &Option<String>, id: i64, title: &Option<String>) -> String {
+    let n = numbered(id, title);
     match project.as_deref().map(clean).filter(|p| !p.is_empty()) {
-        Some(p) => format!("{p} の Change #{id}"),
-        None => format!("Change #{id}"),
+        Some(p) => format!("{p} の {n}"),
+        None => n,
+    }
+}
+
+fn change_label(project: &Option<String>, id: i64, epic: &Option<(i64, Option<String>)>) -> String {
+    let of = match epic {
+        Some((e, t)) => format!("（{}）", numbered(*e, t)),
+        None => String::new(),
+    };
+    match project.as_deref().map(clean).filter(|p| !p.is_empty()) {
+        Some(p) => format!("{p} の Change #{id}{of}"),
+        None => format!("Change #{id}{of}"),
+    }
+}
+
+/// 後ろに続ける語との間の空白（閉じ括弧で終わるときは空けない）。
+fn spaced(label: String) -> String {
+    if label.ends_with('」') || label.ends_with('）') {
+        label
+    } else {
+        label + " "
     }
 }
 
@@ -58,31 +101,31 @@ fn change_label(project: &Option<String>, id: i64) -> String {
 pub fn sentence(account: &str, ev: NotifyEvent, s: &Subject) -> String {
     use NotifyEvent as E;
     let what = match s {
-        Subject::Epic { project, id } => {
-            let e = epic_label(project, *id);
+        Subject::Epic { project, id, title } => {
+            let e = spaced(epic_label(project, *id, title));
             match ev {
-                E::EpicReported => format!("{e} が確認待ちで停止中"),
-                E::EpicDone => format!("{e} が完了"),
-                E::EpicFailed => format!("{e} が失敗"),
-                E::EpicCancelled => format!("{e} が中止"),
-                E::Ask => format!("{e} が人間の判断待ち（相談）"),
-                E::Permission => format!("{e} が人間の判断待ち（権限の確認）"),
-                E::Question => format!("{e} が人間の判断待ち（質問）"),
-                E::Review => format!("{e} が人間の判断待ち（レビューの依頼）"),
-                E::Conflict => format!("{e} の Change が衝突"),
-                E::WorktreeKept => format!("{e} の worktree が片付けの判断待ち"),
-                E::AuthExpired => format!("{e} が認証の欠落（401）で停止中（起こし直しが要る）"),
-                _ => format!("{e} が{}", ev.label()),
+                E::EpicReported => format!("{e}が確認待ちで停止中"),
+                E::EpicDone => format!("{e}が完了"),
+                E::EpicFailed => format!("{e}が失敗"),
+                E::EpicCancelled => format!("{e}が中止"),
+                E::Ask => format!("{e}が人間の判断待ち（相談）"),
+                E::Permission => format!("{e}が人間の判断待ち（権限の確認）"),
+                E::Question => format!("{e}が人間の判断待ち（質問）"),
+                E::Review => format!("{e}が人間の判断待ち（レビューの依頼）"),
+                E::Conflict => format!("{e}の Change が衝突"),
+                E::WorktreeKept => format!("{e}の worktree が片付けの判断待ち"),
+                E::AuthExpired => format!("{e}が認証の欠落（401）で停止中（起こし直しが要る）"),
+                _ => format!("{e}が{}", ev.label()),
             }
         }
-        Subject::Change { project, id } => {
-            let b = change_label(project, *id);
+        Subject::Change { project, id, epic } => {
+            let b = spaced(change_label(project, *id, epic));
             match ev {
-                E::BundleProposed => format!("{b} がマージの確認待ち"),
-                E::BundleDone => format!("{b} のマージが完了"),
-                E::BundleFailed => format!("{b} のマージが止まっている"),
-                E::Conflict => format!("{b} が衝突"),
-                _ => format!("{b} が{}", ev.label()),
+                E::BundleProposed => format!("{b}がマージの確認待ち"),
+                E::BundleDone => format!("{b}のマージが完了"),
+                E::BundleFailed => format!("{b}のマージが止まっている"),
+                E::Conflict => format!("{b}が衝突"),
+                _ => format!("{b}が{}", ev.label()),
             }
         }
         Subject::Main => match ev {
@@ -232,10 +275,76 @@ mod tests {
         Subject::Epic {
             project: Some(p.into()),
             id,
+            title: None,
         }
     }
 
-    /// 文はアカウント・Project・番号・状態だけ
+    /// 題名の付いた Epic（題名は架空）
+    fn ept(p: &str, id: i64, title: &str) -> Subject {
+        Subject::Epic {
+            project: Some(p.into()),
+            id,
+            title: Some(title.into()),
+        }
+    }
+
+    /// Epic の題名が番号の後に「」で付く。長い題名は切る。Change には元の Epic の番号と題名が付く（例はすべて架空）
+    #[test]
+    fn sentences_carry_epic_titles() {
+        use NotifyEvent as E;
+        assert_eq!(
+            sentence(
+                "Claude Max",
+                E::EpicDone,
+                &ept("ccc", 123, "ログの出し方を直す")
+            ),
+            "[Claude Max] ccc の #123「ログの出し方を直す」が完了"
+        );
+        assert_eq!(
+            sentence("A", E::Ask, &ept("ccc", 5, "設定の画面を作る")),
+            "[A] ccc の #5「設定の画面を作る」が人間の判断待ち（相談）"
+        );
+        // 30 字を超える題名は 30 字で切って「…」を付ける
+        let long = "あ".repeat(40);
+        assert_eq!(
+            sentence("A", E::EpicFailed, &ept("p", 1, &long)),
+            format!("[A] p の #1「{}…」が失敗", "あ".repeat(TITLE_MAX))
+        );
+        assert_eq!(
+            short_title(&"い".repeat(TITLE_MAX)),
+            Some("い".repeat(TITLE_MAX))
+        );
+        // 改行は文を崩さない。空の題名は付けない
+        assert_eq!(
+            sentence("A", E::EpicDone, &ept("p", 2, "一行目\n二行目")),
+            "[A] p の #2「一行目 二行目」が完了"
+        );
+        assert_eq!(
+            sentence("A", E::EpicDone, &ept("p", 3, " \n ")),
+            "[A] p の #3 が完了"
+        );
+        let c = Subject::Change {
+            project: Some("p".into()),
+            id: 20,
+            epic: Some((7, Some("ログの出し方を直す".into()))),
+        };
+        assert_eq!(
+            sentence("A", E::BundleDone, &c),
+            "[A] p の Change #20（#7「ログの出し方を直す」）のマージが完了"
+        );
+        // 題名を入れないとき（Project の設定・レベル S）は番号だけ
+        let c = Subject::Change {
+            project: Some("p".into()),
+            id: 20,
+            epic: Some((7, None)),
+        };
+        assert_eq!(
+            sentence("A", E::BundleProposed, &c),
+            "[A] p の Change #20（#7）がマージの確認待ち"
+        );
+    }
+
+    /// 文はアカウント・Project・番号（・題名）・状態だけ
     #[test]
     fn sentences_name_account_project_number_and_state() {
         use NotifyEvent as E;
@@ -258,6 +367,7 @@ mod tests {
         let b = Subject::Change {
             project: Some("xxx".into()),
             id: 3,
+            epic: None,
         };
         assert_eq!(
             sentence("LLM 基盤", E::BundleProposed, &b),
@@ -281,7 +391,8 @@ mod tests {
                 E::Permission,
                 &Subject::Epic {
                     project: None,
-                    id: 4
+                    id: 4,
+                    title: None,
                 }
             ),
             "[x] #4 が人間の判断待ち（権限の確認）"

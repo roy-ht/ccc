@@ -4,7 +4,8 @@
 //!   Change の状態（マージの確認待ち）、Change の衝突、このスレッドが直接知ったこと（権限の確認・質問で止まった、
 //!   Main session が止まった、worktree を片付けずに残した、認証切れ）
 //! - 使い始めたとき（台帳の続きの印が無いとき）は、今ある状態を黙って台帳に書くだけにする（古い出来事を知らせない）
-//! - 文は crate::alerts::sentence（中身を入れない）
+//! - 文は crate::alerts::sentence（Epic の番号と題名・状態だけ。本文などの中身は入れない）
+//! - 題名は Project の設定（notify_title_off）か、アカウントのレベル S なら入れない
 
 use super::*;
 use crate::alerts::{self, MacAlert, Subject};
@@ -109,6 +110,8 @@ pub(super) struct Alerter<'a> {
     /// アカウントの ID（macOS の通知の tag）と表示名（文の先頭）
     pub account_id: &'a str,
     pub account_label: &'a str,
+    /// Epic の題名を文に入れない（アカウントのレベル S）
+    pub hide_titles: bool,
 }
 
 impl Alerter<'_> {
@@ -117,27 +120,39 @@ impl Alerter<'_> {
             .ok()
     }
 
-    /// Epic の Project の名前。
-    fn project_of_epic(&self, epic_id: i64) -> Option<String> {
-        self.board
-            .get_epic(epic_id)
-            .ok()
-            .and_then(|e| e.project_id)
-            .and_then(|p| self.board.get_project(p).ok())
-            .map(|p| p.name)
+    /// Epic の Project の名前と、文に入れる Epic の題名（入れないときは None）。
+    fn project_and_title(&self, epic_id: i64) -> (Option<String>, Option<String>) {
+        let Ok(e) = self.board.get_epic(epic_id) else {
+            return (None, None);
+        };
+        let p = e.project_id.and_then(|p| self.board.get_project(p).ok());
+        let title_off = self.hide_titles || p.as_ref().is_some_and(|p| p.notify_title_off);
+        (
+            p.map(|p| p.name),
+            (!title_off).then_some(e.title).filter(|t| !t.is_empty()),
+        )
     }
 
     pub fn epic_subject(&self, id: i64) -> Subject {
-        Subject::Epic {
-            project: self.project_of_epic(id),
-            id,
-        }
+        let (project, title) = self.project_and_title(id);
+        Subject::Epic { project, id, title }
     }
 
     fn change_subject(&self, c: &Change) -> Subject {
-        Subject::Change {
-            project: c.epic_id.and_then(|e| self.project_of_epic(e)),
-            id: c.id,
+        match c.epic_id {
+            Some(e) => {
+                let (project, title) = self.project_and_title(e);
+                Subject::Change {
+                    project,
+                    id: c.id,
+                    epic: Some((e, title)),
+                }
+            }
+            None => Subject::Change {
+                project: None,
+                id: c.id,
+                epic: None,
+            },
         }
     }
 
@@ -382,10 +397,12 @@ impl Alerter<'_> {
             (Some(e), _, _) => Subject::Epic {
                 project: None,
                 id: e,
+                title: None,
             },
             (_, Some(c), _) => Subject::Change {
                 project: None,
                 id: c,
+                epic: None,
             },
             (_, _, NotifyEvent::MainBlocked) => Subject::Main,
             _ => Subject::Account,
@@ -473,6 +490,7 @@ impl Orchestrator {
             board: &self.board,
             account_id: &self.account.id,
             account_label: self.account.label(),
+            hide_titles: self.account.level == ccc2_board::Level::S,
         }
     }
 

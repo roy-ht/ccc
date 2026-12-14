@@ -358,6 +358,7 @@ mod tests {
             board: &board,
             account_id: "work",
             account_label: "work",
+            hide_titles: false,
         };
         let mut account = crate::config::Account::new("work", 0);
         account.mcp_quiet = vec!["acme-chat/*".into(), "acme-bridge/wiki".into()];

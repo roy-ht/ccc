@@ -220,6 +220,7 @@ impl Orchestrator {
             board: &self.board,
             account_id: &self.account.id,
             account_label: self.account.label(),
+            hide_titles: self.account.level == ccc2_board::Level::S,
         };
         let r = epic_status(
             &self.board,

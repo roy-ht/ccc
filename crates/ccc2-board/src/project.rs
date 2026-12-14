@@ -302,6 +302,16 @@ impl Board {
         Ok(())
     }
 
+    /// 状態の通知（macOS・Slack）の文に、この Project の Epic の題名を入れない（`off`）か入れるか。
+    pub fn set_project_notify_title_off(&self, id: i64, off: bool) -> Result<()> {
+        self.get_project(id)?;
+        self.conn.execute(
+            "UPDATE projects SET notify_title_off = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, off as i64, now_ms()],
+        )?;
+        Ok(())
+    }
+
     /// 「片付けで消してよいもの」にパターンを足す。足したら true（すでにあれば false）。
     pub fn add_project_cleanup(&self, id: i64, pattern: &str) -> Result<bool> {
         let p = self.get_project(id)?;

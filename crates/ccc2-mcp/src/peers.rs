@@ -7,7 +7,7 @@
 
 use crate::tools::{
     View, arg_criteria, arg_i64, arg_str, create_in_project, criteria_schema, e, epic_detail,
-    opt_str, overview, tool,
+    opt_str, overview, title_schema, tool,
 };
 use ccc2_board::files::{exchange_path, read_levels};
 use ccc2_board::text::flatten;
@@ -140,7 +140,7 @@ pub fn list() -> Vec<Value> {
             json!({
                 "account": s("引き継ぐ先のアカウントの ID"),
                 "epic_id": int("自分の Epic のうち、この依頼が関係するもの（任意）"),
-                "title": s("依頼のタイトル"),
+                "title": title_schema("依頼のタイトル（相手の Epic の題名の元になる）"),
                 "goal": s("依頼の内容（相手の Epic Agent への指示の元になる）"),
             }),
             &["account", "title", "goal"],
@@ -152,7 +152,7 @@ pub fn list() -> Vec<Value> {
                 "account": s("相手のアカウントの ID"),
                 "epic_id": int("相手の Epic 番号"),
                 "project": s("自分の Project の名前"),
-                "title": s("自分の Epic のタイトル"),
+                "title": title_schema("自分の Epic のタイトル"),
                 "goal": s("自分の Epic の目的"),
                 "criteria": criteria_schema(),
                 "cwd": s("作業ディレクトリ（省略時は Project のディレクトリ）"),
@@ -165,7 +165,7 @@ pub fn list() -> Vec<Value> {
             json!({
                 "link_id": int("依頼の番号（link #）"),
                 "project": s("自分の Project の名前"),
-                "title": s("タイトル（省略時は依頼のタイトル）"),
+                "title": title_schema("タイトル（省略時は依頼のタイトル。依頼のタイトルに個人情報・顧客の名前などがあれば、ここで書き直す）"),
                 "goal": s("目的（省略時は依頼の内容）"),
                 "criteria": criteria_schema(),
                 "cwd": s("作業ディレクトリ（省略時は Project のディレクトリ）"),

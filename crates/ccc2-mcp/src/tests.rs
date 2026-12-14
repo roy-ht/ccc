@@ -3252,3 +3252,39 @@ fn instructing_a_reported_epic_whose_agent_stopped_with_the_runtime_resumes_it()
     assert_eq!(last.target, agent);
     assert!(last.text.contains("もう一つ"), "{}", last.text);
 }
+
+/// Epic の題名になる引数の説明に、個人情報・顧客の名前・データの中身を入れない決まりがある（題名は Slack の通知に出る）
+#[test]
+fn title_args_carry_the_privacy_rule() {
+    let has_rule = |tools: &[Value], name: &str| {
+        let t = tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("{name} が無い"));
+        let d = t["inputSchema"]["properties"]["title"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            d.contains("個人情報") && d.contains("顧客の名前") && d.contains("データの中身"),
+            "{name}: {d}"
+        );
+    };
+    let main = crate::tools::list(&Role::Main);
+    for n in ["epic_create", "epic_update"] {
+        has_rule(&main, n);
+    }
+    let worker = crate::tools::list(&Role::Worker { epic_id: 1 });
+    for n in ["epic_define", "change_checkpoint"] {
+        has_rule(&worker, n);
+    }
+    let peers = crate::peers::list();
+    for n in ["link_handoff", "link_take", "link_accept"] {
+        has_rule(&peers, n);
+    }
+    // Task の題名は Slack に出ないので、決まりは添えない
+    let t = worker.iter().find(|t| t["name"] == "task_add").unwrap();
+    assert_eq!(
+        t["inputSchema"]["properties"]["title"]["description"],
+        "短いタイトル"
+    );
+}

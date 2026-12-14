@@ -78,6 +78,7 @@ fn blocked_while_missed_reaches_the_epic() {
         board: &board,
         account_id: "acct",
         account_label: "acct",
+        hide_titles: false,
     };
     let mut blocked = HashSet::new();
     let mut w = World::new();

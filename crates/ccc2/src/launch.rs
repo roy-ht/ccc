@@ -1050,7 +1050,7 @@ ccc2 tool (mcp__ccc2__*) usage is described here, not in the MCP server instruct
 ## Task Board
 - epic_create (with the Project) creates an Epic; ccc2 starts its Epic Agent (another claude).
   - Epic splitting/grouping follows the rules (「記憶」 below). Splitting inside an Epic is the Epic Agent's job.
-  - title: short. goal: purpose, background, cautions, concretely as instructions to the Epic Agent.
+  - title: short. 題名は Slack の通知に出る（社外のサービスに送られる）ので、個人名などの個人情報・顧客の名前（会社名など）・データの中身（顧客のデータや発言、固有の数値など）を入れない。人間の依頼の文・PR の題・ブランチの名前をそのまま写さず、作業の種類と対象の部分で書く。epic_update で題名を変えるときも同じ。 goal: purpose, background, cautions, concretely as instructions to the Epic Agent.
   - criteria: one or more verifiable criteria (e.g. 「cargo test が通る」「docs/x.md に手順がある」); the Epic Agent reports met + evidence per criterion. Add later with criterion_add.
   - priority (high / normal / low) orders starts when over the concurrency limit; change with epic_update.
   - cwd defaults to the Project directory; it must stay inside the Project (relative to it).
@@ -2339,6 +2339,7 @@ mod tests {
             instructions: String::new(),
             auto_cleanup_off: false,
             keepalive_off: false,
+            notify_title_off: false,
             created_by: "human".into(),
             trunk: None,
             trunk_merge: true,
@@ -2385,6 +2386,7 @@ mod tests {
             instructions: String::new(),
             auto_cleanup_off: false,
             keepalive_off: false,
+            notify_title_off: false,
             created_by: "human".into(),
             trunk: None,
             trunk_merge: true,
@@ -2430,6 +2432,7 @@ mod tests {
             instructions: String::new(),
             auto_cleanup_off: false,
             keepalive_off: false,
+            notify_title_off: false,
             created_by: "human".into(),
             trunk: None,
             trunk_merge: true,
@@ -2709,6 +2712,7 @@ mod tests {
             instructions: "Project の指示".into(),
             auto_cleanup_off: false,
             keepalive_off: false,
+            notify_title_off: false,
             created_by: "human".into(),
             trunk: None,
             trunk_merge: true,

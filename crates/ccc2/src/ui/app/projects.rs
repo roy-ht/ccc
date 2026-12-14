@@ -39,6 +39,7 @@ impl BoardApp {
             confirm_delete: false,
             auto_cleanup: p.as_ref().is_none_or(|p| !p.auto_cleanup_off),
             keepalive: p.as_ref().is_none_or(|p| !p.keepalive_off),
+            notify_title: p.as_ref().is_none_or(|p| !p.notify_title_off),
             trunk_merge: p.as_ref().is_none_or(|p| p.trunk_merge),
             method: p
                 .as_ref()
@@ -83,6 +84,7 @@ impl BoardApp {
         }
         let off = !form.auto_cleanup;
         let keepalive_off = !form.keepalive;
+        let notify_title_off = !form.notify_title;
         let (trunk_merge, method) = (form.trunk_merge, form.method);
         let gh = self.gh_in.settings(&form.gh, cx);
         let trunk = self.pf_trunk.read(cx).text();
@@ -94,6 +96,8 @@ impl BoardApp {
         .and_then(|p| {
             self.board.set_project_auto_cleanup_off(p.id, off)?;
             self.board.set_project_keepalive_off(p.id, keepalive_off)?;
+            self.board
+                .set_project_notify_title_off(p.id, notify_title_off)?;
             self.board.set_project_github(p.id, &gh)?;
             // default ブランチはアカウント共通の印にも書く（印の中で変えないと、次の見回りで印に戻される）
             let set = || {
@@ -618,6 +622,27 @@ impl BoardApp {
                     )
                     .child(div().pl(px(108.)).child(help_text(
                         "Epic Agent が止まって 50 分たつと、ccc2 が [ccc] keepalive を送ってプロンプトのキャッシュが切れないようにします（上限の時間と全体の入り切りは設定の Rules）。切ると、この Project の Epic Agent には送りません。",
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(100.)).flex_shrink_0().text_color(theme::dim()).child("通知"))
+                            .child(toggle(
+                                "pf-notify-title",
+                                "状態の通知に Epic の題名を入れる",
+                                f.notify_title,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(f) = this.project_form.as_mut() {
+                                        f.notify_title = !f.notify_title;
+                                    }
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(div().pl(px(108.)).child(help_text(
+                        "macOS の通知と Slack に、「#12「ログの出し方を直す」が完了」のように Epic の題名（30 字まで）を入れます。顧客の名前などが題名に入りうる Project では切ってください。切ると番号だけを送ります（レベル S のアカウントでは、この設定によらず入れません）。",
                     )))
                     .child(help_text(
                         "ブランチ: Epic は default ブランチかフィーチャーブランチのどれかを対象ブランチにし、閉じると ccc2 がそこへ自動でマージします。",

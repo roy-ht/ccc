@@ -13,7 +13,7 @@ pub(crate) use format::{View, epic_detail, overview};
 pub(crate) use main::find_project as find_project_pub;
 pub(crate) use main::{create_in_project, project_create};
 pub use schema::list;
-pub(crate) use schema::{criteria_schema, tool};
+pub(crate) use schema::{criteria_schema, title_schema, tool};
 
 use ccc2_board::{Board, Message, MessageKind, NewMessage};
 use serde_json::Value;

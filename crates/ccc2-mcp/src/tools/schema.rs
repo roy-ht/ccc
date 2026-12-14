@@ -69,7 +69,7 @@ pub fn list(role: &Role) -> Vec<Value> {
                 "Project の中に Epic を作り、Epic Agent に割り当てる（ccc2 が自動で起動する）。Epic は専用の git worktree で動く（git で管理していない Project はその場で）。Epic の分け方・まとめ方は決まりごと（rules）に従う。workspace（暗号化した作業の場所）の中のデータを扱う Epic は workspace=true にする（workspace を使う設定のアカウントだけ）。",
                 json!({
                     "project": s("Project の名前"),
-                    "title": s("短いタイトル"),
+                    "title": title_schema("短いタイトル"),
                     "goal": s("目的・背景・注意点。Epic Agent への指示になる（複数の依頼をまとめるときは項目ごとに書く）"),
                     "criteria": criteria_schema(),
                     "priority": priority_schema(),
@@ -89,7 +89,7 @@ pub fn list(role: &Role) -> Vec<Value> {
             tool(
                 "epic_update",
                 "Epic のタイトル・優先度・当て先・hold・workspace を変える。指定しない項目は変えない。当て先はまだ worktree を作っていない Epic だけ変えられる。",
-                json!({"epic_id": int("Epic 番号"), "title": s("タイトル"), "priority": priority_schema(),
+                json!({"epic_id": int("Epic 番号"), "title": title_schema("タイトル"), "priority": priority_schema(),
                        "feature": s("当て先（フィーチャーブランチか幹の名前）"),
                        "review_fix": {"type": "boolean", "description": "feature をレビュー待ちのブランチにするとき、レビューの直しとして当てる"},
                        "hold": {"type": "boolean", "description": "閉じても自動でマージしない（マージの確認待ちにする）"},
@@ -296,7 +296,7 @@ pub fn list(role: &Role) -> Vec<Value> {
                 "epic_define",
                 "手動の Epic（人間が画面で作った白紙の Epic）だけで使う。人間と話して合意したタイトル・目的（goal）・完了条件を Task Board に書く。人間が合意していない内容を推測で書いてはいけない（書く前に、書く内容を人間に見せて確かめる）。title・goal は書き換え、criteria は足す（指定しない項目は変えない）。完了条件を後から変えたいときも人間と話して決める。",
                 json!({
-                    "title": s("短いタイトル"),
+                    "title": title_schema("短いタイトル"),
                     "goal": s("目的・背景・注意点（人間と合意した内容）"),
                     "criteria": {"type": "array", "items": {"type": "string"}, "description": "足す完了条件（確かめられる形で。人間と合意したもの）"},
                 }),
@@ -360,7 +360,7 @@ pub fn list(role: &Role) -> Vec<Value> {
             tool(
                 "change_checkpoint",
                 "ここまでの成果を区切りの成果として記録し、当て先のブランチへ先に自動でマージする（長い Epic の途中で、区切りの成果を先に取り込みたいとき）。残りは Epic を閉じたときに別の成果になる。",
-                json!({"title": s("この区切りのタイトル")}),
+                json!({"title": title_schema("この区切りのタイトル（Change の題名になり、衝突の直しの Epic の題名にも入る）")}),
                 &["title"],
             ),
             tool(
@@ -433,6 +433,14 @@ pub(super) fn covers_schema() -> Value {
 }
 
 /// 完了条件のリストの入力欄。
+/// Epic の題名の決まり（題名は状態の通知で Slack に送られる。docs/ccc2-notifications.md 1.1）。
+pub(crate) const TITLE_RULE: &str = "題名は Slack の通知に出る（社外のサービスに送られる）ので、個人名などの個人情報・顧客の名前（会社名など）・データの中身（顧客のデータや発言、固有の数値など）を入れない。作業の種類と対象の部分（機能・ファイルの種類など）で書く";
+
+/// Epic の題名になる引数（`what` に TITLE_RULE を添える）。
+pub(crate) fn title_schema(what: &str) -> Value {
+    json!({"type": "string", "description": format!("{what}。{TITLE_RULE}")})
+}
+
 pub(crate) fn criteria_schema() -> Value {
     json!({
         "type": "array",

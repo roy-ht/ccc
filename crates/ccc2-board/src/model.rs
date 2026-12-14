@@ -1244,6 +1244,9 @@ pub struct Project {
     /// この Project の Epic Agent には、止まっている間のキャッシュを保つ入力を送らない（既定は送る。docs/ccc2-cache-keepalive.md）
     #[serde(default)]
     pub keepalive_off: bool,
+    /// 状態の通知（macOS・Slack）の文に Epic の題名を入れない（既定は入れる。docs/ccc2-notifications.md 1.1）
+    #[serde(default)]
+    pub notify_title_off: bool,
     /// 作ったもの（`human`: 人間が画面で / `main`: Main session が人間の依頼で）
     #[serde(default = "default_project_creator")]
     pub created_by: String,
@@ -1279,7 +1282,7 @@ pub const PROJECT_BY_HUMAN: &str = "human";
 pub const PROJECT_BY_MAIN: &str = "main";
 
 impl Project {
-    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off, created_by, trunk, trunk_merge, pr_merge_method, merge_test, keepalive_off";
+    pub(crate) const COLUMNS: &'static str = "id, name, host, dir, color, created_at, updated_at, shared, copied, cleanup, instructions, auto_cleanup_off, created_by, trunk, trunk_merge, pr_merge_method, merge_test, keepalive_off, notify_title_off";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Project {
@@ -1302,6 +1305,7 @@ impl Project {
                 .unwrap_or(PrMergeMethod::Squash),
             merge_test: r.get(16)?,
             keepalive_off: r.get::<_, i64>(17)? != 0,
+            notify_title_off: r.get::<_, i64>(18)? != 0,
         })
     }
 

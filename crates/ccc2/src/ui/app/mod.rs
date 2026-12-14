@@ -129,6 +129,8 @@ struct ProjectForm {
     auto_cleanup: bool,
     /// 止まっている Epic Agent のキャッシュを保つ（既定は保つ。docs/ccc2-cache-keepalive.md）
     keepalive: bool,
+    /// 状態の通知に Epic の題名を入れる（既定は入れる。docs/ccc2-notifications.md 1.1）
+    notify_title: bool,
     /// 幹への直接のマージを許す（既定は許す）
     trunk_merge: bool,
     /// PR のマージの方式

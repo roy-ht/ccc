@@ -302,6 +302,9 @@ pub(crate) const LAYOUT: Layout = Layout {
         // 35: アカウントの workspace（暗号化した作業の場所）を使う Epic の印（docs/ccc2-secure-workspace.md 7 章）。
         //     印のある Epic の Agent だけに workspace のパスを渡し、sandbox で読み書きを許す
         "ALTER TABLE epics ADD COLUMN workspace INTEGER NOT NULL DEFAULT 0;",
+        // 36: 状態の通知（macOS・Slack）の文に Epic の題名を入れない Project の印（docs/ccc2-notifications.md 1.1）。
+        //     既定は入れる
+        "ALTER TABLE projects ADD COLUMN notify_title_off INTEGER NOT NULL DEFAULT 0;",
     ],
 };
 

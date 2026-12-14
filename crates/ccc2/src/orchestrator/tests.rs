@@ -716,6 +716,7 @@ fn screen_prompt_on_epic_agent_reaches_main_session() {
         board: &board,
         account_id: "acct",
         account_label: "acct",
+        hide_titles: false,
     };
     let mut blocked = HashSet::new();
     let status = Status {
@@ -785,6 +786,8 @@ mod alert_flow {
 
     /// 題名・本文・相談の中身などに入れる、通知の文に出てはいけない言葉
     const SECRET: &str = "ひみつ-XYZ";
+    /// Epic の題名（架空）。通知の文に番号とともに入る
+    const TITLE: &str = "ログの出し方を直す";
 
     fn setup() -> (Board, i64) {
         let board = Board::open_in_memory().unwrap();
@@ -802,7 +805,7 @@ mod alert_flow {
         let e = board
             .create_epic(&NewEpic {
                 project_id: Some(p.id),
-                ..NewEpic::new(format!("題名 {SECRET}"), format!("目的 {SECRET}"))
+                ..NewEpic::new(TITLE, format!("目的 {SECRET}"))
             })
             .unwrap();
         (board, e.id)
@@ -813,6 +816,7 @@ mod alert_flow {
             board,
             account_id: "max_plan",
             account_label: label,
+            hide_titles: false,
         }
     }
 
@@ -895,7 +899,9 @@ mod alert_flow {
         let mac = a.plan_mac(&s, now_ms());
         assert_eq!(
             shown(&mac),
-            [format!("[Claude Max] ccc の #{id} が確認待ちで停止中")]
+            [format!(
+                "[Claude Max] ccc の #{id}「{TITLE}」が確認待ちで停止中"
+            )]
         );
         let MacAlert::Show { tag, .. } = &mac[0] else {
             panic!()
@@ -907,7 +913,9 @@ mod alert_flow {
         let slack = a.plan_slack(&s, true, now_ms());
         assert_eq!(
             slack,
-            [format!("[Claude Max] ccc の #{id} が確認待ちで停止中")]
+            [format!(
+                "[Claude Max] ccc の #{id}「{TITLE}」が確認待ちで停止中"
+            )]
         );
         // 何度拾っても、同じ出来事は送らない
         a.collect(false);
@@ -918,7 +926,10 @@ mod alert_flow {
         board.set_epic_state(id, EpicState::Done).unwrap();
         a.collect(false);
         let mac = a.plan_mac(&s, now_ms());
-        assert_eq!(shown(&mac), [format!("[Claude Max] ccc の #{id} が完了")]);
+        assert_eq!(
+            shown(&mac),
+            [format!("[Claude Max] ccc の #{id}「{TITLE}」が完了")]
+        );
         assert!(mac.contains(&MacAlert::Dismiss { tag: tag.clone() }));
         // 文に中身が入っていない
         for n in board.notifications_pending(Dest::Slack).unwrap() {
@@ -980,9 +991,12 @@ mod alert_flow {
         assert_eq!(
             lines,
             [
-                format!("[LLM 基盤] ccc の #{id} が人間の判断待ち（相談）"),
-                format!("[LLM 基盤] ccc の #{id} が人間の判断待ち（レビューの依頼）"),
-                format!("[LLM 基盤] ccc の Change #{} がマージの確認待ち", c.id),
+                format!("[LLM 基盤] ccc の #{id}「{TITLE}」が人間の判断待ち（相談）"),
+                format!("[LLM 基盤] ccc の #{id}「{TITLE}」が人間の判断待ち（レビューの依頼）"),
+                format!(
+                    "[LLM 基盤] ccc の Change #{}（#{id}「{TITLE}」）がマージの確認待ち",
+                    c.id
+                ),
             ]
         );
         // 人間が決めてマージ待ちにし、ccc2 のマージが止まった（やり取りから）
@@ -1005,7 +1019,7 @@ mod alert_flow {
         assert_eq!(
             lines,
             [format!(
-                "[LLM 基盤] ccc の Change #{} のマージが止まっている",
+                "[LLM 基盤] ccc の Change #{}（#{id}「{TITLE}」）のマージが止まっている",
                 c.id
             )]
         );
@@ -1087,9 +1101,45 @@ mod alert_flow {
             a.collect(false);
             assert_eq!(
                 a.plan_slack(&NotifySettings::default(), true, now_ms()),
-                [format!("[{label}] ccc の #{id} が確認待ちで停止中")]
+                [format!(
+                    "[{label}] ccc の #{id}「{TITLE}」が確認待ちで停止中"
+                )]
             );
         }
+    }
+
+    /// Project の設定（notify_title_off）か、アカウントのレベル S（hide_titles）なら、題名を入れず番号だけ
+    #[test]
+    fn titles_can_be_left_out() {
+        // Project の設定で切る
+        let (board, id) = setup();
+        let p = board.get_epic(id).unwrap().project_id.unwrap();
+        assert!(
+            !board.get_project(p).unwrap().notify_title_off,
+            "既定は入れる"
+        );
+        board.set_project_notify_title_off(p, true).unwrap();
+        assert!(board.get_project(p).unwrap().notify_title_off);
+        let a = al(&board, "A");
+        a.collect(false);
+        board.set_epic_state(id, EpicState::Reported).unwrap();
+        a.collect(false);
+        assert_eq!(
+            a.plan_slack(&NotifySettings::default(), true, now_ms()),
+            [format!("[A] ccc の #{id} が確認待ちで停止中")]
+        );
+        // レベル S のアカウント（Project の設定は入れる）
+        let (board, id) = setup();
+        let a = Alerter {
+            hide_titles: true,
+            ..al(&board, "S")
+        };
+        a.collect(false);
+        board.set_epic_state(id, EpicState::Done).unwrap();
+        a.collect(false);
+        let lines = a.plan_slack(&NotifySettings::default(), true, now_ms());
+        assert_eq!(lines, [format!("[S] ccc の #{id} が完了")]);
+        assert!(!lines[0].contains(TITLE));
     }
 
     /// 設定ファイルの通知の項目に URL の欄は無い（URL は Keychain だけ）
@@ -1324,6 +1374,7 @@ fn a_login_error_does_not_make_the_epic_need_a_decision() {
         board: &board,
         account_id: "acct",
         account_label: "acct",
+        hide_titles: false,
     };
     let mut blocked = HashSet::new();
     let auth = st(
@@ -1629,6 +1680,7 @@ fn missing_auth_401_is_told_with_the_reason_and_the_steps() {
         board: &board,
         account_id: "acct",
         account_label: "acct",
+        hide_titles: false,
     };
     let line = "API Error: 401 認証トークンが指定されていません。Authorization ヘッダーに `Bearer <token>` を設定してください。";
     let text = missing_auth_found(&board, &al, &e.agent_name(), line);
