@@ -485,6 +485,18 @@ fn key_op(key: &str) -> Option<KeyOp> {
     }
 }
 
+/// 打った文字（`key_char`。Shift の付いた文字）を先に見て、無ければキーの名前で決める。
+/// JIS 配列の ⌘+ は Shift+`;` なので、`key_char` の無いときの Shift+`;` も拡大にする。
+fn keystroke_op(key_char: Option<&str>, key: &str, shift: bool) -> Option<KeyOp> {
+    if let Some(op) = key_char.and_then(key_op) {
+        return Some(op);
+    }
+    if shift && key == ";" {
+        return Some(KeyOp::ZoomIn);
+    }
+    key_op(key)
+}
+
 /// ホイールの動きを倍率の掛け目にする（上へ回すと拡大）。
 fn wheel_factor(dy: f32) -> f32 {
     (dy * 0.01).clamp(-1., 1.).exp()
@@ -631,7 +643,9 @@ impl Render for ImageWindow {
                 if m.control || m.alt {
                     return;
                 }
-                if let Some(op) = key_op(e.keystroke.key.as_str()) {
+                if let Some(op) =
+                    keystroke_op(e.keystroke.key_char.as_deref(), &e.keystroke.key, m.shift)
+                {
                     this.apply(op, window, cx);
                     cx.stop_propagation();
                 }
@@ -941,6 +955,13 @@ mod tests {
         assert_eq!(key_op("0"), Some(KeyOp::Actual));
         assert_eq!(key_op("9"), Some(KeyOp::Fit));
         assert_eq!(key_op("a"), None);
+        // 打った文字を先に見る（US の Shift+= は +、JIS の Shift+- は =）
+        assert_eq!(keystroke_op(Some("+"), "=", true), Some(KeyOp::ZoomIn));
+        assert_eq!(keystroke_op(Some("="), "-", true), Some(KeyOp::ZoomIn));
+        // ⌘ を押していて文字の無いとき（JIS の ⌘+ は Shift+;）
+        assert_eq!(keystroke_op(None, ";", true), Some(KeyOp::ZoomIn));
+        assert_eq!(keystroke_op(None, ";", false), None);
+        assert_eq!(keystroke_op(None, "-", false), Some(KeyOp::ZoomOut));
         assert!(wheel_factor(10.) > 1.);
         assert!(wheel_factor(-10.) < 1.);
         assert_eq!(wheel_factor(0.), 1.);
