@@ -83,6 +83,9 @@ ccc (Claude Code Conductor) は、Claude Code などのコーディングエー�
 - OS のファイルマネージャからのドラッグ & ドロップで、ローカル → ローカル
   (`cp -aR`) / ローカル → リモート (`rsync -az`) のコピー
 - パストラバーサル防止 (`path_guard`)
+- ccc2: ブランチの画面の各ブランチの行の「Explorer」で、そのブランチの先頭のコミットを
+  **checkout も worktree も作らずに** git のオブジェクトから読むだけで開く。複数のブランチを並べて開ける。
+  Markdown のプレビュー・相対リンク・画像は同じコミットの中から解決する（使い方は docs/ccc2-guide.md の「Explorer で成果物を見る」）
 
 ## 6. Port Forwarding 管理
 
