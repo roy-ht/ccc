@@ -351,6 +351,11 @@ pub struct BoardApp {
     stack_help_open: bool,
     /// Project の「Explorer」ボタンで開く Explorer（project_explorer.rs）
     project_explorer: Option<gpui::WindowHandle<super::explorer::Explorer>>,
+    /// ブランチの画面の「Explorer」で開いた、読むだけの Explorer（リポジトリとブランチごとに 1 つ。project_explorer.rs）
+    branch_explorers: Vec<(
+        (String, String),
+        gpui::WindowHandle<super::explorer::Explorer>,
+    )>,
     /// Main の欄のメニュー（☰）を開いているか
     main_menu_open: bool,
     /// 入力の訂正（correct.rs）: 「訂正」の欄を開いているか・直している入力・会話の訂正のつながり
@@ -677,6 +682,7 @@ impl BoardApp {
             theme_open: false,
             stack_help_open: false,
             project_explorer: None,
+            branch_explorers: vec![],
             main_menu_open: false,
             correct_open: false,
             correcting: None,

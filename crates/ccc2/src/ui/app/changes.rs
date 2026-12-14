@@ -756,6 +756,16 @@ impl BoardApp {
                 .into_any_element(),
             );
         }
+        // 先頭のコミットを読むだけで Explorer で開く（ブランチが git に無ければ、押したときにわけを出す）
+        buttons.push(
+            button(
+                &key("explorer"),
+                "Explorer",
+                theme::dim(),
+                cx.listener(move |this, _, _, cx| this.open_branch_explorer(id, cx)),
+            )
+            .into_any_element(),
+        );
         if stale {
             buttons.push(
                 button(

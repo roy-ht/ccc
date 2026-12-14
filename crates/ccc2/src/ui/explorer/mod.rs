@@ -7,6 +7,7 @@
 //!   （または Main session）への入力欄に引用できる
 
 mod doc;
+mod git_tree;
 
 use super::components::{Flash, menu_item, menu_panel, menu_title, toast};
 use super::highlight::{self, Lang, Spans};
@@ -24,7 +25,9 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 pub use doc::quote_text;
-use doc::{build_doc, decode, fence_lang, rel_path, resolve_local, walk};
+use doc::{build_doc, decode, fence_lang, git_walk, rel_path, resolve_local, walk};
+use git_tree::Kind;
+pub use git_tree::{Snapshot, resolve_branch};
 
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LINES: usize = 2000;
@@ -34,6 +37,9 @@ use crate::ui::image_view::IMAGE_EXT;
 const PREVIEW_IMG_MAX_H: f32 = 1200.;
 /// 画像のファイルを選んだときの高さの上限。
 const IMAGE_MAX_H: f32 = 2400.;
+
+/// コミットを読むだけで見ているときに、実ファイルが要る操作を断るわけ。
+const READ_ONLY_NOTE: &str = "ブランチのコミットを読むだけで開いているため、手元のファイルがありません（Finder・アプリで開くは使えません）";
 
 /// 既定のアプリで開くと、プログラムとして動いてしまうもの（Finder で場所を示すだけにする）。
 const RUNNABLE: &[&str] = &[
@@ -107,7 +113,29 @@ pub fn open_at(
     owner: Option<Owner>,
     cx: &mut App,
 ) {
-    let _ = open_window(root, file, color, owner, false, cx);
+    let _ = open_window(root, file, color, owner, false, None, cx);
+}
+
+/// ブランチの先頭のコミットを、checkout せずに読むだけで開く（ブランチの画面の「Explorer」）。
+/// ブランチが git に無いなどで読めなければ Err（わけ）。
+pub fn open_branch(
+    repo: &Path,
+    branch: &str,
+    color: u32,
+    owner: Option<Owner>,
+    cx: &mut App,
+) -> Result<WindowHandle<Explorer>, String> {
+    let snap = Snapshot::open(repo, branch)?;
+    open_window(
+        repo.display().to_string(),
+        None,
+        color,
+        owner,
+        false,
+        Some(snap),
+        cx,
+    )
+    .ok_or_else(|| "ウィンドウを開けませんでした".to_string())
 }
 
 /// Project の「Explorer」ボタンで開く Explorer（押すたびに場所が切り替わる）。
@@ -117,7 +145,7 @@ pub fn open_for_project(
     owner: Option<Owner>,
     cx: &mut App,
 ) -> Option<WindowHandle<Explorer>> {
-    open_window(root, None, color, owner, true, cx)
+    open_window(root, None, color, owner, true, None, cx)
 }
 
 fn open_window(
@@ -126,21 +154,26 @@ fn open_window(
     color: u32,
     owner: Option<Owner>,
     following: bool,
+    snap: Option<Snapshot>,
     cx: &mut App,
 ) -> Option<WindowHandle<Explorer>> {
+    let title = match &snap {
+        Some(s) => branch_title(s),
+        None => window_title(&root),
+    };
     let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some(window_title(&root).into()),
+                title: Some(title.into()),
                 ..Default::default()
             }),
             ..Default::default()
         },
         |_, cx| {
             cx.new(|cx| {
-                let mut e = Explorer::new(PathBuf::from(root), color, owner, cx);
+                let mut e = Explorer::new(PathBuf::from(root), color, owner, snap, cx);
                 e.following = following;
                 if let Some(f) = file {
                     e.select(f);
@@ -156,10 +189,21 @@ fn window_title(root: &str) -> String {
     format!("Explorer — {}", short_path(root))
 }
 
+/// ブランチを読むだけで開いたウィンドウの題。
+fn branch_title(s: &Snapshot) -> String {
+    format!(
+        "Explorer — ブランチ {} の {}（読むだけ）",
+        s.branch,
+        s.short()
+    )
+}
+
 struct Entry {
     path: PathBuf,
     depth: usize,
     dir: bool,
+    /// 名前の後ろに添える印（git の木の symlink・submodule）
+    mark: Option<&'static str>,
 }
 
 /// 中身の表示。
@@ -235,10 +279,25 @@ pub struct Explorer {
     toggled_details: Vec<(usize, usize)>,
     /// プレビューで frontmatter を開いているか（既定は閉じる。ファイルを読むと閉じる）
     frontmatter_open: bool,
+    /// ブランチの先頭のコミットを読むだけで見ているとき、その木（None はふつうのディレクトリ）
+    snap: Option<Snapshot>,
+    /// 開いた後にブランチが進んだと分かったときの、新しい先頭（短い id）
+    head_moved: Option<String>,
 }
 
 impl Explorer {
-    fn new(root: PathBuf, color: u32, owner: Option<Owner>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        root: PathBuf,
+        color: u32,
+        owner: Option<Owner>,
+        snap: Option<Snapshot>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // コミットの中身は Epic の worktree ではないので、引用の既定の送り先は Main session にする
+        let owner = match (&snap, owner) {
+            (Some(_), Some(o)) => Some(Owner { epic: None, ..o }),
+            (_, o) => o,
+        };
         let mut e = Explorer {
             expanded: vec![root.clone()],
             root,
@@ -260,9 +319,75 @@ impl Explorer {
             following: false,
             toggled_details: vec![],
             frontmatter_open: false,
+            snap,
+            head_moved: None,
         };
         e.rebuild();
         e
+    }
+
+    /// 木の中の相対パス（コミットを読んでいるときだけ。根の外は None）。
+    fn snap_node(&self, p: &Path) -> Option<git_tree::Node> {
+        let s = self.snap.as_ref()?;
+        s.node(&s.rel_of(&self.root, p)?)
+    }
+
+    /// フォルダか（コミットを読んでいるときは木で決める）。
+    fn is_dir(&self, p: &Path) -> bool {
+        match &self.snap {
+            Some(_) => self.snap_node(p).is_some_and(|n| n.kind == Kind::Dir),
+            None => p.is_dir(),
+        }
+    }
+
+    /// あるか（コミットを読んでいるときは木で決める）。
+    fn exists(&self, p: &Path) -> bool {
+        match &self.snap {
+            Some(_) => self.snap_node(p).is_some(),
+            None => p.exists(),
+        }
+    }
+
+    /// 開いた後にブランチが進んでいないか確かめ、進んでいれば見出しに出す（同じブランチの「Explorer」を押し直したとき）。
+    pub fn check_head(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &self.snap else { return };
+        self.head_moved = match resolve_branch(&s.repo, &s.branch) {
+            Ok(c) if c != s.commit => Some(c[..c.len().min(7)].to_string()),
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    /// 「新しい先頭で開き直す」: ブランチの今の先頭を読み直す（選んでいたファイルが残っていれば開き直す）。
+    fn reopen_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &self.snap else { return };
+        match Snapshot::open(&s.repo, &s.branch) {
+            Ok(new) if new.commit == s.commit => {
+                self.head_moved = None;
+                self.flash(format!("先頭は変わっていません（{}）", s.short()));
+            }
+            Ok(new) => {
+                window.set_window_title(&branch_title(&new));
+                self.flash(format!("新しい先頭 {} で開き直しました", new.short()));
+                self.snap = Some(new);
+                self.head_moved = None;
+                self.back.clear();
+                let expanded = std::mem::take(&mut self.expanded);
+                self.expanded = expanded.into_iter().filter(|p| self.is_dir(p)).collect();
+                self.rebuild();
+                match self.selected.clone() {
+                    Some(p) if self.exists(&p) => self.load(&p),
+                    _ => {
+                        self.selected = None;
+                        self.content = Content::Empty;
+                        self.doc.clear();
+                        self.note = None;
+                    }
+                }
+            }
+            Err(e) => self.flash(e),
+        }
+        cx.notify();
     }
 
     /// 見る場所を `root` に移す（別の Project の「Explorer」を押したとき）。
@@ -281,6 +406,8 @@ impl Explorer {
         self.expanded = vec![root.clone()];
         self.root = root;
         self.owner = owner;
+        self.snap = None;
+        self.head_moved = None;
         self.selected = None;
         self.content = Content::Empty;
         self.doc.clear();
@@ -313,7 +440,10 @@ impl Explorer {
 
     fn rebuild(&mut self) {
         let mut out = Vec::new();
-        walk(&self.root, 0, &self.expanded, &mut out);
+        match &self.snap {
+            Some(s) => git_walk(s, &self.root, &self.root, 0, &self.expanded, &mut out),
+            None => walk(&self.root, 0, &self.expanded, &mut out),
+        }
         self.entries = out;
     }
 
@@ -344,6 +474,10 @@ impl Explorer {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
+        if self.snap.is_some() {
+            self.load_git(path, &ext);
+            return;
+        }
         if IMAGE_EXT.contains(&ext.as_str()) && path.is_file() {
             self.content = Content::Image(path.to_path_buf());
             return;
@@ -366,6 +500,66 @@ impl Explorer {
         }
     }
 
+    /// コミットの中のファイルを読む（大きなもの・バイナリ・symlink・submodule・LFS のポインタの扱いは git_tree.rs と docs）。
+    fn load_git(&mut self, path: &Path, ext: &str) {
+        let Some(n) = self.snap_node(path) else {
+            self.note = Some("このコミットの中にありません".into());
+            return;
+        };
+        let Some(s) = self.snap.clone() else { return };
+        match n.kind {
+            Kind::Dir => {}
+            Kind::Submodule => {
+                self.note = Some(format!(
+                    "submodule です（コミット {}）。中身はこのリポジトリに無いため表示しません",
+                    &n.oid[..n.oid.len().min(7)]
+                ))
+            }
+            Kind::Symlink => {
+                let target = s
+                    .read(&n, 4096)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                self.note = Some(format!(
+                    "symlink です（リンク先: {target}）。読むだけの表示ではリンク先をたどりません"
+                ));
+            }
+            Kind::File if IMAGE_EXT.contains(&ext) => {
+                match s.image_file(
+                    &n,
+                    ext,
+                    &git_tree::image_cache(),
+                    crate::ui::image_view::MAX_BYTES,
+                ) {
+                    Ok(p) => self.content = Content::Image(p),
+                    Err(e) => self.note = Some(e),
+                }
+            }
+            Kind::File if n.size > MAX_PREVIEW_BYTES => {
+                self.note = Some(format!(
+                    "大きすぎるため表示しません（{} KB）",
+                    n.size / 1024
+                ))
+            }
+            Kind::File => match s.read(&n, MAX_PREVIEW_BYTES) {
+                Ok(bytes) => {
+                    let lfs = git_tree::is_lfs_pointer(&bytes);
+                    match String::from_utf8(bytes) {
+                        Ok(t) => self.set_text(path, t),
+                        Err(_) => self.note = Some("テキストではないため表示しません".into()),
+                    }
+                    if lfs {
+                        self.note = Some(
+                            "Git LFS のポインタです（実体は git のオブジェクトに無いため、ポインタの中身を出します）"
+                                .into(),
+                        );
+                    }
+                }
+                Err(e) => self.note = Some(e),
+            },
+        }
+    }
+
     fn set_text(&mut self, path: &Path, s: String) {
         let total = s.lines().count();
         let lines: Vec<String> = s
@@ -381,7 +575,15 @@ impl Explorer {
         let lang = Lang::for_path(path);
         let spans = highlight::highlight(lang, &lines);
         if lang.is_markdown() {
-            self.doc = build_doc(&s, path, &self.root);
+            let (snap, root) = (self.snap.as_ref(), &self.root);
+            // 画像は、コミットを読んでいるときは同じコミットの中から（キャッシュに書き出して）出す
+            let image = |p: &Path| -> Option<PathBuf> {
+                match snap {
+                    Some(s) => doc::snap_image(s, root, p, &git_tree::image_cache()),
+                    None => p.is_file().then(|| p.to_path_buf()),
+                }
+            };
+            self.doc = build_doc(&s, path, &self.root, &image);
         }
         self.content = Content::Text { lines, spans, lang };
     }
@@ -455,13 +657,13 @@ impl Explorer {
             return;
         };
         match resolve_local(&self.root, &cur, path) {
-            Some(target) if target.is_dir() => {
+            Some(target) if self.is_dir(&target) => {
                 if !self.expanded.contains(&target) {
                     self.expanded.push(target.clone());
                 }
                 self.select_dir(target);
             }
-            Some(target) if target.exists() => {
+            Some(target) if self.exists(&target) => {
                 self.back.push(cur);
                 self.select(target);
                 if let Some(a) = anchor {
@@ -580,6 +782,10 @@ impl Explorer {
 
     /// 送り先に見せるパス（Epic Agent には作業ディレクトリからの相対パス、Main session には絶対パス）。
     fn path_for(&self, dest: Dest, p: &Path) -> String {
+        // コミットを読んでいるときは `<短いコミット>:<相対パス>`（git show でそのまま読める形）
+        if let Some(s) = &self.snap {
+            return format!("{}:{}", s.short(), self.rel(p));
+        }
         match dest {
             Dest::Epic(_) => self.rel(p),
             Dest::Main => p.display().to_string(),
@@ -647,6 +853,11 @@ impl Explorer {
     /// 既定のアプリで開く（動いてしまうものは Finder で示すだけ）。
     fn open_with_app(&mut self, p: &Path, reveal: bool, cx: &mut Context<Self>) {
         self.menu = None;
+        if self.snap.is_some() {
+            self.flash(READ_ONLY_NOTE);
+            cx.notify();
+            return;
+        }
         let reveal = reveal || runnable(p);
         let mut c = std::process::Command::new("open");
         if reveal {
@@ -760,13 +971,15 @@ impl Explorer {
             }
             "menu-entry" => {
                 let p = self.root.join(rest);
-                let dir = p.is_dir();
+                let dir = self.is_dir(&p);
                 self.menu = Some((MenuKind::Entry(p, dir), gpui::point(px(120.), px(140.))));
             }
             "menu-content" => {
                 self.menu = Some((MenuKind::Content, gpui::point(px(520.), px(200.))));
             }
             "link" => self.follow(rest, cx),
+            // 押し直したときと同じく、ブランチが進んだか確かめる
+            "check-head" => self.check_head(cx),
             // frontmatter の開閉
             "frontmatter" => self.frontmatter_open = !self.frontmatter_open,
             // scroll <px>: プレビューを上から px だけ下へ送る
@@ -838,6 +1051,8 @@ impl Explorer {
                 let dir = e.dir;
                 div()
                     .id(("entry", i))
+                    .flex()
+                    .items_center()
                     .pl(px(8. + 14. * e.depth as f32))
                     .pr_2()
                     .py(px(2.))
@@ -848,6 +1063,9 @@ impl Explorer {
                     .hover(|d| d.bg(theme::card_hover()))
                     .text_color(if e.dir { theme::text() } else { theme::dim() })
                     .child(format!("{icon}{name}"))
+                    .when_some(e.mark, |d, m| {
+                        d.child(div().pl_1().text_xs().text_color(theme::muted()).child(m))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.click(path.clone(), dir, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1040,7 +1258,24 @@ impl Explorer {
     fn entry_menu(&self, p: &Path, dir: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut v = vec![];
         let item = |id: &str, label: &str| menu_item(id, label, true);
-        let (rel, abs) = (self.rel(p), p.display().to_string());
+        // コミットを読んでいるときは、絶対パスの代わりに `<短いコミット>:<相対パス>`
+        let (rel, abs) = (
+            self.rel(p),
+            match &self.snap {
+                Some(_) => self.path_for(Dest::Main, p),
+                None => p.display().to_string(),
+            },
+        );
+        let abs_label = if self.snap.is_some() {
+            "コミットの中の場所をコピー（短いコミット:パス）"
+        } else {
+            "絶対パスをコピー"
+        };
+        let abs_what = if self.snap.is_some() {
+            "コミットの中の場所"
+        } else {
+            "絶対パス"
+        };
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1052,11 +1287,11 @@ impl Explorer {
                 this.copy(rel.clone(), "相対パス", cx)
             }),
         ));
-        v.push(item("m-abs", "絶対パスをコピー").on_mouse_down(
+        v.push(item("m-abs", abs_label).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.copy(abs.clone(), "絶対パス", cx)
+                this.copy(abs.clone(), abs_what, cx)
             }),
         ));
         v.push(item("m-name", "名前をコピー").on_mouse_down(
@@ -1066,15 +1301,25 @@ impl Explorer {
                 this.copy(name.clone(), "名前", cx)
             }),
         ));
+        if self.snap.is_some() {
+            // 実ファイルが要る操作は出さず、わけだけを（押せない形で）出す
+            v.push(menu_item(
+                "m-readonly",
+                "読むだけ: Finder・アプリで開くは使えません（手元のファイルがありません）",
+                false,
+            ));
+        }
         let p1 = p.to_path_buf();
-        v.push(item("m-finder", "Finder で表示").on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.open_with_app(&p1, true, cx)
-            }),
-        ));
-        if !dir {
+        if self.snap.is_none() {
+            v.push(item("m-finder", "Finder で表示").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_with_app(&p1, true, cx)
+                }),
+            ));
+        }
+        if !dir && self.snap.is_none() {
             let p2 = p.to_path_buf();
             v.push(item("m-open", "既定のアプリで開く").on_mouse_down(
                 MouseButton::Left,
@@ -1712,6 +1957,32 @@ impl Render for Explorer {
                             .text_color(theme::dim())
                             .child(short_path(&self.root.display().to_string())),
                     )
+                    .when_some(self.snap.as_ref(), |d, s| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .px_2()
+                                .py(px(2.))
+                                .rounded_md()
+                                .bg(theme::card_selected())
+                                .child(format!(
+                                    "ブランチ {} の {}（読むだけ）",
+                                    s.branch,
+                                    s.short()
+                                )),
+                        )
+                    })
+                    .when_some(self.head_moved.clone(), |d, h| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme::warn())
+                                .child(format!("ブランチが進みました（新しい先頭 {h}）")),
+                        )
+                    })
                     .when(self.following, |d| {
                         d.child(
                             div()
@@ -1731,10 +2002,25 @@ impl Render for Explorer {
                         )
                     })
                     .child(div().flex_1())
-                    .child(
-                        small_button("reload", "読み直す", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                    ),
+                    .map(|d| {
+                        if self.snap.is_some() {
+                            d.child(
+                                small_button(
+                                    "reopen-head",
+                                    "新しい先頭で開き直す",
+                                    self.head_moved.is_some(),
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.reopen_head(window, cx)),
+                                ),
+                            )
+                        } else {
+                            d.child(
+                                small_button("reload", "読み直す", false)
+                                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                            )
+                        }
+                    }),
             )
             .child(
                 div()
@@ -1839,6 +2125,74 @@ impl Render for Explorer {
 mod tests {
     use super::*;
 
+    fn fs_image(p: &Path) -> Option<PathBuf> {
+        p.is_file().then(|| p.to_path_buf())
+    }
+
+    /// コミットを読むときも、Markdown の相対リンク・画像は同じコミットの中から解決し、根の外は拒む。
+    #[test]
+    fn preview_resolves_images_inside_the_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("r");
+        std::fs::create_dir_all(repo.join("docs/img")).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "commit.gpgsign=false", "-C"])
+                .arg(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("docs/img/a.png"), b"png-in-commit").unwrap();
+        std::fs::write(repo.join("docs/b.md"), "# b\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "a"]);
+        // 手元にだけあるファイルは、コミットの中には無い
+        std::fs::write(repo.join("docs/img/local.png"), b"local").unwrap();
+        let s = Snapshot::open(&repo, "main").unwrap();
+        let cache = tmp.path().join("cache");
+        let image = |p: &Path| doc::snap_image(&s, &repo, p, &cache);
+        let src = "![a](img/a.png)\n\n![l](img/local.png)\n\n![o](../../outside.png)\n";
+        let doc = build_doc(src, &repo.join("docs/a.md"), &repo, &image);
+        let imgs: Vec<&ImgSrc> = doc
+            .iter()
+            .filter_map(|(d, _)| match d {
+                DocItem::Images(v) => Some(&v[0].1),
+                _ => None,
+            })
+            .collect();
+        let ImgSrc::Local(p) = imgs[0] else {
+            panic!("{imgs:?}")
+        };
+        assert!(p.starts_with(&cache));
+        assert_eq!(std::fs::read(p).unwrap(), b"png-in-commit");
+        assert_eq!(imgs[1], &ImgSrc::Missing("img/local.png".into()));
+        assert_eq!(imgs[2], &ImgSrc::Missing("../../outside.png".into()));
+        // リンク先: 根の外は None、中はコミットの木で有無を決める
+        let a = repo.join("docs/a.md");
+        assert_eq!(resolve_local(&repo, &a, "../../x.md"), None);
+        let b = resolve_local(&repo, &a, "b.md").unwrap();
+        assert!(s.node(&s.rel_of(&repo, &b).unwrap()).is_some());
+        let l = resolve_local(&repo, &a, "img/local.png").unwrap();
+        assert_eq!(s.node(&s.rel_of(&repo, &l).unwrap()), None);
+        // 一覧もコミットの木から（手元にだけある local.png は出ない）
+        let mut out = vec![];
+        let img_dir = repo.join("docs/img");
+        git_walk(&s, &repo, &repo, 0, &[repo.join("docs"), img_dir], &mut out);
+        let names: Vec<String> = out.iter().map(|e| rel_path(&repo, &e.path)).collect();
+        assert_eq!(
+            names,
+            vec!["docs", "docs/img", "docs/img/a.png", "docs/b.md"]
+        );
+    }
+
     #[test]
     fn quote_has_path_lines_and_text() {
         assert_eq!(
@@ -1885,7 +2239,7 @@ mod tests {
         std::fs::write(root.join("docs/img/a.png"), b"png").unwrap();
         let src =
             "# 題\n\n![図](img/a.png)\n\n![外](https://example.com/x.png) ![無](none.png)\n\n本文";
-        let doc = build_doc(src, &root.join("docs/a.md"), root);
+        let doc = build_doc(src, &root.join("docs/a.md"), root, &fs_image);
         assert_eq!(doc.len(), 4);
         let DocItem::Images(a) = &doc[1].0 else {
             panic!("画像の段落")
@@ -1903,7 +2257,7 @@ mod tests {
     fn preview_picks_mermaid_and_inline_svg() {
         let root = Path::new("/r");
         let src = "```mermaid\ngraph TD; A-->B\n```\n\n<svg width=\"1\" height=\"1\">\n<rect/>\n\n</svg>\n\n本文\n\n<svg 閉じない\n\n終わり";
-        let doc = build_doc(src, &root.join("a.md"), root);
+        let doc = build_doc(src, &root.join("a.md"), root, &fs_image);
         assert!(matches!(doc[0].0, DocItem::Mermaid(_)));
         // 空行をはさんでも </svg> までを 1 つにする
         let DocItem::Svg(t) = &doc[1].0 else {
@@ -1921,7 +2275,7 @@ mod tests {
     fn preview_folds_frontmatter() {
         let root = Path::new("/r");
         let src = "---\ntitle: 架空\ntags: [a, b]\n---\n# 見出し\n\n本文\n";
-        let doc = build_doc(src, &root.join("a.md"), root);
+        let doc = build_doc(src, &root.join("a.md"), root, &fs_image);
         let DocItem::Frontmatter(items) = &doc[0].0 else {
             panic!("frontmatter")
         };

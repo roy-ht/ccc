@@ -63,7 +63,13 @@ pub(super) fn resolve_local(root: &Path, doc: &Path, link: &str) -> Option<PathB
 
 /// プレビューのまとまりを作る（画像だけの段落は画像に、mermaid のコードブロックと直接書いた
 /// `<svg>` は図にする）。
-pub(super) fn build_doc(src: &str, path: &Path, root: &Path) -> Vec<(DocItem, Range<usize>)> {
+/// `image` は、根の中の画像のパスを、表示に使うファイルにする（無ければ None）。
+pub(super) fn build_doc(
+    src: &str,
+    path: &Path,
+    root: &Path,
+    image: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Vec<(DocItem, Range<usize>)> {
     let lines: Vec<&str> = src.lines().collect();
     let mut out = vec![];
     // 頭の frontmatter は 1 つのまとまりにし、その行は空にしてから解析する（行の番号は変えない）
@@ -107,6 +113,7 @@ pub(super) fn build_doc(src: &str, path: &Path, root: &Path) -> Vec<(DocItem, Ra
                 lines.get(r.clone()).unwrap_or_default(),
                 path,
                 root,
+                image,
             ),
             r.clone(),
         ));
@@ -115,7 +122,13 @@ pub(super) fn build_doc(src: &str, path: &Path, root: &Path) -> Vec<(DocItem, Ra
 }
 
 /// 1 つのまとまり（`src` はその元の文字の行）。
-fn item(b: Block, src: &[&str], path: &Path, root: &Path) -> DocItem {
+fn item(
+    b: Block,
+    src: &[&str],
+    path: &Path,
+    root: &Path,
+    image: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> DocItem {
     if let Block::Code { lang, .. } = &b
         && lang.eq_ignore_ascii_case("mermaid")
     {
@@ -135,9 +148,9 @@ fn item(b: Block, src: &[&str], path: &Path, root: &Path) -> DocItem {
                 let src = if url.starts_with("http://") || url.starts_with("https://") {
                     ImgSrc::Remote(url)
                 } else {
-                    match resolve_local(root, path, &url) {
-                        Some(p) if p.is_file() => ImgSrc::Local(p),
-                        _ => ImgSrc::Missing(url),
+                    match resolve_local(root, path, &url).and_then(|p| image(&p)) {
+                        Some(p) => ImgSrc::Local(p),
+                        None => ImgSrc::Missing(url),
                     }
                 };
                 (alt, src)
@@ -146,6 +159,18 @@ fn item(b: Block, src: &[&str], path: &Path, root: &Path) -> DocItem {
         return DocItem::Images(items);
     }
     DocItem::Block(b)
+}
+
+/// コミットの中の画像を、表示に使うファイルにする（`cache` に blob の id の名前で書き出す）。
+/// 根の外・木に無いもの・ファイルでないもの・LFS のポインタ・大きすぎるものは None。
+pub(super) fn snap_image(s: &Snapshot, root: &Path, p: &Path, cache: &Path) -> Option<PathBuf> {
+    let n = s.node(&s.rel_of(root, p)?)?;
+    let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
+    if n.kind != Kind::File {
+        return None;
+    }
+    s.image_file(&n, &ext, cache, crate::ui::image_view::MAX_BYTES)
+        .ok()
 }
 
 /// コードブロックの言語名（引用の ``` の後ろに付ける）。
@@ -207,9 +232,52 @@ pub(super) fn walk(dir: &Path, depth: usize, expanded: &[PathBuf], out: &mut Vec
             path: p.clone(),
             depth,
             dir: d,
+            mark: None,
         });
         if open {
             walk(&p, depth + 1, expanded, out);
+        }
+    }
+}
+
+/// コミットの木から、`dir`（根の中のパス）の下の一覧を作る（並び・隠すもの・上限は `walk` と同じ）。
+pub(super) fn git_walk(
+    s: &Snapshot,
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    expanded: &[PathBuf],
+    out: &mut Vec<Entry>,
+) {
+    let Some(rel) = s.rel_of(root, dir) else {
+        return;
+    };
+    let mut items: Vec<(String, Kind)> = s
+        .children(&rel)
+        .into_iter()
+        .filter(|(n, _)| !HIDDEN.contains(&n.as_str()))
+        .collect();
+    items.sort_by(|a, b| {
+        (b.1 == Kind::Dir)
+            .cmp(&(a.1 == Kind::Dir))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    for (name, kind) in items.into_iter().take(2000) {
+        let p = dir.join(&name);
+        let d = kind == Kind::Dir;
+        let open = d && expanded.contains(&p);
+        out.push(Entry {
+            path: p.clone(),
+            depth,
+            dir: d,
+            mark: match kind {
+                Kind::Symlink => Some("symlink"),
+                Kind::Submodule => Some("submodule"),
+                _ => None,
+            },
+        });
+        if open {
+            git_walk(s, root, &p, depth + 1, expanded, out);
         }
     }
 }

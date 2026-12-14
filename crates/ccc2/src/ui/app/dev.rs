@@ -415,6 +415,8 @@ impl BoardApp {
             // pf-bottom: Project の作成・編集の欄を下まで送る
             ("pf-bottom", _) => self.pf_scroll.scroll_to_bottom(),
             ("explorer", _) => self.open_explorer(format!("{b} {c}").trim().to_string(), cx),
+            // branch-explorer <フィーチャーブランチの記録の id>: ブランチの行の「Explorer」を押したのと同じ
+            ("branch-explorer", _) => self.open_branch_explorer(b.parse().unwrap_or(0), cx),
             ("settings", _) => self.open_settings(cx),
             (cmd, _) if cmd.starts_with("settings-") => {
                 if let Some(h) = cx.global::<workspace::Workspace>().settings {
