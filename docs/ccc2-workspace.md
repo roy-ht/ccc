@@ -106,44 +106,34 @@ workspace が開いている状態を、Epic Agent の活動にそろえる（�
 - 開け閉めは使い手の数でしか起きないので、頻度は「Epic Agent が動き始める・止まって 30 分たつ」回数と、人間の開け閉めの回数で決まる。
   Agent が相談・確認待ちになっても、30 分以内に作業に戻れば閉じない。見込み: 1 日の作業で開く 2〜6 回・閉じる 2〜6 回（作業の合間が 30 分を超えるたびに 1 回）。
   これに、ハードリミット（8 時間に 1 回）とスリープ・終了が足される
-- 1 回の時間の実測は 8 章。attach は 1 秒未満、detach は 1 回だけ測れた値が 10.8 秒（2.6）。鍵の取り出し（keeper shell の `get`）は別に数秒
+- 1 回の時間（12-14 の実測。8 章）: attach 約 0.5 秒、detach 約 0.2 秒（書いた直後・sync の後・置いた後・`-force` のどれも 0.16〜0.29 秒）。
+  鍵の取り出し（keeper shell の `get`）は別に数秒。**頻繁に開け閉めしても負荷は問題にならない**（1 日 10 回でも合わせて 10 秒に届かない）。
+  10.8 秒かかった 1 回は、試験の特別な場面だった（2.6）
 - 本体は回数と最後の時間を `workspace.json` の `stats` に記録し、`ccc2 workspace status` で出す
 
-### 2.6 detach が 10.8 秒かかった件（見当と短くする手。まだ測り直していない）
+### 2.6 detach が 10.8 秒かかった件
 
-分かっていること（コードと試験の記録から）:
+**結論: ふだんの detach は約 0.2 秒。10.8 秒は試験の特別な場面で起きたもので、開け閉めの負荷の心配は要らない。**
 
-- 10.8 秒は `hdiutil detach`（`-force` なし）の 1 回の時間だけ。`Ws::close` は、使っているプロセスの確かめ（`lsof`）を終えてから時計を始め、
-  detach が返ったところで止める。lsof・`hdiutil info` の時間は入っていない
-- 測ったのは `cargo test -p ccc2 account_ws -- --ignored` の 1 回。イメージを作った直後の最初のマウントで、小さなファイルを書いた直後、
-  作業ディレクトリをマウント先にしていた `sleep` を kill して終わりを待った直後の detach だった。ふだんの閉じ方（使い手が 0 になって 30 分）より不利な場面
-- hdiutil は `-quiet` で流しているので、中で待ってやり直したかは記録に残っていない
+- 10.8 秒は `cargo test -p ccc2 account_ws -- --ignored` の 1 回。`Ws::close` の時計は `lsof` の後から detach が返るまでなので、hdiutil の時間。
+  そのときは、イメージを作った直後の最初のマウントで、作業ディレクトリをマウント先にしていた `sleep` を kill した直後の detach だった
+- measure.py（12-14・5 回ずつ。8 章）では、書いた直後（50 MB）・sync の後・3 秒置いた後・`-force` のどれも 0.15〜0.29 秒で、
+  hdiutil が待ってやり直した行も出なかった。したがって、書き出し・fseventsd・Spotlight が毎回の detach を遅らせているのではない
+- 見当（確かめていない）: kill した直後のプロセスの参照がまだ片付いておらず、hdiutil が busy で待ってやり直した（約 10 秒はこの繰り返しの長さに近い）。
+  ccc2 では、使っているプロセスがいれば外さない（`lsof` で確かめる）ので、同じ場面はほぼ起きない。起きても、下の 3 で画面や判定は止まらない
 
-見当（確かめていない。強い順）:
+短くする手（12-14 に人間が決めた。F312 D3。実測を見て、残りもここで決めた）:
 
-1. **busy で待ってやり直している。** `hdiutil detach` は、ボリュームが使用中（Resource busy）で外れないと、少し待ってやり直しを繰り返す
-   （`-quiet` を外すと「retrying」の行が出る）。約 10 秒はこの繰り返しの長さに近い。kill した直後のプロセスの参照の片付けや、次の 2・3 がつかんでいると起きうる
-2. fseventsd: 新しいボリュームの変更の記録（根の `.fseventsd/`）を書いていて、外すときに書き出す
-3. Spotlight（mds）: `-nobrowse` でも、新しいボリュームを一度見に来ることがある
-4. 書いた直後の書き出し（キャッシュの中身をディスクに書く）。書いたのは小さなファイルなので、これだけで 10 秒にはならないと見ている
-
-開け閉めの負荷への影響:
-
-- ふつうに閉じるのは使い手が 0 になって 30 分たった後だけ。書いた直後に閉じることは少ない
-- 強制で閉じるとき（ハードリミット・スリープ・終了・`--force`）は `-force` なので、待ってやり直すことはない（はず。測る）
-- ふつうに閉じる detach は別のスレッドで流す（下の 3）ので、その間もオーケストレーター（画面・配達・判定）は止まらない
-
-短くする手（12-14 に人間が決めた。F312 D3）:
-
-| 手 | 中身 | 状態 |
+| 手 | 中身 | 決めたこと |
 |---|---|---|
-| 1. detach の前に sync | `libc::sync()` で書き出してから detach | 実測を見て決める |
-| 2. Spotlight の印 | マウントするたびに、根に `.metadata_never_index` を置く（`account_ws::quiet_volume`。無ければ作る。置けなくてもマウントは続ける） | 入れた |
-| 2'. fseventsd の印 | 根に `.fseventsd/no_log` を置く | **やめた。** マウントした直後に fseventsd（root）が `.fseventsd/` を作るので、利用者の権限では書けない（12-14 の measure.py で PermissionError）。イメージを作るときに `-srcfolder` で入れておけば残るかを measure.py の 7 で試す（結果を見て決める） |
+| 1. detach の前に sync | `libc::sync()` で書き出してから detach | **入れない。** 書いた直後でも 0.18 秒で、sync の後（0.16 秒）と差が無い |
+| 2. Spotlight の印 | マウントするたびに、根に `.metadata_never_index` を置く（`account_ws::quiet_volume`。無ければ作る。置けなくてもマウントは続ける） | 入れた。置けることを measure.py で確かめた（印の後の detach は 0.21 秒で、時間の差は見えない） |
+| 2'. fseventsd の印 | 根に `.fseventsd/no_log` を置く | **やめた。** マウントした直後に fseventsd（root）が `.fseventsd/` を作るので、利用者の権限では書けない（12-14 の measure.py の 1 回目で PermissionError）。`hdiutil create -srcfolder`（no_log を入れたフォルダから作る）も試したが、`-size`・`-type SPARSEBUNDLE`・`-encryption` と合わせると create が失敗した（exit 1）。案（試していない）: `-srcfolder` と `-format UDSB` で作ってから `hdiutil resize -size 100g` で広げる。detach は既に速いので、要らないと見ている |
 | 3. detach を別のスレッドで | ふつうに閉じる（使い手 0 で 30 分・人間の「閉じる」）の `hdiutil detach` を別のスレッドで流し、結果は次の回に受け取って記録に出す（detach の秒数も）。その間は開く・閉じるを決め直さない。強制で閉じる（`-force`）はその場で行う（スリープ・終了は閉じてから進むため） | 入れた |
-| 4. やり直しの回数を見る | `-quiet` をやめて「retrying」の行を数え、記録に出す | 実測を見て決める |
+| 4. やり直しの回数を見る | `-quiet` をやめて「retrying」の行を数え、記録に出す | **入れない。** 実測でやり直しは出ず、detach の秒数は 3 で記録に出るので、遅いときはそこで分かる |
 
-`scripts/workspace-check/measure.py` は、書いた直後・sync の後・置いた後・`-force`・Spotlight の印を置いた後・`-srcfolder` で no_log を入れたイメージの detach を分けて測り、やり直しの行も数える。1 つの段が失敗しても続け、最後にマウントを外してイメージを消す（`hdiutil info` に残っていないかも出す）。
+`scripts/workspace-check/measure.py` は、書いた直後・sync の後・置いた後・`-force`・Spotlight の印を置いた後の detach を分けて測り、
+やり直しの行も数える。1 つの段が失敗しても続け、最後にマウントを外してイメージを消す（`hdiutil info` に残っていないかも出す）。
 
 ## 3. 流れ
 
@@ -283,9 +273,9 @@ ccc2 workspace close  [--account <ID>] [--force]         人間の分を終え�
 | スリープの止め（`cargo test -p ccc2 keep_awake`） | Epic Agent は電源に関わらず止める・workspace の使い手は電源につないでいるときだけ止める |
 | Agent への渡し方・sandbox・git の確かめ（`cargo test -p ccc2 launch sandbox`・`-p ccc2-mcp`・`-p ccc2-board`） | 印のある Epic・workspace を使うアカウントだけに `--add-dir`・`CCC2_WORKSPACE`・指示を渡す／印の無い Epic の profile は workspace を止める／写したファイル・リンクで report_done を断る・閉じていれば通す・上限 |
 | 実物の hdiutil（`cargo test -p ccc2 account_ws -- --ignored`） | 作る→書く→使用中は外さず名前を示す→外れる→デバイスが残らない→外した後は書けない→違う鍵は失敗→取り出し直して中身が戻る→状態のファイルに鍵が無い。開け閉めの回数・時間を記録する |
-| attach・detach の時間（上の試験の 1 回） | attach 0.56 秒。detach 10.8 秒（書いた直後で、作業ディレクトリにしていたプロセスを終えた直後。2.6） |
-| 時間の測り直し（`scripts/workspace-check/measure.py <作業のディレクトリ> 5`） | 12-14 13:21 に人間が流した 1 回目: create 1.03 秒の後、`.fseventsd/no_log` を置く段で PermissionError で止まった（後片付けは効き、イメージは残らなかった）。スクリプトを直したので、流し直しを待っている |
-| 本物の Keeper・スリープの直前の通知・ロックで閉じないこと | まだ（手順は 8.1） |
+| attach・detach の時間（上の試験の 1 回） | attach 0.56 秒。detach 10.8 秒（イメージを作った直後で、作業ディレクトリにしていたプロセスを kill した直後。特別な場面。2.6） |
+| 時間の測り直し（`scripts/workspace-check/measure.py <Project の tmp/> 5`。人間が 12-14 に流した） | 1 回目: create 1.03 秒の後、`.fseventsd/no_log` を置く段で PermissionError（後片付けは効いた）。直した 2 回目（5 回ずつの中央値）: create 1.04 秒、attach 0.53 秒（0.52〜0.55）、書いた直後の detach 0.18 秒（0.16〜0.23）、sync の後 0.16 秒（0.15〜0.23）、3 秒置いた後 0.19 秒（0.17〜0.19）、`-force` 0.17 秒（0.16〜0.28）、`.metadata_never_index` の後 0.21 秒（0.20〜0.29）。やり直しの行は無し。`-srcfolder` の試しは create が失敗（2.6）。イメージは残らなかった |
+| 本物の Keeper・スリープの直前の通知・ロックで閉じないこと | まだ。アプリを作り直した後に、sandbox の試しとまとめて行う（12-14 に人間が決めた。手順は 8.1） |
 
 ### 8.1 本物の Keeper で確かめる手順（人間）
 

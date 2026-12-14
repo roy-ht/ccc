@@ -13,8 +13,6 @@
   4. 何もしないで 3 秒置いた後の detach
   5. detach -force（強制で閉じる）
   6. ボリュームの根に .metadata_never_index を置いた後の、書いた直後の detach（候補 2。ccc2 が置く印）
-  7. 試し: .fseventsd/no_log を入れたフォルダから作ったイメージ（hdiutil create -srcfolder）で、マウントの後も no_log が残るかと、
-     書いた直後の detach。マウントした後に置くのは、fseventsd（root）が .fseventsd を作るので利用者の権限ではできない
   1 つの段が失敗しても、ほかの段は続ける（失敗した段は「失敗」と出す）。
 """
 
@@ -70,11 +68,9 @@ class Vol:
         return os.path.ismount(self.mnt)
 
 
-def create(img, key, src=None):
+def create(img, key):
     args = ["hdiutil", "create", "-quiet", "-size", "100g", "-type", "SPARSEBUNDLE", "-fs", "APFS",
             "-volname", "measure", "-encryption", "AES-256", "-stdinpass"]
-    if src:
-        args += ["-srcfolder", str(src)]
     return timed(lambda: run(args + [str(img)], key))
 
 
@@ -116,9 +112,7 @@ def main():
     work.mkdir(parents=True)
     key = secrets.token_hex(32).encode()
     a = Vol(work / "a.sparsebundle", work / "mnt-a", key)
-    b = Vol(work / "b.sparsebundle", work / "mnt-b", key)
     a.mnt.mkdir()
-    b.mnt.mkdir()
     results = {}
     try:
         print(f"create: {create(a.img, key):.2f} 秒")
@@ -170,29 +164,9 @@ def main():
 
             step(results, "6. 印を置いた後の書いた直後の detach", marked, a)
 
-        # 7: .fseventsd/no_log を入れたフォルダから作る
-        seed = work / "seed"
-        (seed / ".fseventsd").mkdir(parents=True)
-        (seed / ".fseventsd" / "no_log").touch()
-        try:
-            print(f"7: -srcfolder で create: {create(b.img, key, seed):.2f} 秒")
-            b.attach()
-            kept = (b.mnt / ".fseventsd" / "no_log").exists()
-            print(f"7: マウントの後の .fseventsd/no_log: {'残っている' if kept else '無い'}")
-            b.detach()
-            for i in range(n):
-                def seeded():
-                    b.attach()
-                    b.write(f"d{i}")
-                    return b.detach()
-
-                step(results, "7. -srcfolder の no_log のイメージの書いた直後の detach", seeded, b)
-        except Exception as e:  # noqa: BLE001
-            print(f"7: 失敗（{type(e).__name__}: {e}）")
         show(results)
     finally:
-        for v in (a, b):
-            force_detach(v.mnt)
+        force_detach(a.mnt)
         shutil.rmtree(work, ignore_errors=True)
         left = subprocess.run(["hdiutil", "info"], capture_output=True, text=True).stdout
         print("後片付け: " + ("ws-measure のイメージが残っています（hdiutil info を見てください）"
