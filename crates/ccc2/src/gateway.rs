@@ -350,8 +350,22 @@ pub fn ensure_running(paths: &Paths, account: &Account) -> Result<State, String>
         let _ = std::fs::remove_file(&log_path);
     }
     let log = ccc2_perm::append(&log_path).map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new(crate::launch::self_exe());
-    cmd.args(["gateway", "serve", "--account", &account.id])
+    // seatbelt を入れたアカウントでは、gateway（とそれが起こす MCP サーバー）も Worker の profile で囲む
+    // （Epic Agent にも道具を出すので、Main の例外は持たせない。sandbox.rs）
+    let argv = crate::sandbox::maybe_wrap(
+        crate::launch::sandbox_on(account, paths),
+        &paths.dir,
+        crate::sandbox::Role::Worker,
+        vec![
+            crate::launch::self_exe(),
+            "gateway".into(),
+            "serve".into(),
+            "--account".into(),
+            account.id.clone(),
+        ],
+    )?;
+    let mut cmd = std::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(log);

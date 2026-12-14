@@ -351,13 +351,36 @@ fn plugin_args(account: &Account, paths: &Paths, agent: PluginAgent) -> Vec<Stri
 /// エージェントに渡す PATH。設定（`~/.ccc2/config.json`。`~/.ccc2/accounts/<ID>` の 2 つ上）の
 /// `extra_path` を、アカウントの環境変数の PATH（無ければ ccc2 が取り込んだ PATH）の前に置く。
 pub fn agent_path(account: &Account, paths: &Paths) -> String {
-    let root = paths
+    crate::search_path::for_account(&root_of(paths), account.env.get("PATH").map(String::as_str))
+}
+
+/// 設定の置き場所（`~/.ccc2/accounts/<ID>` の 2 つ上）。
+fn root_of(paths: &Paths) -> PathBuf {
+    paths
         .dir
         .parent()
         .and_then(Path::parent)
         .map(Path::to_path_buf)
-        .unwrap_or_else(crate::config::root);
-    crate::search_path::for_account(&root, account.env.get("PATH").map(String::as_str))
+        .unwrap_or_else(crate::config::root)
+}
+
+/// このアカウントで seatbelt を入れるか（設定の全体の既定 → アカウントの指定。毎回今の設定から読む）。
+pub fn sandbox_on(account: &Account, paths: &Paths) -> bool {
+    crate::sandbox::enabled(
+        crate::config::sandbox_default_at(&root_of(paths)),
+        account.sandbox,
+    )
+}
+
+/// 設定で入れていれば、claude を sandbox-exec で包む（`ccc2 exec` はその外に残す。sandbox.rs）。
+fn sandboxed(
+    account: &Account,
+    paths: &Paths,
+    role: crate::sandbox::Role,
+    argv: Vec<String>,
+) -> std::io::Result<Vec<String>> {
+    crate::sandbox::maybe_wrap(sandbox_on(account, paths), &paths.dir, role, argv)
+        .map_err(std::io::Error::other)
 }
 
 /// claude.ai のコネクタを読み込むかの環境変数（claude 2.1.333 の `ENABLE_CLAUDEAI_MCP_SERVERS`。false で `disableClaudeAiConnectors` と同じ）。
@@ -576,6 +599,7 @@ pub fn main_session(
     if let Some(m) = &account.main_model {
         argv.extend(["--model".into(), m.clone()]);
     }
+    let argv = sandboxed(account, paths, crate::sandbox::Role::Main, argv)?;
     let mut req = base_request(account, paths, MAIN, main_cwd(account, paths), argv, "main");
     // 記憶の場所は ccc2 の決まりごと・短期の記憶の 1 つにまとめる（Claude Code の auto memory は使わない）
     req.env
@@ -699,6 +723,7 @@ pub fn worker(
         Some(r) => format!("{prompt}\n\n{r}"),
         None => prompt,
     });
+    let argv = sandboxed(account, paths, crate::sandbox::Role::Worker, argv)?;
     let mut req = base_request(
         account,
         paths,

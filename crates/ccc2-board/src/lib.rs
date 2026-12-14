@@ -120,13 +120,28 @@ impl Board {
     }
 
     /// 読むだけで開く（別のアカウントの Task Board を読むとき）。版が古ければ Err。
+    /// seatbelt の中（-wal・-shm を作れない）で、書き手が閉じていて -wal が無ければ、本体だけを読む（`immutable=1`）。
+    /// 書き手が閉じたときは -wal を本体へ書き戻して消すので、本体だけで最新になる。
     pub fn open_read_only(path: &Path) -> Result<Self> {
-        let conn = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(db::BUSY_TIMEOUT)?;
-        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let open = |conn: Connection| -> Result<(Connection, i64)> {
+            conn.busy_timeout(db::BUSY_TIMEOUT)?;
+            let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            Ok((conn, v))
+        };
+        let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+        let (conn, v) = match Connection::open_with_flags(path, flags)
+            .map_err(Error::from)
+            .and_then(open)
+        {
+            Ok(x) => x,
+            Err(e) if !path.is_file() || wal.exists() => return Err(e),
+            Err(_) => open(Connection::open_with_flags(
+                immutable_uri(path),
+                flags | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+            )?)?,
+        };
         if v < schema::VERSION {
             return Err(Error::Invalid(
                 "Task Board のバージョンが古いため読めません（そのアカウントを一度 ccc2 で開くと新しくなります）".into(),
@@ -256,5 +271,32 @@ fn who_label(by: &str) -> &'static str {
         "人間"
     } else {
         "Main session"
+    }
+}
+
+/// 本体だけを読む SQLite の URI（`file:<パス>?immutable=1`。パスの記号は % で逃がす）。
+fn immutable_uri(path: &Path) -> String {
+    let mut s = String::from("file:");
+    for b in path.display().to_string().bytes() {
+        if b.is_ascii_alphanumeric() || b"/._-~".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s.push_str("?immutable=1");
+    s
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::*;
+
+    #[test]
+    fn immutable_uri_escapes_symbols() {
+        assert_eq!(
+            immutable_uri(Path::new("/a b/c?#%.db")),
+            "file:/a%20b/c%3F%23%25.db?immutable=1"
+        );
     }
 }

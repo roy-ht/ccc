@@ -20,6 +20,7 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
         Some("statusline") => Some(crate::statusline::command()),
         // MCP の gateway（アカウントごとの常駐の中継。docs/ccc2-mcp-gateway.md）
         Some("gateway") => Some(crate::gateway::command(&args[2..])),
+        Some("sandbox") => Some(crate::sandbox::command(&args[2..])),
         // ccc2 が push するときに git が起こす credential helper（親の ccc2 が渡した pipe から読む。github/mod.rs）
         Some("github-credential") => Some(ccc2_github::push::credential_helper_main(
             args.get(2).map(String::as_str).unwrap_or(""),

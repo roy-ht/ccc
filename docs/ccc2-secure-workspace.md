@@ -40,7 +40,7 @@
 | 生きた Keeper のセッション（persistent login のトークン・ログインしたままの `keeper shell`）を盗まれる | セッションの間は鍵を取り出せる。persistent login を使わず、ログアウトまでの時間を短くする（4.3） |
 | 許可のあるアカウントの Agent が読んだ中身 | claude の会話の記録（`accounts/<ID>/claude/projects/`）・ccc2 の chat.db・画面のログに平文で残り、Anthropic の API にも送られる。ディスクは FileVault 頼み。workspace の中身を扱うのは A・S のアカウントなので、アカウントのディレクトリ全体をほかのアカウントの sandbox で止める（5.2） |
 | 許可のあるアカウントの Agent が、workspace の中身を worktree・Project に写して git に入れる | OS では止められない（読める以上は写せる）。指示と確かめで減らす（7 章） |
-| 許可の無いアカウントの Agent が、sandbox の外で動くものに頼む | `open`（LaunchServices）・Apple Events・launchd のジョブ・ccc2 の実行基盤の socket・MCP の gateway 経由のサーバー。実行基盤の socket は止められた。`open`・`osascript`・`launchctl` の起動も止められるが、同じ API を直接呼ぶ自作のプログラムは止めきれない（試作 2.3）。本実装の 1 段目で詰める |
+| 許可の無いアカウントの Agent が、sandbox の外で動くものに頼む | 段 1 で、実行基盤の socket・`open`・LaunchServices の直接の呼び出し（`lsopen`）・Apple Events・launchd のジョブ・`crontab`・`~/Library/LaunchAgents` を止め、gateway も同じ profile で囲んだ。シェルの設定（`~/.zshrc` など）に書いて人間の端末で動かす、上に無い XPC の口を使う、囲む前から動く claude daemon に移る、は残る（[ccc2-sandbox.md](ccc2-sandbox.md) 3.1） |
 | 人間が Finder などで取り出したもの・アプリが作る写し（プレビューの一時ファイル・自動保存） | workspace の外に出たものは守れない。画面で注意を出す |
 | root の権限を持つ攻撃者・ccc2 本体の書き換え | 対象外 |
 
@@ -150,7 +150,9 @@ trait KeySource {
     `appleevent-send`、`/usr/bin/open`・`/usr/bin/osascript`・`/bin/launchctl` の起動
 - MCP の gateway（アカウントごとの常駐）が起こす MCP サーバーも、同じ profile で起こす（gateway 経由で読めないように）
 - claude が会話を claude daemon に移すとき、daemon は claude の子として起きるので sandbox を引き継ぐ。
-  launchd のサービスとして入れた daemon（`claude daemon install`）は引き継がないので、ccc2 のアカウントでは使わない（本実装で確かめる）
+  launchd のサービスとして入れた daemon（`claude daemon install`）は引き継がないので、ccc2 のアカウントでは使わない（sandbox の中からは `job-creation` で入れられない）。
+  囲む前から動いている daemon に会話が移ると sandbox の外で続くので、入れるときはエージェントを起こし直す
+- 段 1 で実装した（Epic #285）。入れ方・profile の中身・確かめの記録は [ccc2-sandbox.md](ccc2-sandbox.md)
 - seatbelt（sandbox-exec）は Apple が「非推奨」としているが、macOS 26.7 で動き、Chrome・Bazel なども使っている。動かなくなったら
   workspace の機能を止めて理由を出す（代わりの作りを重ねない）
 
@@ -218,7 +220,7 @@ ccc2 workspace open                           Finder で開く
 
 | 段 | 内容 | 大きさ |
 |---|---|---|
-| 1 | seatbelt を Main・Epic Agent の起動に入れる（profile の生成・`wrap`・gateway の MCP サーバー・claude daemon の確かめ）。抜け道（open・Apple Events・launchd）を詰める。ccc2-mcp・gateway・plugin がほかのアカウントのディレクトリを読まないことを確かめる。`docs/ccc2-security.md` に追記（EDR に見える振る舞いが増える） | Epic 1〜2 |
+| 1（済み。#285） | seatbelt を Main・Epic Agent の起動に入れる（profile の生成・`wrap`・gateway の MCP サーバー・claude daemon の確かめ）。抜け道（open・Apple Events・launchd）を詰める。ccc2-mcp・gateway・plugin がほかのアカウントのディレクトリを読まないことを確かめる。`docs/ccc2-security.md` に追記（EDR に見える振る舞いが増える） | Epic 1〜2 |
 | 2 | workspace の作成・マウント・外す（B は普通のディレクトリ）。`KeySource` と Keeper（ccc2 の端末で持つ `keeper shell`）。自動で外す | Epic 1〜2 |
 | 3 | `ccc2 workspace` のコマンドと、Agent への渡し方（`--add-dir`・環境変数・指示） | Epic 1 |
 | 4 | Explorer の口（根・マウントのボタン・出し入れ）と、git に入れないための確かめ | Epic 1 |

@@ -29,6 +29,7 @@ mod profile;
 mod prompt;
 mod quit;
 mod relay_exec;
+mod sandbox;
 mod screen_reader;
 mod search_path;
 mod skills;

@@ -115,6 +115,10 @@ pub struct Account {
     /// キャッシュを保つ上限（最後の本物の入力からの時間。0 なら保たない）
     #[serde(default = "default_keepalive_hours")]
     pub cache_keepalive_hours: u64,
+    /// Main session・Epic Agent・MCP の gateway を seatbelt（sandbox-exec）で囲むか。未指定なら全体の既定（`Config::sandbox`）に従う
+    /// （docs/ccc2-security.md・sandbox.rs）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -218,6 +222,7 @@ impl Account {
             claude_ai_connectors: true,
             cache_keepalive: true,
             cache_keepalive_hours: default_keepalive_hours(),
+            sandbox: None,
         }
     }
 
@@ -334,6 +339,10 @@ pub struct Config {
     /// Webhook の URL はここに書かない（Keychain の ccc2 の項目に置く）
     #[serde(default)]
     pub notify: NotifySettings,
+    /// seatbelt（sandbox-exec）で Main session・Epic Agent・MCP の gateway を囲む、すべてのアカウントの既定（既定は切）。
+    /// アカウントの `sandbox` があればそちらが勝つ（sandbox.rs）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
 }
 
 /// 状態の通知の設定（通知の先ごと・出来事ごとの on/off）。既定はすべて on。
@@ -429,6 +438,16 @@ pub fn extra_path_at(root: &Path) -> Vec<PathBuf> {
     read_part::<Only>(root)
         .map(|o| expand_list(&o.extra_path))
         .unwrap_or_default()
+}
+
+/// `root`（`~/.ccc2`）の設定から、seatbelt の全体の既定を読む。読めなければ切（エージェントの起動を変えない）。
+pub fn sandbox_default_at(root: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Only {
+        #[serde(default)]
+        sandbox: bool,
+    }
+    read_part::<Only>(root).map(|o| o.sandbox).unwrap_or(false)
 }
 
 /// `root`（`~/.ccc2`）の設定から、追加の CA の証明書のパスを読む（`ccc2 exec` の中継が使う）。

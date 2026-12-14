@@ -23,6 +23,7 @@ EDR（Endpoint Detection and Response）の検知をきっかけに調べた結�
 | claude | Claude Code（Anthropic が署名） | エージェント本体。利用者の指示で git・gh・ビルドなどを走らせる |
 | ccc2-mcp | `ccc2.app/Contents/MacOS/ccc2-mcp` | claude が MCP サーバーとして起動する。Task Board に報告するための窓口（標準入出力だけで話す） |
 | ghtkn agent（GitHub 連携で設定したときだけ） | 利用者の PATH の `ghtkn agent start` | ghtkn の agent。`manage_agent` のとき GUI が切り離した子として起動する（1.5）。人間が自分で起動したものは使うだけ |
+| sandbox-exec（設定で入れたアカウントだけ） | `/usr/bin/sandbox-exec -f <profile> …`（macOS のもの） | claude（と MCP の gateway）を seatbelt で囲んでから起こす。起こしたコマンドに置き換わるので、プロセスとしては残らない（1.6） |
 | ccc2 github-credential | `ccc2 github-credential get` | ccc2 が push するときだけ、git が起こす credential helper。親の ccc2 が渡した pipe から資格情報を読んで git に返す（1.5） |
 
 親子の関係は `ccc2-runtime serve → ccc2-runtime hold → ccc2 exec → claude → (git など)`。
@@ -91,6 +92,33 @@ PR のレビューを読み、人間が承認した返信・解決・push・PR �
 | push | 人間が承認したときだけ、ccc2 が `git push` を動かす。資格情報は、ccc2 が作った pipe（CLOEXEC）に書き、git の子にだけ決まった番号の fd で渡し、git が起こす credential helper（ccc2 自身の `ccc2 github-credential get`）が読む。引数・環境変数（fd の番号だけ）・ファイルにトークンを載せない。手元の credential helper（osxkeychain・gh など）はその push では外す（トークンを保存させない） |
 | 秘密 | トークン・パスフレーズは GUI のプロセスのメモリにだけ置く（期限が分からないものは 5 分で捨てる）。ログ・Task Board・画面・通知・エージェントには出さず、外のコマンドの標準エラーを残すときはトークンの形を伏せる |
 | 通知 | Slack・macOS の通知には「GitHub の認証が要ります」「PR の送信の承認待ち」とだけ送る（PR の中身は入れない） |
+
+### 1.6 seatbelt でエージェントを囲む（設定で入れたアカウントだけ・Epic #285）
+
+アカウントの間の仕切りを OS の側で強めるため、Main session・Epic Agent・MCP の gateway を macOS の seatbelt（`sandbox-exec`）で囲める
+（config.json の `sandbox`。既定は切。詳しくは `docs/ccc2-sandbox.md`）。
+
+- 親子の関係は `ccc2 exec → sandbox-exec → claude → (git など)`、gateway は `sandbox-exec → ccc2 gateway serve`。
+  sandbox-exec は profile を当ててから claude に置き換わる（exec）ので、プロセスの一覧には残らない
+- profile はアカウントの保存場所の `sandbox/main.sb`・`sandbox/worker.sb`（0600）に、起動のたびに書き直す
+- 止めるもの: ほかのアカウントのディレクトリ、Keeper Commander の設定（`~/Library/Application Support/.keeper/`）、生のディスクのデバイス、
+  DiskArbitration、自分のアカウントの実行基盤の socket、`open`・`osascript`・`launchctl`・`crontab`・`at` の起動、LaunchServices で開くこと、
+  Apple Events、launchd のジョブの登録、`~/Library/LaunchAgents` への書き込み。ネットワーク・git・Keychain は止めない
+
+EDR に見える振る舞いが増える:
+
+- `sandbox-exec` の起動（エージェントの起動のたび）。マルウェアの解析の環境でも使われる道具なので、それだけで印が付くことがある
+- 止めた操作は、統合ログに sandbox の違反（`Sandbox: <プロセス>(<pid>) deny(1) file-read-data …` など）として残る。
+  エージェントがほかのアカウントのディレクトリ・`.keeper/` に触れる、`open` を呼ぶ、などのたびに出る（中身は出ない）
+- `open`・`osascript`・`launchctl` などの起動が「Operation not permitted」で失敗する
+
+守れるもの・残るすき間:
+
+- 守れる: 囲んだエージェント（とその子）が、ほかのアカウントの会話の記録・Task Board・画面のログ・将来の workspace を読む・書く・写すこと。
+  リンク経由・`/.vol` 経由でも止まる。`.keeper/` の persistent login のトークンを使うこと。上の口で sandbox の外のプロセスに頼むこと
+- 残る: sandbox の外で動く同じ利用者のプロセス（ほかのアプリ・人間の端末・ccc2 の GUI）は囲まない。エージェントがシェルの設定などに
+  書いて、人間が後で動かすものは止めない。上に無い XPC の口は網羅していない。囲む前から動く claude daemon に会話が移ると外で続く。
+  root の権限を持つ攻撃者は対象外。seatbelt は Apple が非推奨としている
 
 ## 2. 検知された振る舞いと原因
 
@@ -236,5 +264,7 @@ export しておけば ccc2 が取り込む）が、設定のほうが起動の�
   切り離した子として起動しうる（launchd は使わない）。unlock は pty の中の `ghtkn agent unlock` にパスフレーズを書く（osascript は使わない）。
   push のときだけ、git に一時の credential helper（ccc2 自身を pipe 経由で）を渡す（1.5）
 - 署名: 手元の自己署名の証明書（無ければ ad-hoc）。Apple の証明書は無い。Developer ID で署名・公証すれば、署名が無効という印は消える
+- seatbelt（設定で入れたアカウントだけ）: エージェントと gateway を `sandbox-exec` で囲み、ほかのアカウントのディレクトリ・`.keeper/`・
+  sandbox の外に頼む口（`open`・Apple Events・launchd のジョブなど）を止める。止めた操作は統合ログに sandbox の違反として残る（1.6）
 - データの権限: `~/.ccc2` の下（会話・Task Board・画面のログなど）は本人だけが読める（ファイル 0600・ディレクトリ 0700）。
   起動のときに今あるものも直す（worktree の中と利用者のリポジトリは変えない）。`docs/ccc2-file-permissions.md`

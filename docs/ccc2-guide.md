@@ -44,6 +44,7 @@
 | `secrets` | エージェントに渡す secret（環境変数の名前 → secret の名前） |
 | `auth` | 認証の扱い（`auto` / `login` / `external`） |
 | `login_args` | `claude auth login` に足す引数（例: `["--sso"]`） |
+| `sandbox` | Main session・Epic Agent・MCP の gateway を seatbelt で囲むか（`true` / `false`。書かなければ全体の `sandbox` に従う）（[ccc2-sandbox.md](ccc2-sandbox.md)） |
 
 アカウントに属さない、ccc2 全体の項目:
 
@@ -52,6 +53,7 @@
 | `default_account` | アカウントを選ぶ画面で「既定」の印を付けるアカウントの `id` |
 | `extra_ca_certs` | API の中継が信頼する追加の CA 証明書（PEM のファイルのパスの一覧。`~/` で始めてよい）。会社の TLS 検査の CA など（[2 章](#api-の中継が信頼する追加の-ca-証明書)） |
 | `extra_path` | 起動のときに PATH の前に足すディレクトリの一覧（上から順。`~` で始めてよい）（[下](#path-に追加するディレクトリ)） |
+| `sandbox` | seatbelt でエージェントを囲む、すべてのアカウントの既定（既定は `false`。アカウントの `sandbox` が勝つ）。ほかのアカウントのディレクトリなどを OS の側で読めなくする（[ccc2-sandbox.md](ccc2-sandbox.md)） |
 
 ### 設定ウィンドウのセクション
 
