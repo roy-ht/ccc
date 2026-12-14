@@ -106,9 +106,44 @@ workspace が開いている状態を、Epic Agent の活動にそろえる（�
 - 開け閉めは使い手の数でしか起きないので、頻度は「Epic Agent が動き始める・止まって 30 分たつ」回数と、人間の開け閉めの回数で決まる。
   Agent が相談・確認待ちになっても、30 分以内に作業に戻れば閉じない。見込み: 1 日の作業で開く 2〜6 回・閉じる 2〜6 回（作業の合間が 30 分を超えるたびに 1 回）。
   これに、ハードリミット（8 時間に 1 回）とスリープ・終了が足される
-- 1 回の時間の実測は 8 章。attach は 1 秒未満、detach は書いた直後だと数秒〜十数秒かかることがある（ファイルシステムの書き出しを待つ）。
-  鍵の取り出し（keeper shell の `get`）は別に数秒
+- 1 回の時間の実測は 8 章。attach は 1 秒未満、detach は 1 回だけ測れた値が 10.8 秒（2.6）。鍵の取り出し（keeper shell の `get`）は別に数秒
 - 本体は回数と最後の時間を `workspace.json` の `stats` に記録し、`ccc2 workspace status` で出す
+
+### 2.6 detach が 10.8 秒かかった件（見当と短くする手。まだ測り直していない）
+
+分かっていること（コードと試験の記録から）:
+
+- 10.8 秒は `hdiutil detach`（`-force` なし）の 1 回の時間だけ。`Ws::close` は、使っているプロセスの確かめ（`lsof`）を終えてから時計を始め、
+  detach が返ったところで止める。lsof・`hdiutil info` の時間は入っていない
+- 測ったのは `cargo test -p ccc2 account_ws -- --ignored` の 1 回。イメージを作った直後の最初のマウントで、小さなファイルを書いた直後、
+  作業ディレクトリをマウント先にしていた `sleep` を kill して終わりを待った直後の detach だった。ふだんの閉じ方（使い手が 0 になって 30 分）より不利な場面
+- hdiutil は `-quiet` で流しているので、中で待ってやり直したかは記録に残っていない
+
+見当（確かめていない。強い順）:
+
+1. **busy で待ってやり直している。** `hdiutil detach` は、ボリュームが使用中（Resource busy）で外れないと、少し待ってやり直しを繰り返す
+   （`-quiet` を外すと「retrying」の行が出る）。約 10 秒はこの繰り返しの長さに近い。kill した直後のプロセスの参照の片付けや、次の 2・3 がつかんでいると起きうる
+2. fseventsd: 新しいボリュームの変更の記録（根の `.fseventsd/`）を書いていて、外すときに書き出す
+3. Spotlight（mds）: `-nobrowse` でも、新しいボリュームを一度見に来ることがある
+4. 書いた直後の書き出し（キャッシュの中身をディスクに書く）。書いたのは小さなファイルなので、これだけで 10 秒にはならないと見ている
+
+開け閉めの負荷への影響:
+
+- ふつうに閉じるのは使い手が 0 になって 30 分たった後だけ。書いた直後に閉じることは少ない
+- 強制で閉じるとき（ハードリミット・スリープ・終了・`--force`）は `-force` なので、待ってやり直すことはない（はず。測る）
+- detach の間は、そのアカウントのオーケストレーターのスレッドが止まる（上限 60 秒）。使い手はいないので Agent の作業は止まらないが、
+  送信待ちの配達などが同じ時間だけ遅れる
+
+短くする手（候補。measure.py の結果を見てから入れる）:
+
+| 手 | 中身 | 見込み |
+|---|---|---|
+| 1. detach の前に sync | `libc::sync()` で書き出してから detach | 4 に効く。1〜3 には効かない |
+| 2. ボリュームに印を置く | 作るとき・マウントしたときに、根に `.fseventsd/no_log`（fseventsd が記録しない）と `.metadata_never_index`（Spotlight が索引しない）を置く | 2・3 に効く。Finder での出し入れには影響しない |
+| 3. detach を別のスレッドで | オーケストレーターのスレッドを止めない | 時間は変わらないが、ほかの処理を遅らせない |
+| 4. やり直しの回数を見る | `-quiet` をやめて「retrying」の行を数え、記録に出す | 原因の切り分けに使う |
+
+`scripts/workspace-check/measure.py` は、書いた直後・sync の後・置いた後・`-force`・印を置いた後の detach を分けて測り、やり直しの行も数える。
 
 ## 3. 流れ
 
@@ -248,8 +283,8 @@ ccc2 workspace close  [--account <ID>] [--force]         人間の分を終え�
 | スリープの止め（`cargo test -p ccc2 keep_awake`） | Epic Agent は電源に関わらず止める・workspace の使い手は電源につないでいるときだけ止める |
 | Agent への渡し方・sandbox・git の確かめ（`cargo test -p ccc2 launch sandbox`・`-p ccc2-mcp`・`-p ccc2-board`） | 印のある Epic・workspace を使うアカウントだけに `--add-dir`・`CCC2_WORKSPACE`・指示を渡す／印の無い Epic の profile は workspace を止める／写したファイル・リンクで report_done を断る・閉じていれば通す・上限 |
 | 実物の hdiutil（`cargo test -p ccc2 account_ws -- --ignored`） | 作る→書く→使用中は外さず名前を示す→外れる→デバイスが残らない→外した後は書けない→違う鍵は失敗→取り出し直して中身が戻る→状態のファイルに鍵が無い。開け閉めの回数・時間を記録する |
-| attach・detach の時間（上の試験の 1 回） | attach 0.56 秒。detach 10.8 秒（書いた直後で、作業ディレクトリにしていたプロセスを終えた直後） |
-| 時間の測り直し（`scripts/workspace-check/measure.py <作業のディレクトリ> 5`） | まだ流していない（自動の許可で止められた。人間に頼む）。attach・書いた直後の detach・置いた後の detach・`-force` を 5 回ずつ測る |
+| attach・detach の時間（上の試験の 1 回） | attach 0.56 秒。detach 10.8 秒（書いた直後で、作業ディレクトリにしていたプロセスを終えた直後。2.6） |
+| 時間の測り直し（`scripts/workspace-check/measure.py <作業のディレクトリ> 5`） | まだ流していない（自動の許可で止められた。人間に頼む）。2.6 の場面ごとに 5 回ずつ測る |
 | 本物の Keeper・スリープの直前の通知・ロックで閉じないこと | まだ（手順は 8.1） |
 
 ### 8.1 本物の Keeper で確かめる手順（人間）
@@ -262,7 +297,7 @@ ccc2 workspace close  [--account <ID>] [--force]         人間の分を終え�
 5. 「Finder で開く」→ Finder が開く・使い手に「人間」→「閉じる」→ Agent がいなければ閉じる
 6. 開いたままメニューの「スリープ」→ 起きた後、閉じている・keeper shell が終わっている・Epic Agent に強制で閉じた知らせが届いている
 7. ハードリミットは `hard_limit_hours: 1` にして 1 時間後に、使い手がいても閉じ、keeper shell が終わり、Agent に知らせが届くことを見る
-8. `python3 scripts/workspace-check/measure.py <Project の tmp/ など> 5` で時間を測る（/tmp は使わない）
+8. 時間を測る（/tmp は使わない。tmp/ は .gitignore 済み）: `cd /Users/h.tanaka/mydocs/ccc && mkdir -p tmp && python3 scripts/workspace-check/measure.py tmp 5`。結果を 8 章と 2.6 に書き足し、短くする手を決める
 
 ## 9. sandbox との関係
 

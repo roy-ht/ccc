@@ -5,13 +5,16 @@
   作業のディレクトリの下に、試験用の暗号化 sparsebundle（AES-256・APFS・上限 100 GB）を作って測り、最後に消す。
   鍵はこの中で作る使い捨ての乱数で、出力・ファイルに出さない。/tmp は使わない（worktree の tmp/ などを渡す）。
 
-測るもの:
-  - attach（-stdinpass -nobrowse -owners on。ccc2 と同じ引数）
-  - 書いた直後の detach（50 MB 書いた後。ふつうに閉じる）
-  - 何もしないで置いた後の detach
-  - detach -force（強制で閉じる）
+測るもの（回数ぶん。detach は hdiutil の「busy で待ってやり直す」の行の数も数える）:
+  1. attach（-stdinpass -nobrowse -owners on。ccc2 と同じ引数）
+  2. 50 MB 書いた直後の detach（ccc2 の今のふつうの閉じ方）
+  3. 50 MB 書いて sync してからの detach（短くする手の候補 1）
+  4. 何もしないで 3 秒置いた後の detach
+  5. detach -force（強制で閉じる）
+  6. ボリュームの根に .fseventsd/no_log と .metadata_never_index を置いた後の、書いた直後の detach（候補 2）
 """
 
+import os
 import secrets
 import shutil
 import subprocess
@@ -54,23 +57,53 @@ def main():
         print(f"create: {c:.2f} 秒")
         attach = ["hdiutil", "attach", "-quiet", "-stdinpass", "-nobrowse", "-owners", "on",
                   "-mountpoint", str(mnt), str(img)]
+
+        def detach(*extra):
+            t = time.monotonic()
+            r = subprocess.run(["hdiutil", "detach", *extra, str(mnt)], capture_output=True, text=True)
+            took = time.monotonic() - t
+            if r.returncode != 0:
+                raise SystemExit(f"detach に失敗しました: {r.stderr.strip()}")
+            retries = sum(1 for l in (r.stdout + r.stderr).splitlines() if "retry" in l.lower() or "busy" in l.lower())
+            return took, retries
+
+        def write(name):
+            (mnt / name).write_bytes(secrets.token_bytes(50 * 1024 * 1024))
+
+        names = ["attach", "書いた直後の detach", "sync してからの detach", "置いた後の detach",
+                 "detach -force", "印を置いた後の書いた直後の detach"]
         rows = []
         for i in range(n):
-            a = timed(lambda: run(attach, key))
-            (mnt / f"f{i}").write_bytes(secrets.token_bytes(50 * 1024 * 1024))
-            d1 = timed(lambda: run(["hdiutil", "detach", "-quiet", str(mnt)]))
-            a2 = timed(lambda: run(attach, key))
-            time.sleep(3)
-            d2 = timed(lambda: run(["hdiutil", "detach", "-quiet", str(mnt)]))
+            r = []
+            r.append((timed(lambda: run(attach, key)), 0))
+            write(f"a{i}")
+            r.append(detach())
             run(attach, key)
-            d3 = timed(lambda: run(["hdiutil", "detach", "-quiet", "-force", str(mnt)]))
-            rows.append((a, d1, a2, d2, d3))
-            print(f"{i + 1}: attach {a:.2f} / 書いた直後の detach {d1:.2f} / attach {a2:.2f} / "
-                  f"置いた後の detach {d2:.2f} / detach -force {d3:.2f} 秒")
-        for j, name in enumerate(["attach", "書いた直後の detach", "attach（2 回目）",
-                                  "置いた後の detach", "detach -force"]):
-            v = sorted(r[j] for r in rows)
-            print(f"{name}: 中央値 {v[len(v) // 2]:.2f} 秒（最小 {v[0]:.2f}・最大 {v[-1]:.2f}）")
+            write(f"b{i}")
+            os.sync()
+            r.append(detach())
+            run(attach, key)
+            time.sleep(3)
+            r.append(detach())
+            run(attach, key)
+            r.append(detach("-force"))
+            rows.append(r)
+        # 候補 2: fseventsd の記録と Spotlight の索引をボリュームで止める印を置く（次のマウントから効く）
+        run(attach, key)
+        (mnt / ".fseventsd").mkdir(exist_ok=True)
+        (mnt / ".fseventsd" / "no_log").touch()
+        (mnt / ".metadata_never_index").touch()
+        detach()
+        for i in range(n):
+            run(attach, key)
+            write(f"c{i}")
+            rows[i].append(detach())
+        for i, r in enumerate(rows):
+            print(f"{i + 1}: " + " / ".join(f"{nm} {t:.2f} 秒" + (f"（やり直し {k} 行）" if k else "")
+                                           for nm, (t, k) in zip(names, r)))
+        for j, nm in enumerate(names):
+            v = sorted(r[j][0] for r in rows)
+            print(f"{nm}: 中央値 {v[len(v) // 2]:.2f} 秒（最小 {v[0]:.2f}・最大 {v[-1]:.2f}）")
     finally:
         subprocess.run(["hdiutil", "detach", "-quiet", "-force", str(mnt)], stderr=subprocess.DEVNULL)
         shutil.rmtree(work, ignore_errors=True)
