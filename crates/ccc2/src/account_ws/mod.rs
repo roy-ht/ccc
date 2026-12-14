@@ -427,6 +427,7 @@ impl Ws {
         let took = t.elapsed().as_millis() as u64;
         // マウントしたボリュームの根は本人だけ
         set_mode(&mp, 0o700);
+        quiet_volume(&mp);
         self.update_state(|s| {
             s.last_used_ms = now_ms();
             s.stats.attaches += 1;
@@ -617,6 +618,19 @@ pub fn describe_users(u: &[(u32, String)]) -> String {
 
 fn real(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// ボリュームの根に、Spotlight に索引させない印（`.metadata_never_index`）を置く（無ければ作る）。外すときに
+/// Spotlight が見に来るのを待たないため（docs/ccc2-workspace.md 2.6）。Finder での出し入れには影響しない。
+/// 置けなくてもマウントは失敗させない。fseventsd の印（`.fseventsd/no_log`）は置かない: マウントした直後に fseventsd（root）が
+/// `.fseventsd/` を作るので、利用者の権限では書けない（12-14 の measure.py で PermissionError）。
+pub fn quiet_volume(root: &Path) {
+    let p = root.join(".metadata_never_index");
+    if !p.exists()
+        && let Err(e) = std::fs::write(&p, b"")
+    {
+        eprintln!("ccc2: workspace に Spotlight の印を置けません（マウントは続けます）: {e}");
+    }
 }
 
 fn set_mode(p: &Path, mode: u32) {

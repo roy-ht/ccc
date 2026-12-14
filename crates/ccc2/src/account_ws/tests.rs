@@ -88,6 +88,16 @@ fn plain_workspace_has_the_same_operations() {
     assert_eq!(mode, 0o700);
 }
 
+/// 外すのを速くする印（Spotlight）を置く。何度呼んでもよい。fseventsd の印は置かない（root のディレクトリになるため）
+#[test]
+fn quiet_marks_are_put_on_the_volume_root() {
+    let t = tempfile::tempdir().unwrap();
+    quiet_volume(t.path());
+    quiet_volume(t.path());
+    assert!(!t.path().join(".fseventsd").exists());
+    assert!(t.path().join(".metadata_never_index").is_file());
+}
+
 #[test]
 fn request_is_taken_once() {
     let t = tempfile::tempdir().unwrap();

@@ -131,19 +131,19 @@ workspace が開いている状態を、Epic Agent の活動にそろえる（�
 
 - ふつうに閉じるのは使い手が 0 になって 30 分たった後だけ。書いた直後に閉じることは少ない
 - 強制で閉じるとき（ハードリミット・スリープ・終了・`--force`）は `-force` なので、待ってやり直すことはない（はず。測る）
-- detach の間は、そのアカウントのオーケストレーターのスレッドが止まる（上限 60 秒）。使い手はいないので Agent の作業は止まらないが、
-  送信待ちの配達などが同じ時間だけ遅れる
+- ふつうに閉じる detach は別のスレッドで流す（下の 3）ので、その間もオーケストレーター（画面・配達・判定）は止まらない
 
-短くする手（候補。measure.py の結果を見てから入れる）:
+短くする手（12-14 に人間が決めた。F312 D3）:
 
-| 手 | 中身 | 見込み |
+| 手 | 中身 | 状態 |
 |---|---|---|
-| 1. detach の前に sync | `libc::sync()` で書き出してから detach | 4 に効く。1〜3 には効かない |
-| 2. ボリュームに印を置く | 作るとき・マウントしたときに、根に `.fseventsd/no_log`（fseventsd が記録しない）と `.metadata_never_index`（Spotlight が索引しない）を置く | 2・3 に効く。Finder での出し入れには影響しない |
-| 3. detach を別のスレッドで | オーケストレーターのスレッドを止めない | 時間は変わらないが、ほかの処理を遅らせない |
-| 4. やり直しの回数を見る | `-quiet` をやめて「retrying」の行を数え、記録に出す | 原因の切り分けに使う |
+| 1. detach の前に sync | `libc::sync()` で書き出してから detach | 実測を見て決める |
+| 2. Spotlight の印 | マウントするたびに、根に `.metadata_never_index` を置く（`account_ws::quiet_volume`。無ければ作る。置けなくてもマウントは続ける） | 入れた |
+| 2'. fseventsd の印 | 根に `.fseventsd/no_log` を置く | **やめた。** マウントした直後に fseventsd（root）が `.fseventsd/` を作るので、利用者の権限では書けない（12-14 の measure.py で PermissionError）。イメージを作るときに `-srcfolder` で入れておけば残るかを measure.py の 7 で試す（結果を見て決める） |
+| 3. detach を別のスレッドで | ふつうに閉じる（使い手 0 で 30 分・人間の「閉じる」）の `hdiutil detach` を別のスレッドで流し、結果は次の回に受け取って記録に出す（detach の秒数も）。その間は開く・閉じるを決め直さない。強制で閉じる（`-force`）はその場で行う（スリープ・終了は閉じてから進むため） | 入れた |
+| 4. やり直しの回数を見る | `-quiet` をやめて「retrying」の行を数え、記録に出す | 実測を見て決める |
 
-`scripts/workspace-check/measure.py` は、書いた直後・sync の後・置いた後・`-force`・印を置いた後の detach を分けて測り、やり直しの行も数える。
+`scripts/workspace-check/measure.py` は、書いた直後・sync の後・置いた後・`-force`・Spotlight の印を置いた後・`-srcfolder` で no_log を入れたイメージの detach を分けて測り、やり直しの行も数える。1 つの段が失敗しても続け、最後にマウントを外してイメージを消す（`hdiutil info` に残っていないかも出す）。
 
 ## 3. 流れ
 
@@ -284,7 +284,7 @@ ccc2 workspace close  [--account <ID>] [--force]         人間の分を終え�
 | Agent への渡し方・sandbox・git の確かめ（`cargo test -p ccc2 launch sandbox`・`-p ccc2-mcp`・`-p ccc2-board`） | 印のある Epic・workspace を使うアカウントだけに `--add-dir`・`CCC2_WORKSPACE`・指示を渡す／印の無い Epic の profile は workspace を止める／写したファイル・リンクで report_done を断る・閉じていれば通す・上限 |
 | 実物の hdiutil（`cargo test -p ccc2 account_ws -- --ignored`） | 作る→書く→使用中は外さず名前を示す→外れる→デバイスが残らない→外した後は書けない→違う鍵は失敗→取り出し直して中身が戻る→状態のファイルに鍵が無い。開け閉めの回数・時間を記録する |
 | attach・detach の時間（上の試験の 1 回） | attach 0.56 秒。detach 10.8 秒（書いた直後で、作業ディレクトリにしていたプロセスを終えた直後。2.6） |
-| 時間の測り直し（`scripts/workspace-check/measure.py <作業のディレクトリ> 5`） | まだ流していない（自動の許可で止められた。人間に頼む）。2.6 の場面ごとに 5 回ずつ測る |
+| 時間の測り直し（`scripts/workspace-check/measure.py <作業のディレクトリ> 5`） | 12-14 13:21 に人間が流した 1 回目: create 1.03 秒の後、`.fseventsd/no_log` を置く段で PermissionError で止まった（後片付けは効き、イメージは残らなかった）。スクリプトを直したので、流し直しを待っている |
 | 本物の Keeper・スリープの直前の通知・ロックで閉じないこと | まだ（手順は 8.1） |
 
 ### 8.1 本物の Keeper で確かめる手順（人間）

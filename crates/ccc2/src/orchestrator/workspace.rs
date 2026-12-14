@@ -63,6 +63,17 @@ pub(super) struct WsWatch {
     leftover_done: bool,
     last_busy_log: Option<Instant>,
     last_error_log: Option<Instant>,
+    /// 別のスレッドで流している、ふつうの detach（結果を受け取る口と、だれが閉じたか）
+    closing: Option<(std::sync::mpsc::Receiver<Result<Closed, String>>, CloseBy)>,
+}
+
+/// ふつうに閉じるきっかけ（記録の文を分ける）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseBy {
+    /// 使い手が 0 になって猶予がたった
+    Idle,
+    /// 人間の「閉じる」・`ccc2 workspace close`
+    Human,
 }
 
 /// 実行基盤の端末を keeper shell の口にする。
@@ -97,6 +108,7 @@ impl Orchestrator {
             self.force_close(&ws, ForceWhy::Sleep);
             self.ws.last_check = None;
         }
+        self.poll_closing(&ws);
         if let Some(r) = ws.take_request() {
             self.handle_request(&ws, r);
             self.ws.last_check = None;
@@ -187,7 +199,13 @@ impl Orchestrator {
             zero_since_ms: zero,
             session_lost,
         };
-        match policy::decide(&input) {
+        let decision = policy::decide(&input);
+        // ふつうに閉じている途中（別のスレッドの detach）は、開く・閉じるを決め直さない（終わった次の回に決める）
+        if self.ws.closing.is_some() && matches!(decision, Decision::Open | Decision::Close) {
+            self.update_ws_view(ws);
+            return;
+        }
+        match decision {
             Decision::Keep => {}
             Decision::Open => self.open_for_users(ws),
             Decision::Close => self.close_idle(ws),
@@ -260,30 +278,7 @@ impl Orchestrator {
                     self.log(m);
                     return;
                 }
-                match ws.close(false) {
-                    Ok(Closed::Unmounted) => {
-                        ws.record("umount", true, "人間が閉じました");
-                        self.log("人間が workspace を閉じました");
-                    }
-                    Ok(Closed::NotMounted) => ws.record("umount", true, "マウントしていません"),
-                    Ok(Closed::Plain) => ws.record(
-                        "umount",
-                        true,
-                        "暗号化しない workspace（B）なので、外すものはありません",
-                    ),
-                    Ok(Closed::Busy(u)) => {
-                        let m = format!(
-                            "使っているプロセスがあるので外しません: {}（終えてからもう一度。強制するなら --force）",
-                            describe_users(&u)
-                        );
-                        ws.record("umount", false, m.clone());
-                        self.log(m);
-                    }
-                    Err(e) => {
-                        ws.record("umount", false, e.clone());
-                        self.log(e);
-                    }
-                }
+                self.close_in_background(ws, CloseBy::Human);
             }
             Request::ForceClose => self.force_close(ws, ForceWhy::Human),
         }
@@ -319,16 +314,81 @@ impl Orchestrator {
 
     /// 使い手が 0 になって猶予がたったので外す。
     fn close_idle(&mut self, ws: &Ws) {
-        match ws.close(false) {
-            Ok(Closed::Unmounted) => {
+        self.close_in_background(ws, CloseBy::Idle);
+    }
+
+    /// ふつうに閉じる（`hdiutil detach`。-force なし）を別のスレッドで流す。書いた直後などに十数秒かかることがあり
+    /// （docs/ccc2-workspace.md 2.6）、その間も画面・配達・開け閉めの判定を止めないため。結果は `poll_closing` で受け取る。
+    /// 強制で閉じる（-force）は待ってやり直さないので、その場で行う（スリープ・終了は待ってから進むため）。
+    fn close_in_background(&mut self, ws: &Ws, by: CloseBy) {
+        if self.ws.closing.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = ws.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ccc2-workspace-detach".into())
+            .spawn(move || {
+                let _ = tx.send(w.close(false));
+            });
+        match spawned {
+            Ok(_) => self.ws.closing = Some((rx, by)),
+            Err(e) => self.log(format!("workspace を外すスレッドを起こせません: {e}")),
+        }
+    }
+
+    /// 別のスレッドで流した detach の結果を受け取り、記録に出す。
+    fn poll_closing(&mut self, ws: &Ws) {
+        let Some((rx, by)) = self.ws.closing.as_ref() else {
+            return;
+        };
+        let by = *by;
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("workspace を外すスレッドが結果を返さずに終わりました".into())
+            }
+        };
+        self.ws.closing = None;
+        self.ws.last_check = None;
+        let took = ws.load_state().stats.last_detach_ms as f64 / 1000.0;
+        match (by, r) {
+            (CloseBy::Idle, Ok(Closed::Unmounted)) => {
                 let m = format!(
-                    "使い手が 0 になって {} 分たったので、workspace を外しました",
+                    "使い手が 0 になって {} 分たったので、workspace を外しました（detach {took:.1} 秒）",
                     ws.settings.grace_min
                 );
                 ws.record("auto-umount", true, m.clone());
                 self.log(m);
             }
-            Ok(Closed::Busy(u)) => {
+            (CloseBy::Human, Ok(Closed::Unmounted)) => {
+                ws.record("umount", true, "人間が閉じました");
+                self.log(format!(
+                    "人間が workspace を閉じました（detach {took:.1} 秒）"
+                ));
+            }
+            (CloseBy::Human, Ok(Closed::NotMounted)) => {
+                ws.record("umount", true, "マウントしていません")
+            }
+            (CloseBy::Human, Ok(Closed::Plain)) => ws.record(
+                "umount",
+                true,
+                "暗号化しない workspace（B）なので、外すものはありません",
+            ),
+            (CloseBy::Human, Ok(Closed::Busy(u))) => {
+                let m = format!(
+                    "使っているプロセスがあるので外しません: {}（終えてからもう一度。強制するなら --force）",
+                    describe_users(&u)
+                );
+                ws.record("umount", false, m.clone());
+                self.log(m);
+            }
+            (CloseBy::Human, Err(e)) => {
+                ws.record("umount", false, e.clone());
+                self.log(e);
+            }
+            (CloseBy::Idle, Ok(Closed::Busy(u))) => {
                 if due(&mut self.ws.last_busy_log, Duration::from_secs(600)) {
                     self.log(format!(
                         "workspace を外す時間ですが、使っているプロセスがあるため外しません: {}",
@@ -336,13 +396,14 @@ impl Orchestrator {
                     ));
                 }
             }
-            Ok(_) => {}
-            Err(e) => {
+            (CloseBy::Idle, Err(e)) => {
                 if due(&mut self.ws.last_busy_log, Duration::from_secs(600)) {
                     self.log(format!("workspace を外せません: {e}"));
                 }
             }
+            (CloseBy::Idle, Ok(_)) => {}
         }
+        self.update_ws_view(ws);
     }
 
     /// 使い手がいても強制で外す。使っていた Agent に知らせ、Task Board の記録にも出す。
