@@ -103,15 +103,25 @@ trait KeySource {
 
 ### 4.3 Keeper Commander（推し）
 
-- 鍵は Keeper のレコード（アカウントごとに 1 つ。例: フォルダ「ccc2」の「ccc2-workspace-<ID>」）の secret の欄に入れる
-- Commander は、ログインしたセッションの中でしか値を読めない。別のプロセスから続けて使う方法は 2 つ:
-  - **(a) ccc2 が `keeper shell` を持ち続ける（推し）**: ccc2 の画面の端末で `keeper shell` を起こし、人間がそこでログインする
-    （マスターパスワード・2 段階認証・SSO は人間が端末に打つ。ccc2 は見ない）。ccc2 はその端末に `get <UID> --format json` を送って
-    応答を読む。セッションはそのプロセスのメモリだけにあり、ディスクに残らない。Keeper の「ログアウトまでの時間」で切れる
-  - (b) persistent login: デバイスのトークンを Keychain（Commander 18 の既定）か `config.json` に置き、次からマスターパスワード無しで開く。
-    手軽だが、Mac とログインのパスワードを持つ人が Keeper を開けてしまい、盗難対策（1 章）が崩れる。採らない
-- セッションが切れていたら、ccc2 は「Keeper にログインしてください」と画面に出し、マウントしない（Agent には workspace が無いと伝わる）
-- 実機の結果（会社の設定で止まる所）は試作の記録の 4 章
+- 鍵は Keeper のレコード（アカウントごとに 1 つ。例: フォルダ「ccc2」の「ccc2-workspace-<ID>」）の password の欄に入れる
+- 人間は SSO のユーザー（会社の SSO でログインし、マスターパスワードは使わない）。デバイスは登録済み、persistent login は会社の設定で許されている、
+  ログアウトまでの時間は既定 1 時間（会社の上限 12 時間）、と試作で分かった（試作の記録 4.1）
+- Commander は、ログインしたセッションの中でしか値を読めない。別のプロセス（ccc2）から使う方法は 2 つ。比べ:
+
+| | (a) ccc2 が `keeper shell` を持ち続ける（推し） | (b) persistent login に頼る |
+|---|---|---|
+| やり方 | ccc2 の専用の端末で `keeper shell` を起こし、人間がそこで SSO のログインをする。ccc2 はその端末に `get <UID> --format json` を打ち込み、応答を読む | 人間が一度ログインして persistent login を on にする。ccc2 はマウントのたびに `keeper --batch-mode get <UID> --format json` を起こす |
+| セッションの置き場所 | `keeper shell` のプロセスのメモリだけ。終われば消える | デバイスのトークンが `~/Library/Application Support/.keeper/config.json` に残る |
+| 盗難（Mac＋ログインのパスワード） | `keeper shell` が終わっていれば守れる。ccc2 は画面のロック・スリープ・終了のときに `keeper shell` を終える | ログアウトまでの時間が過ぎていなければ、マスターパスワード・SSO なしで値を取り出せる（試作 4.3） |
+| ほかのアカウントの Agent | 端末は ccc2 だけが持つので届かない | 同じ利用者のプロセスは config.json で値を取り出せる。すべての Agent の sandbox で `.keeper/` を止める必要がある |
+| 人間の手間 | ccc2 を起こし直す・ロックのたびに SSO のログイン（ブラウザ） | ログアウトまでの時間ごとに 1 回 |
+| 作り | 端末の画面を読んで応答を切り出す。その端末は画面のログ・会話の記録に残さない（値が画面に出るため）。打ち込むので値を作るときも引数に載らない | 簡単。応答の判定は「JSON として読めるか」で行う（セッションが無くても終了コードは 0。試作 4.3）。レコードを作るときは `$GEN` で Commander に値を作らせる |
+
+- 推しは (a)。盗難対策（1 章）を崩さないため。(b) は試作のように手軽で、「ログアウトまでの時間を短くする（30 分など）・ccc2 が
+  ロック・スリープのときに `keeper logout` を流す・`.keeper/` を sandbox で止める」を組めば受け入れられる範囲だが、
+  時間の間の盗難は守れない。どちらにするかは人間が決める（9 章）
+- (b) のとき、ログアウトまでの時間が過ぎた後に SSO のログインがやり直しになるか（persistent login のトークンだけで開き直さないか）は確かめていない
+- セッションが無ければ、ccc2 は「Keeper にログインしてください」と画面に出し、マウントしない（Agent には workspace が無いと伝わる）
 
 ### 4.4 AWS KMS（差し替えの例）
 
@@ -135,6 +145,7 @@ trait KeySource {
 - profile はアカウントごとに起動のときに作る（`accounts/<ID>/sandbox.sb`・0600）。止めるもの:
   - ほかのアカウントのディレクトリ全体（`~/.ccc2/accounts/<他>/`）: workspace・イメージだけでなく、会話の記録・chat.db・画面のログにも中身が入りうるため
   - 生のデバイス（`^/dev/r?disk[0-9]`）・DiskArbitration への接続（外す妨害）
+  - Keeper Commander の設定（`~/Library/Application Support/.keeper/`）: persistent login のトークンで鍵を取り出せるため。許可のあるアカウントの Agent も鍵は要らないので、すべての Agent で止める
   - 抜け道: ccc2 の実行基盤の socket（自分のアカウントの `rt/` も。新しい端末を sandbox の外で起こせるため）、`job-creation`、
     `appleevent-send`、`/usr/bin/open`・`/usr/bin/osascript`・`/bin/launchctl` の起動
 - MCP の gateway（アカウントごとの常駐）が起こす MCP サーバーも、同じ profile で起こす（gateway 経由で読めないように）
@@ -218,5 +229,5 @@ ccc2 workspace open                           Finder で開く
 ## 9. 決めること（人間）
 
 - レベルの違うアカウントの間をどうするか（5.3。推しは案 1）
-- Keeper の持ち方（4.3。推しは ccc2 が `keeper shell` を持つ。persistent login は使わない）
+- Keeper の持ち方（4.3。推しは (a) ccc2 が `keeper shell` を持つ。(b) persistent login は手軽だが、ログアウトまでの時間の間の盗難を守れない）
 - 置き場所（3.1。推しは `~/.ccc2/accounts/<ID>/workspace/`）と、自動で外すまでの時間（推し 30 分）

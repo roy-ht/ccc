@@ -13,7 +13,7 @@
 | `seatbelt_poc.py` | sandbox-exec のプロセスの木から読めない・ほかの作業は動く | 36/36 期待どおり（2 章） |
 | `seatbelt_hardened_poc.py` | 抜け道（launchd・open・Apple Events・実行基盤の socket）を止める規則 | 8/10。open と Apple Events は止められず（2.3） |
 | `put_get_poc.py`（`secure_cli.py` を動かす） | 人間がコマンドで入れる・取り出す・消す、自動で外す | 18/18 期待どおり（3 章） |
-| — | Keeper Commander | 4 章 |
+| `keeper_poc.py` | Keeper Commander で読み書き・取り出した値でマウント・セッションが無いとき | 6/7。persistent login が `--new-login` でも効いた（4 章） |
 
 ## 1. hdiutil（暗号化 sparsebundle）
 
@@ -107,9 +107,51 @@ Finder の口（`secure_cli.py open` → `open <マウント先>`）は、画面
 
 ## 4. Keeper Commander
 
-（人間のログインの結果を待っている。結果が来たら書く）
+`python3 -I scripts/secure-folder-poc/keeper_poc.py tmp/keeper-poc`（6/7。残りの 1 件は 4.3 の発見）
 
-- `uv tool install keepercommander` で 18.1.12 を入れた（`~/.local/bin/keeper`）
-- 18 では、設定（デバイスの鍵・persistent login のトークン）の置き場所の既定が macOS の Keychain。`--config-file` で `config.json` に変えられる
-- ログインしていないと、`keeper <命令>` はどれもメールアドレスを尋ねて止まる（標準入力が無ければ終わる）。
-  別のプロセスから続けて使うには、persistent login か、ログインしたまま動き続ける `keeper shell` が要る
+### 4.1 人間が行ったこと（自分のターミナルで。2026-12-14）
+
+| 手順 | 結果 |
+|---|---|
+| `keeper shell` でログイン | SSO のユーザー（Is SSO User: True） |
+| `this-device`（変える前） | Data Key Present: YES・IP Auto Approve: ON・Persistent Login: OFF・Logout Timeout: 1 hour・Enterprise Timeout: 12 hours・Effective Timeout: 1 hour |
+| `this-device register` | 「Device already registered」（登録済み） |
+| `this-device persistent-login on` | 成功（会社の管理者の設定では止められていない） |
+| `this-device timeout 30m` | 単位 `m` は使えないエラー。単位は `years/y`・`months/mo`・`days/d`・`hours/h`・`minutes/mi`。`30mi` で成功 |
+
+- 設定は `~/Library/Application Support/.keeper/config.json`（Keychain ではなかった。デバイスの鍵が入るので、エージェントは読んでいない）
+
+### 4.2 エージェントが別のプロセスから試したこと（persistent login が on の間）
+
+| 試したこと | 結果 |
+|---|---|
+| `keeper --batch-mode mkdir -uf ccc2-secure-poc` | 成功（2.5 秒） |
+| `record-add --folder ccc2-secure-poc -t ccc2-secure-poc -rt login` に、password の欄を Commander の乱数（`$GEN:crypto,64`）にする指定 | 成功（4.0 秒）。値は Commander の中の乱数で作らせ、コマンドラインに値を載せない。作ったときの出力に値は無い |
+| `get <UID> --format json` を 2 回 | 読めた（各 2.7 秒）。値の長さは 143 文字（`crypto,64` の指定と違うが、鍵としては十分）。2 回の値は一致（SHA-256 を比べた） |
+| 取り出した値で暗号化 sparsebundle を作る → 外す → 取り出し直してマウントし直す | 成功（取り出しは 3.4 秒） |
+| `--new-login`（persistent login を使わない、の指定）で `get` | **読めてしまった**（`--batch-mode` と一緒だと、persistent login で開いた） |
+
+値は Python のメモリにだけ置き、出力したのは長さと一致だけ。
+
+### 4.3 分かったこと
+
+- **persistent login が on の間は、同じ macOS の利用者のどのプロセスからも、マスターパスワード・SSO なしで値が取り出せる。**
+  sandbox の中の Agent も、`~/Library/Application Support/.keeper/` を読めれば取り出せる。Mac とログインのパスワードを持つ人も同じ
+  （盗難対策が崩れる）。persistent login に頼るなら、すべての Agent の sandbox でこのディレクトリを止める必要がある
+- セッションが無いとき（persistent login を off にした後）: `keeper --batch-mode get … --format json` は、標準入力が無ければ尋ねて止まらずに
+  1.1 秒で終わる。**終了コードは 0** で、JSON の代わりに「Persistent login is not working in this non-interactive environment…」を出す。
+  呼ぶ側は終了コードを信じず、JSON として読めるかで判定する
+- 1 回の呼び出しに 2.5〜4 秒かかる（毎回ログインのやり取りをするため）。マウントのたびに 1 回なら問題ない
+- `record-add` の欄の値は引数で渡す作り（`password=…`）なので、ccc2 が作った値をそのまま渡すとプロセスの一覧に出る。
+  `$GEN` で Commander に作らせるか、ログインしたままの `keeper shell` の端末に打ち込む（引数に載らない）
+
+### 4.4 後片付け（済んだこと・人間に頼むこと）
+
+- 済み（エージェント）: レコード「ccc2-secure-poc」を `rm -f`、フォルダを `rmdir -f`、`this-device persistent-login off`。
+  その後の `logout` は、persistent login を off にしたためにセッションが開けず空振りした（上の文が出た）
+- 人間に頼むこと（自分のターミナルで）:
+  1. `keeper shell` でログインし、`this-device` で Persistent Login が OFF になっていることを確かめる
+  2. `this-device timeout 1h`（ログアウトまでの時間を元の 1 時間に戻す。30 分のままでよければ不要）
+  3. Keeper の画面の「削除済みアイテム」に試験のレコードが残っていれば消す
+  4. `logout` で抜ける
+- `uv tool uninstall keepercommander` で Commander を外せる（本実装で使うなら残す）

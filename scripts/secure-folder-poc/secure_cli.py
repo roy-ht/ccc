@@ -51,10 +51,14 @@ class KeeperKey(KeySource):
 
     def get(self):
         p = subprocess.run(["keeper", "--batch-mode", "get", self.uid, "--format", "json"],
-                           capture_output=True, text=True)
-        if p.returncode != 0:
-            sys.exit("Keeper から取り出せません（ログインのセッションが切れているかもしれません）")
-        rec = json.loads(p.stdout)
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        # セッションが無くても終了コードは 0 で、JSON の代わりに案内の文を出す（試作の記録 4.3）。JSON で読めるかで判定する
+        try:
+            rec = json.loads(p.stdout) if p.returncode == 0 else None
+        except json.JSONDecodeError:
+            rec = None
+        if not isinstance(rec, dict):
+            sys.exit("Keeper から取り出せません（ログインのセッションがありません）")
         for f in rec.get("fields", []):
             if f.get("type") in ("password", "secret") and f.get("value"):
                 return f["value"][0]
