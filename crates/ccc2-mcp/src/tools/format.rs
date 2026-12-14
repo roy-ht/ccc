@@ -304,6 +304,9 @@ pub(crate) fn epic_detail(
     if t.manual {
         out.push_str("- 種類: 手動の Epic（人間が画面で作った。Epic Agent が人間と対話して目的・完了条件を決め、epic_define で書く）\n");
     }
+    if t.workspace {
+        out.push_str("- workspace: 使う（アカウントの workspace = 暗号化した作業の場所。workspace を使う設定のアカウントなら、Epic Agent は環境変数 CCC2_WORKSPACE のパスで読み書きできる）\n");
+    }
     if !t.depends_on.is_empty() {
         out.push_str(&format!("- 依存: {:?}\n", t.depends_on));
     }

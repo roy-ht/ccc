@@ -120,19 +120,22 @@ EDR に見える振る舞いが増える:
   書いて、人間が後で動かすものは止めない。上に無い XPC の口は網羅していない。囲む前から動く claude daemon に会話が移ると外で続く。
   root の権限を持つ攻撃者は対象外。seatbelt は Apple が非推奨としている
 
-### 1.7 アカウントの workspace（設定で入れたアカウントだけ・Epic #286）
+### 1.7 アカウントの workspace（設定で入れたアカウントだけ・Epic #286・#288）
 
 config.json のアカウントに `workspace` を書いたアカウントに、作業の場所 `~/.ccc2/accounts/<ID>/workspace/` を作る（詳しくは `docs/ccc2-workspace.md`）。
 
 - レベル A・S: ccc2 が `/usr/bin/hdiutil`（create・attach・detach・info）で AES-256 の暗号化ディスクイメージを作り、マウントする。
-  鍵は標準入力で渡し、コマンドラインに出さない。使っているプロセスを調べるのに `/usr/sbin/lsof` を動かす（マウントしている間、30 秒ごと）
+  鍵は標準入力で渡し、コマンドラインに出さない。使っているプロセスを調べるのに `/usr/sbin/lsof` を動かす（閉じようとするとき）
 - 鍵は Keeper Commander から取り出す。ccc2 の実行基盤の端末で `keeper shell` を起こし（sandbox の外）、人間がそこで SSO のログインをする。
   ccc2 はその端末に `get <UID> --format password` を打ち込み、画面から鍵を読む。レコードは Commander の乱数（`$GEN`）で作らせる
-- スリープ・ccc2 の終了で keeper shell を終え、外せる workspace を外す。画面のロックでは既定で終えない（Agent がロックの間も使えるように）。
-  設定 `on_lock: "end"` でロックでも終える（ロックは CoreGraphics の `CGSessionCopyCurrentDictionary` を 2 秒ごとに見る）
-- 「ロックでは終えない」設定のとき、ロック中は workspace がマウントされたまま（復号された状態）で、keeper shell はログインしたまま
-  Keeper の this-device timeout が切れるまで鍵を取り出せる。ロック中の守りは画面ロック（ログインのパスワード）だけになり、終わるのは
-  スリープ・ccc2 の終了・Keeper の時間切れのとき（`docs/ccc2-workspace.md` 7 章）
+- 開いているのは使い手（「workspace を使う」の印のある Epic の Agent が動いている間・人間が「Finder で開く」で開いている間）がいる間だけ。
+  0 になって 30 分で閉じる。ハードリミット（Keeper へのログイン＋8 時間）・Keeper のセッション切れ・スリープ（IOKit の
+  `IORegisterForSystemPower` で直前に知る）・ccc2 の終了では、使い手がいても `hdiutil detach -force` で閉じ、keeper shell を終え、使っていた Agent に知らせる（Epic #288）
+- 画面のロックでは何も変えない。ロック中は workspace がマウントされたまま（使い手がいれば）で、keeper shell はログインしたまま。
+  ロック中の守りは画面ロック（ログインのパスワード）と、ハードリミット（最長 8 時間）になる（`docs/ccc2-workspace.md` 2 章・10 章）
+- 電源につないでいて使い手がいる間は、IOPMAssertion（`PreventUserIdleSystemSleep`）で操作が無いときのスリープを止める（画面のロック・消灯には触れない）
+- 印の無い Epic の Agent と MCP の gateway は、自分のアカウントの workspace も sandbox で止める（`worker-nows.sb`）。印のある Epic の report_done で、
+  worktree の差分に workspace と同じ中身のファイル・workspace へのリンクが無いかを確かめる
 - sandbox（1.6）の profile に、自分のアカウントの暗号化イメージ・状態のファイルへの書き込みと、ボリュームを外すこと（`file-unmount`）の禁止を足した
 
 EDR に見える振る舞いが増える: `hdiutil` によるディスクイメージの作成・マウント（Finder のサイドバー・Spotlight には出さない `-nobrowse`）、

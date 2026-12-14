@@ -1,17 +1,17 @@
-//! `ccc2 workspace <status|mount|umount> [--account <ID>] [--force] [--wait <秒>]`（人間の最低限の口。段 2）。
+//! `ccc2 workspace <status|open|mount|close|umount> [--account <ID>] [--force] [--wait <秒>]`（人間の口。段 2〜4）。
 //!
-//! - status: 置き場所・暗号化するか・マウントしているか・最後に使った時刻・使っているプロセス・最後の操作の結果
-//! - mount: B（暗号化しない）はその場で作る。A・S は鍵を扱う本体（ccc2 の画面）に頼み、結果を待つ
-//!   （本体が keeper shell から鍵を取り出す。Keeper にログインしていなければ、画面に「Keeper にログインしてください」が出る）
-//! - umount: その場で `hdiutil detach` する（鍵は要らない）。使っているプロセスがあれば外さずに示す。`--force` で強制
+//! - status: 置き場所・暗号化するか・開いているか・使い手・Keeper のログインとハードリミットまでの残り・閉じる時刻・最後の操作
+//! - open: 人間を使い手にして開き、Finder で見せる（画面の「Finder で開く」と同じ）。mount: 人間を使い手にして開くだけ。
+//!   A・S は鍵を扱う本体（ccc2 の画面）に頼み、結果を待つ（Keeper にログインしていなければ、画面にログインの欄が出る）
+//! - close・umount: 人間の分を終える。ほかに使い手（Agent）がいなければすぐ外す。`--force` で使い手がいても強制で外す
+//!   （使っていた Agent に知らせる）。本体が動いていなければ、その場で `hdiutil detach` する
 //! - `--account` が無ければ `CCC2_ACCOUNT`、それも無ければ config.json の `default_account`
 
-use super::{Closed, Kind, Status, Ws, describe_users, now_ms};
+use super::{Closed, Kind, Request, Status, Ws, clock_of, describe_users, left_of, now_ms, policy};
 use crate::config::{Config, Paths};
 use std::time::{Duration, Instant};
 
-const USAGE: &str =
-    "使い方: ccc2 workspace <status|mount|umount> [--account <ID>] [--force] [--wait <秒>]";
+const USAGE: &str = "使い方: ccc2 workspace <status|open|mount|close|umount> [--account <ID>] [--force] [--wait <秒>]";
 
 pub fn command(args: &[String]) -> i32 {
     let Some(op) = args.first().map(String::as_str) else {
@@ -46,8 +46,9 @@ pub fn command(args: &[String]) -> i32 {
     };
     match op {
         "status" => status(&ws),
-        "mount" | "open" => mount(&ws, Duration::from_secs(wait)),
-        "umount" | "unmount" | "close" => umount(&ws, force),
+        "mount" => mount(&ws, Request::Open, Duration::from_secs(wait)),
+        "open" => mount(&ws, Request::Finder, Duration::from_secs(wait)),
+        "umount" | "unmount" | "close" => close(&ws, force, Duration::from_secs(wait.min(30))),
         _ => {
             eprintln!("{USAGE}");
             2
@@ -97,24 +98,50 @@ pub fn describe(ws: &Ws, s: &Status) -> String {
         (Kind::Encrypted, true, false) => "外しています",
     };
     t.push_str(&format!("状態: {state}\n"));
+    let users = policy::Users {
+        agents: s.state.agents.clone(),
+        human: s.state.human,
+    };
+    t.push_str(&format!("使い手: {}\n", users.describe()));
     if s.kind == Kind::Encrypted {
         if s.mounted {
-            let users = super::hdiutil::users(&s.path).unwrap_or_default();
-            if !users.is_empty() {
-                t.push_str(&format!("使っているプロセス: {}\n", describe_users(&users)));
+            let procs = super::hdiutil::users(&s.path).unwrap_or_default();
+            if !procs.is_empty() {
+                t.push_str(&format!("使っているプロセス: {}\n", describe_users(&procs)));
             }
-            if s.auto_unmount_min > 0 && s.state.last_used_ms > 0 {
-                let left =
-                    (s.state.last_used_ms + s.auto_unmount_min as i64 * 60_000 - now_ms()).max(0);
+            if let Some(z) = s.state.zero_since_ms.filter(|_| users.is_empty()) {
+                let at = z + s.grace_min as i64 * 60_000;
                 t.push_str(&format!(
-                    "自動で外す: 最後に使ってから {} 分（あと約 {} 分。作業中の Agent がいる間は外しません）\n",
-                    s.auto_unmount_min,
-                    (left + 59_999) / 60_000
+                    "閉じる: 使い手が 0 になって {} 分（{}。あと約 {}）\n",
+                    s.grace_min,
+                    clock_of(at),
+                    left_of(at - now_ms())
                 ));
             }
         }
-        if s.state.need_login {
-            t.push_str("Keeper: ログインを待っています（ccc2 の画面の Keeper の欄で SSO のログインをしてください）\n");
+        match policy::hard_deadline(s.state.login_at_ms, s.hard_limit_hours as i64 * 3_600_000) {
+            Some(d) => t.push_str(&format!(
+                "Keeper: ログインしています（{} から。ハードリミット {}、あと {}）\n",
+                clock_of(s.state.login_at_ms.unwrap_or_default()),
+                clock_of(d),
+                left_of(d - now_ms())
+            )),
+            None if s.state.login_at_ms.is_some() => t.push_str("Keeper: ログインしています\n"),
+            None if s.state.need_login => t.push_str(
+                "Keeper: ログインを待っています（ccc2 の画面の Keeper の欄で SSO のログインをしてください）\n",
+            ),
+            None => t.push_str("Keeper: ログインしていません（開くときにログインが要ります）\n"),
+        }
+        let st = &s.state.stats;
+        if st.attaches > 0 {
+            t.push_str(&format!(
+                "開け閉め: attach {} 回・detach {} 回（{} から。最後の attach {:.1} 秒・detach {:.1} 秒）\n",
+                st.attaches,
+                st.detaches,
+                clock_of(st.since_ms),
+                st.last_attach_ms as f64 / 1000.0,
+                st.last_detach_ms as f64 / 1000.0
+            ));
         }
     }
     if let Some(o) = &s.state.last {
@@ -128,10 +155,16 @@ pub fn describe(ws: &Ws, s: &Status) -> String {
     t
 }
 
-fn mount(ws: &Ws, wait: Duration) -> i32 {
+fn mount(ws: &Ws, how: Request, wait: Duration) -> i32 {
     if ws.kind == Kind::Plain {
         return match ws.open(None) {
             Ok(_) => {
+                ws.update_state(|s| s.human = true);
+                if how == Request::Finder {
+                    let _ = std::process::Command::new("/usr/bin/open")
+                        .arg(ws.mount_point())
+                        .status();
+                }
                 println!("開きました: {}", ws.mount_point().display());
                 0
             }
@@ -141,18 +174,13 @@ fn mount(ws: &Ws, wait: Duration) -> i32 {
             }
         };
     }
-    if ws.is_mounted().unwrap_or(false) {
-        ws.touch();
-        println!("マウントしています: {}", ws.mount_point().display());
-        return 0;
-    }
     let before = ws.load_state().last.map(|o| o.at_ms).unwrap_or(0);
-    if let Err(e) = ws.request_open() {
+    if let Err(e) = ws.request(how) {
         eprintln!("{e}");
         return 1;
     }
     eprintln!(
-        "ccc2 の画面（アカウント「{}」）に、マウントを頼みました。待っています…",
+        "ccc2 の画面（アカウント「{}」）に、開くのを頼みました（人間を使い手として数えます）。待っています…",
         ws.account
     );
     let until = Instant::now() + wait;
@@ -166,7 +194,10 @@ fn mount(ws: &Ws, wait: Duration) -> i32 {
             .filter(|o| o.at_ms > before && o.op == "mount")
         {
             if o.ok {
-                println!("マウントしました: {}", ws.mount_point().display());
+                println!(
+                    "開いています: {}（使い終えたら ccc2 workspace close）",
+                    ws.mount_point().display()
+                );
                 return 0;
             }
             eprintln!("マウントできません: {}", o.message);
@@ -190,6 +221,45 @@ fn mount(ws: &Ws, wait: Duration) -> i32 {
             return 1;
         }
     }
+}
+
+fn close(ws: &Ws, force: bool, wait: Duration) -> i32 {
+    let before = ws.load_state().last.map(|o| o.at_ms).unwrap_or(0);
+    let how = if force {
+        Request::ForceClose
+    } else {
+        Request::Close
+    };
+    if ws.kind == Kind::Plain {
+        ws.update_state(|s| s.human = false);
+        println!("暗号化しない workspace（B）なので、外すものはありません（人間の分を終えました）");
+        return 0;
+    }
+    if let Err(e) = ws.request(how) {
+        eprintln!("{e}");
+        return 1;
+    }
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(300));
+        if let Some(o) = ws
+            .load_state()
+            .last
+            .filter(|o| o.at_ms > before && matches!(o.op.as_str(), "umount" | "force-umount"))
+        {
+            if o.ok {
+                println!("{}", o.message);
+                return 0;
+            }
+            eprintln!("{}", o.message);
+            return 1;
+        }
+    }
+    // 本体が動いていない（頼みを受け取らない）: その場で外す
+    let _ = std::fs::remove_file(ws.request_path());
+    ws.update_state(|s| s.human = false);
+    eprintln!("ccc2 の画面が頼みを受け取らないので、その場で外します");
+    umount(ws, force)
 }
 
 fn umount(ws: &Ws, force: bool) -> i32 {

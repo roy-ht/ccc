@@ -365,7 +365,13 @@ impl Orchestrator {
         launch::check_secrets(&self.account)?;
         let project = epic.project_id.and_then(|p| self.board.get_project(p).ok());
         // 共有するディレクトリ（--add-dir）の信頼の確認で止まらないよう、登録したディレクトリも信頼済みにする
-        let trust = launch::trusted_dirs(project.as_ref());
+        let mut trust = launch::trusted_dirs(project.as_ref());
+        // workspace を使う Epic は、--add-dir で渡す workspace も信頼済みにする（確認で止まらないよう）
+        if let Some(w) =
+            launch::epic_workspace(&self.account, &self.paths, &epic).filter(|w| w.is_dir())
+        {
+            trust.push(w.display().to_string());
+        }
         self.prepare(epic.effective_dir(), &trust, Some(epic.id))?;
         let name = epic.agent_name();
         // 開き直した Epic で、前の回の片付けの予定が残っていれば消す

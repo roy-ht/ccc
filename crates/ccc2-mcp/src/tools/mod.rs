@@ -6,6 +6,7 @@ mod format;
 mod main;
 mod schema;
 mod worker;
+mod workspace_guard;
 
 pub(crate) use args::{arg_criteria, arg_i64, arg_str, opt_str};
 pub(crate) use format::{View, epic_detail, overview};

@@ -1,23 +1,28 @@
-//! アカウントの workspace の見張り（暗号化 workspace の段 2。account_ws・docs/ccc2-workspace.md）。
+//! アカウントの workspace の見張り（暗号化 workspace の段 2〜4。account_ws・docs/ccc2-workspace.md）。
 //!
-//! - コマンド（`ccc2 workspace mount`）の頼みを受けて開く。A・S は keeper shell（実行基盤の端末「keeper」）から鍵を取り出す
-//! - Keeper にログインしていなければマウントせず、画面に「Keeper にログインしてください」と keeper shell の画面を出す。
-//!   人間がそこで SSO のログインをすると、続けてマウントする（10 分待って来なければやめる）
-//! - 最後に使ってから決めた時間がたてば外す（このアカウントの Agent が作業中なら外さない。使っているプロセスがあれば示す）
-//! - 画面のロック・スリープ・ccc2 の終了で keeper shell を終え、外せるものは外す
+//! - 開け閉めは使い手の数で決める（account_ws::policy）。使い手は、「workspace を使う」の印のある Epic の Agent が動いている間と、
+//!   人間が「Finder で開く」（`ccc2 workspace open`・`mount`）で開いている間
+//! - 使い手が現れたら開く。keeper shell がログインしたままなら、ログインなしで鍵を取り出す。ログインしていなければ、
+//!   画面に「Keeper にログインしてください」と keeper shell の画面を出す（画面がロック中なら出さずに待つ）。
+//!   10 分待って来なければやめ、使い手がいったん 0 になるか人間が頼むまで出し直さない
+//! - 使い手が 0 になって猶予（既定 30 分）がたてば外す（使っているプロセスがあれば外さず示す）
+//! - ハードリミット（Keeper にログインした時刻＋8 時間）・Keeper のセッション切れ・スリープ・ccc2 の終了では、
+//!   使い手がいても強制で外し（`hdiutil detach -force`）、使っていた Agent と Task Board に知らせる
+//! - 画面のロックでは何も変えない
 //! - keeper shell の画面（鍵が出る）は、ログ・会話の記録・ファイルに写さない（画面に出すのはログインを待つ間だけ）
 
 use super::*;
 use crate::account_ws::keeper::{self, KeeperSource, Prompt, Term};
 use crate::account_ws::key::{KeyError, KmsSource};
+use crate::account_ws::policy::{self, Decision, ForceWhy, Users};
 use crate::account_ws::{
-    Closed, Idle, KeySourceConfig, Kind, OpenError, Opened, Ws, describe_users, session_watch,
+    Closed, KeySourceConfig, Kind, OpenError, Opened, Request, Ws, describe_users, session_watch,
 };
 
 /// ログインを待つ上限。
 const LOGIN_WAIT: Duration = Duration::from_secs(600);
-/// 自動で外すかを確かめる間隔。
-const IDLE_EVERY: Duration = Duration::from_secs(30);
+/// 使い手を数え、開け閉めを決める間隔。
+const CHECK_EVERY: Duration = Duration::from_secs(5);
 
 /// 画面に出す workspace の状態。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -27,20 +32,37 @@ pub struct WsView {
     /// Keeper のログインを待っている（keeper shell の画面を出す）
     pub need_login: bool,
     pub path: String,
+    /// 今の使い手
+    pub users: Users,
+    /// ハードリミットの時刻（Keeper にログインしていなければ None）
+    pub hard_deadline_ms: Option<i64>,
+    /// Keeper にログインしている（keeper shell が動いていて、ログインした時刻を覚えている）
+    pub keeper_login: bool,
+    /// 暗号化して Keeper で鍵を取り出す（ログイン・ハードリミットの表示が要る）
+    pub keeper: bool,
+    /// 使い手が 0 になって閉じる時刻（マウントしていて使い手が 0 のとき）
+    pub close_at_ms: Option<i64>,
 }
 
 #[derive(Default)]
 pub(super) struct WsWatch {
     last_check: Option<Instant>,
-    /// 開くのを頼まれている（いつから）
+    /// Keeper のログインを待っている（いつから）
     pending: Option<Instant>,
-    /// 見たロック・スリープの番号
-    epoch: Option<(u64, u64)>,
-    /// 自動で外した後で、Agent が作業を始めたら keeper shell から鍵を取り出してマウントし直してよい
-    remount: bool,
+    /// 見たスリープの番号
+    sleeps: Option<u64>,
+    /// ログインの欄を出すのをやめた（10 分待った・人間がやめた）。使い手が 0 になるか、人間が頼むまで出し直さない
+    declined: bool,
+    /// 開いたら Finder で見せる
+    finder: bool,
+    /// 直前の使い手（強制で閉じたときに知らせる相手）
+    users: Users,
+    /// ロック中で、ログインの欄を出さずに待っていることを記録に出した
+    said_locked: bool,
     /// 前の回の ccc2 が残した keeper shell を片付けたか
     leftover_done: bool,
     last_busy_log: Option<Instant>,
+    last_error_log: Option<Instant>,
 }
 
 /// 実行基盤の端末を keeper shell の口にする。
@@ -64,80 +86,321 @@ impl Orchestrator {
     pub(super) fn watch_workspace(&mut self) {
         self.end_leftover_keeper();
         let Some(ws) = Ws::for_account(&self.account, &self.paths) else {
-            self.shared().workspace = None;
+            if self.shared().workspace.take().is_some() {
+                crate::keep_awake::report_workspace(&self.account.id, vec![]);
+            }
             return;
         };
         session_watch::start();
-        let now = session_watch::counts();
-        let before = self.ws.epoch.replace(now).unwrap_or(now);
-        for ev in session_watch::events_between(before, now) {
-            if !session_watch::ends_keeper(ev, ws.settings.on_lock) {
-                continue;
-            }
-            let why = ev.label();
-            self.end_keeper(why);
-            self.ws.remount = false;
-            if self.ws.pending.take().is_some() {
-                ws.set_need_login(false);
-                ws.record("mount", false, format!("{why}のため、マウントをやめました"));
-            }
-            self.close_for(&ws, why);
+        let n = session_watch::sleeps();
+        if self.ws.sleeps.replace(n).is_some_and(|b| b != n) {
+            self.force_close(&ws, ForceWhy::Sleep);
             self.ws.last_check = None;
-            break;
         }
-        // 人間が外した（ccc2 workspace umount）なら、自動ではマウントし直さない
-        if self.ws.remount && ws.load_state().last.is_some_and(|o| o.op != "auto-umount") {
-            self.ws.remount = false;
-        }
-        if self.ws.remount && self.ws.pending.is_none() && self.workspace_busy() {
-            self.ws.remount = false;
-            self.remount(&ws);
-        }
-        if ws.take_request() && self.ws.pending.is_none() {
-            self.ws.pending = Some(Instant::now());
-            self.log("workspace のマウントを頼まれました");
+        if let Some(r) = ws.take_request() {
+            self.handle_request(&ws, r);
+            self.ws.last_check = None;
         }
         if let Some(t) = self.ws.pending {
             if t.elapsed() > LOGIN_WAIT {
                 self.ws.pending = None;
+                self.ws.declined = true;
                 ws.set_need_login(false);
                 let m = "Keeper のログインを 10 分待ちましたが、ログインされなかったためマウントをやめました";
                 ws.record("mount", false, m);
                 self.log(m);
+                self.hide_keeper_screen();
                 self.end_keeper("ログインを待つのをやめた");
             } else {
                 self.try_open(&ws);
             }
-            self.ws.last_check = None;
         }
-        if due(&mut self.ws.last_check, IDLE_EVERY) {
-            let busy = self.workspace_busy();
-            match ws.check_idle(crate::account_ws::now_ms(), busy) {
-                Idle::Unmounted => {
-                    let m = format!(
-                        "最後に使ってから {} 分たったので、workspace を外しました",
-                        ws.settings.auto_unmount_min
-                    );
-                    ws.record("auto-umount", true, m.clone());
-                    self.log(m);
-                    self.ws.remount = true;
-                }
-                Idle::Busy(u) => {
-                    if due(&mut self.ws.last_busy_log, Duration::from_secs(600)) {
-                        self.log(format!(
-                            "workspace を自動で外す時間ですが、使っているプロセスがあるため外しません: {}",
-                            describe_users(&u)
-                        ));
-                    }
-                }
-                Idle::Failed(e) => {
-                    if due(&mut self.ws.last_busy_log, Duration::from_secs(600)) {
-                        self.log(format!("workspace を自動で外せません: {e}"));
-                    }
-                }
-                Idle::Nothing | Idle::NotYet(_) => {}
+        if due(&mut self.ws.last_check, CHECK_EVERY) {
+            self.decide_workspace(&ws);
+        }
+    }
+
+    /// 使い手を数え、開け閉めを決めて行う（CHECK_EVERY ごと・頼みを受けたとき）。
+    fn decide_workspace(&mut self, ws: &Ws) {
+        let now = crate::account_ws::now_ms();
+        let mut st = ws.load_state();
+        let users = self.workspace_users(st.human);
+        let zero = policy::next_zero_since(st.zero_since_ms, &users, now);
+        if users.is_empty() {
+            // 使い手が抜けたら、やめたログインの欄をまた出せるようにし、待っているログインもやめる
+            self.ws.declined = false;
+            self.ws.said_locked = false;
+            if self.ws.pending.take().is_some() {
+                ws.set_need_login(false);
+                ws.record(
+                    "mount",
+                    false,
+                    "使い手がいなくなったので、ログインを待つのをやめました",
+                );
+                self.hide_keeper_screen();
             }
-            self.update_ws_view(&ws);
+        }
+        if st.agents != users.agents || st.zero_since_ms != zero {
+            ws.update_state(|s| {
+                s.agents = users.agents.clone();
+                s.zero_since_ms = zero;
+            });
+            st.agents = users.agents.clone();
+            st.zero_since_ms = zero;
+        }
+        if users != self.ws.users {
+            self.log(format!("workspace の使い手: {}", users.describe()));
+        }
+        self.ws.users = users.clone();
+        crate::keep_awake::report_workspace(&self.account.id, self.ws.users_names());
+        let mounted = match ws.is_mounted() {
+            Ok(m) => m,
+            Err(e) => {
+                if due(&mut self.ws.last_error_log, Duration::from_secs(600)) {
+                    self.log(format!("workspace の状態を読めません: {e}"));
+                }
+                return;
+            }
+        };
+        // Keeper のログイン: keeper shell が動いていてプロンプトならログインしている。初めて見た時刻をハードリミットの起点にする
+        let mut session_lost = false;
+        if self.uses_keeper(ws) && self.ws.pending.is_none() {
+            let live = self.agent(keeper::TERMINAL).is_some_and(|a| a.live);
+            let prompt = if live { self.keeper_prompt() } else { None };
+            match (&prompt, st.login_at_ms) {
+                (Some(Prompt::Ready(_)), None) => {
+                    st.login_at_ms = Some(now);
+                    ws.update_state(|s| s.login_at_ms = Some(now));
+                    self.log_login(ws, now);
+                }
+                (Some(Prompt::NotLoggedIn), Some(_)) | (None, Some(_)) => session_lost = true,
+                _ => {}
+            }
+        }
+        let input = policy::Input {
+            now_ms: now,
+            users,
+            mounted,
+            login_at_ms: st.login_at_ms,
+            hard_ms: (ws.settings.hard_limit_hours.min(24 * 7) * 3_600_000) as i64,
+            grace_ms: (ws.settings.grace_min.min(24 * 60) * 60_000) as i64,
+            zero_since_ms: zero,
+            session_lost,
+        };
+        match policy::decide(&input) {
+            Decision::Keep => {}
+            Decision::Open => self.open_for_users(ws),
+            Decision::Close => self.close_idle(ws),
+            Decision::Force(why) => self.force_close(ws, why),
+            Decision::ForgetLogin(why) => {
+                ws.update_state(|s| s.login_at_ms = None);
+                self.end_keeper(why.label());
+                self.log(format!(
+                    "{}のため、Keeper のログインを終えました（次に開くにはログインが要ります）",
+                    why.label()
+                ));
+            }
+        }
+        if mounted && self.ws.finder && ws.is_mounted().unwrap_or(false) {
+            self.ws.finder = false;
+            open_in_finder(&ws.mount_point());
+        }
+        self.update_ws_view(ws);
+    }
+
+    fn log_login(&self, ws: &Ws, now: i64) {
+        let h = ws.settings.hard_limit_hours;
+        if h == 0 {
+            self.log("Keeper にログインしました");
+        } else {
+            self.log(format!(
+                "Keeper にログインしました（{h} 時間後〔{}〕に、使い手がいても workspace を強制で閉じます）",
+                crate::account_ws::clock_of(now + h as i64 * 3_600_000)
+            ));
+        }
+    }
+
+    /// 画面のボタン（「Finder で開く」「閉じる」）。コマンドの頼みと同じ扱い。
+    pub(super) fn workspace_request(&mut self, r: Request) {
+        let Some(ws) = Ws::for_account(&self.account, &self.paths) else {
+            return;
+        };
+        self.handle_request(&ws, r);
+        self.ws.last_check = None;
+        self.watch_workspace();
+    }
+
+    /// 人間の頼み（コマンド・画面のボタン）。
+    fn handle_request(&mut self, ws: &Ws, r: Request) {
+        match r {
+            Request::Open | Request::Finder => {
+                ws.update_state(|s| s.human = true);
+                self.ws.declined = false;
+                self.ws.finder |= r == Request::Finder;
+                self.log("人間が workspace を開きました（人間を使い手として数えます）");
+                // 暗号化しない・マウント済みは、すぐに結果を返す（コマンドが待っている）
+                if ws.is_mounted().unwrap_or(false) {
+                    ws.touch();
+                    ws.record("mount", true, "workspace はマウントしています");
+                    if std::mem::take(&mut self.ws.finder) {
+                        open_in_finder(&ws.mount_point());
+                    }
+                }
+            }
+            Request::Close => {
+                ws.update_state(|s| s.human = false);
+                let agents = self.workspace_users(false).agents;
+                if !agents.is_empty() {
+                    let m = format!(
+                        "人間の分は閉じましたが、Agent（{}）が使っているので workspace は開いたままです（使い終えて {} 分で閉じます。強制は --force）",
+                        agents.join("・"),
+                        ws.settings.grace_min
+                    );
+                    ws.record("umount", false, m.clone());
+                    self.log(m);
+                    return;
+                }
+                match ws.close(false) {
+                    Ok(Closed::Unmounted) => {
+                        ws.record("umount", true, "人間が閉じました");
+                        self.log("人間が workspace を閉じました");
+                    }
+                    Ok(Closed::NotMounted) => ws.record("umount", true, "マウントしていません"),
+                    Ok(Closed::Plain) => ws.record(
+                        "umount",
+                        true,
+                        "暗号化しない workspace（B）なので、外すものはありません",
+                    ),
+                    Ok(Closed::Busy(u)) => {
+                        let m = format!(
+                            "使っているプロセスがあるので外しません: {}（終えてからもう一度。強制するなら --force）",
+                            describe_users(&u)
+                        );
+                        ws.record("umount", false, m.clone());
+                        self.log(m);
+                    }
+                    Err(e) => {
+                        ws.record("umount", false, e.clone());
+                        self.log(e);
+                    }
+                }
+            }
+            Request::ForceClose => self.force_close(ws, ForceWhy::Human),
+        }
+    }
+
+    /// 使い手が現れたので開く。
+    fn open_for_users(&mut self, ws: &Ws) {
+        if self.ws.pending.is_some() || self.ws.declined {
+            return;
+        }
+        if !self.uses_keeper(ws) {
+            self.ws.pending = Some(Instant::now());
+            self.try_open(ws);
+            // 失敗したら（KMS は口だけ）出し続けない
+            if ws.load_state().last.is_some_and(|o| !o.ok) {
+                self.ws.declined = true;
+            }
+            return;
+        }
+        let logged_in = self.agent(keeper::TERMINAL).is_some_and(|a| a.live)
+            && matches!(self.keeper_prompt(), Some(Prompt::Ready(_)));
+        // ロック中は人間がいないので、ログインの欄を出さずに待つ（Agent には workspace が無いように見える）
+        if !logged_in && session_watch::screen_locked() {
+            if !std::mem::replace(&mut self.ws.said_locked, true) {
+                self.log("workspace の使い手がいますが、画面がロック中なので Keeper のログインを出さずに待ちます");
+            }
+            return;
+        }
+        self.ws.said_locked = false;
+        self.ws.pending = Some(Instant::now());
+        self.try_open(ws);
+    }
+
+    /// 使い手が 0 になって猶予がたったので外す。
+    fn close_idle(&mut self, ws: &Ws) {
+        match ws.close(false) {
+            Ok(Closed::Unmounted) => {
+                let m = format!(
+                    "使い手が 0 になって {} 分たったので、workspace を外しました",
+                    ws.settings.grace_min
+                );
+                ws.record("auto-umount", true, m.clone());
+                self.log(m);
+            }
+            Ok(Closed::Busy(u)) => {
+                if due(&mut self.ws.last_busy_log, Duration::from_secs(600)) {
+                    self.log(format!(
+                        "workspace を外す時間ですが、使っているプロセスがあるため外しません: {}",
+                        describe_users(&u)
+                    ));
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                if due(&mut self.ws.last_busy_log, Duration::from_secs(600)) {
+                    self.log(format!("workspace を外せません: {e}"));
+                }
+            }
+        }
+    }
+
+    /// 使い手がいても強制で外す。使っていた Agent に知らせ、Task Board の記録にも出す。
+    pub(super) fn force_close(&mut self, ws: &Ws, why: ForceWhy) {
+        if self.ws.pending.take().is_some() {
+            ws.set_need_login(false);
+        }
+        self.hide_keeper_screen();
+        if why.ends_login() {
+            self.end_keeper(why.label());
+        }
+        ws.update_state(|s| {
+            s.human = false;
+            if why.ends_login() {
+                s.login_at_ms = None;
+            }
+        });
+        let closed = match ws.close(true) {
+            Ok(Closed::Unmounted) => true,
+            Ok(_) => false,
+            Err(e) => {
+                self.log(format!(
+                    "{}のときに workspace を外せません: {e}",
+                    why.label()
+                ));
+                false
+            }
+        };
+        // スリープの直前の処理（account_ws::close_all）が先に外していることがある。そのときも使い手には知らせる
+        let users = std::mem::take(&mut self.ws.users);
+        if !closed && users.agents.is_empty() {
+            return;
+        }
+        let m = format!("{}のため、workspace を強制で閉じました", why.label());
+        ws.record("force-umount", true, m.clone());
+        self.log(format!("{m}（使い手: {}）", users.describe()));
+        let again = if why.ends_login() {
+            "再び開くには人間の Keeper のログインが要ります（使い手がいれば ccc2 の画面にログインの欄を出します）"
+        } else {
+            "人間がまた開くまで使えません"
+        };
+        for agent in &users.agents {
+            let text = format!(
+                "[ccc] workspace（{}）を、{}のため強制で閉じました。{again}。workspace の中を使う作業はいったん止め、開くまで待つか、workspace を使わない作業を続けてください。開いたかは `ccc2 workspace status` で確かめられます。",
+                ws.mount_point().display(),
+                why.label()
+            );
+            self.check(self.board.enqueue(agent, &text));
+            if let Some(id) = launch::epic_id_of_agent(agent) {
+                self.post(crate::msg::ccc_msg(
+                    Some(id),
+                    MessageKind::System,
+                    format!(
+                        "workspace を{}のため強制で閉じ、Epic Agent に知らせました（{again}）",
+                        why.label()
+                    ),
+                ));
+            }
         }
     }
 
@@ -166,29 +429,69 @@ impl Orchestrator {
             ws.set_need_login(false);
             ws.record("mount", false, "人間がマウントをやめました");
         }
+        // 使い手がいったん 0 になるか、人間が頼むまで、ログインの欄を出し直さない
+        self.ws.declined = true;
         self.hide_keeper_screen();
         self.end_keeper("人間がマウントをやめた");
         self.update_ws_view(&ws);
     }
 
     fn update_ws_view(&self, ws: &Ws) {
+        let st = ws.load_state();
+        let keeper = self.uses_keeper(ws);
+        let mounted = ws.is_mounted().unwrap_or(false);
+        let grace = (ws.settings.grace_min * 60_000) as i64;
         let v = WsView {
             encrypted: ws.kind == Kind::Encrypted,
-            mounted: ws.is_mounted().unwrap_or(false),
-            need_login: self.ws.pending.is_some() && ws.load_state().need_login,
+            mounted,
+            need_login: self.ws.pending.is_some() && st.need_login,
             path: ws.mount_point().display().to_string(),
+            users: self.ws.users.clone(),
+            hard_deadline_ms: policy::hard_deadline(
+                st.login_at_ms,
+                (ws.settings.hard_limit_hours * 3_600_000) as i64,
+            ),
+            keeper_login: keeper
+                && st.login_at_ms.is_some()
+                && self.agent(keeper::TERMINAL).is_some_and(|a| a.live),
+            keeper,
+            close_at_ms: st
+                .zero_since_ms
+                .filter(|_| mounted && ws.kind == Kind::Encrypted)
+                .map(|t| t + grace),
         };
         self.shared().workspace = Some(v);
     }
 
-    /// このアカウントの Epic Agent・Main session が作業中か（作業中は自動で外さない）。
-    fn workspace_busy(&self) -> bool {
+    /// 暗号化して Keeper で鍵を取り出すか（ログイン・ハードリミット・セッション切れを見るか）。
+    fn uses_keeper(&self, ws: &Ws) -> bool {
+        ws.kind == Kind::Encrypted
+            && matches!(ws.settings.key_source, KeySourceConfig::Keeper { .. })
+    }
+
+    /// keeper shell の入力の行（読めなければ None）。読んだ画面は keeper.rs が捨てる。
+    fn keeper_prompt(&mut self) -> Option<Prompt> {
+        let c = self.connect()?;
+        KeeperSource::new(RtTerm(&c)).prompt().ok()
+    }
+
+    /// 今の使い手: 「workspace を使う」の印のある、実行中の Epic の Agent が動いている間（keep_awake::busy_agents と同じ数え方。
+    /// 相談・確認待ち・人間の答え待ちは数えない）と、人間（`human`）。
+    fn workspace_users(&self, human: bool) -> Users {
         let held = self.board.held_agents().unwrap_or_default();
-        let s = self.shared();
-        !crate::keep_awake::busy_agents(&s.agents, &held, |_| true).is_empty()
-            || s.agents.get(launch::MAIN).is_some_and(|a| {
-                a.live && a.status.as_ref().is_some_and(|st| st.state == "working")
+        // 共有の状態の鍵を持ったまま Task Board を読まないよう、先にエージェントの状態だけで絞る
+        let candidates = crate::keep_awake::busy_agents(&self.shared().agents, &held, |_| true);
+        let agents = candidates
+            .into_iter()
+            .filter(|n| {
+                launch::epic_id_of_agent(n).is_some_and(|id| {
+                    self.board
+                        .get_epic(id)
+                        .is_ok_and(|e| e.workspace && e.state == EpicState::Running)
+                })
             })
+            .collect();
+        Users { agents, human }
     }
 
     fn try_open(&mut self, ws: &Ws) {
@@ -242,57 +545,26 @@ impl Orchestrator {
                 };
                 ws.record("mount", true, m);
                 self.log(m);
+                // ログインを待って開いたときは、ここでログインの時刻（ハードリミットの起点）を覚える
+                if self.uses_keeper(ws) && ws.load_state().login_at_ms.is_none() {
+                    let now = crate::account_ws::now_ms();
+                    ws.update_state(|s| s.login_at_ms = Some(now));
+                    self.log_login(ws, now);
+                }
+                if std::mem::take(&mut self.ws.finder) {
+                    open_in_finder(&ws.mount_point());
+                }
             }
-            Err(OpenError::Key(KeyError::NeedLogin | KeyError::NotYet)) => self.wait_login(ws),
+            Err(OpenError::Key(KeyError::NeedLogin)) => {
+                // 鍵を取り出そうとしてセッション切れが分かった: ログインの時刻を忘れ、ログインからやり直す
+                ws.update_state(|s| s.login_at_ms = None);
+                self.wait_login(ws)
+            }
+            Err(OpenError::Key(KeyError::NotYet)) => self.wait_login(ws),
             Err(e) => {
                 self.ws.pending = None;
                 ws.set_need_login(false);
                 let m = format!("workspace をマウントできません: {e}");
-                ws.record("mount", false, m.clone());
-                self.log(m);
-            }
-        }
-        self.update_ws_view(ws);
-    }
-
-    /// 自動で外した後、このアカウントの Agent が作業を始めたので、keeper shell から鍵を取り出してマウントし直す。
-    /// keeper shell が無い・ログインしていない・セッションが切れていれば、人間にログインを頼まずにやめる（記録に出す）。
-    fn remount(&mut self, ws: &Ws) {
-        if ws.kind != Kind::Encrypted
-            || !matches!(ws.settings.key_source, KeySourceConfig::Keeper { .. })
-            || ws.is_mounted().unwrap_or(true)
-        {
-            return;
-        }
-        let skip = |o: &Self, why: &str| {
-            o.log(format!(
-                "Agent が作業を始めましたが、{why}ため、workspace を自動ではマウントし直しません（ccc2 workspace mount で開けます）"
-            ))
-        };
-        if !self.agent(keeper::TERMINAL).is_some_and(|a| a.live) {
-            return skip(self, "keeper shell が動いていない");
-        }
-        let Some(c) = self.connect() else {
-            return;
-        };
-        let mut src = KeeperSource::new(RtTerm(&c));
-        if !matches!(src.prompt(), Ok(Prompt::Ready(_))) {
-            return skip(self, "Keeper にログインしていない");
-        }
-        self.hide_keeper_screen();
-        let r = ws.open(Some(&mut src));
-        self.hide_keeper_screen();
-        match r {
-            Ok(_) => {
-                let m = "Agent が作業を始めたので、workspace をマウントし直しました";
-                ws.record("mount", true, m);
-                self.log(m);
-            }
-            Err(OpenError::Key(KeyError::NeedLogin | KeyError::NotYet)) => {
-                skip(self, "Keeper のセッションが切れている")
-            }
-            Err(e) => {
-                let m = format!("workspace を自動でマウントし直せません: {e}");
                 ws.record("mount", false, m.clone());
                 self.log(m);
             }
@@ -351,7 +623,7 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// keeper shell を終える（ロック・スリープ・終了・ログインをやめたとき）。
+    /// keeper shell を終える（ハードリミット・セッション切れ・スリープ・終了・ログインをやめたとき）。
     pub(super) fn end_keeper(&mut self, why: &str) {
         if !self.agent(keeper::TERMINAL).is_some_and(|a| a.live) {
             return;
@@ -387,31 +659,34 @@ impl Orchestrator {
         let _ = c.rm(keeper::TERMINAL);
     }
 
-    /// ロック・スリープ・終了のときに外す（使っているプロセスがあれば外さない）。
-    fn close_for(&self, ws: &Ws, why: &str) {
-        match ws.close(false) {
-            Ok(Closed::Unmounted) => {
-                let m = format!("{why}のため、workspace を外しました");
-                ws.record("umount", true, m.clone());
-                self.log(m);
-            }
-            Ok(Closed::Busy(u)) => self.log(format!(
-                "{why}ですが、workspace を使っているプロセスがあるため外しません: {}",
-                describe_users(&u)
-            )),
-            Ok(Closed::NotMounted | Closed::Plain) => {}
-            Err(e) => self.log(format!("{why}のときに workspace を外せません: {e}")),
-        }
-    }
-
-    /// オーケストレーターを終えるとき（ccc2 の終了・アカウントの画面を閉じたとき）。
+    /// オーケストレーターを終えるとき（ccc2 の終了・アカウントの画面を閉じたとき）: keeper shell を終え、強制で外す。
     pub(super) fn shutdown_workspace(&mut self) {
-        self.end_keeper("ccc2 の終了");
         if let Some(ws) = Ws::for_account(&self.account, &self.paths) {
-            if self.ws.pending.take().is_some() {
-                ws.set_need_login(false);
-            }
-            self.close_for(&ws, "ccc2 の終了");
+            self.force_close(&ws, ForceWhy::Quit);
+        } else {
+            self.end_keeper(ForceWhy::Quit.label());
         }
+        crate::keep_awake::report_workspace(&self.account.id, vec![]);
     }
+}
+
+impl WsWatch {
+    /// スリープの止め（keep_awake）に渡す使い手の名前。
+    fn users_names(&self) -> Vec<String> {
+        let mut v = self.users.agents.clone();
+        if self.users.human {
+            v.push("人間".into());
+        }
+        v
+    }
+}
+
+/// Finder で開く（本体は sandbox の外。マウント先は -nobrowse なのでサイドバーには出ない）。
+fn open_in_finder(p: &std::path::Path) {
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg(p)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }

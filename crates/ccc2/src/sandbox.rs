@@ -8,6 +8,8 @@
 //! - Main session だけは、`can_read` で読めるレベルの相手の `board.db`（と -wal・-shm）を読むことだけを許す（peer_overview など）
 //! - 入れるかは設定で決める（config.json の `sandbox` が全体の既定、アカウントの `sandbox` が上書き。既定は切）
 //! - profile はアカウントの保存場所の `sandbox/<役割>.sb`（所有者だけ）に、起動のたびに書き直す
+//! - workspace を使う設定のアカウントでは、workspace を使う印の無い Epic の Agent と MCP の gateway（どの Epic から
+//!   頼まれたか分からない）は、自分の workspace/ の中も読み書きできない profile（`WorkerNoWorkspace`）で囲む（段 3）
 
 use ccc2_board::Level;
 use std::collections::BTreeMap;
@@ -29,8 +31,12 @@ const BLOCKED_EXECS: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Main,
-    /// Epic Agent と、MCP の gateway（アカウントの常駐。Epic Agent にも道具を出すので、例外を持たせない）
+    /// Epic Agent と、MCP の gateway（アカウントの常駐。Epic Agent にも道具を出すので、例外を持たせない）。
+    /// workspace を使う設定のアカウントでは、workspace を使う印のある Epic の Agent だけ
     Worker,
+    /// Worker に加えて、自分の workspace/ の中も読み書きできない（workspace を使う設定のアカウントの、
+    /// 印の無い Epic の Agent と MCP の gateway）
+    WorkerNoWorkspace,
 }
 
 impl Role {
@@ -38,6 +44,7 @@ impl Role {
         match self {
             Role::Main => "main.sb",
             Role::Worker => "worker.sb",
+            Role::WorkerNoWorkspace => "worker-nows.sb",
         }
     }
 }
@@ -53,6 +60,8 @@ pub struct Spec {
     pub home: PathBuf,
     /// 読むことだけを許す、ほかのアカウントのディレクトリ（中の board.db だけ）
     pub readable_boards: Vec<PathBuf>,
+    /// 自分の workspace/ の中も読み書きさせない（`Role::WorkerNoWorkspace`）
+    pub deny_workspace: bool,
 }
 
 /// 設定で、このアカウントに sandbox を入れるか（アカウントの指定 → 全体の既定）。
@@ -106,6 +115,13 @@ pub fn profile(spec: &Spec) -> String {
         quote(&mine.join("workspace.json")),
         quote(&mine.join("workspace.request"))
     ));
+    if spec.deny_workspace {
+        s.push_str(";; workspace を使う印の無い Epic の Agent・MCP の gateway: 自分の workspace/ の中も読み書きしない\n");
+        s.push_str(&format!(
+            "(deny file-read* file-write* (subpath {}))\n",
+            quote(&mine.join("workspace"))
+        ));
+    }
     s.push_str(";; 抜け道: 自分のアカウントの実行基盤（sandbox の外で新しい端末を起こせる）\n");
     s.push_str(&format!(
         "(deny network-outbound (subpath {}))\n",
@@ -175,7 +191,7 @@ pub fn spec_for(account_dir: &Path, role: Role) -> Spec {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let readable_boards = match role {
-        Role::Worker => vec![],
+        Role::Worker | Role::WorkerNoWorkspace => vec![],
         Role::Main => ccc2_board::files::read_levels(&root)
             .map(|l| readable_peers(&me, &l))
             .unwrap_or_default()
@@ -188,6 +204,7 @@ pub fn spec_for(account_dir: &Path, role: Role) -> Spec {
         me,
         home: real(&crate::config::home()),
         readable_boards,
+        deny_workspace: role == Role::WorkerNoWorkspace,
     }
 }
 
@@ -232,7 +249,7 @@ pub fn maybe_wrap(
     Ok(wrap_argv(&p, argv))
 }
 
-/// `ccc2 sandbox profile --account <ID> [--role main|worker]`: そのアカウントの profile の本文を出す（確かめの手順用。
+/// `ccc2 sandbox profile --account <ID> [--role main|worker|worker-nows]`: そのアカウントの profile の本文を出す（確かめの手順用。
 /// ファイルには書かない。起動のときに書くものと同じ本文）。
 pub fn command(args: &[String]) -> i32 {
     let get = |k: &str| {
@@ -242,12 +259,13 @@ pub fn command(args: &[String]) -> i32 {
             .cloned()
     };
     let (Some("profile"), Some(id)) = (args.first().map(String::as_str), get("--account")) else {
-        eprintln!("使い方: ccc2 sandbox profile --account <ID> [--role main|worker]");
+        eprintln!("使い方: ccc2 sandbox profile --account <ID> [--role main|worker|worker-nows]");
         return 2;
     };
     let role = match get("--role").as_deref() {
         Some("main") | None => Role::Main,
         Some("worker") => Role::Worker,
+        Some("worker-nows") => Role::WorkerNoWorkspace,
         Some(r) => {
             eprintln!("ccc2 sandbox: 分からない役割です: {r}");
             return 2;
@@ -272,6 +290,7 @@ mod tests {
             me: "work".into(),
             home: "/U/x".into(),
             readable_boards: boards,
+            deny_workspace: false,
         }
     }
 
@@ -318,6 +337,32 @@ mod tests {
         assert!(!p.contains("(allow file-write"));
         // 例外は deny の後に置く（後の規則が勝つ）
         assert!(p.find("(allow file-read*").unwrap() > p.find("(deny file-read*").unwrap());
+    }
+
+    #[test]
+    fn worker_without_workspace_denies_my_workspace_dir() {
+        let p = profile(&Spec {
+            deny_workspace: true,
+            ..spec(vec![])
+        });
+        assert!(p.contains(
+            "(deny file-read* file-write* (subpath \"/U/x/.ccc2/accounts/work/workspace\"))"
+        ));
+        // ほかの止めるものは Worker と同じ
+        let base = profile(&spec(vec![]));
+        for line in base.lines() {
+            assert!(p.contains(line), "{line}");
+        }
+        assert_eq!(p.matches("(allow ").count(), 1);
+        assert_eq!(Role::WorkerNoWorkspace.file_name(), "worker-nows.sb");
+        // 役割から決まる（読める相手の Task Board は持たない）
+        let s = spec_for(
+            Path::new("/nowhere/.ccc2/accounts/work"),
+            Role::WorkerNoWorkspace,
+        );
+        assert!(s.deny_workspace);
+        assert!(s.readable_boards.is_empty());
+        assert!(!spec_for(Path::new("/nowhere/.ccc2/accounts/work"), Role::Worker).deny_workspace);
     }
 
     #[test]

@@ -1,0 +1,63 @@
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"x","workspace":true}
+--> ok
+web の Epic #1 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+Epic を作成しました: x
+=====
+[main] epic_get {"epic_id":1}
+--> ok
+# Epic #1 x
+- Project: web
+- 状態: 待機
+- 優先度: 通常
+- 作業ディレクトリ: /src/web
+- 担当: （未起動）
+- 基準のブランチ: まだ決めていません（ccc2 が本体の今のブランチに決めます）
+- workspace: 使う（アカウントの workspace = 暗号化した作業の場所。workspace を使う設定のアカウントなら、Epic Agent は環境変数 CCC2_WORKSPACE のパスで読み書きできる）
+
+## 目的
+g
+
+## 完了条件
+- 1. [未確認] c
+
+## Task（0 件）
+
+## やり取り
+- msg #1 [記録] main: Epic を作成しました: x
+
+=====
+[main] epic_update {"epic_id":1,"workspace":false}
+--> ok
+Epic #1 のアカウントの workspace を使わない（次に Epic Agent を起動するときから）ようにしました。
+--- message epic=Some(1) kind=System author=main ref=None notify=0
+アカウントの workspace を使わない（次に Epic Agent を起動するときから）ようにしました。
+=====
+[main] epic_get {"epic_id":1}
+--> ok
+# Epic #1 x
+- Project: web
+- 状態: 待機
+- 優先度: 通常
+- 作業ディレクトリ: /src/web
+- 担当: （未起動）
+- 基準のブランチ: まだ決めていません（ccc2 が本体の今のブランチに決めます）
+
+## 目的
+g
+
+## 完了条件
+- 1. [未確認] c
+
+## Task（0 件）
+
+## やり取り
+- msg #1 [記録] main: Epic を作成しました: x
+- msg #2 [記録] main: アカウントの workspace を使わない（次に Epic Agent を起動するときから）ようにしました。
+
+=====
+[main] epic_create {"criteria":["c"],"goal":"g","project":"web","title":"y"}
+--> ok
+web の Epic #2 を作成しました。ccc2 が Epic Agent を起動します。当て先（分岐元・マージ先）は本体の今のブランチになります。
+--- message epic=Some(2) kind=System author=main ref=None notify=0
+Epic を作成しました: y

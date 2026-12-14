@@ -78,6 +78,8 @@ pub enum Cmd {
     RestartMain,
     /// workspace のマウント（Keeper のログイン待ち）をやめ、keeper shell を終える（画面のボタン）
     CancelWorkspaceMount,
+    /// workspace の「Finder で開く」「閉じる」（画面のボタン。人間の頼み。orchestrator/workspace.rs）
+    WorkspaceRequest(crate::account_ws::Request),
     /// 直近の会話の記憶を消して Main session を起動し直す（人間が確認の窓で「消す」を押したとき。specs/ccc2/memory.md 4.3）
     ClearRecallAndRestartMain,
     /// 変更スタックを読み直す
@@ -706,6 +708,7 @@ impl Orchestrator {
             }
             Cmd::CheckAuth => self.check_auth(),
             Cmd::CancelWorkspaceMount => self.cancel_workspace_mount(),
+            Cmd::WorkspaceRequest(r) => self.workspace_request(r),
             Cmd::Shutdown => {}
             Cmd::AccountUpdated(a) => {
                 self.account = *a;

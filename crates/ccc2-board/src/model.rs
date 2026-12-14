@@ -465,6 +465,9 @@ pub struct NewEpic {
     /// 他の人の PR のレビュー用の Epic にする（PR の番号。ccc2 本体が取り込むまで起動しない）
     #[serde(default)]
     pub review_pr: Option<i64>,
+    /// アカウントの workspace を使う Epic にする（workspace を使う設定のアカウントだけで意味がある）
+    #[serde(default)]
+    pub workspace: bool,
 }
 
 fn default_creator() -> String {
@@ -496,6 +499,7 @@ impl NewEpic {
             hold: false,
             review_fix: false,
             review_pr: None,
+            workspace: false,
         }
     }
 
@@ -580,6 +584,10 @@ pub struct Epic {
     /// 実行基盤ごと止まったときに、ccc2 が Epic Agent を自動で起こし直した回数（1 回まで）
     #[serde(default)]
     pub auto_resumed: i64,
+    /// アカウントの workspace（暗号化した作業の場所）を使う。印のある Epic の Agent だけが
+    /// workspace のパスを受け取り、読み書きできる（docs/ccc2-secure-workspace.md 7 章）
+    #[serde(default)]
+    pub workspace: bool,
 }
 
 impl Epic {
@@ -588,7 +596,7 @@ impl Epic {
         handoff, origin_account, origin_epic_id, origin_link_id, worktree_extras, worktree_done,
         cleanup_requested, change_registered, checkpoint_request, checkpoint_count, change_round,
         remote_notified, created_by, created_at, updated_at, finished_at, retry_brief, manual,
-        base_branch, branch_removed, hold, review_fix, auto_resumed";
+        base_branch, branch_removed, hold, review_fix, auto_resumed, workspace";
 
     pub(crate) fn from_row(r: &Row) -> rusqlite::Result<Self> {
         let state: String = r.get(3)?;
@@ -645,6 +653,7 @@ impl Epic {
             hold: r.get::<_, i64>(38)? != 0,
             review_fix: r.get::<_, i64>(39)? != 0,
             auto_resumed: r.get(40)?,
+            workspace: r.get::<_, i64>(41)? != 0,
         })
     }
 

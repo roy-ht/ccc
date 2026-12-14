@@ -1550,6 +1550,38 @@ impl BoardApp {
         cx.notify();
     }
 
+    /// このアカウントが workspace を使う設定か（Epic の「workspace を使う」の切り替えを出すか）。
+    pub(super) fn account_has_workspace(&self) -> bool {
+        self.account.workspace.as_ref().is_some_and(|w| w.enabled)
+    }
+
+    /// Epic の「アカウントの workspace を使う」を切り替える（人間が決めるもの。次に Epic Agent を起動するときから効く）。
+    pub(super) fn toggle_epic_workspace(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(on) = self.epic(id).map(|e| !e.workspace) else {
+            return;
+        };
+        match self.board.set_epic_workspace(id, on) {
+            Ok(()) => {
+                let text = if on {
+                    format!(
+                        "Epic #{id} は、アカウントの workspace を使います（次に Epic Agent を起動するときから）"
+                    )
+                } else {
+                    format!(
+                        "Epic #{id} は、アカウントの workspace を使いません（次に Epic Agent を起動するときから）"
+                    )
+                };
+                self.tell_main(Some(id), format!("epic:{id}"), &text);
+                self.flash(text);
+            }
+            Err(e) => self.flash(format!(
+                "Epic #{id} の workspace の設定を切り替えられません: {e}"
+            )),
+        }
+        self.reload();
+        cx.notify();
+    }
+
     /// 人間の操作を、Main session に知らせる記録として残す。
     pub(super) fn tell_main(&self, epic: Option<i64>, reference: String, text: &str) {
         let _ = self.board.add_message(

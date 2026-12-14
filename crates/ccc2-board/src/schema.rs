@@ -299,6 +299,9 @@ pub(crate) const LAYOUT: Layout = Layout {
         // 34: このアカウントの決まりごとの渡す先（main: Main session だけ / all: すべて。claude/rules/ccc2-rules.md に書き出す。
         //     docs/ccc2-profile-skills-design.md 3.2）。前からあるものは今までどおり Main
         "ALTER TABLE rules ADD COLUMN target TEXT NOT NULL DEFAULT 'main';",
+        // 35: アカウントの workspace（暗号化した作業の場所）を使う Epic の印（docs/ccc2-secure-workspace.md 7 章）。
+        //     印のある Epic の Agent だけに workspace のパスを渡し、sandbox で読み書きを許す
+        "ALTER TABLE epics ADD COLUMN workspace INTEGER NOT NULL DEFAULT 0;",
     ],
 };
 

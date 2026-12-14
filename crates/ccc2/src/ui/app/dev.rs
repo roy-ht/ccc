@@ -231,6 +231,8 @@ impl BoardApp {
             ("feature-cancel", _) => self.ask_feature(None, cx),
             // epic-hold <番号>（Epic の詳細の「閉じたら確かめてからマージする」を切り替える）
             ("epic-hold", _) => self.toggle_epic_hold(b.parse().unwrap_or(0), cx),
+            // epic-workspace <番号>（Epic の詳細の「workspace を使う」を切り替える）
+            ("epic-workspace", _) => self.toggle_epic_workspace(b.parse().unwrap_or(0), cx),
             ("human-only", _) => self.human_only = !self.human_only,
             // review <番号> approve|changes <コメント>
             ("review", _) => {

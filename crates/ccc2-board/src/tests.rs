@@ -8,6 +8,29 @@ fn epic(title: &str) -> NewEpic {
 }
 
 #[test]
+fn epic_workspace_flag_is_stored_and_toggled() {
+    let b = Board::open_in_memory().unwrap();
+    // 既定は使わない
+    let plain = b.create_epic(&epic("ふつう")).unwrap();
+    assert!(!plain.workspace);
+    let ws = b
+        .create_epic(&NewEpic {
+            workspace: true,
+            ..epic("workspace を使う")
+        })
+        .unwrap();
+    assert!(b.get_epic(ws.id).unwrap().workspace);
+    b.set_epic_workspace(plain.id, true).unwrap();
+    assert!(b.get_epic(plain.id).unwrap().workspace);
+    b.set_epic_workspace(ws.id, false).unwrap();
+    assert!(!b.get_epic(ws.id).unwrap().workspace);
+    assert!(b.set_epic_workspace(9999, true).is_err());
+    // JSON に無ければ使わない
+    let n: NewEpic = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
+    assert!(!n.workspace);
+}
+
+#[test]
 fn create_and_list_epics() {
     let b = Board::open_in_memory().unwrap();
     let t = b.create_epic(&epic("調査")).unwrap();

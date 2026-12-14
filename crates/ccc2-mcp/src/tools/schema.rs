@@ -66,7 +66,7 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "epic_create",
-                "Project の中に Epic を作り、Epic Agent に割り当てる（ccc2 が自動で起動する）。Epic は専用の git worktree で動く（git で管理していない Project はその場で）。Epic の分け方・まとめ方は決まりごと（rules）に従う。",
+                "Project の中に Epic を作り、Epic Agent に割り当てる（ccc2 が自動で起動する）。Epic は専用の git worktree で動く（git で管理していない Project はその場で）。Epic の分け方・まとめ方は決まりごと（rules）に従う。workspace（暗号化した作業の場所）の中のデータを扱う Epic は workspace=true にする（workspace を使う設定のアカウントだけ）。",
                 json!({
                     "project": s("Project の名前"),
                     "title": s("短いタイトル"),
@@ -79,6 +79,7 @@ pub fn list(role: &Role) -> Vec<Value> {
                     "pr_threads": {"type": "array", "items": {"type": "integer"}, "description": "review_fix のとき、直す対象の PR のスレッドの番号（pr_status・知らせの #。GitHub 連携を入れた Project だけ。省くと未解決のすべて）"},
                     "review_pr": {"type": "integer", "description": "他の人の PR の動作確認とレビューをする Epic にする（PR の番号。人間がレビューを頼んだときだけ。GitHub 連携で「他の人の PR のレビュー」を入れた Project だけ）。ccc2 が PR を取り込んでその先頭で Epic Agent を起動する。feature・base・review_fix とは一緒に使えない。Change は作らず、どこにもマージしない"},
                     "hold": {"type": "boolean", "description": "閉じても自動でマージせず、マージの確認待ちにする（人間が「確かめてからマージしたい」と言ったときだけ）"},
+                    "workspace": {"type": "boolean", "description": "アカウントの workspace（暗号化した作業の場所）を使う Epic か。true の Epic の Agent だけが workspace のパスを受け取り読み書きできる。workspace を使う設定のアカウントだけで意味がある"},
                     "base": s("worktree の起点。省略時は当て先の先頭。epic:<番号> でその Epic の成果の上に積む（当て先も受け継ぐ）"),
                     "depends_on": {"type": "array", "items": {"type": "integer"}, "description": "先に完了している必要がある Epic "},
                     "permission_mode": s("claude の権限モード（default / acceptEdits / plan など）。省略時は設定どおり"),
@@ -87,11 +88,12 @@ pub fn list(role: &Role) -> Vec<Value> {
             ),
             tool(
                 "epic_update",
-                "Epic のタイトル・優先度・当て先・hold を変える。指定しない項目は変えない。当て先はまだ worktree を作っていない Epic だけ変えられる。",
+                "Epic のタイトル・優先度・当て先・hold・workspace を変える。指定しない項目は変えない。当て先はまだ worktree を作っていない Epic だけ変えられる。",
                 json!({"epic_id": int("Epic 番号"), "title": s("タイトル"), "priority": priority_schema(),
                        "feature": s("当て先（フィーチャーブランチか幹の名前）"),
                        "review_fix": {"type": "boolean", "description": "feature をレビュー待ちのブランチにするとき、レビューの直しとして当てる"},
-                       "hold": {"type": "boolean", "description": "閉じても自動でマージしない（マージの確認待ちにする）"}}),
+                       "hold": {"type": "boolean", "description": "閉じても自動でマージしない（マージの確認待ちにする）"},
+                       "workspace": {"type": "boolean", "description": "アカウントの workspace（暗号化した作業の場所）を使う Epic か。true の Epic の Agent だけが workspace のパスを受け取り読み書きできる。workspace を使う設定のアカウントだけで意味がある。起動している Epic Agent には次に起動するときから効く"}}),
                 &["epic_id"],
             ),
             tool(

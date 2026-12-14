@@ -17,10 +17,13 @@ fn settings_default_and_serde() {
     let s: Settings = serde_json::from_str("{}").unwrap();
     assert_eq!(s, Settings::default());
     assert!(s.enabled);
-    assert_eq!(s.auto_unmount_min, 30);
-    assert_eq!(s.on_lock, session_watch::OnLock::Keep);
-    let e: Settings = serde_json::from_str(r#"{"on_lock":"end"}"#).unwrap();
-    assert_eq!(e.on_lock, session_watch::OnLock::End);
+    assert_eq!(s.grace_min, 30);
+    assert_eq!(s.hard_limit_hours, 8);
+    // 段 2 の名前（auto_unmount_min）も読む。on_lock（段 2）は読み飛ばす（ロックでは何も変えない）
+    let e: Settings =
+        serde_json::from_str(r#"{"auto_unmount_min":10,"on_lock":"end","hard_limit_hours":4}"#)
+            .unwrap();
+    assert_eq!((e.grace_min, e.hard_limit_hours), (10, 4));
     let k: Settings = serde_json::from_str(
         r#"{"key_source":{"kind":"keeper","record":"AbCdEfGhIjKlMnOpQrStUv"}}"#,
     )
@@ -75,10 +78,6 @@ fn plain_workspace_has_the_same_operations() {
     assert_eq!(w.open(None).unwrap(), Opened::Already);
     assert!(w.is_mounted().unwrap());
     assert_eq!(w.close(false).unwrap(), Closed::Plain);
-    assert_eq!(
-        w.check_idle(now_ms() + 10 * 3_600_000, false),
-        Idle::Nothing
-    );
     assert!(w.load_state().last_used_ms > 0);
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(w.mount_point())
@@ -93,10 +92,17 @@ fn plain_workspace_has_the_same_operations() {
 fn request_is_taken_once() {
     let t = tempfile::tempdir().unwrap();
     let w = ws(t.path(), Kind::Encrypted);
-    assert!(!w.take_request());
-    w.request_open().unwrap();
-    assert!(w.take_request());
-    assert!(!w.take_request());
+    assert_eq!(w.take_request(), None);
+    w.request(Request::Open).unwrap();
+    assert_eq!(w.take_request(), Some(Request::Open));
+    assert_eq!(w.take_request(), None);
+    for r in [Request::Finder, Request::Close, Request::ForceClose] {
+        w.request(r).unwrap();
+        assert_eq!(w.take_request(), Some(r));
+    }
+    // 段 2 の印（中身が分からない）は開く
+    std::fs::write(w.request_path(), "?").unwrap();
+    assert_eq!(w.take_request(), Some(Request::Open));
 }
 
 #[test]
@@ -206,25 +212,17 @@ fn encrypted_workspace_end_to_end() {
         Closed::Busy(u) => assert!(u.iter().any(|(_, n)| n == "sleep"), "{u:?}"),
         other => panic!("使用中なのに {other:?}"),
     }
-    // 時間がたっていても、使っていれば外さない
-    let st = State {
-        last_used_ms: now_ms() - 31 * 60_000,
-        ..w.load_state()
-    };
-    w.save_state(&st).unwrap();
-    assert!(matches!(w.check_idle(now_ms(), false), Idle::Busy(_)));
     child.kill().unwrap();
     child.wait().unwrap();
-    // Agent が作業中なら外さない（使ったことにする）
-    assert!(matches!(w.check_idle(now_ms(), true), Idle::NotYet(_)));
     assert!(w.is_mounted().unwrap());
-    // 時間がたてば外れる
-    w.save_state(&State {
-        last_used_ms: now_ms() - 31 * 60_000,
-        ..w.load_state()
-    })
-    .unwrap();
-    assert_eq!(w.check_idle(now_ms(), false), Idle::Unmounted);
+    // 使い終えれば外れる（開け閉めの回数と時間を記録する）
+    assert_eq!(w.close(false).unwrap(), Closed::Unmounted);
+    let st = w.load_state().stats;
+    assert_eq!((st.attaches, st.detaches), (1, 1));
+    eprintln!(
+        "実測: attach {} ms・detach {} ms",
+        st.last_attach_ms, st.last_detach_ms
+    );
     assert!(!w.is_mounted().unwrap());
     assert!(w.attached().unwrap().is_none(), "デバイスが残っている");
     assert!(!w.mount_point().join("note.txt").exists());

@@ -145,18 +145,32 @@ pub fn sibling_bin(name: &str, env: &str) -> PathBuf {
 }
 
 fn mcp_config(paths: &Paths, agent: &str, args: Vec<String>) -> std::io::Result<PathBuf> {
+    mcp_config_env(paths, agent, args, &[])
+}
+
+/// `mcp_config` に、ccc2-mcp へ渡す環境変数を足したもの（workspace を使う Epic の `CCC2_WORKSPACE`）。
+fn mcp_config_env(
+    paths: &Paths,
+    agent: &str,
+    args: Vec<String>,
+    env: &[(&str, String)],
+) -> std::io::Result<PathBuf> {
     let dir = paths.mcp_dir();
     ccc2_perm::create_dir_all(&dir)?;
     let path = dir.join(format!("{agent}.json"));
-    let cfg = json!({
-        "mcpServers": {
-            "ccc2": {
-                "type": "stdio",
-                "command": sibling_bin("ccc2-mcp", "CCC2_MCP_BIN").display().to_string(),
-                "args": args,
-            }
-        }
+    let mut server = json!({
+        "type": "stdio",
+        "command": sibling_bin("ccc2-mcp", "CCC2_MCP_BIN").display().to_string(),
+        "args": args,
     });
+    if !env.is_empty() {
+        server["env"] = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), json!(v)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
+    let cfg = json!({ "mcpServers": { "ccc2": server } });
     ccc2_perm::write(&path, serde_json::to_string_pretty(&cfg).unwrap())?;
     Ok(path)
 }
@@ -662,7 +676,13 @@ pub fn worker(
 ) -> std::io::Result<RunRequest> {
     let db = paths.board_db().display().to_string();
     let name = epic.agent_name();
-    let cfg = mcp_config(
+    // 印のある Epic で、アカウントが workspace を使う設定のときだけ workspace を渡す（docs/ccc2-secure-workspace.md 7 章）
+    let ws = epic_workspace(account, paths, epic);
+    let ws_env: Vec<(&str, String)> = ws
+        .iter()
+        .map(|w| (WORKSPACE_ENV, w.display().to_string()))
+        .collect();
+    let cfg = mcp_config_env(
         paths,
         &name,
         vec![
@@ -673,6 +693,7 @@ pub fn worker(
             "--epic".into(),
             epic.id.to_string(),
         ],
+        &ws_env,
     )?;
     let mut argv = claude_cmd();
     argv.extend(relay_settings(paths, &name));
@@ -681,11 +702,19 @@ pub fn worker(
     for d in project.map(shared_dirs).unwrap_or_default() {
         argv.extend(["--add-dir".into(), d]);
     }
+    // workspace は閉じている間も空のディレクトリとして残る（無ければ渡さない。claude が無いディレクトリで止まらないよう）
+    if let Some(w) = ws.as_ref().filter(|w| w.is_dir()) {
+        argv.extend(["--add-dir".into(), w.display().to_string()]);
+    }
+    let mut prompt_text = worker_system_prompt(epic, project, rules, review.is_some());
+    if let Some(w) = &ws {
+        prompt_text.push_str(&workspace_section(w));
+    }
     argv.extend([
         "--allowedTools".into(),
         "mcp__ccc2".into(),
         "--append-system-prompt".into(),
-        worker_system_prompt(epic, project, rules, review.is_some()),
+        prompt_text,
     ]);
     if let Some(m) = &account.worker_model {
         argv.extend(["--model".into(), m.clone()]);
@@ -723,7 +752,12 @@ pub fn worker(
         Some(r) => format!("{prompt}\n\n{r}"),
         None => prompt,
     });
-    let argv = sandboxed(account, paths, crate::sandbox::Role::Worker, argv)?;
+    let argv = sandboxed(
+        account,
+        paths,
+        worker_sandbox_role(account, paths, epic),
+        argv,
+    )?;
     let mut req = base_request(
         account,
         paths,
@@ -732,11 +766,65 @@ pub fn worker(
         argv,
         "worker",
     );
+    if let Some(w) = &ws {
+        req.env
+            .insert(WORKSPACE_ENV.into(), w.display().to_string());
+    }
     // 作業ディレクトリが Epic ごとに違うので Claude Code の auto memory は引き継がれない。
     // 引き継ぎは ccc2 の handoff が受け持つので切る（Main session と同じ）
     req.env
         .insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
     Ok(req)
+}
+
+/// workspace のパスを Agent に渡す環境変数。
+pub const WORKSPACE_ENV: &str = "CCC2_WORKSPACE";
+
+/// Epic Agent に渡す workspace のパス: Epic に印があり、かつアカウントが workspace を使う設定のときだけ。
+/// 実体のパスにする（閉じている間の空のディレクトリも同じパス）。
+pub fn epic_workspace(account: &Account, paths: &Paths, epic: &Epic) -> Option<PathBuf> {
+    if !epic.workspace {
+        return None;
+    }
+    let mp = crate::account_ws::Ws::for_account(account, paths)?.mount_point();
+    Some(std::fs::canonicalize(&mp).unwrap_or(mp))
+}
+
+/// Epic Agent の sandbox の profile: workspace を渡す Epic は今の Worker（workspace/ を読み書きできる）。
+/// 渡さない Epic は、アカウントが workspace を使う設定なら workspace/ も読めない profile、設定が無ければ今の Worker。
+pub fn worker_sandbox_role(account: &Account, paths: &Paths, epic: &Epic) -> crate::sandbox::Role {
+    if epic_workspace(account, paths, epic).is_some() {
+        crate::sandbox::Role::Worker
+    } else {
+        shared_worker_role(account, paths)
+    }
+}
+
+/// どの Epic から頼まれたか分からない常駐（MCP の gateway）の profile: workspace を使う設定のアカウントでは
+/// workspace/ も読めない profile、設定が無ければ今の Worker。
+pub fn shared_worker_role(account: &Account, paths: &Paths) -> crate::sandbox::Role {
+    if crate::account_ws::Ws::for_account(account, paths).is_some() {
+        crate::sandbox::Role::WorkerNoWorkspace
+    } else {
+        crate::sandbox::Role::Worker
+    }
+}
+
+/// workspace を使う Epic の役割の説明に足す節（場所と決まり。docs/ccc2-secure-workspace.md 7 章）。
+pub fn workspace_section(path: &Path) -> String {
+    format!(
+        "\n## Account workspace (encrypted work area)\n\
+         This Epic may use the account workspace at `{p}` (also in the environment variable `{env}`). It holds data that must not leave it (e.g. customer data).\n\
+         - ccc2 opens it while you are working (you count as a user; while you wait on ask/review you don't) and closes it 30 minutes after no user is left, at the hard limit (8 hours after the human's Keeper login), on sleep and when ccc2 quits. Screen lock does not close it.\n\
+         - When it is closed (not mounted), it is an empty directory you cannot write to: treat that as 「workspace が無い」. Check with `ccc2 workspace status`; opening may need the human's Keeper login, so wait a little. Don't work around it (don't recreate data elsewhere, don't mount it yourself); if it stays closed, ask the human with ask, and wait.\n\
+         - Never copy workspace contents, or data derived from them (extracts, summaries, converted files, test fixtures), into the worktree, the Project, shared directories, or git (commits, messages, PR text). Don't put symlinks to the workspace in the worktree.\n\
+         - Put products made from workspace data inside the workspace, and record them with artifact_add using the workspace path.\n\
+         - Don't write the workspace's absolute path in code or config; read it from `{env}`.\n\
+         - report_done checks that no changed file in the worktree has the same content as a workspace file (or links into it) and refuses if so.\n\
+         - If a [ccc] notice says the workspace was force-closed (unmounted), stop work that uses it, write handoff, and wait for the human's next instruction.\n",
+        p = path.display(),
+        env = WORKSPACE_ENV,
+    )
 }
 
 /// Epic Agent の役割の説明（`--append-system-prompt`）。アカウント共通の決まりごとのうち Epic Agent に渡すもの
@@ -1928,6 +2016,89 @@ mod tests {
             ..NewEpic::new("調べる", "目的")
         })
         .unwrap()
+    }
+
+    /// workspace を渡すのは、印のある Epic で、かつアカウントが workspace を使う設定のときだけ。
+    #[test]
+    fn workspace_is_passed_only_to_marked_epics_of_workspace_accounts() {
+        let (_t, p) = paths();
+        let ws_dir = p.dir.join("workspace");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let ws_real = std::fs::canonicalize(&ws_dir)
+            .unwrap()
+            .display()
+            .to_string();
+        let b = Board::open_in_memory().unwrap();
+        let marked = b
+            .create_epic(&NewEpic {
+                cwd: "/w".into(),
+                workspace: true,
+                ..NewEpic::new("workspace で調べる", "目的")
+            })
+            .unwrap();
+        let plain = epic(None);
+        let mut a = Account::new("acct", 0);
+        let add_dirs = |argv: &[String]| -> Vec<String> {
+            argv.windows(2)
+                .filter(|w| w[0] == "--add-dir")
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        let ws_env_of = |agent: &str| -> serde_json::Value {
+            let s = std::fs::read_to_string(p.mcp_dir().join(format!("{agent}.json"))).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+            v["mcpServers"]["ccc2"]["env"][WORKSPACE_ENV].clone()
+        };
+        // workspace を使う設定が無いアカウント: 印があっても何も渡さず、sandbox は今の Worker
+        for e in [&marked, &plain] {
+            let req = worker(&a, &p, e, None, &[], None).unwrap();
+            assert!(!req.env.contains_key(WORKSPACE_ENV));
+            assert!(add_dirs(&req.argv).is_empty());
+            assert!(
+                !flag(&req.argv, "--append-system-prompt")
+                    .unwrap()
+                    .contains("Account workspace")
+            );
+            assert!(ws_env_of(&e.agent_name()).is_null());
+            assert_eq!(worker_sandbox_role(&a, &p, e), crate::sandbox::Role::Worker);
+        }
+        assert_eq!(shared_worker_role(&a, &p), crate::sandbox::Role::Worker);
+        // workspace を使う設定のアカウント
+        a.workspace = Some(crate::account_ws::Settings::default());
+        let req = worker(&a, &p, &marked, None, &[], None).unwrap();
+        assert_eq!(req.env.get(WORKSPACE_ENV), Some(&ws_real));
+        assert_eq!(add_dirs(&req.argv), vec![ws_real.clone()]);
+        let sp = flag(&req.argv, "--append-system-prompt").unwrap();
+        assert!(sp.contains("Account workspace"));
+        assert!(sp.contains(&ws_real));
+        assert!(sp.contains("ask"));
+        assert!(sp.contains("artifact_add"));
+        assert_eq!(ws_env_of(&marked.agent_name()), serde_json::json!(ws_real));
+        assert_eq!(
+            worker_sandbox_role(&a, &p, &marked),
+            crate::sandbox::Role::Worker
+        );
+        // 印の無い Epic には何も渡さず、workspace/ も読めない profile にする
+        let req = worker(&a, &p, &plain, None, &[], None).unwrap();
+        assert!(!req.env.contains_key(WORKSPACE_ENV));
+        assert!(add_dirs(&req.argv).is_empty());
+        assert!(ws_env_of(&plain.agent_name()).is_null());
+        assert_eq!(
+            worker_sandbox_role(&a, &p, &plain),
+            crate::sandbox::Role::WorkerNoWorkspace
+        );
+        // MCP の gateway は、どの Epic から頼まれたか分からないので workspace/ を読めない profile
+        assert_eq!(
+            shared_worker_role(&a, &p),
+            crate::sandbox::Role::WorkerNoWorkspace
+        );
+        // 設定で切ったアカウントは、設定が無いのと同じ
+        a.workspace = Some(crate::account_ws::Settings {
+            enabled: false,
+            ..Default::default()
+        });
+        assert!(epic_workspace(&a, &p, &marked).is_none());
+        assert_eq!(shared_worker_role(&a, &p), crate::sandbox::Role::Worker);
     }
 
     #[test]

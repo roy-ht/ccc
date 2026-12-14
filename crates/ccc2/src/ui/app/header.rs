@@ -85,6 +85,7 @@ impl BoardApp {
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
             .children(keep_awake_chip())
+            .children(self.workspace_chip(cx))
             .child(div().flex_1())
             .child(tab(
                 format!(
@@ -346,6 +347,102 @@ impl BoardApp {
                     theme::accent(),
                     cx.listener(|this, _, _, cx| this.open_settings(cx)),
                 ))
+                .into_any_element(),
+        )
+    }
+
+    /// workspace の状態の札と「Finder で開く」「閉じる」（workspace を使う設定のアカウントだけ。段 4）。
+    fn workspace_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let w = self.workspace_view.as_ref()?;
+        let now = ccc2_board::now_ms();
+        let (state, color) = if w.mounted {
+            ("開いている", theme::ok())
+        } else if w.need_login {
+            ("ログイン待ち", theme::warn())
+        } else {
+            ("閉じている", theme::dim())
+        };
+        let mut label = format!("workspace: {state}・使い手 {}", w.users.count());
+        if let Some(d) = w.hard_deadline_ms.filter(|_| w.mounted) {
+            label.push_str(&format!("・残り {}", crate::account_ws::left_of(d - now)));
+        }
+        let mut tip = vec![
+            format!("場所: {}", w.path),
+            format!("使い手: {}", w.users.describe()),
+        ];
+        if w.keeper {
+            tip.push(if w.keeper_login {
+                "Keeper: ログインしています".into()
+            } else {
+                "Keeper: ログインしていません（開くときにログインが要ります）".into()
+            });
+            if let Some(d) = w.hard_deadline_ms {
+                tip.push(format!(
+                    "ハードリミット: {}（あと {}。使い手がいても強制で閉じ、keeper shell も終えます）",
+                    crate::account_ws::clock_of(d),
+                    crate::account_ws::left_of(d - now)
+                ));
+            }
+        }
+        if let Some(c) = w.close_at_ms {
+            tip.push(format!(
+                "使い手が 0 なので、{}（あと {}）に閉じます",
+                crate::account_ws::clock_of(c),
+                crate::account_ws::left_of(c - now)
+            ));
+        }
+        tip.push(
+            "開いているのは、使い手（「workspace を使う」の Epic の Agent が動いている間と、「Finder で開く」の人間）がいる間だけです。スリープ・ccc2 の終了でも閉じます。画面のロックでは閉じません".into(),
+        );
+        let small = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .px_2()
+                .py(px(2.))
+                .rounded_md()
+                .border_1()
+                .border_color(theme::border())
+                .text_xs()
+                .cursor_pointer()
+                .hover(|d| d.bg(theme::card_hover()))
+                .child(text)
+        };
+        let human = w.users.human;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .id("workspace-chip")
+                        .child(chip(&label, color))
+                        .tooltip(text_tip(tip.join("\n"))),
+                )
+                .child(
+                    small("workspace-finder", "Finder で開く")
+                        .tooltip(text_tip(
+                            "workspace を開いて Finder で見せます。閉じるまで人間を使い手として数えます（閉じ忘れてもハードリミットで閉じます）",
+                        ))
+                        .on_click(cx.listener(|this, _, _, _| {
+                            let _ = this
+                                .tx
+                                .send(Cmd::WorkspaceRequest(crate::account_ws::Request::Finder));
+                        })),
+                )
+                .when(w.mounted || human, |d| {
+                    d.child(
+                        small("workspace-close", "閉じる")
+                            .tooltip(text_tip(
+                                "人間の分を終えます。ほかに使い手（Agent）がいなければ、すぐに閉じます",
+                            ))
+                            .on_click(cx.listener(|this, _, _, _| {
+                                let _ = this
+                                    .tx
+                                    .send(Cmd::WorkspaceRequest(crate::account_ws::Request::Close));
+                            })),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -717,13 +814,18 @@ fn bar_item(
 /// スリープを止めているときの札（ccc2 全体で 1 つ。どのアカウントの Epic Agent でも。keep_awake.rs）。
 fn keep_awake_chip() -> Option<AnyElement> {
     let busy = crate::keep_awake::snapshot();
-    let n: usize = busy.values().map(Vec::len).sum();
+    let ws = crate::keep_awake::workspace_snapshot();
+    let n: usize = busy.values().chain(ws.values()).map(Vec::len).sum();
     if n == 0 {
         return None;
     }
     let who = busy
         .iter()
         .map(|(acct, agents)| format!("{acct}: {}", agents.join("・")))
+        .chain(
+            ws.iter()
+                .map(|(acct, users)| format!("{acct} の workspace の使い手: {}", users.join("・"))),
+        )
         .collect::<Vec<_>>()
         .join("\n");
     Some(
@@ -731,7 +833,7 @@ fn keep_awake_chip() -> Option<AnyElement> {
             .id("keep-awake")
             .child(chip(&format!("スリープ防止中 {n}"), theme::teal()))
             .tooltip(text_tip(format!(
-                "Epic Agent が動いている間は、何もしない時間が続いても Mac をスリープさせません（画面のロック・ディスプレイの消灯は今までどおり）。\n蓋を閉じたときのスリープは防げません。\n{who}"
+                "Epic Agent が動いている間と、電源につないでいて workspace の使い手がいる間は、何もしない時間が続いても Mac をスリープさせません（画面のロック・ディスプレイの消灯は今までどおり）。\n蓋を閉じたときのスリープは防げません。\n{who}"
             )))
             .into_any_element(),
     )

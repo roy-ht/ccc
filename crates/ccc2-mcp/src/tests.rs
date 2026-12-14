@@ -206,6 +206,40 @@ fn epic_create_needs_a_project_and_stays_inside_it() {
 }
 
 #[test]
+fn epic_workspace_flag_via_create_update_and_shown() {
+    let s = with_projects();
+    let (err, text) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"x","goal":"g","criteria":["c"],"workspace":true}),
+    );
+    assert!(!err, "{text}");
+    let id = s.board.list_epics().unwrap()[0].id;
+    assert!(s.board.get_epic(id).unwrap().workspace);
+    // epic_get に印が出る（my_epic も同じ epic_detail で出す）
+    let (_, text) = call(&s, "epic_get", json!({"epic_id": id}));
+    assert!(text.contains("- workspace: 使う"), "{text}");
+    // epic_update で外す
+    let (err, text) = call(
+        &s,
+        "epic_update",
+        json!({"epic_id": id, "workspace": false}),
+    );
+    assert!(!err && text.contains("workspace を使わない"), "{text}");
+    assert!(!s.board.get_epic(id).unwrap().workspace);
+    let (_, text) = call(&s, "epic_get", json!({"epic_id": id}));
+    assert!(!text.contains("- workspace:"), "{text}");
+    // 印を付けなければ使わない
+    let (err, _) = call(
+        &s,
+        "epic_create",
+        json!({"project":"web","title":"y","goal":"g","criteria":["c"]}),
+    );
+    assert!(!err);
+    assert!(!s.board.list_epics().unwrap()[0].workspace);
+}
+
+#[test]
 fn focus_and_list_projects() {
     let s = with_projects_instructed(
         "- CLAUDE_CONDUCT.md を置いて管理する\n- 変更のあとに just fmt を実行する",

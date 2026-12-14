@@ -20,4 +20,4 @@ Epic #1 のタイトルを「新しい」に、優先度を低にしました。
 =====
 [main] epic_update {"epic_id":1}
 --> error
-変える項目（title / priority / feature / hold）がありません
+変える項目（title / priority / feature / hold / workspace）がありません

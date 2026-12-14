@@ -24,9 +24,15 @@ macOS に「何もしなくても本体をスリープさせない」と伝え�
 
 数えないもの: 確認待ち（Claude Code の確認の画面）・入力待ち（相談〔ask〕の答えやレビューの結果を待っている間を含む）・止めた・エラー・起動中・Main session。
 
+## 2.1 workspace の使い手（Epic #288）
+
+電源につないでいる間は、アカウントの workspace の使い手（「workspace を使う」の印のある Epic の Agent が動いている間・
+「Finder で開く」で人間が開いている間）がいる間も止める（スリープで workspace が強制で閉じないように。[ccc2-workspace.md](ccc2-workspace.md) 6 章）。
+電源は `IOPSGetProvidingPowerSourceType` が `AC Power` かで見る。電池のときは workspace の使い手では止めない（Epic Agent の分は今までどおり電源に関わらず止める）。
+
 ## 3. 画面
 
-止めている間、ヘッダー（実行基盤・Claude 認証の札の右）に **スリープ防止中 N**（N は動いている Epic Agent の数）が出る。
+止めている間、ヘッダー（実行基盤・Claude 認証の札の右）に **スリープ防止中 N**（N は動いている Epic Agent と、電源につないでいるときの workspace の使い手の数）が出る。
 マウスを重ねると、止めていること・蓋のこと・どのアカウントのどの Epic Agent かが出る。止めていないときは出ない。
 
 ## 4. 確かめ方

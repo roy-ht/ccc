@@ -1,7 +1,8 @@
-# アカウントの workspace（暗号化 workspace の段 2・Epic #286）
+# アカウントの workspace（暗号化 workspace の段 2〜4・Epic #286・#288）
 
 設計と脅威のモデルは [ccc2-secure-workspace.md](ccc2-secure-workspace.md)、sandbox は [ccc2-sandbox.md](ccc2-sandbox.md)。
-ここは、段 2 で作ったものの使い方と作りの記録。コードは `crates/ccc2/src/account_ws/` と `crates/ccc2/src/orchestrator/workspace.rs`。
+ここは、作ったものの使い方と作りの記録。コードは `crates/ccc2/src/account_ws/`（開け閉めの決め方は `policy.rs`）と
+`crates/ccc2/src/orchestrator/workspace.rs`。
 
 ## 1. 入れ方
 
@@ -12,7 +13,8 @@ config.json のアカウントに `workspace` を書いたアカウントだけ�
   "id": "work-a",
   "level": "A",
   "workspace": {
-    "auto_unmount_min": 30,
+    "grace_min": 30,
+    "hard_limit_hours": 8,
     "size_gb": 100,
     "key_source": { "kind": "keeper" }
   }
@@ -22,49 +24,103 @@ config.json のアカウントに `workspace` を書いたアカウントだけ�
 | 項目 | 意味（既定） |
 |---|---|
 | `enabled` | 使うか（`true`）。`false` にすると、作ったものを残したまま使わない |
-| `auto_unmount_min` | 最後に使ってから自動で外すまでの分（30。0 なら自動では外さない） |
-| `on_lock` | 画面のロックの扱い（`keep`: 終えない・外さない〔既定〕。`end`: keeper shell を終え、外せる workspace を外す）。スリープ・ccc2 の終了ではいつも終える（3.3） |
+| `grace_min` | 使い手が 0 になってから閉じるまでの分（30。F311 grace）。段 2 の名前 `auto_unmount_min` も読む |
+| `hard_limit_hours` | ハードリミット: Keeper にログインした時刻からこの時間で、使い手がいても強制で閉じる（8。F311 hard。0 なら無し） |
 | `size_gb` | 暗号化イメージの大きさの上限（100。使った分だけ増える） |
 | `key_source` | 鍵の取り出し先。`{"kind": "keeper"}`（既定）か `{"kind": "kms", …}`（段 5。いまは「まだ作っていません」で失敗する） |
 | `key_source.record` | Keeper のレコードの UID（書かなければ、最初に作るときに ccc2 が作り、`workspace.json` に覚える） |
 | `key_source.command` | keeper の実行ファイル（書かなければ PATH から探す） |
 
+段 2 の `on_lock`（画面のロックの扱い）は外した。書いてあっても読み飛ばす（画面のロックでは何も変えない。2.2）。
+
+Epic ごとの「workspace を使う」の印は 4 章。
+
 置き場所（アカウントの保存場所 `~/.ccc2/accounts/<ID>/` の下）:
 
 | パス | 中身 |
 |---|---|
-| `workspace/` | 作業の場所。A・S はマウント先（外している間は空で、書けない 0500）。B は普通のディレクトリ（0700） |
+| `workspace/` | 作業の場所。A・S はマウント先（閉じている間は空で、書けない 0500）。B は普通のディレクトリ（0700） |
 | `workspace.sparsebundle/` | A・S だけ。AES-256 の APFS sparsebundle |
-| `workspace.json` | 最後に使った時刻・鍵のレコードの UID・ログイン待ちか・最後の操作の結果（秘密は入れない） |
-| `workspace.request` | コマンドから本体への「マウントして」の印（本体が読んだら消す） |
+| `workspace.json` | 使い手（人間が開いているか・使っている Agent）・Keeper にログインした時刻・使い手が 0 になった時刻・鍵のレコードの UID・ログイン待ちか・最後の操作の結果・開け閉めの回数と時間（秘密は入れない） |
+| `workspace.request` | コマンド・画面から本体への頼み（`open`・`finder`・`close`・`force-close`。本体が読んだら消す） |
 
 起動のときの権限の直し（`restrict_data_root`）は `workspace/` の中をたどらない。
 
-## 2. コマンド（人間の最低限の口）
+## 2. 開け閉めの決め方（段 3・4。人間の要求 12-14・F311）
 
-```
-ccc2 workspace status [--account <ID>]
-ccc2 workspace mount  [--account <ID>] [--wait <秒>]     （既定 120 秒待つ）
-ccc2 workspace umount [--account <ID>] [--force]
-```
+workspace が開いている状態を、Epic Agent の活動にそろえる（セマフォのように使い手の数で決める）。画面のロックそのものはきっかけにしない。
+今の ccc2 では Epic Agent はスリープで止まり、画面のロックでは動き続けるので、workspace もそれに合わせる。
 
-- `--account` が無ければ `CCC2_ACCOUNT`、それも無ければ `default_account`
-- `mount`: B はその場で作る。A・S は鍵を扱う本体（ccc2 の画面）に `workspace.request` で頼み、結果（`workspace.json` の最後の操作）を待つ。
-  Keeper にログインしていなければ「Keeper にログインしてください」と出る（画面の欄でログインすると、続けてマウントする）
-- `umount`: その場で `hdiutil detach`。使っているプロセスがあれば外さず、名前と pid を出す（`--force` で強制）。
-  外した後に `hdiutil info` でデバイスが残っていないことを確かめる。マウントが外れてデバイスだけ残っていれば、デバイスを指して外す
-- sandbox の中（Agent）からは `mount` できない（`workspace.request` に書けない。3 章）。`status` は読める
-- 出し入れ（`put`・`get` など）と Explorer の口は段 3・4
+### 2.1 開いているのは、次のすべてが成り立つ間だけ
+
+- 使い手が 1 人以上いる。使い手は次の 2 種類:
+  - Epic Agent: 「workspace を使う」の印（4 章）のある、実行中の Epic の Agent が動いている間（F311 lease=flag・active=running）。
+    数え方はスリープの止め（[ccc2-keep-awake.md](ccc2-keep-awake.md) 2 章）と同じで、作業中か裏の作業を待っている間。
+    相談・確認待ち・人間の答え待ち・止めた Agent は数えない
+  - 人間: 画面の「Finder で開く」・`ccc2 workspace open`・`mount` で開いてから、「閉じる」・`close` までの間
+- ハードリミットの時刻（Keeper にログインした時刻＋8 時間）を過ぎていない
+- Keeper のセッションが生きている（Keeper で鍵を取り出す A・S）
+- ccc2 が動いていて、スリープしていない
+
+本体は 5 秒ごとに使い手を数えて決める（`policy::decide`。人間の頼み・スリープは、その場で）。
+
+### 2.2 閉じるきっかけ
+
+| きっかけ | 閉じ方 | keeper shell | Agent への知らせ |
+|---|---|---|---|
+| 使い手が 0 になって 30 分（全 Epic の終了もここ） | ふつう（`hdiutil detach`。使っているプロセスがあれば閉じず、名前を記録に出してやり直す） | 残す（次はログインなしで開ける） | 無し（使い手がいない） |
+| 人間の「閉じる」・`close` | 人間の分を終える。ほかに使い手（Agent）がいなければ、すぐにふつうに閉じる。いれば開いたまま | 残す | 無し |
+| 人間の `close --force` | 強制（`hdiutil detach -force`） | 残す | あり |
+| ハードリミットの時刻 | 強制 | 終える | あり |
+| Keeper のセッション切れ（keeper shell が終わった・`Not logged in>` に戻った・鍵の取り出しでセッション切れ） | 強制 | 終える | あり |
+| スリープ | 強制。直前の通知（`IORegisterForSystemPower` の `kIOMessageSystemWillSleep`）の中で済ませてから、スリープを許す | 終える | あり（起きた後に届く） |
+| ccc2 の終了（⌘Q も「アプリだけ終了」も）・アカウントの画面を閉じる | 強制 | 終える | あり（送信待ちに入れる。次に ccc2 が動いたときに届く） |
+| 画面のロック | **何も変えない** | — | — |
+
+- 強制で閉じたときは、そのとき使っていた Epic Agent に `[ccc] workspace（<パス>）を、<理由>のため強制で閉じました。再び開くには人間の Keeper のログインが要ります…` を送り、
+  その Epic のやり取りに記録（`ccc` の知らせ）を残す。人間を使い手から外す（人間がまた開くまで数えない）
+- 強制で閉じた後も Agent が動いていれば、使い手がいるので 2.3 で開き直そうとする（ログインの欄が出る）
+- 閉じた後のマウント先は空のディレクトリ（0500）。Agent からは「workspace が無い」ように見える
+
+### 2.3 開くきっかけ
+
+- 使い手が現れたとき（0 → 1 以上。閉じている間に使い手がいるとき）
+  - keeper shell がログインしたままなら、ログインなしで鍵を取り出して開く
+  - ログインしていなければ、画面に「Keeper にログインしてください」の欄を出す（3.1）。**画面がロック中なら、人間がいないので出さずに待つ**
+    （記録に 1 回出す。ロックが外れた次の回に出す）。その間、Agent には workspace が無いように見える
+  - ログインの欄を「やめる」か、10 分ログインが無ければやめ、使い手がいったん 0 になるか人間が頼むまで出し直さない
+- 人間の「Finder で開く」・`open`・`mount`（人間を使い手にする。Finder で開くのは「Finder で開く」・`open` だけ）
+
+### 2.4 状態の表
+
+| 状態 | workspace | keeper shell | 次 |
+|---|---|---|---|
+| 使い手なし・閉じている | 外れている（空・0500） | 無いか、ログインしたまま | 使い手が現れたら開く |
+| 使い手あり・ログイン待ち | 外れている | ログインの欄を出している（ロック中は出さずに待つ） | ログインしたら開く。10 分でやめる |
+| 使い手あり・開いている | マウント | ログインしたまま | 使い手 0 で猶予へ。ハードリミット・セッション切れ・スリープ・終了で強制で閉じる |
+| 使い手 0・猶予の間（30 分） | マウント | ログインしたまま | 使い手が戻れば数え直す。30 分で閉じる |
+| ハードリミットの後 | 外れている | 終えた | 使い手がいれば、ログインの欄を出す |
+
+### 2.5 開け閉めの頻度と時間
+
+- 開け閉めは使い手の数でしか起きないので、頻度は「Epic Agent が動き始める・止まって 30 分たつ」回数と、人間の開け閉めの回数で決まる。
+  Agent が相談・確認待ちになっても、30 分以内に作業に戻れば閉じない。見込み: 1 日の作業で開く 2〜6 回・閉じる 2〜6 回（作業の合間が 30 分を超えるたびに 1 回）。
+  これに、ハードリミット（8 時間に 1 回）とスリープ・終了が足される
+- 1 回の時間の実測は 8 章。attach は 1 秒未満、detach は書いた直後だと数秒〜十数秒かかることがある（ファイルシステムの書き出しを待つ）。
+  鍵の取り出し（keeper shell の `get`）は別に数秒
+- 本体は回数と最後の時間を `workspace.json` の `stats` に記録し、`ccc2 workspace status` で出す
 
 ## 3. 流れ
 
-### 3.1 作る・マウントする（A・S）
+### 3.1 開く（A・S。Keeper から鍵を取り出す）
 
-1. 本体（アカウントごとのオーケストレーター）が `workspace.request` を見つける
+1. 本体（アカウントごとのオーケストレーター）が、使い手が現れたこと（2.1）か、人間の頼み（`workspace.request`）を見つける。
+   keeper shell がログインしたままなら、3・4 を飛ばしてログインなしで鍵を取り出す
 2. keeper shell が動いていなければ、実行基盤の端末「keeper」で `keeper shell` を起こす（sandbox の外。Keeper の設定を読むため）
-3. 画面の最後の行が `Not logged in>` か、ログインの途中の問いなら、画面の上に「Keeper にログインしてください」の欄を出す。
-   欄には keeper shell の画面と、打ち込む欄（`login <メール>`・選択肢・SSO のトークン）と「やめる」がある。10 分待ってログインが無ければやめる
-4. プロンプト（`My Vault>` など）になったら、欄を消して画面の読み直しを止め、次を打ち込む:
+3. 画面の最後の行が `Not logged in>` か、ログインの途中の問いなら、画面の上に「Keeper にログインしてください」の欄を出す（画面がロック中なら出さずに待つ。2.3）。
+   欄には keeper shell の画面と、打ち込む欄（`login <メール>`・選択肢・SSO のトークン）と「やめる」がある。10 分待ってログインが無ければやめ、
+   使い手がいったん 0 になるか人間が頼むまで出し直さない
+4. プロンプト（`My Vault>` など）になったら、欄を消して画面の読み直しを止め、ログインした時刻（ハードリミットの起点）を `workspace.json` に覚えて、次を打ち込む:
    - レコードが無ければ `record-add -t ccc2-workspace-<ID> -rt login` に、password の欄を `$GEN:rand,64` にする指定を付ける（値は Commander が作る。応答の UID を `workspace.json` に覚える）
    - `get <UID> --format password` → 応答の 1 行（空白なし・32 文字以上）を鍵として受け取る → `clear` で画面を消す
 5. `hdiutil create -encryption AES-256 -stdinpass`（初回だけ）→ `hdiutil attach -stdinpass -nobrowse -owners on -mountpoint …/workspace`。
@@ -74,35 +130,92 @@ ccc2 workspace umount [--account <ID>] [--force]
 応答が鍵の形でなければ（エラー文など）、中身を出さずに「鍵の形ではありません（n 行）」で失敗する。時間切れのときにプロンプトが
 ログインしていない形なら、セッションが切れたとみなしてログインを待つ。
 
-### 3.2 自動で外す
+### 3.2 スリープ・終了・ハードリミットで強制で閉じる
 
-- 30 秒ごとに確かめる。最後に使った時刻から `auto_unmount_min` 分たっていれば `hdiutil detach`（強制しない）
-- 「使った」に数えるもの: ccc2 の口の操作（マウント・`ccc2 workspace mount`）、このアカウントの Epic Agent・Main session が作業中であること
-  （作業中は使ったことにして外さない）。使っているプロセス（`lsof` で、開いているファイル・作業ディレクトリがあるもの）がいれば
-  外さず、名前を画面の記録に出し（10 分に 1 回）、次の回にやり直す
-- 設計にあった FSEvents（Finder の読み書き）での数え方はまだ作っていない（開いたままのファイルは `lsof` で見える）
+- スリープ: `session_watch.rs` が IOKit の `IORegisterForSystemPower` を専用のスレッド（CFRunLoop）で受ける。`kIOMessageSystemWillSleep` が来たら、
+  その場で workspace を使うすべてのアカウントの keeper shell を終え（実行基盤の端末を kill）、`hdiutil detach -force` してから `IOAllowPowerChange` で
+  スリープを許す（OS は最大 30 秒待つ）。何もしない時間の後のスリープの問い合わせ（`kIOMessageCanSystemSleep`）は断らない（止めるのは 6 章の assertion）。
+  取りこぼしの備えに、壁の時計とスリープの間は進まない時計の進みの差（30 秒以上）でも起きた後に知り、同じく強制で閉じる。
+  アカウントごとのオーケストレーターは、スリープの番号の変わりを見て、使っていた Agent に知らせる
+- ccc2 の終了: 終了の処理の中で、同じく全部を強制で閉じる（`account_ws::close_all`）。オーケストレーターも終わるときに強制で閉じ、Agent への知らせを送信待ちに入れる
+- 前の回の ccc2 が落ちて keeper shell が残っていれば、つながった最初の回に終える。そのとき `workspace.json` にログインの時刻が残っていれば、
+  セッション切れとして強制で閉じる（落ちた後にマウントが残っていても閉じる）
 
-### 3.3 画面のロック・スリープ・終了
+### 3.3 B（暗号化しない）
 
-- `session_watch.rs`: 2 秒ごとに `CGSessionCopyCurrentDictionary` の `CGSSessionScreenIsLocked` を見る。スリープは、壁の時計と
-  スリープの間は進まない時計（`Instant`）の進みの差（30 秒以上）で知る
-- スリープのとき: keeper shell の端末を終え（セッションはプロセスのメモリにしか無いので消える）、ログイン待ちをやめ、
-  外せる workspace を外す（使っているプロセスがあれば外さず記録に出す）
-- 画面のロックのとき（既定 `on_lock: "keep"`）: 何もしない。ロックの間も Agent はそのまま workspace を使える（人間は頻繁にロックするため。12-14 に人間が決めた）。
-  `on_lock: "end"` にすると、スリープと同じく keeper shell を終えて外す（盗難への守りを強めたいとき）
-- 自動で外した後のマウントし直し: 30 分使われずに外した後、このアカウントの Epic Agent・Main session が作業を始めたら、keeper shell が動いていて
-  ログインしたままなら、人間に頼まずに鍵を取り出してマウントし直す（ロックの間も）。keeper shell が無い・ログインしていない・
-  Keeper のセッションが切れているときは、ログインの欄を出さずにやめて記録に出す（人間が `ccc2 workspace mount` で開く）。
-  人間が `ccc2 workspace umount` で外した後は、マウントし直さない
-- ccc2 の終了（⌘Q も「アプリだけ終了」も）: 終了の処理の中で、workspace を使うすべてのアカウントの keeper shell を終え、外せるものを外す。
-  アカウントの画面を閉じたとき（オーケストレーターが終わるとき）も同じ
-- 前の回の ccc2 が落ちて keeper shell が残っていれば、つながった最初の回に終える
+開くのはディレクトリを作るだけ、閉じるものは無い（「外すものはありません」）。使い手の数え方・人間の口・Agent への渡し方・sandbox の扱いは A・S と同じ。
+Keeper を使わないので、ハードリミット・セッション切れは無い。
 
-### 3.4 B（暗号化しない）
+## 4. Agent への渡し方（段 3）
 
-`mount` はディレクトリを作るだけ、`umount` は「外すものはありません」、自動で外すことはしない。パス・コマンド・sandbox の扱いは A・S と同じ。
+Epic ごとに「workspace を使う」の印（Task Board の `epics.workspace`）を付ける。印の無い Epic には何も渡さない。
 
-## 4. 秘密の扱い
+| 付け外し | 口 |
+|---|---|
+| Main の道具 | `epic_create`・`epic_update` の引数 `workspace`（boolean） |
+| 画面 | Epic の詳細の「自動マージ」の下の「workspace」の切り替え（workspace を使う設定のアカウントだけ）。変えると Main に知らせる |
+| 見る | `my_epic`・`epic_get` に「workspace: 使う」の行 |
+
+印があり、アカウントが workspace を使う設定のときだけ、Epic Agent の起動（`launch::worker`）で次を渡す。印を変えたら、次に Epic Agent を起動するときから効く。
+
+- `--add-dir <workspace のパス>`（毎回の確認を出さない。信頼済みのディレクトリにも足す）
+- 環境変数 `CCC2_WORKSPACE`（claude と、report_done の確かめをする ccc2-mcp に）
+- 役割の説明の節「Account workspace」: 場所、開け閉めの決め方（作業中は使い手として数えられて開く。相談・確認待ちの間は数えない）、
+  閉じているときは「workspace が無い」として回り道をせず、`ccc2 workspace status` で確かめ、閉じたままなら ask で人間に頼む、
+  中身とそこから作ったデータを worktree・Project・共有するディレクトリ・git に写さない（リンクも置かない）、成果物は workspace の中に置き
+  `artifact_add` に workspace のパスで記録する、コードに絶対パスを書かず `CCC2_WORKSPACE` を使う、強制で閉じた知らせが来たら止めて handoff を書いて待つ
+
+sandbox（9 章）: 印の無い Epic の Agent は、自分のアカウントの workspace も読めない・書けない profile（`worker-nows.sb`）で起動する。
+MCP の gateway（アカウントの常駐。どの Epic から頼まれたか分からない）も同じ profile。Main session は今のまま（読み書きできる。
+ただし使い手には数えないので、閉じていることがある）。
+
+git に入れない確かめ（`crates/ccc2-mcp/src/tools/workspace_guard.rs`）: 印のある Epic の Agent の `report_done` で、worktree の差分
+（基準のコミットからの追加・変更と、git に入れていないファイル。.gitignore で外したものは除く）の中に、workspace のファイルと同じ中身のものか、
+workspace を指すシンボリックリンクがあれば、ファイルの対を示して断る。大きさ・64 ビットのハッシュで絞ってから、バイト列を直接比べる。
+上限: 1 ファイル 64 MiB を越えるもの・16 バイト未満のもの・workspace の 20,000 個目より後は比べない（飛ばした数を返答に出す）。
+workspace が閉じているときは中身を比べられない旨を添えて通す（リンクは確かめる）。中身を変えて写したもの（抜き出し・要約）は見つけられない
+
+## 5. 人間の口（段 4）
+
+### 5.1 画面
+
+workspace を使う設定のアカウントの画面のヘッダーに、札と 2 つのボタンを出す。
+
+- 札「workspace: 開いている・使い手 2・残り 7 時間 12 分」（閉じている・ログイン待ち）。マウスを重ねると、場所・使い手（人間・epic-3 など）・
+  Keeper のログインの有無・ハードリミットの時刻と残り・使い手が 0 のときに閉じる時刻が出る
+- 「Finder で開く」: 人間を使い手にして開き、Finder で見せる（`open <マウント先>`。`-nobrowse` なのでサイドバーには出ないが、普通に出し入れできる）。
+  ここから Google Drive へのバックアップなどのデータの出し入れをする。閉じ忘れても、ハードリミットで閉じる
+- 「閉じる」（開いているか、人間が使い手のとき）: 人間の分を終える。ほかに使い手（Agent）がいなければ、すぐに閉じる
+- Keeper のログインを待つ間は、今までどおりログインの欄（keeper shell の画面と打ち込む欄・「やめる」）を出す
+
+### 5.2 コマンド
+
+```
+ccc2 workspace status [--account <ID>]
+ccc2 workspace open   [--account <ID>] [--wait <秒>]     人間を使い手にして開き、Finder で見せる
+ccc2 workspace mount  [--account <ID>] [--wait <秒>]     人間を使い手にして開く（Finder は開かない。既定 120 秒待つ）
+ccc2 workspace close  [--account <ID>] [--force]         人間の分を終える（umount も同じ）
+```
+
+- `--account` が無ければ `CCC2_ACCOUNT`、それも無ければ `default_account`
+- `open`・`mount`: 本体（ccc2 の画面）に `workspace.request` で頼み、結果（`workspace.json` の最後の操作）を待つ。
+  Keeper にログインしていなければ「Keeper にログインしてください」と出る（画面の欄でログインすると、続けて開く）。B はその場で作る
+- `close`: 本体に頼む。ほかに使い手（Agent）がいれば「Agent（epic-3）が使っているので開いたまま」と返す。`--force` で強制で閉じ、Agent に知らせる。
+  本体が 30 秒受け取らなければ（ccc2 が動いていない）、その場で `hdiutil detach` する
+- `status`: 開いているか・使い手・使っているプロセス・閉じる時刻・Keeper のログインとハードリミットまでの残り・開け閉めの回数と最後の時間・最後の操作
+- sandbox の中（Agent）からは `open`・`mount`・`close` できない（`workspace.request` に書けない。9 章）。`status` は読める
+
+## 6. スリープの止め（F311 nosleep）
+
+電源につないでいて workspace の使い手がいる間、ccc2 は macOS に「操作が無くてもスリープしない」ように頼む
+（IOPMAssertion の `PreventUserIdleSystemSleep`。`caffeinate -i` と同じ。[ccc2-keep-awake.md](ccc2-keep-awake.md)）。
+
+- 電源は `IOPSGetProvidingPowerSourceType` が `AC Power` かで見る（読めなければ、つないでいるとみなす）。電池のときは workspace の使い手では止めない
+- 画面のロック・画面を暗くすることには触れない（`PreventUserIdleDisplaySleep` は使わない）。会社の決まりの画面ロックは今までどおり効く
+- 使い手が 0 になったら外す。Epic Agent が動いている間の止め（Epic #214。電源に関わらず）は今までどおり
+- 蓋を閉じたとき・メニューの「スリープ」は防げない。そのときは 3.2 のとおり強制で閉じる
+
+## 7. 秘密の扱い
 
 - 鍵は `Secret`（`Debug` に中身を出さない・捨てるときに 0 で上書き）に入れ、hdiutil の標準入力にだけ渡す。コマンドライン・環境変数・
   ログ・エラー文・`workspace.json` に出さない
@@ -111,7 +224,7 @@ ccc2 workspace umount [--account <ID>] [--force]
 - 残るもの: 実行基盤（ccc2-runtime）の端末の履歴のメモリ（keeper shell を終えると消える）、hdiutil・実行基盤との受け渡しの途中のバッファ。
   実行基盤の socket には sandbox の中の Agent はつなげない（段 1）。sandbox を入れていないアカウントの Agent は、同じ利用者として
   実行基盤につなぎ、ログインしたままの keeper shell に打ち込めてしまう。A・S のアカウントで workspace を使うなら、すべてのアカウントで sandbox を入れる
-- 偽の keeper（架空の鍵）で画面の流れを動かし、画面の画像・ログ・試験用の保存場所のファイルに鍵の文字が無いことを確かめた（5 章）
+- 偽の keeper（架空の鍵）で画面の流れを動かし、画面の画像・ログ・試験用の保存場所のファイルに鍵の文字が無いことを確かめた（8 章）
 
 ## 5. 確かめの記録（2026-12-14・macOS 26.7.3）
 
@@ -124,7 +237,34 @@ ccc2 workspace umount [--account <ID>] [--force]
 | 本物の Keeper（人間の SSO のログイン。12-14） | 想定どおり。SSO のログイン→$GEN でレコードを作る→鍵の取り出し→マウント→status→umount→ログインなしで再マウント。⌘Q で keeper shell が終わって外れ、起動し直した後はログインを求められた。画面のロックでも keeper shell が終わって外れた（このときはロックで終える作り。その後、既定を「ロックでは終えない」に変えた。変えた後の動きは本物の Keeper では試していない） |
 | ロックの扱い（`session_watch` の単体テスト） | 既定ではロックで終えず、`end` ならロックで終える。スリープはいつも終える。ロックとスリープを別に数える |
 
-## 6. sandbox との関係
+## 8. 確かめの記録
+
+2026-12-14・macOS 26.7.3。段 2 の記録は git の履歴（Epic #286 の版のこの章）。
+
+| 確かめ | 結果 |
+|---|---|
+| 開け閉めの決め方（`cargo test -p ccc2 policy`） | 使い手が現れたら開き、いる間は開いたまま／使い手が 0 になった時刻を覚え、29 分では閉じず 30 分で閉じる・途中で戻れば数え直す／ハードリミットの 1 ms 前は閉じず、時刻で使い手（人間・Agent）がいても強制／閉じているときはログインの記録だけ消す／セッション切れで強制／使い手の表示 |
+| 設定・頼みの印（`cargo test -p ccc2 account_ws`） | 既定（猶予 30 分・ハードリミット 8 時間）、段 2 の `auto_unmount_min` を読み `on_lock` を読み飛ばす、頼み（open・finder・close・force-close）の印を 1 回だけ読む |
+| スリープの止め（`cargo test -p ccc2 keep_awake`） | Epic Agent は電源に関わらず止める・workspace の使い手は電源につないでいるときだけ止める |
+| Agent への渡し方・sandbox・git の確かめ（`cargo test -p ccc2 launch sandbox`・`-p ccc2-mcp`・`-p ccc2-board`） | 印のある Epic・workspace を使うアカウントだけに `--add-dir`・`CCC2_WORKSPACE`・指示を渡す／印の無い Epic の profile は workspace を止める／写したファイル・リンクで report_done を断る・閉じていれば通す・上限 |
+| 実物の hdiutil（`cargo test -p ccc2 account_ws -- --ignored`） | 作る→書く→使用中は外さず名前を示す→外れる→デバイスが残らない→外した後は書けない→違う鍵は失敗→取り出し直して中身が戻る→状態のファイルに鍵が無い。開け閉めの回数・時間を記録する |
+| attach・detach の時間（上の試験の 1 回） | attach 0.56 秒。detach 10.8 秒（書いた直後で、作業ディレクトリにしていたプロセスを終えた直後） |
+| 時間の測り直し（`scripts/workspace-check/measure.py <作業のディレクトリ> 5`） | まだ流していない（自動の許可で止められた。人間に頼む）。attach・書いた直後の detach・置いた後の detach・`-force` を 5 回ずつ測る |
+| 本物の Keeper・スリープの直前の通知・ロックで閉じないこと | まだ（手順は 8.1） |
+
+### 8.1 本物の Keeper で確かめる手順（人間）
+
+1. Keeper の `this-device timeout` を 8 時間にする（keeper shell で `this-device timeout 8h`）
+2. workspace を使うアカウントで、Epic に「workspace を使う」を付け、Epic Agent を動かす → ログインの欄が出る → SSO のログイン → 開く。
+   ヘッダーの札が「開いている・使い手 1・残り 8 時間 0 分」になる
+3. 画面をロックして 1 分以上置き、外す → 開いたまま・keeper shell が残っている（`ccc2 workspace status`）。ロック中に使い手が現れても、ログインの欄は出ない
+4. Epic Agent が相談で止まって 30 分 → 閉じる（`ccc2 workspace status` の最後の操作が `auto-umount`）。Agent がまた動く → ログインなしで開く
+5. 「Finder で開く」→ Finder が開く・使い手に「人間」→「閉じる」→ Agent がいなければ閉じる
+6. 開いたままメニューの「スリープ」→ 起きた後、閉じている・keeper shell が終わっている・Epic Agent に強制で閉じた知らせが届いている
+7. ハードリミットは `hard_limit_hours: 1` にして 1 時間後に、使い手がいても閉じ、keeper shell が終わり、Agent に知らせが届くことを見る
+8. `python3 scripts/workspace-check/measure.py <Project の tmp/ など> 5` で時間を測る（/tmp は使わない）
+
+## 9. sandbox との関係
 
 段 1 の profile（ほかのアカウントのディレクトリ全体を止める）に、段 2 で次を足した（`sandbox.rs`）:
 
@@ -145,27 +285,24 @@ ccc2 workspace umount [--account <ID>] [--force]
 
 `(deny file-unmount)` を足した後も、段 1 の `scripts/sandbox-check/check.py` は 86/86（`--network`・`--cargo` なし）。
 
-## 7. Keeper のログアウトまでの時間
+
+段 3 で、印の無い Epic の Agent と MCP の gateway の profile（`worker-nows.sb`）に、自分のアカウントの `workspace/` の読み書きの禁止
+（`(deny file-read* file-write* (subpath …/workspace))`）を足した（`sandbox.rs` の `Role::WorkerNoWorkspace`。`ccc2 sandbox profile --role worker-nows` で本文を見られる）。
+印のある Epic の Agent は今までの `worker.sb`。
+
+## 10. Keeper のログアウトまでの時間
 
 Keeper Commander 18.1.12 のソース（`cli.py`・`ttk.py`・`loginv3.py`）で確かめた:
 
-- **操作しない時間で数える。** サーバーのセッションは、最後に API を呼んでからの時間（`this-device timeout` の値。今は 30 分）で切れる。
-  keeper shell はコマンドを打つたびに、その時間の半分を過ぎていれば keepalive を送ってから実行する。ただしプロンプトで待っている間は
-  送らないので、何も打たずにその時間がたつと、次のコマンドはセッション切れになる（ccc2 はログインを待つ扱いにする）
-- keeper shell 自体は、会社の設定 `logout_timer_desktop`（12 時間）のあいだ何も打たなければ、自分で終了する（`force_quit`）
-- ccc2 はスリープ・ccc2 の終了で keeper shell を終える。画面のロックでは既定で終えない（3.3）ので、ロックの間は
-  keeper shell がログインしたまま残り、セッションはこの時間がたつまで生きる
+- **操作しない時間で数える。** サーバーのセッションは、最後に API を呼んでからの時間（`this-device timeout` の値）で切れる。
+  keeper shell はコマンドを打つたびに、その時間の半分を過ぎていれば keepalive を送ってから実行する。プロンプトで待っている間は送らない
+- keeper shell 自体は、会社の設定 `logout_timer_desktop`（12 時間）のあいだ何も打たなければ、自分で終了する
 
-「ロックでは終えない」設定（既定の `on_lock: "keep"`）のとき、ロック中は次の状態が続く:
+ccc2 は Keeper のセッションを、ハードリミット（ログイン＋8 時間）・スリープ・ccc2 の終了で終える。画面のロックでは終えない。
 
-- workspace はマウントされたまま（中身は復号された状態）
-- keeper shell はログインしたままで、Keeper の `this-device timeout`（操作しない時間で数える）が切れるまでは鍵を取り出せる
-
-したがって、ロック中の守りは Mac の画面ロック（ログインのパスワード）だけになる。終わるのは、スリープ・ccc2 の終了・Keeper の時間切れのとき
-（workspace は、使われなければ 30 分で自動で外れる）。守りを強めたいときは `on_lock: "end"` にする。
-
-勧める値: **時間は「ロックしたまま席を離れる長さ」に合わせて選び、persistent login は切ったまま。** Keeper の時間を長くすると、
-ロック中にセッションが生きる時間も延びる。一方で、自動で外した後に Agent の作業でマウントし直す（3.3）には、最後の取り出しから
-次の取り出しまでセッションが生きている必要があり、`auto_unmount_min`（30 分）以下だと、マウントし直しはほぼいつもセッション切れになって
-人間の SSO のログインが要る。上限は会社の 12 時間。人間は「その間の値」を選んだ（12-14。値は人間がご自分の keeper shell で
-`this-device timeout` に設定する）。
+- 人間は `this-device timeout` を 8 時間に設定する（ハードリミットと同じ。12-14 に Main から頼む）。これより短いと、ハードリミットの前に
+  セッションが切れ、鍵の取り出しのときにログインが要る（その場合は 2.2 のとおりセッション切れとして扱う）
+- ccc2 はプロンプトの行を 5 秒ごとに読むだけで、コマンドは打たない（keepalive を送らない）。サーバーの側だけでセッションが切れたことは、
+  次に鍵を取り出すときに分かる
+- ロック中も workspace は開いたまま（使い手がいれば）で、keeper shell はログインしたまま。ロック中の守りは画面ロック（ログインのパスワード）と、
+  ハードリミット（最長 8 時間）になる（[ccc2-secure-workspace.md](ccc2-secure-workspace.md) 2.2）

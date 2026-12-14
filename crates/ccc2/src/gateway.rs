@@ -351,11 +351,12 @@ pub fn ensure_running(paths: &Paths, account: &Account) -> Result<State, String>
     }
     let log = ccc2_perm::append(&log_path).map_err(|e| e.to_string())?;
     // seatbelt を入れたアカウントでは、gateway（とそれが起こす MCP サーバー）も Worker の profile で囲む
-    // （Epic Agent にも道具を出すので、Main の例外は持たせない。sandbox.rs）
+    // （Epic Agent にも道具を出すので、Main の例外は持たせない。sandbox.rs）。
+    // workspace を使う設定のアカウントでは、どの Epic から頼まれたか分からないので workspace/ も読めない profile にする
     let argv = crate::sandbox::maybe_wrap(
         crate::launch::sandbox_on(account, paths),
         &paths.dir,
-        crate::sandbox::Role::Worker,
+        crate::launch::shared_worker_role(account, paths),
         vec![
             crate::launch::self_exe(),
             "gateway".into(),

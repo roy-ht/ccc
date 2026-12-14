@@ -10,6 +10,9 @@ use ccc2_board::{
 };
 use serde_json::Value;
 
+/// workspace のパスを渡す環境変数（ccc2 の launch.rs が、workspace を使う Epic の Agent と、その ccc2-mcp に渡す）。
+pub(crate) const WORKSPACE_ENV: &str = "CCC2_WORKSPACE";
+
 pub(super) fn task_add(
     board: &Board,
     epic_id: i64,
@@ -286,6 +289,16 @@ pub(super) fn report_done(
             ));
         }
     }
+    // workspace を使う Epic: worktree の差分に workspace の中身・workspace へのリンクが無いかを確かめる
+    // （CCC2_WORKSPACE は、workspace を使う設定のアカウントで印のある Epic にだけ ccc2 が渡す）
+    let ws_note = match std::env::var_os(WORKSPACE_ENV).filter(|_| epic.workspace) {
+        Some(ws) => super::workspace_guard::guard(
+            std::path::Path::new(epic.effective_dir()),
+            epic.base_rev.as_deref(),
+            std::path::Path::new(&ws),
+        )?,
+        None => None,
+    };
     let mut results: Vec<CriterionResult> = args["criteria"]
         .as_array()
         .map(|a| {
@@ -381,6 +394,9 @@ pub(super) fn report_done(
     }
     for w in warn {
         out.push_str(&w);
+    }
+    if let Some(n) = ws_note {
+        out.push_str(&n);
     }
     Ok(out)
 }

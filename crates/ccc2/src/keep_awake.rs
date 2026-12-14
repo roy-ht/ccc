@@ -9,6 +9,10 @@
 //!   全アカウントで 1 つも無くなったら外す
 //!
 //! 「動いている」の決め方は `busy_agents`（作業中か、裏の作業を待っている間。止めた・確認待ち・入力待ちは除く）。
+//!
+//! workspace（docs/ccc2-workspace.md 4 章）: 電源につないでいる間は、workspace の使い手（印のある Epic の Agent・
+//! 「Finder で開く」の人間）がいる間も止める（F311 nosleep。スリープで workspace が強制で閉じないように）。
+//! 電池のときは workspace の使い手では止めない（Epic Agent の分は今までどおり電源に関わらず止める）。
 
 use crate::orchestrator::AgentView;
 use std::collections::{BTreeMap, HashMap};
@@ -64,17 +68,57 @@ pub fn report(account: &str, busy: Vec<String>) {
     } else {
         s.busy.insert(account.to_string(), busy);
     }
-    let want = !s.busy.is_empty();
+    apply(&mut s);
+}
+
+/// アカウントの workspace の使い手を知らせる（空なら、そのアカウントの分を外す）。電源につないでいる間だけ止める理由になる。
+pub fn report_workspace(account: &str, users: Vec<String>) {
+    let Ok(mut s) = STATE.lock() else { return };
+    if users.is_empty() {
+        s.ws_users.remove(account);
+    } else {
+        s.ws_users.insert(account.to_string(), users);
+    }
+    apply(&mut s);
+}
+
+/// workspace の使い手を理由に、今スリープを止めているか（画面の表示用）。
+pub fn workspace_snapshot() -> BTreeMap<String, Vec<String>> {
+    STATE
+        .lock()
+        .map(|s| {
+            if s.hold.is_some() && os::on_ac() {
+                s.ws_users.clone()
+            } else {
+                BTreeMap::new()
+            }
+        })
+        .unwrap_or_default()
+}
+
+/// 止めるか: 動いている Epic Agent がいる、または電源につないでいて workspace の使い手がいる。
+pub fn wants_hold(busy: bool, ws_users: bool, on_ac: bool) -> bool {
+    busy || (ws_users && on_ac)
+}
+
+fn apply(s: &mut State) {
+    let want = wants_hold(
+        !s.busy.is_empty(),
+        !s.ws_users.is_empty(),
+        !s.ws_users.is_empty() && os::on_ac(),
+    );
     match (want, s.hold.is_some()) {
         (true, false) => {
             s.hold = os::Hold::acquire();
             if s.hold.is_some() {
-                eprintln!("ccc2: Epic Agent が動いているので、スリープを止めます");
+                eprintln!("ccc2: Epic Agent・workspace の使い手がいるので、スリープを止めます");
             }
         }
         (false, true) => {
             s.hold = None;
-            eprintln!("ccc2: 動いている Epic Agent が無くなったので、スリープの止めを外します");
+            eprintln!(
+                "ccc2: 動いている Epic Agent・workspace の使い手（電源につないでいる間）が無くなったので、スリープの止めを外します"
+            );
         }
         _ => {}
     }
@@ -83,11 +127,14 @@ pub fn report(account: &str, busy: Vec<String>) {
 #[derive(Default)]
 struct State {
     busy: BTreeMap<String, Vec<String>>,
+    /// アカウント → workspace の使い手
+    ws_users: BTreeMap<String, Vec<String>>,
     hold: Option<os::Hold>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     busy: BTreeMap::new(),
+    ws_users: BTreeMap::new(),
     hold: None,
 });
 
@@ -99,6 +146,9 @@ mod os {
         pub fn acquire() -> Option<Hold> {
             Some(Hold)
         }
+    }
+    pub fn on_ac() -> bool {
+        true
     }
 }
 
@@ -133,6 +183,35 @@ mod os {
             id: *mut u32,
         ) -> i32;
         fn IOPMAssertionRelease(id: u32) -> i32;
+        fn IOPSCopyPowerSourcesInfo() -> *const c_void;
+        fn IOPSGetProvidingPowerSourceType(blob: *const c_void) -> CFStringRef;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCompare(a: CFStringRef, b: CFStringRef, options: u64) -> isize;
+    }
+
+    /// 電源アダプタにつないでいるか（`IOPSGetProvidingPowerSourceType` が "AC Power"）。読めなければ、つないでいるとみなす。
+    pub fn on_ac() -> bool {
+        // SAFETY: Copy で得たものは CFRelease する。Get で得た文字列は放さない
+        unsafe {
+            let blob = IOPSCopyPowerSourcesInfo();
+            if blob.is_null() {
+                return true;
+            }
+            let t = IOPSGetProvidingPowerSourceType(blob);
+            let ac = if t.is_null() {
+                true
+            } else {
+                let want = cfstr("AC Power");
+                let eq = CFStringCompare(t, want, 0) == 0;
+                CFRelease(want);
+                eq
+            };
+            CFRelease(blob);
+            ac
+        }
     }
 
     const UTF8: u32 = 0x0800_0100;
@@ -268,6 +347,15 @@ mod tests {
             vec!["epic-1", "epic-2", "epic-8"]
         );
         assert!(busy_agents(&agents, &HashMap::new(), |_| false).is_empty());
+    }
+
+    /// workspace の使い手は、電源につないでいる間だけスリープを止める理由になる
+    #[test]
+    fn workspace_users_keep_awake_only_on_ac_power() {
+        assert!(wants_hold(true, false, false));
+        assert!(wants_hold(false, true, true));
+        assert!(!wants_hold(false, true, false), "電池のときは止めない");
+        assert!(!wants_hold(false, false, true));
     }
 
     /// pmset は ASCII でない名前を空で出すので、名前は ASCII にする（docs/ccc2-keep-awake.md の確かめ方で grep する）

@@ -100,6 +100,7 @@ pub(super) fn epic_create(board: &Board, args: &Value, author: &str) -> Result<S
         hold: args["hold"].as_bool().unwrap_or(false),
         review_fix: args["review_fix"].as_bool().unwrap_or(false),
         review_pr,
+        workspace: args["workspace"].as_bool().unwrap_or(false),
         depends_on: arg_i64_list(args, "depends_on"),
         permission_mode: args["permission_mode"]
             .as_str()
@@ -188,8 +189,19 @@ pub(super) fn epic_update(board: &Board, args: &Value, author: &str) -> Result<S
             "閉じたら自動でマージするように".to_string()
         });
     }
+    if let Some(w) = args["workspace"].as_bool() {
+        board.set_epic_workspace(epic.id, w).map_err(e)?;
+        done.push(if w {
+            "アカウントの workspace を使う（次に Epic Agent を起動するときから）ように".to_string()
+        } else {
+            "アカウントの workspace を使わない（次に Epic Agent を起動するときから）ように"
+                .to_string()
+        });
+    }
     if done.is_empty() {
-        return Err("変える項目（title / priority / feature / hold）がありません".into());
+        return Err(
+            "変える項目（title / priority / feature / hold / workspace）がありません".into(),
+        );
     }
     record(
         board,

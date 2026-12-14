@@ -73,8 +73,8 @@ impl Board {
             "INSERT INTO epics (title, goal, state, priority, machine, cwd, base, depends_on,
                                 permission_mode, created_by, created_at, updated_at, project_id,
                                 origin_account, origin_epic_id, origin_link_id, manual, base_branch,
-                                hold, review_fix)
-             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                                hold, review_fix, workspace)
+             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 t.title.trim(),
                 t.goal,
@@ -94,6 +94,7 @@ impl Board {
                 target,
                 t.hold as i64,
                 t.review_fix as i64,
+                t.workspace as i64,
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -205,6 +206,17 @@ impl Board {
         self.conn.execute(
             "UPDATE epics SET priority = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, priority.as_str(), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// アカウントの workspace を使う Epic かの印を付け外す（画面・Main session）。
+    /// 起動している Epic Agent には効かず、次に起動するときから効く（役割の説明・sandbox は起動のときに決まるため）
+    pub fn set_epic_workspace(&self, id: i64, on: bool) -> Result<()> {
+        self.get_epic(id)?;
+        self.conn.execute(
+            "UPDATE epics SET workspace = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, on as i64, now_ms()],
         )?;
         Ok(())
     }

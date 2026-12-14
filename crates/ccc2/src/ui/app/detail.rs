@@ -320,6 +320,39 @@ impl BoardApp {
                 )
             }
         })
+        // アカウントの workspace を使う Epic か（workspace を使う設定のアカウントだけ出す。docs/ccc2-workspace.md）
+        .when(self.account_has_workspace(), |d| {
+            if t.state.is_finished() {
+                d.child(self.meta_row(
+                    "workspace",
+                    if t.workspace { "使う" } else { "使わない" }.to_string(),
+                ))
+            } else {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .child(
+                            div()
+                                .w(px(70.))
+                                .flex_shrink_0()
+                                .text_color(theme::dim())
+                                .child(self.sel_text("workspace")),
+                        )
+                        .child(toggle(
+                            "epic-workspace",
+                            "",
+                            t.workspace,
+                            cx.listener(move |this, _, _, cx| this.toggle_epic_workspace(id, cx)),
+                        ))
+                        .child(div().text_color(theme::dim()).child(self.sel_text(
+                            "ON の Epic の Agent だけが workspace を読み書きできる（次に起動するときから）",
+                        ))),
+                )
+            }
+        })
         .when_some(t.branch_removed.clone(), |d, h| {
             d.child(self.meta_row(
                 "クリーンアップ",

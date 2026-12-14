@@ -45,7 +45,7 @@
 | `auth` | 認証の扱い（`auto` / `login` / `external`） |
 | `login_args` | `claude auth login` に足す引数（例: `["--sso"]`） |
 | `sandbox` | Main session・Epic Agent・MCP の gateway を seatbelt で囲むか（`true` / `false`。書かなければ全体の `sandbox` に従う）（[ccc2-sandbox.md](ccc2-sandbox.md)） |
-| `workspace` | アカウントの workspace（`~/.ccc2/accounts/<ID>/workspace/`）を作る。A・S は暗号化イメージで、鍵は Keeper の keeper shell から取り出す。B は普通のディレクトリ。`ccc2 workspace status / mount / umount` で開く・閉じる。30 分使われなければ自動で外す（[ccc2-workspace.md](ccc2-workspace.md)） |
+| `workspace` | アカウントの workspace（`~/.ccc2/accounts/<ID>/workspace/`）を作る。A・S は暗号化イメージで、鍵は Keeper の keeper shell から取り出す。B は普通のディレクトリ。開いているのは使い手（「workspace を使う」の印のある Epic の Agent が動いている間・ヘッダーの「Finder で開く」で人間が開いている間）がいる間だけで、0 になって 30 分で閉じる。Keeper へのログインから 8 時間（ハードリミット）・スリープ・ccc2 の終了では強制で閉じる。画面のロックでは閉じない。`ccc2 workspace status / open / mount / close`（[ccc2-workspace.md](ccc2-workspace.md)） |
 
 アカウントに属さない、ccc2 全体の項目:
 
