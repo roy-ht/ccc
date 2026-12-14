@@ -795,7 +795,7 @@ impl Explorer {
 
 // ---- 描画 ------------------------------------------------------------
 
-fn small_button(id: &str, label: &str, active: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn small_button(id: &str, label: &str, active: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(SharedString::from(id.to_string()))
         .px_2()

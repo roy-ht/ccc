@@ -5,6 +5,7 @@ mod diagram;
 pub mod diff_review;
 pub mod explorer;
 pub mod highlight;
+mod html_tags;
 pub mod image_view;
 pub mod markdown;
 pub mod memory;

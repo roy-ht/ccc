@@ -74,9 +74,9 @@ pub(super) fn build_doc(src: &str, path: &Path, root: &Path) -> Vec<(DocItem, Ra
                 .map(|_| "")
                 .chain(lines[n..].iter().copied())
                 .collect();
-            markdown::parse_lines(&rest.join("\n"))
+            markdown::parse_lines_html(&rest.join("\n"))
         }
-        None => markdown::parse_lines(src),
+        None => markdown::parse_lines_html(src),
     };
     let closes = |r: &Range<usize>| {
         lines
@@ -126,6 +126,7 @@ fn item(b: Block, src: &[&str], path: &Path, root: &Path) -> DocItem {
             .iter()
             .map(|l| markdown::images_only(l))
             .collect::<Option<Vec<_>>>()
+        && imgs.iter().any(|l| !l.is_empty())
     {
         let items = imgs
             .into_iter()

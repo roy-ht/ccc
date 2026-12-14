@@ -275,7 +275,7 @@ fn notice(text: &str) -> gpui::AnyElement {
         .into_any_element()
 }
 
-/// 原寸の画像を別の窓で開く。読めない・大きすぎる画像は Finder で場所を示す。
+/// 画像を別の窓で開く（開いたときは窓に収まる大きさ。ツールバー・キー・ホイール・ピンチで拡大縮小し、ドラッグで動かす）。読めない・大きすぎる画像は Finder で場所を示す。
 pub fn open(path: PathBuf, cx: &mut App) {
     let dims = match probe(&path) {
         Probe::Ok(d) => d,
@@ -297,24 +297,24 @@ pub fn open(path: PathBuf, cx: &mut App) {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    open_window(name, ImageWindow { path, dims, svg }, cx);
+    open_window(name, ImageWindow::new(path, dims, svg), cx);
 }
 
 /// 描いた図（mermaid・文書に直接書いた SVG）を原寸で別の窓に開く。
 pub fn open_figure(name: String, fig: crate::ui::diagram::Figure, cx: &mut App) {
     let dims = Some((fig.w.round() as u32, fig.h.round() as u32));
-    open_window(
-        name,
-        ImageWindow {
-            path: PathBuf::new(),
-            dims,
-            svg: Some(fig),
-        },
-        cx,
-    );
+    open_window(name, ImageWindow::new(PathBuf::new(), dims, Some(fig)), cx);
 }
 
-/// 窓は画像の大きさ（ただし画面に収まる大きさまで）。はみ出す分は窓の中でスクロールする
+/// 窓の上のツールバーの高さ。
+const TOOLBAR_H: f32 = 34.;
+/// 倍率の下限・上限。
+const MIN_ZOOM: f32 = 0.02;
+const MAX_ZOOM: f32 = 32.;
+/// ボタン・キー・ホイールの 1 段の倍率。
+const ZOOM_STEP: f32 = 1.25;
+
+/// 窓は画像の大きさ（ただし画面に収まる大きさまで）にツールバーの分を足す。収まらない画像は fit で縮めて開く
 fn open_window(name: String, view: ImageWindow, cx: &mut App) {
     let dims = view.dims;
     let (w, h) = dims.map_or((800., 600.), |(w, h)| (w as f32, h as f32));
@@ -323,8 +323,8 @@ fn open_window(name: String, view: ImageWindow, cx: &mut App) {
         .map(|d| d.bounds().size)
         .unwrap_or(size(px(1440.), px(900.)));
     let win = size(
-        px((w + 2.).clamp(240., f32::from(display.width) * 0.9)),
-        px((h + 2.).clamp(160., f32::from(display.height) * 0.85)),
+        px((w + 2.).clamp(360., f32::from(display.width) * 0.9)),
+        px((h + 2. + TOOLBAR_H).clamp(200., f32::from(display.height) * 0.85)),
     );
     let title = format!(
         "{name}{}",
@@ -340,8 +340,154 @@ fn open_window(name: String, view: ImageWindow, cx: &mut App) {
             }),
             ..Default::default()
         },
-        |_, cx| cx.new(|_| view),
+        |window, cx| {
+            let v = cx.new(|cx| ImageWindow {
+                focus: Some(cx.focus_handle()),
+                ..view
+            });
+            if let Some(f) = v.read(cx).focus.clone() {
+                window.focus(&f, cx);
+            }
+            v
+        },
     );
+}
+
+/// 画像の窓の見え方（倍率と、表示の欄の中での画像の左上の位置）。描き方から切り離した計算だけを持つ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewer {
+    /// 画像の原寸（画素）
+    img: (f32, f32),
+    /// 倍率（1.0 が原寸）
+    zoom: f32,
+    /// 窓に合わせている（窓の大きさが変わったら合わせ直す）
+    fit: bool,
+    /// 表示の欄の左上から見た、画像の左上の位置
+    offset: (f32, f32),
+}
+
+impl Viewer {
+    /// 開いたときは fit。
+    pub fn new(w: f32, h: f32) -> Self {
+        Self {
+            img: (w.max(1.), h.max(1.)),
+            zoom: 1.,
+            fit: true,
+            offset: (0., 0.),
+        }
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn is_fit(&self) -> bool {
+        self.fit
+    }
+
+    pub fn offset(&self) -> (f32, f32) {
+        self.offset
+    }
+
+    /// 今の倍率で描く大きさ。
+    pub fn scaled(&self) -> (f32, f32) {
+        (self.img.0 * self.zoom, self.img.1 * self.zoom)
+    }
+
+    /// 窓に収まる倍率（小さな画像は拡大せず原寸のまま）。
+    fn fit_zoom(&self, view: (f32, f32)) -> f32 {
+        let z = (view.0 / self.img.0).min(view.1 / self.img.1);
+        z.clamp(MIN_ZOOM, 1.)
+    }
+
+    /// 表示の欄の大きさに合わせて整える（描くたびに呼ぶ）。fit なら合わせ直し、
+    /// 欄より小さい向きは真ん中に置き、大きい向きは端に隙間が出ない範囲に収める。
+    pub fn layout(&mut self, view: (f32, f32)) {
+        if self.fit {
+            self.zoom = self.fit_zoom(view);
+        }
+        let (w, h) = self.scaled();
+        self.offset = (
+            clamp_axis(self.offset.0, w, view.0),
+            clamp_axis(self.offset.1, h, view.1),
+        );
+    }
+
+    /// 窓に合わせる。
+    pub fn set_fit(&mut self, view: (f32, f32)) {
+        self.fit = true;
+        self.layout(view);
+    }
+
+    /// 倍率を決める。`anchor`（表示の欄の中の点）の下にある画像の点を動かさない。
+    pub fn zoom_to(&mut self, zoom: f32, anchor: (f32, f32), view: (f32, f32)) {
+        let new = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let r = new / self.zoom;
+        self.offset = (
+            anchor.0 - (anchor.0 - self.offset.0) * r,
+            anchor.1 - (anchor.1 - self.offset.1) * r,
+        );
+        self.zoom = new;
+        self.fit = false;
+        self.layout(view);
+    }
+
+    /// 倍率を `factor` 倍にする。
+    pub fn zoom_by(&mut self, factor: f32, anchor: (f32, f32), view: (f32, f32)) {
+        self.zoom_to(self.zoom * factor, anchor, view);
+    }
+
+    /// 1 段だけ拡大・縮小する（倍率は 25% などの切りのよい値に寄せない。今の値から 1.25 倍・1/1.25 倍）。
+    pub fn step(&mut self, zoom_in: bool, anchor: (f32, f32), view: (f32, f32)) {
+        let f = if zoom_in { ZOOM_STEP } else { 1. / ZOOM_STEP };
+        self.zoom_by(f, anchor, view);
+    }
+
+    /// 画像を動かす（ドラッグ・2 本指のスクロール）。
+    pub fn pan(&mut self, dx: f32, dy: f32, view: (f32, f32)) {
+        self.offset = (self.offset.0 + dx, self.offset.1 + dy);
+        self.layout(view);
+    }
+
+    /// 欄より大きく、動かせるか。
+    pub fn can_pan(&self, view: (f32, f32)) -> bool {
+        let (w, h) = self.scaled();
+        w > view.0 + 0.5 || h > view.1 + 0.5
+    }
+}
+
+/// 1 つの向きの位置を整える（小さいものは真ん中、大きいものは端に隙間を出さない）。
+fn clamp_axis(pos: f32, size: f32, view: f32) -> f32 {
+    if size <= view {
+        ((view - size) / 2.).round()
+    } else {
+        pos.clamp(view - size, 0.)
+    }
+}
+
+/// キーの操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyOp {
+    ZoomIn,
+    ZoomOut,
+    Actual,
+    Fit,
+}
+
+/// キーを操作にする（⌘ の有る無しは問わない。macOS のプレビューと同じく ⌘0 は原寸、⌘9 は窓に合わせる）。
+fn key_op(key: &str) -> Option<KeyOp> {
+    match key {
+        "+" | "=" | "plus" | "equal" => Some(KeyOp::ZoomIn),
+        "-" | "_" | "minus" | "−" => Some(KeyOp::ZoomOut),
+        "0" => Some(KeyOp::Actual),
+        "9" | "f" => Some(KeyOp::Fit),
+        _ => None,
+    }
+}
+
+/// ホイールの動きを倍率の掛け目にする（上へ回すと拡大）。
+fn wheel_factor(dy: f32) -> f32 {
+    (dy * 0.01).clamp(-1., 1.).exp()
 }
 
 /// 原寸の画像の窓。
@@ -350,10 +496,105 @@ pub struct ImageWindow {
     dims: Option<(u32, u32)>,
     /// SVG は取り除いた後に描いたもの（ファイルを直に読ませない）
     svg: Option<crate::ui::diagram::Figure>,
+    /// 倍率と位置（縦横が分からないものは None で、前のとおりスクロールで見る）
+    viewer: Option<Viewer>,
+    /// ドラッグの始め（マウスの位置・そのときの画像の位置）
+    drag: Option<((f32, f32), (f32, f32))>,
+    focus: Option<gpui::FocusHandle>,
+}
+
+impl ImageWindow {
+    fn new(
+        path: PathBuf,
+        dims: Option<(u32, u32)>,
+        svg: Option<crate::ui::diagram::Figure>,
+    ) -> Self {
+        Self {
+            path,
+            dims,
+            svg,
+            viewer: dims.map(|(w, h)| Viewer::new(w as f32, h as f32)),
+            drag: None,
+            focus: None,
+        }
+    }
+
+    /// 表示の欄の大きさ（窓からツールバーを除いた分）。
+    fn view_size(window: &Window) -> (f32, f32) {
+        let s = window.viewport_size();
+        (
+            f32::from(s.width).max(1.),
+            (f32::from(s.height) - TOOLBAR_H).max(1.),
+        )
+    }
+
+    /// 窓の座標を、表示の欄の中の座標にする。
+    fn to_view(p: gpui::Point<gpui::Pixels>) -> (f32, f32) {
+        (f32::from(p.x), f32::from(p.y) - TOOLBAR_H)
+    }
+
+    fn apply(&mut self, op: KeyOp, window: &Window, cx: &mut Context<Self>) {
+        let view = Self::view_size(window);
+        let center = (view.0 / 2., view.1 / 2.);
+        if let Some(v) = self.viewer.as_mut() {
+            match op {
+                KeyOp::ZoomIn => v.step(true, center, view),
+                KeyOp::ZoomOut => v.step(false, center, view),
+                KeyOp::Actual => v.zoom_to(1., center, view),
+                KeyOp::Fit => v.set_fit(view),
+            }
+            cx.notify();
+        }
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::ui::explorer::small_button;
+        let (zoom, fit) = self.viewer.map_or((1., false), |v| (v.zoom(), v.is_fit()));
+        let button = |id: &str, label: &str, active: bool, op: KeyOp, cx: &mut Context<Self>| {
+            small_button(id, label, active)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| this.apply(op, window, cx)))
+        };
+        div()
+            .flex_none()
+            .h(px(TOOLBAR_H))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme::border())
+            .bg(theme::panel())
+            .child(button("iv-fit", "窓に合わせる", fit, KeyOp::Fit, cx))
+            .child(button(
+                "iv-actual",
+                "原寸",
+                !fit && (zoom - 1.).abs() < 1e-4,
+                KeyOp::Actual,
+                cx,
+            ))
+            .child(button("iv-out", "−", false, KeyOp::ZoomOut, cx))
+            .child(button("iv-in", "+", false, KeyOp::ZoomIn, cx))
+            .child(
+                div()
+                    .min_w(px(52.))
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(format!("{:.0}%", zoom * 100.)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .truncate()
+                    .child("⌘+ / ⌘− / ⌘0・ピンチ・⌘ か Ctrl とホイールで拡大縮小、ドラッグで移動"),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for ImageWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let source = match (&self.svg, is_svg(&self.path)) {
             (Some(f), _) => gpui::ImageSource::Render(f.image.clone()),
             (None, true) => {
@@ -372,21 +613,149 @@ impl Render for ImageWindow {
                 .child("表示できない画像です")
                 .into_any_element()
         });
-        // 縦横が分かれば 1 画素を 1 として原寸で描く（分からないものは画像の大きさのまま）
-        let image = match self.dims {
-            Some((w, h)) => image.w(px(w as f32)).h(px(h as f32)),
-            None => image,
+        let bg = if self.svg.is_some() {
+            gpui::rgb(0xffffff)
+        } else {
+            theme::bg()
         };
-        div()
+        let toolbar = self.toolbar(cx);
+        let root = div()
             .id("image-window")
             .size_full()
-            .overflow_scroll()
-            .bg(if self.svg.is_some() {
-                gpui::rgb(0xffffff)
-            } else {
-                theme::bg()
-            })
-            .child(div().flex_none().child(image))
+            .flex()
+            .flex_col()
+            .when_some(self.focus.as_ref(), |d, f| d.track_focus(f))
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                let m = &e.keystroke.modifiers;
+                // ⌘W などほかの組み合わせは邪魔しない（⌘ と Shift だけを許す）
+                if m.control || m.alt {
+                    return;
+                }
+                if let Some(op) = key_op(e.keystroke.key.as_str()) {
+                    this.apply(op, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(toolbar);
+        // 縦横が分からないものは、前のとおり画像の大きさのまま描いてスクロールで見る
+        let Some(mut viewer) = self.viewer else {
+            return root
+                .child(
+                    div()
+                        .id("image-scroll")
+                        .flex_1()
+                        .overflow_scroll()
+                        .bg(bg)
+                        .child(div().flex_none().child(image)),
+                )
+                .into_any_element();
+        };
+        let view = Self::view_size(window);
+        viewer.layout(view);
+        self.viewer = Some(viewer);
+        let (w, h) = viewer.scaled();
+        let (ox, oy) = viewer.offset();
+        let cursor = if self.drag.is_some() {
+            gpui::CursorStyle::ClosedHand
+        } else if viewer.can_pan(view) {
+            gpui::CursorStyle::OpenHand
+        } else {
+            gpui::CursorStyle::Arrow
+        };
+        let stage = div()
+            .id("image-stage")
+            .relative()
+            .flex_1()
+            .overflow_hidden()
+            .bg(bg)
+            .cursor(cursor)
+            .child(image.absolute().left(px(ox)).top(px(oy)).w(px(w)).h(px(h)))
+            // ⌘ か Ctrl を押しながらのホイールは拡大縮小、そのままなら画像を動かす（macOS のプレビューと同じ）
+            .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, window, cx| {
+                let view = Self::view_size(window);
+                let d = e.delta.pixel_delta(px(20.));
+                let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+                if let Some(v) = this.viewer.as_mut() {
+                    if e.modifiers.platform || e.modifiers.control {
+                        v.zoom_by(wheel_factor(dy), Self::to_view(e.position), view);
+                    } else {
+                        v.pan(dx, dy, view);
+                    }
+                    cx.notify();
+                }
+            }))
+            // トラックパッドのピンチ
+            .on_pinch(cx.listener(|this, e: &gpui::PinchEvent, window, cx| {
+                let view = Self::view_size(window);
+                if let Some(v) = this.viewer.as_mut() {
+                    v.zoom_by(
+                        (1. + e.delta).clamp(0.5, 2.),
+                        Self::to_view(e.position),
+                        view,
+                    );
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                    if let Some(v) = this.viewer {
+                        // ダブルクリックは、窓に合わせると原寸を行き来する
+                        if e.click_count == 2 {
+                            let view = Self::view_size(window);
+                            let mut v = v;
+                            if v.is_fit() {
+                                v.zoom_to(1., Self::to_view(e.position), view);
+                            } else {
+                                v.set_fit(view);
+                            }
+                            this.viewer = Some(v);
+                        } else {
+                            this.drag = Some((Self::to_view(e.position), v.offset()));
+                        }
+                        cx.notify();
+                    }
+                }),
+            );
+        root.child(stage)
+            // ドラッグ中は、マウスが欄の外（ツールバーの上）に出ても動かし続ける
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
+                let Some((start, origin)) = this.drag else {
+                    return;
+                };
+                if e.pressed_button != Some(gpui::MouseButton::Left) {
+                    this.drag = None;
+                    cx.notify();
+                    return;
+                }
+                let view = Self::view_size(window);
+                let now = Self::to_view(e.position);
+                if let Some(v) = this.viewer.as_mut() {
+                    let cur = v.offset();
+                    v.pan(
+                        origin.0 + now.0 - start.0 - cur.0,
+                        origin.1 + now.1 - start.1 - cur.1,
+                        view,
+                    );
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .into_any_element()
     }
 }
@@ -497,6 +866,84 @@ mod tests {
         assert!(changed_since_loaded(&p, stamp_of(&p)));
         png(&p, 10, 10);
         assert!(changed_since_loaded(&p, stamp_of(&p)));
+    }
+
+    #[test]
+    fn viewer_opens_fit_and_refits_on_resize() {
+        // 大きな画像は窓に収まる大きさで開き、真ん中に置く
+        let mut v = Viewer::new(4000., 2000.);
+        v.layout((800., 600.));
+        assert!(v.is_fit());
+        assert_eq!(v.zoom(), 0.2);
+        assert_eq!(v.scaled(), (800., 400.));
+        assert_eq!(v.offset(), (0., 100.));
+        assert!(!v.can_pan((800., 600.)));
+        // 窓を変えたら合わせ直す
+        v.layout((400., 600.));
+        assert_eq!(v.zoom(), 0.1);
+        // 小さな画像は拡大しない
+        let mut s = Viewer::new(100., 50.);
+        s.layout((800., 600.));
+        assert_eq!(s.zoom(), 1.);
+        assert_eq!(s.offset(), (350., 275.));
+    }
+
+    #[test]
+    fn viewer_zooms_around_anchor_and_leaves_fit() {
+        let view = (800., 600.);
+        let mut v = Viewer::new(4000., 2000.);
+        v.layout(view);
+        // 原寸（真ん中を基準）。fit を外れ、窓の大きさが変わっても倍率は保つ
+        v.zoom_to(1., (400., 300.), view);
+        assert!(!v.is_fit());
+        assert_eq!(v.zoom(), 1.);
+        // 真ん中の点（画像の 2000, 1000）は真ん中のまま
+        assert_eq!(v.offset(), (400. - 2000., 300. - 1000.));
+        v.layout((500., 500.));
+        assert_eq!(v.zoom(), 1.);
+        // 拡大・縮小は 1 段 1.25 倍。上限・下限で止まる
+        v.step(true, (0., 0.), view);
+        assert!((v.zoom() - 1.25).abs() < 1e-6);
+        v.step(false, (0., 0.), view);
+        assert!((v.zoom() - 1.).abs() < 1e-6);
+        v.zoom_to(1000., (0., 0.), view);
+        assert_eq!(v.zoom(), MAX_ZOOM);
+        v.zoom_to(0., (0., 0.), view);
+        assert_eq!(v.zoom(), MIN_ZOOM);
+        // 窓に合わせ直す
+        v.set_fit(view);
+        assert!(v.is_fit());
+        assert_eq!(v.zoom(), 0.2);
+    }
+
+    #[test]
+    fn viewer_pans_within_edges() {
+        let view = (800., 600.);
+        let mut v = Viewer::new(2000., 1000.);
+        v.layout(view);
+        v.zoom_to(1., (0., 0.), view);
+        assert_eq!(v.offset(), (0., 0.));
+        assert!(v.can_pan(view));
+        v.pan(-300., -100., view);
+        assert_eq!(v.offset(), (-300., -100.));
+        // 端より先へは動かない（隙間を出さない）
+        v.pan(-5000., -5000., view);
+        assert_eq!(v.offset(), (800. - 2000., 600. - 1000.));
+        v.pan(9000., 9000., view);
+        assert_eq!(v.offset(), (0., 0.));
+    }
+
+    #[test]
+    fn keys_and_wheel_map_to_zoom() {
+        assert_eq!(key_op("+"), Some(KeyOp::ZoomIn));
+        assert_eq!(key_op("="), Some(KeyOp::ZoomIn));
+        assert_eq!(key_op("-"), Some(KeyOp::ZoomOut));
+        assert_eq!(key_op("0"), Some(KeyOp::Actual));
+        assert_eq!(key_op("9"), Some(KeyOp::Fit));
+        assert_eq!(key_op("a"), None);
+        assert!(wheel_factor(10.) > 1.);
+        assert!(wheel_factor(-10.) < 1.);
+        assert_eq!(wheel_factor(0.), 1.);
     }
 
     #[test]

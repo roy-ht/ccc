@@ -4,11 +4,14 @@
 //! 文中の太字・斜体・打ち消し・コード・リンク（`[文字](URL)`・`<URL>`・裸の http(s) の URL）。
 //! GitHub（GFM）の拡張のうち、Alerts（`> [!NOTE]` など）・`<details>`・脚注（`[^1]`）も扱い、
 //! `<!-- … -->` は見せない（コードブロック・文中のコードの中は除く）。
-//! ほかの HTML は解釈しない（タグも文字のまま見せる）。画面は文字として描くだけなので、
+//! 会話の本文（`parse`）では、ほかの HTML は解釈しない（タグも文字のまま見せる）。画面は文字として描くだけなので、
 //! claude の返答にタグや script が含まれていても動くことはない。
+//! Explorer のプレビュー（`parse_lines_html`）では、GitHub と同じく許したタグ（太字・リンク・改行・`<pre>` など）を
+//! 飾りに置き換え、ほかのタグは消す（script・style などは中身ごと消す。html_tags.rs）。文字参照（`&lt;` など）も戻す。
 //!
 //! 段落の中の改行はそのまま残す（会話では改行で区切って書くことが多いため）。
 
+use super::html_tags;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -199,11 +202,22 @@ pub fn parse(src: &str) -> Vec<Block> {
 }
 
 /// 本文をまとまりに分け、それぞれが元の文字の何行目から何行目か（0 始まり・終わりは含まない）を添える。
+/// HTML のタグは文字のまま。
 pub fn parse_lines(src: &str) -> Vec<(Block, Range<usize>)> {
+    parse_lines_with(src, false)
+}
+
+/// `parse_lines` と同じだが、文書の中の HTML を許した範囲で飾りに置き換える（Explorer のプレビュー）。
+pub fn parse_lines_html(src: &str) -> Vec<(Block, Range<usize>)> {
+    parse_lines_with(src, true)
+}
+
+fn parse_lines_with(src: &str, html: bool) -> Vec<(Block, Range<usize>)> {
     // コメントを取り除いた行（行の数は変えないので、行の範囲は元の文字のまま）
     let cleaned = strip_comments(src);
     let lines: Vec<&str> = cleaned.iter().map(String::as_str).collect();
-    let notes = collect_notes(&lines);
+    let mut notes = collect_notes(&lines);
+    notes.html = html;
     let mut out = blocks(&lines, &notes);
     if !notes.body.is_empty() {
         let items = notes
@@ -227,7 +241,12 @@ fn blocks(lines: &[&str], notes: &Notes) -> Vec<(Block, Range<usize>)> {
     let flush = |para: &mut Vec<&str>, out: &mut Vec<(Block, Range<usize>)>, start: usize| {
         if !para.is_empty() {
             let n = para.len();
-            out.push((Block::Para(inline(&para.join("\n"))), start..start + n));
+            let r = inline(&para.join("\n"));
+            // タグだけの段落（`<div align="center">` など）は出さない。
+            // ただし直接書いた <svg> は Explorer が元の行から図にするので、svg の行を含む段落は残す（doc.rs の build_doc）
+            if !(notes.html && r.text.is_empty() && !para.iter().any(|l| l.contains("svg"))) {
+                out.push((Block::Para(r), start..start + n));
+            }
             para.clear();
         }
     };
@@ -286,6 +305,38 @@ fn blocks(lines: &[&str], notes: &Notes) -> Vec<(Block, Range<usize>)> {
                     open,
                     summary: inline(&summary),
                     body: strip_ranges(blocks(&body, notes)),
+                },
+                from..end,
+            ));
+            i = end;
+            continue;
+        }
+        // HTML の <pre>（中身はタグを消した文字のまま。</pre> が無ければ最後まで）
+        if notes.html
+            && indent < 4
+            && let Some(tag) = html_tags::parse_tag(t)
+            && tag.name == "pre"
+            && !tag.closing
+        {
+            flush(&mut para, &mut out, para_start);
+            let mut end = i;
+            while end < lines.len() {
+                end += 1;
+                if lines[end - 1].to_ascii_lowercase().contains("</pre") {
+                    break;
+                }
+            }
+            let joined = lines[i..end].join("\n");
+            let inner = &joined[indent + tag.len..];
+            let inner = match html_tags::find_close(inner, "pre") {
+                Some((at, _)) => &inner[..at],
+                None => inner,
+            };
+            let text = html_tags::strip_tags(inner);
+            out.push((
+                Block::Code {
+                    lang: String::new(),
+                    text: text.trim_matches('\n').to_string(),
                 },
                 from..end,
             ));
@@ -525,6 +576,8 @@ struct Notes {
     body: Vec<String>,
     /// 定義の行の範囲（初めの定義から終わりの定義まで）
     lines: Range<usize>,
+    /// 文書の中の HTML を飾りに置き換える（Explorer のプレビュー）
+    html: bool,
 }
 
 /// 脚注の定義（`[^名前]: 本文`。字下げした続きの行も本文）。名前（小文字）・本文・次の行。
@@ -797,16 +850,35 @@ fn unquote(s: &str) -> &str {
 }
 
 /// 画像だけの行（`![代わりの文字](場所)` を空白で区切って並べたもの）なら、その代わりの文字と場所。
+/// HTML の `<img src alt>` も画像として読み、それを包む `<p>`・`<div>`・`<a>` などのタグと `<br>` は読み飛ばす
+/// （行き先が javascript: や data: の画像があれば、画像の行にしない。包むタグだけの行は空の並びを返す）。
 pub fn images_only(line: &str) -> Option<Vec<(String, String)>> {
     let mut rest = line.trim();
     let mut out = vec![];
+    let mut wrapped = false;
     while !rest.is_empty() {
+        if rest.starts_with('<')
+            && let Some(tag) = html_tags::parse_tag(rest)
+        {
+            wrapped = true;
+            match tag.name.as_str() {
+                "img" if !tag.closing => {
+                    let src = tag.attr("src").and_then(html_tags::safe_url)?;
+                    out.push((tag.attr("alt").unwrap_or("").to_string(), src));
+                }
+                "p" | "div" | "a" | "picture" | "center" | "br" | "span" => {}
+                _ => return None,
+            }
+            rest = rest[tag.len..].trim_start();
+            continue;
+        }
         let r = rest.strip_prefix('!')?;
         let (alt, url, used) = link_parts(r)?;
         out.push((alt.to_string(), url.to_string()));
         rest = r[used..].trim_start();
     }
-    (!out.is_empty()).then_some(out)
+    // 包むタグだけの行は空の並び（段落のほかの行に画像があれば、画像の段落になる）
+    (!out.is_empty() || wrapped).then_some(out)
 }
 
 /// 見出しの文字から、文書の中のリンク（`#見出し`）の行き先を作る（GitHub と同じ決まり）。
@@ -976,7 +1048,175 @@ pub fn inline(src: &str) -> Rich {
 fn inline_with(src: &str, notes: &Notes) -> Rich {
     let mut r = Rich::default();
     walk(src, Style::default(), &mut r, notes);
-    r
+    if notes.html { trim_breaks(r) } else { r }
+}
+
+/// HTML の文として、文中の飾りを解く（テストで使う）。
+#[cfg(test)]
+pub fn inline_html(src: &str) -> Rich {
+    inline_with(
+        src,
+        &Notes {
+            html: true,
+            ..Notes::default()
+        },
+    )
+}
+
+/// 頭と末尾の改行・空白を除く（タグを改行に置き換えた後の、前後の余り）。
+fn trim_breaks(r: Rich) -> Rich {
+    let is_blank = |c: char| c == '\n' || c == ' ';
+    let start = r.text.len() - r.text.trim_start_matches(is_blank).len();
+    let end = r.text.trim_end_matches(is_blank).len().max(start);
+    if start == 0 && end == r.text.len() {
+        return r;
+    }
+    let mut out = Rich::default();
+    let mut at = 0;
+    for (n, st) in &r.runs {
+        let (a, b) = (at.max(start), (at + n).min(end));
+        if a < b {
+            out.push(&r.text[a..b], *st);
+        }
+        at += n;
+    }
+    for (range, url) in r.links {
+        let (a, b) = (range.start.max(start), range.end.min(end));
+        if a < b {
+            out.links.push((a - start..b - start, url));
+        }
+    }
+    out
+}
+
+/// 入れ子にする HTML のタグの深さの上限（これより深いものはタグだけを消す）。
+const MAX_TAG_DEPTH: usize = 64;
+
+/// 文中で開いている HTML のタグ（閉じたときに飾りを戻す。リンクなら行き先を付ける）。
+struct Frame {
+    name: String,
+    prev: Style,
+    link: Option<(usize, String)>,
+}
+
+fn close_frame(f: Frame, out: &mut Rich) {
+    if let Some((start, url)) = f.link
+        && start < out.text.len()
+    {
+        out.links.push((start..out.text.len(), url));
+    }
+}
+
+/// まとまりの区切り（末尾が改行でなければ改行を足す）。
+fn soft_break(out: &mut Rich, st: Style) {
+    if !out.text.is_empty() && !out.text.ends_with('\n') {
+        out.push("\n", Style { link: false, ..st });
+    }
+}
+
+/// HTML のタグを 1 つ扱う（`flush` の済んだ後）。読み進める長さを返す。
+fn html_tag(
+    tag: &html_tags::Tag,
+    after: &str,
+    st: &mut Style,
+    stack: &mut Vec<Frame>,
+    out: &mut Rich,
+) -> usize {
+    use html_tags::{Deco, Kind};
+    let k = html_tags::kind(&tag.name);
+    if tag.closing {
+        if let Some(idx) = stack.iter().rposition(|f| f.name == tag.name) {
+            while stack.len() > idx {
+                let f = stack.pop().unwrap();
+                *st = f.prev;
+                close_frame(f, out);
+            }
+        }
+        if matches!(k, Kind::Block { .. }) {
+            soft_break(out, *st);
+        }
+        return 0;
+    }
+    let push = |stack: &mut Vec<Frame>, st: &mut Style, next: Style, link| {
+        if !tag.self_closing && stack.len() < MAX_TAG_DEPTH {
+            stack.push(Frame {
+                name: tag.name.clone(),
+                prev: *st,
+                link,
+            });
+            *st = next;
+        }
+    };
+    match k {
+        // 中身ごと消す（閉じていなければ最後まで）
+        Kind::DropAll if !tag.self_closing => {
+            return html_tags::find_close(after, &tag.name).map_or(after.len(), |(_, e)| e);
+        }
+        Kind::DropAll | Kind::Unwrap => {}
+        Kind::Void => match tag.name.as_str() {
+            "br" => {
+                out.push("\n", Style { link: false, ..*st });
+                // <br> の直後の改行は 1 つにまとめる
+                return usize::from(after.starts_with('\n'));
+            }
+            "hr" => soft_break(out, *st),
+            "img" => {
+                let alt = tag.attr("alt").unwrap_or("").trim();
+                let label = if alt.is_empty() { "画像" } else { alt };
+                match tag.attr("src").and_then(html_tags::safe_url) {
+                    Some(src) => push_link(out, &format!("🖼 {label}"), &src, *st),
+                    None if !alt.is_empty() => out.push(alt, *st),
+                    None => {}
+                }
+            }
+            _ => {}
+        },
+        Kind::Inline(d) => {
+            let mut next = *st;
+            let mut link = None;
+            match d {
+                Deco::Bold => next.bold = true,
+                Deco::Italic => next.italic = true,
+                Deco::Strike => next.strike = true,
+                Deco::Code => next.code = true,
+                Deco::Plain => {}
+                Deco::Link => {
+                    if let Some(h) = tag.attr("href").and_then(html_tags::safe_url) {
+                        next.link = true;
+                        link = Some((out.text.len(), h));
+                    }
+                }
+            }
+            push(stack, st, next, link);
+        }
+        Kind::Block { bold } => {
+            soft_break(out, *st);
+            push(
+                stack,
+                st,
+                Style {
+                    bold: bold || st.bold,
+                    ..*st
+                },
+                None,
+            );
+        }
+        Kind::Cell { bold } => {
+            if !out.text.is_empty() && !out.text.ends_with(['\n', ' ']) {
+                out.push("  ", Style { link: false, ..*st });
+            }
+            push(
+                stack,
+                st,
+                Style {
+                    bold: bold || st.bold,
+                    ..*st
+                },
+                None,
+            );
+        }
+    }
+    0
 }
 
 /// 脚注の番号の文字（上付きの数字）。
@@ -1005,11 +1245,14 @@ pub fn footnote_anchor(n: usize) -> String {
 
 const ESCAPABLE: &str = "\\`*_{}[]()#+-.!|~<>";
 
-fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
+fn walk(s: &str, base: Style, out: &mut Rich, notes: &Notes) {
     let b = s.as_bytes();
     let mut i = 0;
     let mut lit = String::new();
-    let flush = |lit: &mut String, out: &mut Rich| {
+    // 今の飾り（HTML のタグで変わる）と、開いているタグ
+    let mut st = base;
+    let mut stack: Vec<Frame> = vec![];
+    let flush = |lit: &mut String, out: &mut Rich, st: Style| {
         out.push(lit, st);
         lit.clear();
     };
@@ -1033,7 +1276,7 @@ fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
                 // 同じ数の ` で閉じる（それより長い連なりは閉じとみなさない）
                 let after = n + end + n;
                 if rest.as_bytes().get(after) != Some(&b'`') {
-                    flush(&mut lit, out);
+                    flush(&mut lit, out, st);
                     let mut code = &rest[n..n + end];
                     if code.len() >= 2 && code.starts_with(' ') && code.ends_with(' ') {
                         code = &code[1..code.len() - 1];
@@ -1052,7 +1295,7 @@ fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
             && rest[1..].starts_with('[')
             && let Some((label, url, used)) = link_parts(&rest[1..])
         {
-            flush(&mut lit, out);
+            flush(&mut lit, out, st);
             let label = if label.is_empty() { "画像" } else { label };
             push_link(out, &format!("🖼 {label}"), url, st);
             i += 1 + used;
@@ -1063,7 +1306,7 @@ fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
             && let Some(end) = rest.find(']')
             && let Some(n) = notes.num.get(&rest[2..end].to_lowercase())
         {
-            flush(&mut lit, out);
+            flush(&mut lit, out, st);
             push_link(
                 out,
                 &superscript(*n),
@@ -1076,7 +1319,7 @@ fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
         if c == '['
             && let Some((label, url, used)) = link_parts(rest)
         {
-            flush(&mut lit, out);
+            flush(&mut lit, out, st);
             let start = out.text.len();
             walk(label, Style { link: true, ..st }, out, notes);
             out.links.push((start..out.text.len(), url.to_string()));
@@ -1084,14 +1327,35 @@ fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
             continue;
         }
         // <https://…>
+        // （空白か < で止めて探す。> の無い < が多い文で、毎回最後まで探さないように）
         if c == '<'
-            && let Some(end) = rest.find('>')
+            && let Some(end) = rest[1..]
+                .find(|ch: char| ch == '>' || ch == '<' || ch.is_whitespace())
+                .map(|p| p + 1)
+                .filter(|&e| rest.as_bytes()[e] == b'>')
             && is_url(&rest[1..end])
-            && !rest[1..end].contains(char::is_whitespace)
         {
-            flush(&mut lit, out);
+            flush(&mut lit, out, st);
             push_link(out, &rest[1..end], &rest[1..end], st);
             i += end + 1;
+            continue;
+        }
+        // HTML のタグ・文字参照（Explorer のプレビューだけ）
+        if notes.html
+            && c == '<'
+            && let Some(tag) = html_tags::parse_tag(rest)
+        {
+            flush(&mut lit, out, st);
+            i += tag.len;
+            i += html_tag(&tag, &s[i..], &mut st, &mut stack, out);
+            continue;
+        }
+        if notes.html
+            && c == '&'
+            && let Some((ch, n)) = html_tags::entity_at(rest)
+        {
+            lit.push(ch);
+            i += n;
             continue;
         }
         // 裸の URL
@@ -1101,7 +1365,7 @@ fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
                 .unwrap_or(rest.len());
             let url = rest[..end].trim_end_matches(['.', ',', ')', ':', ';', '!', '?']);
             if url.len() > "https://".len() {
-                flush(&mut lit, out);
+                flush(&mut lit, out, st);
                 push_link(out, url, url, st);
                 i += url.len();
                 continue;
@@ -1112,7 +1376,7 @@ fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
             && left_flanking(s, i, delim.len())
             && let Some(end) = closing(s, i + delim.len(), delim)
         {
-            flush(&mut lit, out);
+            flush(&mut lit, out, st);
             walk(&s[i + delim.len()..end], add, out, notes);
             i = end + delim.len();
             continue;
@@ -1120,7 +1384,11 @@ fn walk(s: &str, st: Style, out: &mut Rich, notes: &Notes) {
         lit.push(c);
         i += c.len_utf8();
     }
-    flush(&mut lit, out);
+    flush(&mut lit, out, st);
+    // 閉じていないタグ（リンクはそこまでを行き先にする）
+    while let Some(f) = stack.pop() {
+        close_frame(f, out);
+    }
 }
 
 fn push_link(out: &mut Rich, label: &str, url: &str, st: Style) {
@@ -1545,5 +1813,348 @@ mod tests {
         assert_eq!(frontmatter("---\n---\n本文"), Some((vec![], 2)));
         // 会話の解析（parse）は今までどおり区切り線と段落
         assert_eq!(parse("---\na: b\n---\n")[0], Block::Rule);
+    }
+
+    /// まとまりの中の文字をすべて集める（コードブロックは除く）。
+    fn all_text(blocks: &[Block], out: &mut String) {
+        for b in blocks {
+            match b {
+                Block::Heading(_, r) | Block::Para(r) | Block::Quote(r) => out.push_str(&r.text),
+                Block::Item { body, .. } => out.push_str(&body.text),
+                Block::Table { header, rows, .. } => {
+                    for r in header.iter().chain(rows.iter().flatten()) {
+                        out.push_str(&r.text);
+                    }
+                }
+                Block::Alert { body, .. } => all_text(body, out),
+                Block::Details { summary, body, .. } => {
+                    out.push_str(&summary.text);
+                    all_text(body, out);
+                }
+                Block::Footnotes(v) => v.iter().for_each(|(_, r)| out.push_str(&r.text)),
+                Block::Code { .. } | Block::Rule => {}
+            }
+            out.push('\n');
+        }
+    }
+
+    /// 文字の範囲の飾り。
+    fn style_of(r: &Rich, word: &str) -> Style {
+        let at = r.text.find(word).unwrap();
+        let mut pos = 0;
+        for (n, st) in &r.runs {
+            if at < pos + n {
+                return *st;
+            }
+            pos += n;
+        }
+        panic!("{word}");
+    }
+
+    /// HTML の混ざった文書（中身は架空のもの）。
+    const HTML_DOC: &str = r#"<p class="page-meta">架空の調査 / 2026-01-01 / <a href="./02-next.md#見出し-2">次へ</a></p>
+
+# 見出し <a id="top"></a>
+
+本文に <strong>太字</strong> と <em>斜体</em>、<code>a &lt; b</code>、<kbd>⌘</kbd>K、x<sup>2</sup>。
+
+| 項目 | 説明 |
+| --- | --- |
+| A | 1 行目<br>2 行目<br/>3 行目 |
+
+<details>
+<summary><strong>詳しく</strong></summary>
+
+中身の <b>文</b>
+
+</details>
+
+<script>alert("漏れてはいけない 1")</script>
+<p onclick="alert(1)">押しても動かない <a href="javascript:alert(1)">危ないリンク</a> <a href=https://example.com/x>外</a></p>
+<style>p { color: red }</style>
+<iframe src="https://example.com">漏れてはいけない 2</iframe>
+
+<pre>
+let x = 1 &lt; 2;
+<b>y</b>
+</pre>
+
+`<strong>コードの中</strong>`
+
+```html
+<p>コードブロックの中</p>
+```
+
+<UNKNOWN data-x='1'>中身は残る</UNKNOWN>
+"#;
+
+    #[test]
+    fn html_in_explorer_is_rendered_without_tag_text() {
+        let blocks = strip_ranges(parse_lines_html(HTML_DOC));
+        let mut text = String::new();
+        all_text(&blocks, &mut text);
+        // 文中のコードの中のタグは文字のまま
+        assert!(text.contains("<strong>コードの中</strong>"));
+        let text = text.replace("<strong>コードの中</strong>", "");
+        // タグの文字・消すタグの中身が出ない
+        for bad in [
+            "<p",
+            "</p",
+            "<a ",
+            "<strong",
+            "<br",
+            "<b>",
+            "<em",
+            "<kbd",
+            "<sup",
+            "<details",
+            "<summary",
+            "<script",
+            "<style",
+            "<iframe",
+            "UNKNOWN",
+            "漏れてはいけない",
+            "color: red",
+            "alert",
+        ] {
+            assert!(!text.contains(bad), "{bad} が出ている: {text}");
+        }
+        // page-meta の段落とリンク（相対リンクはそのまま。Explorer がふつうの md のリンクと同じく開く）
+        let Block::Para(meta) = &blocks[0] else {
+            panic!("{:?}", blocks[0]);
+        };
+        assert_eq!(meta.text, "架空の調査 / 2026-01-01 / 次へ");
+        assert_eq!(
+            meta.links,
+            vec![(
+                meta.text.find("次へ").unwrap()..meta.text.len(),
+                "./02-next.md#見出し-2".to_string()
+            )]
+        );
+        assert!(style_of(meta, "次へ").link);
+        // 見出しの中の空の <a id> は消え、見出しの文字だけ（リンクの行き先 #見出し が変わらない）
+        assert_eq!(blocks[1], Block::Heading(1, inline("見出し")));
+        // 文中の飾り
+        let Block::Para(p) = &blocks[2] else { panic!() };
+        assert_eq!(p.text, "本文に 太字 と 斜体、a < b、⌘K、x2。");
+        assert!(style_of(p, "太字").bold);
+        assert!(style_of(p, "斜体").italic);
+        assert!(style_of(p, "a < b").code);
+        assert!(style_of(p, "⌘").code);
+        assert!(!style_of(p, "K、").code);
+        // 表の中の <br> は改行
+        let Block::Table { rows, .. } = &blocks[3] else {
+            panic!()
+        };
+        assert_eq!(rows[0][1].text, "1 行目\n2 行目\n3 行目");
+        // details と summary
+        let Block::Details { summary, body, .. } = &blocks[4] else {
+            panic!()
+        };
+        assert_eq!(summary.text, "詳しく");
+        assert!(style_of(summary, "詳しく").bold);
+        assert_eq!(body.len(), 1);
+        // on* の属性は読まない・javascript: のリンクは文字だけ・引用符の無い属性も読む
+        let p = blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::Para(r) if r.text.contains("危ないリンク") => Some(r),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(p.text, "押しても動かない 危ないリンク 外");
+        assert_eq!(
+            p.links,
+            vec![(
+                p.text.find("外").unwrap()..p.text.len(),
+                "https://example.com/x".to_string()
+            )]
+        );
+        assert!(!style_of(p, "危ないリンク").link);
+        // <pre> はコードブロック（タグを消し、文字参照を戻す）
+        assert!(blocks.contains(&Block::Code {
+            lang: String::new(),
+            text: "let x = 1 < 2;\ny".into()
+        }));
+        // コードブロックの中のタグは文字のまま
+        assert!(blocks.contains(&Block::Code {
+            lang: "html".into(),
+            text: "<p>コードブロックの中</p>".into()
+        }));
+        // 置き換えられないタグは、タグだけを消して中身を残す
+        assert!(text.contains("中身は残る"));
+    }
+
+    #[test]
+    fn chat_keeps_html_as_text() {
+        // 会話の本文（parse）は今までどおり、タグも文字参照も文字のまま
+        assert_eq!(
+            parse("Vec<String> と <b>x</b> &lt;"),
+            vec![Block::Para(inline("Vec<String> と <b>x</b> &lt;"))]
+        );
+        assert_eq!(inline("<b>x</b>").text, "<b>x</b>");
+    }
+
+    #[test]
+    fn broken_html_does_not_panic_or_leak() {
+        // 閉じていない・入れ子の崩れ・大文字・引用符の無い属性・シングルクォート
+        assert_eq!(inline_html("<b>太字のまま終わる").text, "太字のまま終わる");
+        assert!(style_of(&inline_html("<b>太字のまま終わる"), "太字").bold);
+        let r = inline_html("<B><I>両方</B>斜体なし</I>ふつう");
+        assert_eq!(r.text, "両方斜体なしふつう");
+        assert!(style_of(&r, "両方").bold && style_of(&r, "両方").italic);
+        assert_eq!(style_of(&r, "斜体なし"), Style::default());
+        let r = inline_html("<A HREF=x.md>大文字</A> <a href='y.md'>単</a>");
+        assert_eq!(
+            r.links,
+            vec![
+                (0.."大文字".len(), "x.md".into()),
+                (r.text.find("単").unwrap()..r.text.len(), "y.md".into())
+            ]
+        );
+        // 閉じていない a はそこまでをリンクに
+        let r = inline_html("<a href=\"z.md\">最後まで");
+        assert_eq!(r.links, vec![(0..r.text.len(), "z.md".to_string())]);
+        // 閉じていない script は最後まで消す（中身を出さない）
+        assert_eq!(inline_html("前<script>alert(1) 後ろ").text, "前");
+        assert_eq!(inline_html("前<SCRIPT type=x>a</ScRiPt>後").text, "前後");
+        // data: の画像は出さず、代わりの文字だけ
+        let r = inline_html(r#"<img src="data:image/png;base64,AAAA" alt="図">"#);
+        assert_eq!((r.text.as_str(), r.links.len()), ("図", 0));
+        let r = inline_html(r#"<img src="img/a.png" alt="図 1">"#);
+        assert_eq!(r.text, "🖼 図 1");
+        assert_eq!(r.links[0].1, "img/a.png");
+        // タグに見えないものは文字のまま
+        assert_eq!(
+            inline_html("a < b, 1<2, <https://e.com/x>").text,
+            "a < b, 1<2, https://e.com/x"
+        );
+        assert_eq!(inline_html("<a href=\"閉じない").text, "<a href=\"閉じない");
+        // 文字参照
+        assert_eq!(
+            inline_html("&lt;b&gt; &amp; &#x41; &nosuch;").text,
+            "<b> & A &nosuch;"
+        );
+    }
+
+    #[test]
+    fn deep_or_long_html_stays_fast() {
+        let start = std::time::Instant::now();
+        // とても深い入れ子
+        let deep = format!(
+            "{}x{}",
+            "<b><span>".repeat(20_000),
+            "</span></b>".repeat(20_000)
+        );
+        assert_eq!(inline_html(&deep).text, "x");
+        // > の無い < がたくさん
+        let many = "<a title=x ".repeat(20_000);
+        assert!(!inline_html(&many).text.is_empty());
+        // 閉じていない script がたくさん
+        let scripts = "<script>x".repeat(20_000);
+        assert_eq!(inline_html(&scripts).text, "");
+        // 閉じていない strong がたくさん
+        let strong = "<strong>あ".repeat(20_000);
+        assert_eq!(inline_html(&strong).text.chars().count(), 20_000);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn images_only_reads_html_img() {
+        assert_eq!(
+            images_only(
+                r#"<p align="center"><img src="a.png" alt="図" width=400> <IMG SRC='b.png'></p>"#
+            ),
+            Some(vec![
+                ("図".into(), "a.png".into()),
+                ("".into(), "b.png".into())
+            ])
+        );
+        assert_eq!(images_only(r#"<div align="center">"#), Some(vec![]));
+        assert_eq!(images_only(r#"<img src="javascript:x">"#), None);
+        assert_eq!(images_only(r#"<img src="a.png"> 文"#), None);
+        assert_eq!(images_only(r#"<b>太字</b>"#), None);
+    }
+
+    /// 手で流す確かめ: `CCC2_MD_HTML_DIR` のフォルダの下の md を Explorer と同じく読み、
+    /// タグの文字が残っていないかを数える（文中のコードの中は数えない）。
+    /// `CCC2_MD_HTML_DIR=… cargo test -p ccc2 md_html_dir -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn md_html_dir() {
+        let Some(dir) = std::env::var_os("CCC2_MD_HTML_DIR") else {
+            return;
+        };
+        fn mds(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    mds(&p, out);
+                } else if p.extension().is_some_and(|x| x == "md") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = vec![];
+        mds(std::path::Path::new(&dir), &mut files);
+        let mut total = 0;
+        for f in &files {
+            let src = std::fs::read_to_string(f).unwrap();
+            let blocks = strip_ranges(parse_lines_html(&src));
+            let mut left: Vec<String> = vec![];
+            fn rich_left(r: &Rich, left: &mut Vec<String>) {
+                let mut pos = 0;
+                for (n, st) in &r.runs {
+                    let part = &r.text[pos..pos + n];
+                    pos += n;
+                    if st.code {
+                        continue;
+                    }
+                    for (k, _) in part.match_indices('<') {
+                        if let Some(t) = html_tags::parse_tag(&part[k..]) {
+                            left.push(t.name);
+                        }
+                    }
+                }
+            }
+            fn walk_blocks(bs: &[Block], left: &mut Vec<String>) {
+                for b in bs {
+                    match b {
+                        Block::Heading(_, r) | Block::Para(r) | Block::Quote(r) => {
+                            rich_left(r, left)
+                        }
+                        Block::Item { body, .. } => rich_left(body, left),
+                        Block::Table { header, rows, .. } => header
+                            .iter()
+                            .chain(rows.iter().flatten())
+                            .for_each(|r| rich_left(r, left)),
+                        Block::Alert { body, .. } => walk_blocks(body, left),
+                        Block::Details { summary, body, .. } => {
+                            rich_left(summary, left);
+                            walk_blocks(body, left);
+                        }
+                        Block::Footnotes(v) => v.iter().for_each(|(_, r)| rich_left(r, left)),
+                        Block::Code { .. } | Block::Rule => {}
+                    }
+                }
+            }
+            walk_blocks(&blocks, &mut left);
+            let tags_in_src = src.matches("<br").count()
+                + src.matches("<p ").count()
+                + src.matches("<details").count();
+            eprintln!(
+                "MDHTML {} 元のタグ(br・p・details)={} 残ったタグ={:?}",
+                f.display(),
+                tags_in_src,
+                left
+            );
+            total += left.len();
+        }
+        eprintln!("MDHTML 合計 {} ファイル・残ったタグ {}", files.len(), total);
+        assert_eq!(total, 0);
     }
 }
