@@ -40,6 +40,8 @@ Main session・Epic Agent・MCP の gateway を、macOS の seatbelt（`sandbox-
 | Keeper Commander の設定（`~/Library/Application Support/.keeper/`） | `file-read*`・`file-write*` | persistent login のトークンで鍵を取り出せる |
 | 生のディスクのデバイス（`/dev/r?disk[0-9]…`） | `file-read*`・`file-write*` | マウントしたイメージの復号されたブロックを読める |
 | DiskArbitration | `mach-lookup` の `com.apple.DiskArbitration.diskarbitrationd` | `diskutil unmount` で外す妨害 |
+| ボリュームを外すこと（段 2・Epic #286） | `file-unmount` | 自分の workspace も。`hdiutil detach` はボリュームだけを外し、復号されたデバイスを残しうる |
+| 自分のアカウントの暗号化イメージ・状態・頼み（段 2） | `workspace.sparsebundle/` は `file-read*`・`file-write*`、`workspace.json`・`workspace.request` は `file-write*` | イメージを壊す・写す、Agent からマウントを頼むこと（[ccc2-workspace.md](ccc2-workspace.md) 6 章） |
 | 自分のアカウントの実行基盤の socket（`rt/`） | `network-outbound` | sandbox の外で新しい端末を起こせる |
 | `open`・`osascript`・`launchctl`・`crontab`・`at` | `process-exec` | sandbox の外で動くものに頼む道具 |
 | LaunchServices で開く | `lsopen` | `/usr/bin/open` を使わず API を直接呼ぶもの |

@@ -5,7 +5,7 @@
 情報レベル A・S のアカウントの workspace は暗号化し、B は暗号化しない（置き場所・口・許可の持ち方は同じ）。
 
 この文書は設計の案。試作の結果は [ccc2-secure-workspace-poc.md](ccc2-secure-workspace-poc.md)。
-本実装は、人間が試作の結果を見てから決める。
+段 1（sandbox）は [ccc2-sandbox.md](ccc2-sandbox.md)、段 2（作成・マウント・keeper shell・自動で外す）は [ccc2-workspace.md](ccc2-workspace.md) で本実装した。
 
 ## 1. 目的と、人間と決めた方向
 
@@ -122,6 +122,8 @@ trait KeySource {
   時間の間の盗難は守れない。どちらにするかは人間が決める（9 章）
 - (b) のとき、ログアウトまでの時間が過ぎた後に SSO のログインがやり直しになるか（persistent login のトークンだけで開き直さないか）は確かめていない
 - セッションが無ければ、ccc2 は「Keeper にログインしてください」と画面に出し、マウントしない（Agent には workspace が無いと伝わる）
+- 段 2 で (a) を本実装した（[ccc2-workspace.md](ccc2-workspace.md) 3 章）。ログアウトまでの時間は「操作しない時間」で数える
+  （Commander のソースで確かめた。同 7 章）。ccc2 がロック・スリープ・終了で keeper shell を終えるので、勧める値は 12 時間（会社の上限）
 
 ### 4.4 AWS KMS（差し替えの例）
 
@@ -221,7 +223,7 @@ ccc2 workspace open                           Finder で開く
 | 段 | 内容 | 大きさ |
 |---|---|---|
 | 1（済み。#285） | seatbelt を Main・Epic Agent の起動に入れる（profile の生成・`wrap`・gateway の MCP サーバー・claude daemon の確かめ）。抜け道（open・Apple Events・launchd）を詰める。ccc2-mcp・gateway・plugin がほかのアカウントのディレクトリを読まないことを確かめる。`docs/ccc2-security.md` に追記（EDR に見える振る舞いが増える） | Epic 1〜2 |
-| 2 | workspace の作成・マウント・外す（B は普通のディレクトリ）。`KeySource` と Keeper（ccc2 の端末で持つ `keeper shell`）。自動で外す | Epic 1〜2 |
+| 2（済み。#286） | workspace の作成・マウント・外す（B は普通のディレクトリ）。`KeySource` と Keeper（ccc2 の端末で持つ `keeper shell`）。自動で外す。最低限の `ccc2 workspace status/mount/umount`。[ccc2-workspace.md](ccc2-workspace.md) | Epic 1〜2 |
 | 3 | `ccc2 workspace` のコマンドと、Agent への渡し方（`--add-dir`・環境変数・指示） | Epic 1 |
 | 4 | Explorer の口（根・マウントのボタン・出し入れ）と、git に入れないための確かめ | Epic 1 |
 | 5 | （必要なら）レベルの違うアカウントの間の案 2・KMS | Epic 1 |

@@ -120,6 +120,20 @@ EDR に見える振る舞いが増える:
   書いて、人間が後で動かすものは止めない。上に無い XPC の口は網羅していない。囲む前から動く claude daemon に会話が移ると外で続く。
   root の権限を持つ攻撃者は対象外。seatbelt は Apple が非推奨としている
 
+### 1.7 アカウントの workspace（設定で入れたアカウントだけ・Epic #286）
+
+config.json のアカウントに `workspace` を書いたアカウントに、作業の場所 `~/.ccc2/accounts/<ID>/workspace/` を作る（詳しくは `docs/ccc2-workspace.md`）。
+
+- レベル A・S: ccc2 が `/usr/bin/hdiutil`（create・attach・detach・info）で AES-256 の暗号化ディスクイメージを作り、マウントする。
+  鍵は標準入力で渡し、コマンドラインに出さない。使っているプロセスを調べるのに `/usr/sbin/lsof` を動かす（マウントしている間、30 秒ごと）
+- 鍵は Keeper Commander から取り出す。ccc2 の実行基盤の端末で `keeper shell` を起こし（sandbox の外）、人間がそこで SSO のログインをする。
+  ccc2 はその端末に `get <UID> --format password` を打ち込み、画面から鍵を読む。レコードは Commander の乱数（`$GEN`）で作らせる
+- 画面のロック・スリープ・ccc2 の終了で keeper shell を終える（ロックは CoreGraphics の `CGSessionCopyCurrentDictionary` を 2 秒ごとに見る）
+- sandbox（1.6）の profile に、自分のアカウントの暗号化イメージ・状態のファイルへの書き込みと、ボリュームを外すこと（`file-unmount`）の禁止を足した
+
+EDR に見える振る舞いが増える: `hdiutil` によるディスクイメージの作成・マウント（Finder のサイドバー・Spotlight には出さない `-nobrowse`）、
+`lsof` の定期的な起動、`keeper` の起動（Keeper のサーバーとの通信は Commander が行う）。
+
 ## 2. 検知された振る舞いと原因
 
 （調査は 2026-11 のバージョンのソースで行った）

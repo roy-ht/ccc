@@ -45,6 +45,7 @@
 | `auth` | 認証の扱い（`auto` / `login` / `external`） |
 | `login_args` | `claude auth login` に足す引数（例: `["--sso"]`） |
 | `sandbox` | Main session・Epic Agent・MCP の gateway を seatbelt で囲むか（`true` / `false`。書かなければ全体の `sandbox` に従う）（[ccc2-sandbox.md](ccc2-sandbox.md)） |
+| `workspace` | アカウントの workspace（`~/.ccc2/accounts/<ID>/workspace/`）を作る。A・S は暗号化イメージで、鍵は Keeper の keeper shell から取り出す。B は普通のディレクトリ。`ccc2 workspace status / mount / umount` で開く・閉じる。30 分使われなければ自動で外す（[ccc2-workspace.md](ccc2-workspace.md)） |
 
 アカウントに属さない、ccc2 全体の項目:
 
