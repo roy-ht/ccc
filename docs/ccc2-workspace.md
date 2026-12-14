@@ -114,7 +114,7 @@ ccc2 workspace umount [--account <ID>] [--force]
 | 実物の hdiutil（`cargo test -p ccc2 account_ws -- --ignored`） | 作る→書く→使用中（`sleep` の作業ディレクトリ）は外さず名前を示す→Agent 作業中は外さない→31 分前の最後の使用で自動で外れる→デバイスが残らない→外した後は書けない→違う鍵は失敗→取り出し直して中身が戻る→状態のファイルに鍵が無い |
 | `scripts/workspace-check/check.py`（架空のアカウント hi=A・lo=B） | 41/41。6 章 |
 | 偽の keeper で画面の流れ（`.shared/e286/smoke.sh`） | ログイン待ちの欄が出る→`login` を打つ→レコードを作って鍵を取り出し、イメージを作ってマウント→ccc2 の終了で keeper shell を終えて外す。鍵の文字は画像・ログ・ファイルに無い |
-| 本物の Keeper（人間の SSO のログイン） | 7 章 |
+| 本物の Keeper（人間の SSO のログイン。12-14） | 想定どおり。SSO のログイン→$GEN でレコードを作る→鍵の取り出し→マウント→status→umount→ログインなしで再マウント。⌘Q で keeper shell が終わって外れ、起動し直した後はログインを求められた。画面のロックでも keeper shell が終わって外れた |
 
 ## 6. sandbox との関係
 
@@ -152,4 +152,4 @@ Keeper Commander 18.1.12 のソース（`cli.py`・`ttk.py`・`loginv3.py`）で
 「画面のロック・スリープ・ccc2 の起動し直しのたび」になる。30 分のままだと、30 分以上マウントしなかった後のマウントのたびに SSO のログインが要る。
 画面のロックを外したまま席を離れる間は、時間に関わらずマウント中の workspace も守れない（設計 2.2）ので、長くしても失うものは小さい。
 
-本物の Keeper（人間の SSO のログイン）での確かめは、手順 `.shared/e286/keeper-e2e.md` で人間に頼んだ（結果は Epic #286 の報告）。
+この値にするかは人間が決める（Epic #286 の時点では未定。今の設定は 30 分）。
