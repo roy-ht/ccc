@@ -214,7 +214,9 @@ function App({ initial, config }) {
       // Agent の差分を当てる。人間が選んでいる・編集している要素と、ccc2 が基にした版から変わった要素は触らない
       applyRemote(reqId, payload) {
         const st = api.getAppState();
-        const busy = new Set(Object.keys(st.selectedElementIds ?? {}));
+        // 「選んで頼む」で送った要素（allow）は、選んだままでも触ってよい。文字の編集中・描いている途中は守る
+        const allow = new Set(payload.allow ?? []);
+        const busy = new Set(Object.keys(st.selectedElementIds ?? {}).filter((id) => !allow.has(id)));
         if (st.editingTextElement) busy.add(st.editingTextElement.id);
         if (st.newElement) busy.add(st.newElement.id);
         const cur = api.getSceneElementsIncludingDeleted();

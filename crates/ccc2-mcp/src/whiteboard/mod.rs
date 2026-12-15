@@ -54,7 +54,7 @@ pub fn list(role: &Role) -> Vec<Value> {
         ),
         tool(
             "board_apply",
-            "ホワイトボードに差分の操作を当てる（ファイルが無ければ作る）。窓が開いていれば画面にその場で入り（人間は ⌘Z で取り消せる・変わった所が光る）、閉じていればファイルに書く。人間が選んでいる・編集している要素と、version を付けて今の版と違う要素には触らない（当てなかった操作として返る）。座標は道具が計算するので、place・arrange・align の相対の指示を使う。\n\
+            "ホワイトボードに差分の操作を当てる（ファイルが無ければ作る）。窓が開いていれば画面にその場で入り（人間は ⌘Z で取り消せる・変わった所が光る）、閉じていればファイルに書く。人間が選んでいる・編集している要素（「選んで頼む」で送った要素は、文字の編集中でなければ触れる）と、version を付けて今の版と違う要素には触らない（当てなかった操作として返る）。座標は道具が計算するので、place・arrange・align の相対の指示を使う。\n\
 op の形:\n\
 - add: type（rectangle・ellipse・diamond・text・sticky・frame・arrow・line）, text, ref（後の操作で使う名前）, place {right_of|left_of|below|above: id か ref, gap（既定 40）, align: start|center|end}, x・y・w・h（任意）, inside（フレーム）, color（線・文字）, fill（塗り）, font_size。arrow・line は from・to（id か ref）。frame は contains（囲む要素。大きさは中身に合わせる）\n\
 - update: id, version（任意）, text, color, fill, fill_style, stroke_width, stroke_style, font_size, w・h, link\n\

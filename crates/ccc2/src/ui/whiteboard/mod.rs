@@ -48,7 +48,14 @@ struct Board {
     opener: Opener,
     /// 画面から届いた最後の中身（serializeAsJSON の文）
     scene: Option<String>,
+    /// Agent が触らない要素（人間が選んでいる・編集している。ただし「選んで頼む」で送った要素は、選びを変えるまで外す）
     busy: Vec<String>,
+    /// 人間が選んでいる要素（並べ替え済み）
+    selected: Vec<String>,
+    /// 文字を編集中・描いている途中の要素
+    editing: Option<String>,
+    /// 「選んで頼む」で送ったときに選んでいた要素（並べ替え済み）。依頼の対象なので、文字の編集中でなければ Agent が触ってよい
+    asked: Vec<String>,
     dirty: bool,
     changed_at: Instant,
     announced_at: Option<Instant>,
@@ -159,6 +166,9 @@ fn open_new(path: PathBuf, opener: Opener, cx: &mut App) -> Result<(), String> {
                 opener,
                 scene: None,
                 busy: Vec::new(),
+                selected: Vec::new(),
+                editing: None,
+                asked: Vec::new(),
                 dirty: false,
                 changed_at: Instant::now(),
                 announced_at: None,
@@ -317,18 +327,21 @@ fn on_message(t: u64, v: Value, cx: &mut App) {
         "scene" => {
             with_board(t, |b| {
                 let json = v["json"].as_str().unwrap_or("").to_string();
-                let mut busy: Vec<String> = v["selected"]
+                let mut selected: Vec<String> = v["selected"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|x| x.as_str().map(String::from))
                     .collect();
-                if let Some(e) = v["editing"].as_str() {
-                    busy.push(e.to_string());
+                selected.sort();
+                selected.dedup();
+                // 選びを変えたら、送った要素も守る対象に戻す
+                if b.asked != selected {
+                    b.asked.clear();
                 }
-                busy.sort();
-                busy.dedup();
-                b.busy = busy;
+                b.selected = selected;
+                b.editing = v["editing"].as_str().map(String::from);
+                b.busy = busy_of(&b.selected, b.editing.as_deref(), &b.asked);
                 if b.scene.as_deref() != Some(json.as_str()) {
                     // 最初に届いたもの（読み込んだまま）は保存しない
                     let first = b.scene.is_none();
@@ -354,7 +367,12 @@ fn on_message(t: u64, v: Value, cx: &mut App) {
             }
         }
         "ask" => {
-            let msg = with_board(t, |b| (b.opener.clone(), b.rel.clone(), b.path.clone()));
+            let msg = with_board(t, |b| {
+                // 送った要素は依頼の対象なので、選んだままでも Agent が触れるようにする（文字の編集中は除く）
+                b.asked = b.selected.clone();
+                b.busy = busy_of(&b.selected, b.editing.as_deref(), &b.asked);
+                (b.opener.clone(), b.rel.clone(), b.path.clone())
+            });
             if let Some((opener, rel, path)) = msg {
                 let to_epic = v["dest"] == "epic";
                 let text = ask_text(&rel, &v["selection"], v["text"].as_str().unwrap_or(""));
@@ -517,10 +535,13 @@ fn handle_request(b: &mut Board, sp: &Spool, req: &Value) -> Option<String> {
                             since: Instant::now(),
                         },
                     );
+                    // 画面でも同じ決まりで守る（送った要素は、編集中でなければ触ってよい）
+                    let mut payload = a.payload();
+                    payload["allow"] = json!(b.asked);
                     Some(format!(
                         "window.ccc2.applyRemote({}, {})",
                         Value::String(js_id),
-                        a.payload()
+                        payload
                     ))
                 }
                 Err(e) => {
@@ -557,6 +578,19 @@ fn handle_request(b: &mut Board, sp: &Spool, req: &Value) -> Option<String> {
             None
         }
     }
+}
+
+/// Agent が触らない要素: 選んでいる要素（「選んで頼む」で送ったものを除く）と、編集中の要素（送ったものでも守る）。
+pub fn busy_of(selected: &[String], editing: Option<&str>, asked: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = selected
+        .iter()
+        .filter(|s| !asked.contains(s))
+        .cloned()
+        .chain(editing.map(String::from))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// 「選んで頼む」の文の見出し（役割の説明の「ホワイトボード」の項と同じ名前）。
@@ -743,6 +777,22 @@ mod tests {
             assert_eq!(d.title, "選んだ要素 2 件と、細かい項目");
         }
         assert!(ask_display("ふつうの文").is_none());
+    }
+
+    #[test]
+    fn asked_elements_are_not_busy_unless_being_edited() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // ふだんは、選んでいる要素と編集中の要素を守る
+        assert_eq!(
+            busy_of(&s(&["a", "b"]), Some("c"), &[]),
+            s(&["a", "b", "c"])
+        );
+        // 選んだまま送った要素は守らない（依頼の対象）
+        assert!(busy_of(&s(&["a", "b"]), None, &s(&["a", "b"])).is_empty());
+        // 送った要素でも、文字を編集中なら守る
+        assert_eq!(busy_of(&s(&["a"]), Some("a"), &s(&["a"])), s(&["a"]));
+        // 送った後に別の要素を足して選べば、足した要素は守る（送った要素の印は scene の処理で外れる）
+        assert_eq!(busy_of(&s(&["a", "x"]), None, &s(&["a"])), s(&["x"]));
     }
 
     #[test]
