@@ -56,8 +56,8 @@ pub fn list(role: &Role) -> Vec<Value> {
             "board_apply",
             "ホワイトボードに差分の操作を当てる（ファイルが無ければ作る）。窓が開いていれば画面にその場で入り（人間は ⌘Z で取り消せる・変わった所が光る）、閉じていればファイルに書く。人間が選んでいる要素も触れる（どれを直すかは依頼の文と選びから決める）。人間が文字を編集中・描いている途中の要素と、version を付けて今の版と違う要素には触らない（当てなかった操作として返る）。座標は道具が計算するので、place・arrange・align の相対の指示を使う。\n\
 op の形:\n\
-- add: type（rectangle・ellipse・diamond・text・sticky・frame・arrow・line）, text, ref（後の操作で使う名前）, place {right_of|left_of|below|above: id か ref, gap（既定 40）, align: start|center|end}, x・y・w・h（任意）, inside（フレーム）, color（線・文字）, fill（塗り）, font_size。arrow・line は from・to（id か ref）。frame は contains（囲む要素。大きさは中身に合わせる）\n\
-- update: id, version（任意）, text, color, fill, fill_style, stroke_width, stroke_style, font_size, w・h, link\n\
+- add: type（rectangle・ellipse・diamond・text・sticky・frame・arrow・line）, text, ref（後の操作で使う名前）, place {right_of|left_of|below|above: id か ref, gap（既定 40）, align: start|center|end}, x・y・w・h（任意）, inside（フレーム）, color（線の色。文字の要素ならその文字の色）, fill（塗りの色）, text_color（中の文字の色）, font_size。arrow・line は from・to（id か ref）。frame は contains（囲む要素。大きさは中身に合わせる）\n\
+- update: id, version（任意）, text, color, fill, text_color, fill_style, stroke_width, stroke_style, font_size, w・h, link。色は color（線）・fill（塗り）・text_color（囲みや矢印の中の文字）がそれぞれ独立で、渡したものだけが変わる\n\
 - move: id か ids, version（任意）, dx・dy か x・y か place\n\
 - delete: id か ids, version（任意）\n\
 - align: ids, edge（left・right・center・top・bottom・middle）\n\

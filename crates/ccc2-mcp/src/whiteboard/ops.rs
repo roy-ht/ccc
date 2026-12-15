@@ -339,6 +339,7 @@ impl Ctx<'_> {
         if kind != "text" && !text.is_empty() {
             self.set_label(&id, text, fs)?;
         }
+        self.text_color(&id, op);
         Ok(())
     }
 
@@ -473,6 +474,23 @@ impl Ctx<'_> {
             .map(|t| s(t, "id").to_string())
     }
 
+    /// 文字の色（op の text_color）。囲み・矢印なら中の文字に、文字の要素ならその文字に当てる。
+    /// 線（color）・塗り（fill）とは連動させない。
+    fn text_color(&mut self, id: &str, op: &Value) {
+        let Some(c) = op["text_color"].as_str() else {
+            return;
+        };
+        let target = if s(self.el(id), "type") == "text" {
+            Some(id.to_string())
+        } else {
+            self.bound_text_id(id)
+        };
+        if let Some(tid) = target {
+            self.touch(&tid);
+            self.el_mut(&tid)["strokeColor"] = json!(c);
+        }
+    }
+
     /// 囲み・矢印に文字を入れる（あれば書き換える）。
     fn set_label(&mut self, id: &str, text: &str, fs: f64) -> R<()> {
         if let Some(t) = self.bound_text_id(id) {
@@ -587,11 +605,7 @@ impl Ctx<'_> {
                 el["height"] = json!(h);
             }
         }
-        // 文字の色は中の文字にも当てる
-        if let (Some(c), Some(tid)) = (op["color"].as_str(), self.bound_text_id(&id)) {
-            self.touch(&tid);
-            self.el_mut(&tid)["strokeColor"] = json!(c);
-        }
+        self.text_color(&id, op);
         self.center_label(&id);
         self.reroute_attached(&[id]);
         Ok(())

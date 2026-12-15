@@ -436,3 +436,55 @@ fn selected_elements_can_be_changed_only_editing_ones_are_protected() {
     assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
     assert!(r.skipped[0].contains("編集"), "{:?}", r.skipped);
 }
+
+#[test]
+fn line_fill_and_text_colors_change_independently() {
+    let a = build(json!([
+        {"op": "add", "type": "rectangle", "ref": "a", "text": "価格", "x": 0, "y": 0},
+        {"op": "add", "type": "text", "ref": "t", "text": "メモ", "x": 0, "y": 200},
+    ]));
+    let (ia, it) = (id_of(&a, "a"), id_of(&a, "t"));
+    let label = |sc: &Scene| sc.bound_text(sc.get(&ia).unwrap()).unwrap().clone();
+    let colors = |sc: &Scene| {
+        let r = sc.get(&ia).unwrap();
+        (
+            s(r, "strokeColor").to_string(),
+            s(r, "backgroundColor").to_string(),
+            s(&label(sc), "strokeColor").to_string(),
+        )
+    };
+    let step = |sc: &Scene, op: Value| apply(sc, &[op], &none()).unwrap().scene;
+    let (line0, fill0, text0) = colors(&a.scene);
+
+    // color だけ → 線だけ
+    let sc = step(
+        &a.scene,
+        json!({"op": "update", "id": ia, "color": "#e03131"}),
+    );
+    assert_eq!(colors(&sc), ("#e03131".into(), fill0, text0.clone()));
+    // fill だけ → 塗りだけ
+    let sc = step(&sc, json!({"op": "update", "id": ia, "fill": "#a5d8ff"}));
+    assert_eq!(colors(&sc), ("#e03131".into(), "#a5d8ff".into(), text0));
+    // text_color だけ → 中の文字だけ
+    let sc = step(
+        &sc,
+        json!({"op": "update", "id": ia, "text_color": "#1971c2"}),
+    );
+    assert_eq!(
+        colors(&sc),
+        ("#e03131".into(), "#a5d8ff".into(), "#1971c2".into())
+    );
+    assert_ne!(line0, "#e03131");
+    // 文字の要素は color でその文字の色が変わる
+    let sc = step(&sc, json!({"op": "update", "id": it, "color": "#2f9e44"}));
+    assert_eq!(s(sc.get(&it).unwrap(), "strokeColor"), "#2f9e44");
+    // add でも分けて指定できる
+    let b = build(json!([
+        {"op": "add", "type": "ellipse", "ref": "b", "text": "性能", "color": "#e03131", "fill": "#ffec99", "text_color": "#1971c2"},
+    ]));
+    let ib = id_of(&b, "b");
+    let eb = b.scene.get(&ib).unwrap();
+    assert_eq!(s(eb, "strokeColor"), "#e03131");
+    assert_eq!(s(eb, "backgroundColor"), "#ffec99");
+    assert_eq!(s(b.scene.bound_text(eb).unwrap(), "strokeColor"), "#1971c2");
+}
