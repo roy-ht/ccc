@@ -20,6 +20,7 @@ pub mod pr_review;
 pub mod shared;
 mod skills;
 mod tools;
+pub mod whiteboard;
 
 use ccc2_board::Board;
 use serde_json::{Value, json};
@@ -81,6 +82,7 @@ impl Server {
                     t.extend(chat_search::list());
                 }
                 t.extend(github::list(&self.board, &self.role));
+                t.extend(whiteboard::list(&self.role));
                 if self.peers().is_some() {
                     t.extend(peers::list());
                     t.extend(plugins::list());
@@ -117,6 +119,11 @@ impl Server {
                         .flatten()
                     })
                     .or_else(|| github::call(&self.board, &self.role, name, &args))
+                    .or_else(|| {
+                        // 窓との受け渡しは、Task Board と同じアカウントのディレクトリで行う
+                        let account = self.chat_db.as_deref().and_then(|p| p.parent());
+                        whiteboard::call(&self.board, &self.role, account, name, &args)
+                    })
                     .or_else(|| {
                         self.peers()
                             .and_then(|p| peers::call(&self.board, p, name, &args))
