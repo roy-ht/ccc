@@ -99,6 +99,7 @@ selected:
 
 - `from` は Explorer の根（Project・worktree）からの相対パス。`description` の 2 行目からは字下げする。選んでいなければ `selected: （なし）`
 - 受け取ったら board_* で扱うこと・窓が開いていれば変更がその場で入ることは、毎回の文には書かず、役割の説明（Main session・Epic Agent）の「Whiteboards」の項に書く
+- ccc2 の会話の欄（Main session・Epic Agent）では、見出しの行・`from`・`description` だけを見せ、残り（`window`・`selected` など）は閉じた折りたたみ（「選んだ要素 n 件と、細かい項目」）にする。開けば残りが見える。短くするのは表示だけで、Agent への入力・会話の記録・chat_search は全文のまま（`ui/whiteboard::ask_display`）
 
 - 送り先: Epic の worktree の中のボード（Epic の画面の Explorer から開いたもの）なら、その Epic Agent が既定。Main session も選べる
 - Main session へは、ボードのある Project の札（`[Project: X]`）を付けて送る（送信の猶予の間は取り消せる）
@@ -152,7 +153,7 @@ Main session・Epic Agent の両方が使う（`crates/ccc2-mcp/src/whiteboard/`
 1. Project の「Explorer」で、フォルダを右クリック →「ここに新しいホワイトボードを作る」。窓が開き、`whiteboard.excalidraw` ができる
 2. 四角・矢印・文字を描く。文字に日本語を入力する（変換の候補が出て、確定できる）。⌘C・⌘V で複製できる
 3. 窓の題に「（未保存）」が付き、1 秒ほどで消える（自動の保存）。⌘S で「保存しました」が出る。閉じて開き直すと残っている
-4. 要素を選んで右上の「選んで頼む」→ 指示を書いて送る。Main session（Epic の Explorer から開いたときは Epic Agent）に、選んだ要素と指示が届く
+4. 要素を選んで右上の「選んで頼む」→ 指示を書いて送る。Main session（Epic の Explorer から開いたときは Epic Agent）に、`[ホワイトボードの依頼]` の形（from・window・description・selected）で届く。会話の欄では from と description だけが見え、「選んだ要素 n 件と、細かい項目」を押すと残りが開く
 5. Agent に「このボードに〇〇を右に並べて」と頼む。窓にその場で入り、橙の枠で光る。⌘Z で取り消せる。選んでいる要素は Agent が触らない
 6. 薄い赤の付箋に指示を書いて対象に重ね、窓を閉じてから Agent に `board_read` で読ませる。指示と対象が出る
 7. 通信を止めていること: Wi-Fi を切っても開ける・字体（日本語の手書き）が出る

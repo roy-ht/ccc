@@ -600,6 +600,56 @@ pub fn ask_text(rel: &str, selection: &Value, text: &str) -> String {
     format!("{ASK_HEADER}\nfrom: {rel}\nwindow: open\ndescription: {desc}\n{sel}")
 }
 
+/// 会話の欄での「選んで頼む」の文の見せ方（表示だけ。Agent への入力・記録・検索は全文のまま）。
+pub struct AskDisplay {
+    /// いつも見せる部分（見出しの行・from・description）
+    pub shown: String,
+    /// 折りたたむ部分（window・selected など）
+    pub folded: String,
+    /// 折りたたんだときの 1 行
+    pub title: String,
+}
+
+/// `[ホワイトボードの依頼]` の文なら、見せる部分と折りたたむ部分に分ける（違えば None）。
+/// 項目の続きの行（字下げした行・`- ` の行）は、その項目に付ける。
+pub fn ask_display(text: &str) -> Option<AskDisplay> {
+    let lines: Vec<&str> = text.lines().collect();
+    let head = lines.iter().position(|l| l.contains(ASK_HEADER))?;
+    let mut shown: Vec<&str> = lines[..=head].to_vec();
+    let mut folded: Vec<&str> = Vec::new();
+    let mut show_current = true;
+    let mut selected = 0;
+    let mut in_selected = false;
+    for l in &lines[head + 1..] {
+        let cont = l.starts_with(' ') || l.starts_with('\t') || l.starts_with("- ");
+        if !cont {
+            let field = l.split(':').next().unwrap_or("").trim();
+            show_current = matches!(field, "from" | "description");
+            in_selected = field == "selected";
+        } else if in_selected && l.starts_with("- ") {
+            selected += 1;
+        }
+        if show_current {
+            shown.push(l);
+        } else {
+            folded.push(l);
+        }
+    }
+    if folded.is_empty() {
+        return None;
+    }
+    let title = if selected > 0 {
+        format!("選んだ要素 {selected} 件と、細かい項目")
+    } else {
+        "細かい項目".to_string()
+    };
+    Some(AskDisplay {
+        shown: shown.join("\n"),
+        folded: folded.join("\n"),
+        title,
+    })
+}
+
 /// アカウントのウィンドウを通して送る。
 fn send_ask(
     opener: &Opener,
@@ -665,6 +715,34 @@ mod tests {
             none.ends_with("description: 1 行目\n  2 行目\nselected: （なし）"),
             "{none}"
         );
+    }
+
+    #[test]
+    fn ask_display_shows_from_and_description_and_folds_the_rest() {
+        let t = ask_text(
+            "a/b.excalidraw",
+            &json!([
+                {"id": "e1", "type": "rectangle", "text": "A", "x": 0, "y": 0, "w": 1, "h": 1},
+                {"id": "e2", "type": "text", "text": "B", "x": 0, "y": 0, "w": 1, "h": 1},
+            ]),
+            "俳句を\n入れて",
+        );
+        // Main session へは札が付き、Epic Agent へは [ccc] の頭が付く
+        for prefix in ["", "[ccc] 人間からの指示: "] {
+            let d = ask_display(&format!("{prefix}{t}")).unwrap();
+            assert_eq!(
+                d.shown,
+                format!(
+                    "{prefix}[ホワイトボードの依頼]\nfrom: a/b.excalidraw\ndescription: 俳句を\n  入れて"
+                )
+            );
+            assert_eq!(
+                d.folded,
+                "window: open\nselected:\n- [e1] 四角 (0,0 1x1)「A」\n- [e2] 文字 (0,0 1x1)「B」"
+            );
+            assert_eq!(d.title, "選んだ要素 2 件と、細かい項目");
+        }
+        assert!(ask_display("ふつうの文").is_none());
     }
 
     #[test]

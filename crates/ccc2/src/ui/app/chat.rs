@@ -637,7 +637,9 @@ impl BoardApp {
                         | (self.chat_corr.corrects.contains_key(&m.id) as u64) << 2;
                     for part in 0..n {
                         let k = key + (part as i64).min(PARTS - 1);
-                        items.push((Item::HumanPart { idx, part }, k, open(k) | corr));
+                        // ホワイトボードの依頼の折りたたみ（鍵は board_fold_key）を開け閉めしたときも描き直す
+                        let board = open(board_fold_key(k)) << 3;
+                        items.push((Item::HumanPart { idx, part }, k, open(k) | corr | board));
                     }
                 }
                 ChatRole::Ccc if fold_ccc => items.push((Item::CccFold { idx }, key, open(key))),
@@ -648,7 +650,7 @@ impl BoardApp {
                         .map(|t| (t.project.clone(), t.epics.clone()));
                     items.push((Item::Reply { idx }, key, hash_of(&label)))
                 }
-                _ => items.push((Item::Bubble { idx }, key, 0)),
+                _ => items.push((Item::Bubble { idx }, key, open(board_fold_key(key)))),
             }
         }
         put_forms(&mut items, &mut tools, tools_key, None, prev_key);
@@ -837,7 +839,16 @@ impl BoardApp {
                 let shown = human_shown(&m.text);
                 match ccc2_board::split_reminders(&shown).into_iter().nth(*part) {
                     Some(Part::Text(t)) => {
-                        let b = bubble(sel, known, images.as_ref(), key, m.role, t, at, cx);
+                        let b = self.board_ask_or_bubble(
+                            sel,
+                            known,
+                            images.as_ref(),
+                            key,
+                            m.role,
+                            t,
+                            at,
+                            cx,
+                        );
                         self.corrected_mark(m.id, *part, b)
                     }
                     Some(Part::System(kind, t)) => {
@@ -882,7 +893,8 @@ impl BoardApp {
             Item::Bubble { idx } => match msg(*idx) {
                 Some(m) => {
                     let images = self.chat_images(&agent);
-                    bubble(
+                    // Epic Agent の会話では、人間からの指示は [ccc] の発言として並ぶ
+                    self.board_ask_or_bubble(
                         sel,
                         known,
                         images.as_ref(),
@@ -1068,6 +1080,44 @@ impl BoardApp {
             },
         };
         self.fold(sel, known, key, fold, text, at, cx)
+    }
+
+    /// 発言の吹き出し。ホワイトボードの「選んで頼む」の文なら、from と description だけを見せ、
+    /// 残り（window・selected など）は閉じた折りたたみにする（表示だけ。Agent への入力・記録・検索は全文のまま）。
+    #[allow(clippy::too_many_arguments)]
+    fn board_ask_or_bubble(
+        &self,
+        sel: &Selection,
+        known: &dyn Fn(Ref) -> bool,
+        images: Option<&ChatImages>,
+        key: i64,
+        role: ChatRole,
+        text: &str,
+        at: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(d) = crate::ui::whiteboard::ask_display(text) else {
+            return bubble(sel, known, images, key, role, text, at, cx);
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(bubble(sel, known, images, key, role, &d.shown, at, cx))
+            .child(self.fold(
+                sel,
+                known,
+                board_fold_key(key),
+                Fold {
+                    title: d.title,
+                    color: theme::dim(),
+                    body: FoldBody::Plain,
+                },
+                &d.folded,
+                None,
+                cx,
+            ))
+            .into_any_element()
     }
 
     /// 折りたたむ発言（「システム」・Task Board からの知らせ）。初めは閉じて見出しの 1 行だけを出し、押すと中身を開く。
@@ -1266,6 +1316,11 @@ impl BoardApp {
             _ => None,
         }
     }
+}
+
+/// ホワイトボードの依頼の折りたたみの鍵（人間の文の部分の鍵 `k` と重ならないよう負にする）。
+fn board_fold_key(k: i64) -> i64 {
+    -k - 1
 }
 
 /// 折りたたむ発言の見出しと中身の描き方。
