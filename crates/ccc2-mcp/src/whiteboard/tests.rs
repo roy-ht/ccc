@@ -96,6 +96,23 @@ fn summary_is_short_and_lists_instructions() {
         !only.contains("「価格の軸」 塗り") && only.contains("【指示】"),
         "{only}"
     );
+    // 窓が開いているとき: 「選んで頼む」で送った要素と、触れない要素を分けて出す
+    let busy: HashSet<String> = ["x9".to_string()].into();
+    let live = summary(
+        sc,
+        &ReadOpts {
+            asked: vec!["e1".into()],
+            ..Default::default()
+        },
+        Some(&busy),
+    );
+    assert!(
+        live.contains("「選んで頼む」で送った要素（選んだままでも board_apply で触れる。文字の編集中は除く）: e1"),
+        "{live}"
+    );
+    assert!(live.contains("board_apply では触れない）: x9"), "{live}");
+    let free = summary(sc, &ReadOpts::default(), Some(&HashSet::new()));
+    assert!(free.contains("board_apply で触れない要素はない"), "{free}");
 }
 
 #[test]
@@ -337,4 +354,45 @@ fn tools_work_for_worker_and_main() {
     .unwrap();
     assert!(r.is_err());
     assert!(call(&board, &worker, None, "my_epic", &json!({})).is_none());
+}
+
+#[test]
+fn payload_changes_version_nonce_of_every_touched_element_so_undo_sees_it() {
+    // Excalidraw の取り消しの履歴は versionNonce の違いで変化を見つける。足す・消すを含む 1 回の当てで、
+    // 変えた要素・消した要素のどれも versionNonce が変わっていること（⌘Z 1 回で戻せる）
+    let a = build(
+        json!([{"op": "add", "type": "rectangle", "ref": "a", "text": "四角", "x": 0, "y": 0}]),
+    );
+    let ia = id_of(&a, "a");
+    let before: std::collections::HashMap<String, Value> = a
+        .scene
+        .elements()
+        .iter()
+        .map(|e| (s(e, "id").to_string(), e.clone()))
+        .collect();
+    let r = apply(
+        &a.scene,
+        &[
+            json!({"op": "add", "type": "ellipse", "text": "楕円", "x": 0, "y": 0}),
+            json!({"op": "delete", "id": ia}),
+        ],
+        &none(),
+    )
+    .unwrap();
+    let p = r.payload();
+    let removed = p["removed"].as_array().unwrap();
+    // 四角と、中の文字の 2 件
+    assert_eq!(removed.len(), 2, "{p}");
+    for e in removed {
+        let old = &before[s(e, "id")];
+        assert_eq!(e["isDeleted"], true);
+        assert_ne!(e["versionNonce"], old["versionNonce"]);
+        assert!(i(e, "version") > i(old, "version"));
+    }
+    assert_eq!(p["delete"].as_array().unwrap().len(), 2);
+    for e in p["upsert"].as_array().unwrap() {
+        if let Some(old) = before.get(s(e, "id")) {
+            assert_ne!(e["versionNonce"], old["versionNonce"]);
+        }
+    }
 }

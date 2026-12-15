@@ -108,6 +108,8 @@ fn dev_command(line: &str, cx: &mut App) {
                 }
             }
         }
+        // wb-eval <JS>: 開いているホワイトボードの窓で JS を走らせる（取り消しなどの確かめ用）
+        "wb-eval" => ui::whiteboard::eval_all(rest),
         // xp <命令>: 開いている Explorer の窓への命令（ui/explorer/mod.rs の dev_command）
         "xp" => {
             for h in cx.windows() {

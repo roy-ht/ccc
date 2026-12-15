@@ -20,6 +20,8 @@ pub struct ReadOpts {
     pub instructions_only: bool,
     /// 文の最大の文字数（長い文は切る）
     pub max_text: usize,
+    /// 窓で「選んで頼む」で送った要素（選んだままでも board_apply で触れる）
+    pub asked: Vec<String>,
 }
 
 /// 指示の印（付箋・フレーム）と、その対象。
@@ -238,8 +240,14 @@ pub fn summary(scene: &Scene, opts: &ReadOpts, busy: Option<&HashSet<String>>) -
         scene.revision()
     );
     if let Some(b) = busy {
+        if !opts.asked.is_empty() {
+            out += &format!(
+                "窓: 開いている。「選んで頼む」で送った要素（選んだままでも board_apply で触れる。文字の編集中は除く）: {}\n",
+                opts.asked.join(", ")
+            );
+        }
         if b.is_empty() {
-            out += "窓: 開いている（人間は何も選んでいない）\n";
+            out += "窓: 開いている（board_apply で触れない要素はない）\n";
         } else {
             let mut v: Vec<&String> = b.iter().collect();
             v.sort();

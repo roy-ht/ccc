@@ -171,7 +171,9 @@ fn board_read(
         frame: opt_str(args, "frame").map(String::from),
         instructions_only: args["instructions_only"].as_bool().unwrap_or(false),
         max_text: 0,
+        asked: Vec::new(),
     };
+    let mut opts = opts;
     let (scene, busy) = match live {
         Some((sp, p)) => {
             let ans = sp.request(path, json!({"kind": "read"}), WAIT)?;
@@ -184,6 +186,12 @@ fn board_read(
                         .collect()
                 })
                 .unwrap_or_else(|| busy_set(&p));
+            opts.asked = ans["asked"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect();
             (scene, Some(busy))
         }
         None => {

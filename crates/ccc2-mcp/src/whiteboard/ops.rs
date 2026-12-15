@@ -28,8 +28,20 @@ pub struct Applied {
 
 impl Applied {
     /// 窓（JS）に渡す形。
+    /// `removed` は消した要素の最後の形（isDeleted・版・versionNonce を変えたもの）。Excalidraw の取り消しの履歴は
+    /// versionNonce の違いで変化を見つけるので、画面はこれをそのまま当てる（足す・消すを 1 回の ⌘Z で戻せるように）。
     pub fn payload(&self) -> Value {
-        json!({"upsert": self.upsert, "delete": self.deleted, "base": self.base})
+        let removed: Vec<&Value> = self
+            .deleted
+            .iter()
+            .filter_map(|id| {
+                self.scene
+                    .elements()
+                    .iter()
+                    .find(|e| e["id"] == id.as_str())
+            })
+            .collect();
+        json!({"upsert": self.upsert, "delete": self.deleted, "removed": removed, "base": self.base})
     }
 
     /// 道具の返す文。

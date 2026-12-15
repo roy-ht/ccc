@@ -182,6 +182,14 @@ fn open_new(path: PathBuf, opener: Opener, cx: &mut App) -> Result<(), String> {
     Ok(())
 }
 
+/// 開発の確かめ用: 開いているすべての窓で JS を走らせる（dev.rs の `wb-eval`）。
+pub fn eval_all(js: &str) {
+    let tokens: Vec<u64> = BOARDS.with(|b| b.borrow().keys().copied().collect());
+    for t in tokens {
+        eval(t, js);
+    }
+}
+
 fn title(rel: &str, dirty: bool) -> String {
     format!(
         "ホワイトボード — {rel}{}",
@@ -505,7 +513,7 @@ fn handle_request(b: &mut Board, sp: &Spool, req: &Value) -> Option<String> {
         .unwrap_or_default();
     match req["kind"].as_str().unwrap_or("") {
         "read" => {
-            answer(json!({"ok": true, "scene": current, "busy": b.busy}));
+            answer(json!({"ok": true, "scene": current, "busy": b.busy, "asked": b.asked}));
             None
         }
         "apply" if b.ready => {

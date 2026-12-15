@@ -26,6 +26,9 @@ const post = (msg) => {
   }
 };
 
+// Excalidraw の要素の versionNonce（31 bit の整数）
+const newNonce = () => Math.floor(Math.random() * 2 ** 31);
+
 // 画面の中身を送る間隔（ミリ秒）。ccc2 はこれを自動の保存と Agent の差分の基にする
 const SCENE_INTERVAL = 300;
 
@@ -232,9 +235,15 @@ function App({ initial, config }) {
             skipped.push(el.id);
             continue;
           }
-          next.set(el.id, { ...el, version: Math.max(el.version ?? 1, (now?.version ?? 0) + 1) });
+          // ccc2 は版と versionNonce を変えて渡す。念のため、今のものと同じ versionNonce なら変える（履歴に入れるため）
+          next.set(el.id, {
+            ...el,
+            version: Math.max(el.version ?? 1, (now?.version ?? 0) + 1),
+            versionNonce: now && now.versionNonce === el.versionNonce ? newNonce() : el.versionNonce,
+          });
           touched.push(el.id);
         }
+        const removed = new Map((payload.removed ?? []).map((e) => [e.id, e]));
         for (const id of payload.delete ?? []) {
           const now = byId.get(id);
           if (!now) continue;
@@ -242,7 +251,16 @@ function App({ initial, config }) {
             skipped.push(id);
             continue;
           }
-          next.set(id, { ...now, isDeleted: true, version: now.version + 1, updated: Date.now() });
+          // versionNonce も変える（Excalidraw の取り消しの履歴は versionNonce の違いで変化を見つけるので、
+          // 変えないと消したことが履歴に入らず、⌘Z で戻らない）
+          const r = removed.get(id);
+          next.set(id, {
+            ...now,
+            isDeleted: true,
+            version: Math.max(now.version + 1, r?.version ?? 0),
+            versionNonce: r && r.versionNonce !== now.versionNonce ? r.versionNonce : newNonce(),
+            updated: Date.now(),
+          });
         }
         // 元の並び（重なりの順）を保ち、新しいものは後ろに足す
         const order = cur.map((e) => e.id);
