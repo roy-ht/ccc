@@ -96,23 +96,34 @@ fn summary_is_short_and_lists_instructions() {
         !only.contains("「価格の軸」 塗り") && only.contains("【指示】"),
         "{only}"
     );
-    // 窓が開いているとき: 「選んで頼む」で送った要素と、触れない要素を分けて出す
-    let busy: HashSet<String> = ["x9".to_string()].into();
+    // 窓が開いているとき: 人間が今選んでいる要素（消えた要素・選んだ囲みの中の文字は出さない）と、
+    // 文字の編集中・描いている途中の要素（board_apply で触れない）を分けて出す
+    let it = id_of(&a, "t");
+    let label = s(sc.bound_text(sc.get(&it).unwrap()).unwrap(), "id").to_string();
+    let ix = id_of(&a, "x");
+    let busy: HashSet<String> = [ix.clone(), "gone".to_string()].into();
     let live = summary(
         sc,
         &ReadOpts {
-            asked: vec!["e1".into()],
+            selected: vec![it.clone(), label, "gone".into()],
             ..Default::default()
         },
         Some(&busy),
     );
     assert!(
-        live.contains("「選んで頼む」で送った要素（選んだままでも board_apply で触れる。文字の編集中は除く）: e1"),
+        live.contains(&format!("人間が今選んでいる要素: {it}\n")),
         "{live}"
     );
-    assert!(live.contains("board_apply では触れない）: x9"), "{live}");
+    assert!(
+        live.contains(&format!(
+            "描いている途中の要素（board_apply では触れない）: {ix}\n"
+        )),
+        "{live}"
+    );
+    assert!(!live.contains("gone"), "{live}");
     let free = summary(sc, &ReadOpts::default(), Some(&HashSet::new()));
-    assert!(free.contains("board_apply で触れない要素はない"), "{free}");
+    assert!(free.contains("人間が今選んでいる要素: なし"), "{free}");
+    assert!(!free.contains("触れない"), "{free}");
 }
 
 #[test]
@@ -136,7 +147,7 @@ fn version_mismatch_and_busy_elements_are_skipped() {
     .unwrap();
     assert_eq!(r.skipped.len(), 2, "{:?}", r.skipped);
     assert!(r.skipped[0].contains("版"), "{:?}", r.skipped);
-    assert!(r.skipped[1].contains("人間が選んで"), "{:?}", r.skipped);
+    assert!(r.skipped[1].contains("編集中"), "{:?}", r.skipped);
     let ea = r.scene.get(&ia).unwrap();
     assert_eq!(s(ea, "backgroundColor"), "#00ff00");
     assert_eq!(r.base.get(&ia), Some(&va));
@@ -256,9 +267,10 @@ fn live_spool_round_trip() {
     std::fs::write(&board, Scene::empty().to_text()).unwrap();
     let sp = live::Spool::new(tmp.path());
     assert!(sp.presence(&board).is_none());
-    sp.announce(&board, &["e1".into()]).unwrap();
+    sp.announce(&board, &["e1".into()], &["t1".into()]).unwrap();
     let p = sp.presence(&board).unwrap();
     assert_eq!(p.selected, vec!["e1".to_string()]);
+    assert_eq!(p.busy, vec!["t1".to_string()]);
     // 窓の役を別の thread で
     let b2 = board.clone();
     let dir = tmp.path().to_path_buf();
@@ -395,4 +407,32 @@ fn payload_changes_version_nonce_of_every_touched_element_so_undo_sees_it() {
             assert_ne!(e["versionNonce"], old["versionNonce"]);
         }
     }
+}
+
+#[test]
+fn selected_elements_can_be_changed_only_editing_ones_are_protected() {
+    // 窓は、人間が選んでいるだけの要素は busy に入れない（文字の編集中・描いている途中だけを入れる）。
+    // ops は busy に無い要素なら、選んでいても当てる
+    let a =
+        build(json!([{"op": "add", "type": "rectangle", "ref": "a", "text": "A", "x": 0, "y": 0}]));
+    let ia = id_of(&a, "a");
+    let r = apply(
+        &a.scene,
+        &[json!({"op": "update", "id": ia, "text": "B"})],
+        &none(),
+    )
+    .unwrap();
+    assert!(r.skipped.is_empty());
+    assert_eq!(r.scene.text_of(r.scene.get(&ia).unwrap()), "B");
+    let label = s(a.scene.bound_text(a.scene.get(&ia).unwrap()).unwrap(), "id").to_string();
+    // 中の文字を編集中なら、文字の変更は当てない
+    let busy: HashSet<String> = [label].into();
+    let r = apply(
+        &a.scene,
+        &[json!({"op": "update", "id": ia, "text": "C"})],
+        &busy,
+    )
+    .unwrap();
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+    assert!(r.skipped[0].contains("編集"), "{:?}", r.skipped);
 }

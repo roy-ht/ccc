@@ -34,7 +34,10 @@ pub fn key(board: &Path) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Presence {
     pub path: String,
+    /// 人間が今選んでいる要素
     pub selected: Vec<String>,
+    /// 文字の編集中・描いている途中の要素（board_apply で触れない）
+    pub busy: Vec<String>,
     pub heartbeat: i64,
 }
 
@@ -55,8 +58,13 @@ impl Spool {
 
     // ---- 窓（ccc2）の側 ----
 
-    /// 開いている印を書く（選んでいる・編集している要素も）。
-    pub fn announce(&self, board: &Path, selected: &[String]) -> Result<(), String> {
+    /// 開いている印を書く（選んでいる要素と、編集中・描いている途中の要素も）。
+    pub fn announce(
+        &self,
+        board: &Path,
+        selected: &[String],
+        busy: &[String],
+    ) -> Result<(), String> {
         let k = key(board);
         let f = self.open_file(&k);
         std::fs::create_dir_all(f.parent().expect("親")).map_err(|e| e.to_string())?;
@@ -64,6 +72,7 @@ impl Spool {
         let v = json!({
             "path": board.to_string_lossy(),
             "selected": selected,
+            "busy": busy,
             "heartbeat": now_ms(),
             "pid": std::process::id(),
         });
@@ -133,12 +142,8 @@ impl Spool {
         }
         Some(Presence {
             path: v["path"].as_str().unwrap_or("").to_string(),
-            selected: v["selected"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect(),
+            selected: strings(&v["selected"]),
+            busy: strings(&v["busy"]),
             heartbeat,
         })
     }
@@ -172,6 +177,15 @@ impl Spool {
             timeout.as_secs()
         ))
     }
+}
+
+/// 文字列の配列（違う形なら空）。
+pub fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(String::from))
+        .collect()
 }
 
 fn safe(id: &str) -> String {

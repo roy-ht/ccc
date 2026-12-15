@@ -54,7 +54,7 @@ pub fn list(role: &Role) -> Vec<Value> {
         ),
         tool(
             "board_apply",
-            "ホワイトボードに差分の操作を当てる（ファイルが無ければ作る）。窓が開いていれば画面にその場で入り（人間は ⌘Z で取り消せる・変わった所が光る）、閉じていればファイルに書く。人間が選んでいる・編集している要素（「選んで頼む」で送った要素は、文字の編集中でなければ触れる）と、version を付けて今の版と違う要素には触らない（当てなかった操作として返る）。座標は道具が計算するので、place・arrange・align の相対の指示を使う。\n\
+            "ホワイトボードに差分の操作を当てる（ファイルが無ければ作る）。窓が開いていれば画面にその場で入り（人間は ⌘Z で取り消せる・変わった所が光る）、閉じていればファイルに書く。人間が選んでいる要素も触れる（どれを直すかは依頼の文と選びから決める）。人間が文字を編集中・描いている途中の要素と、version を付けて今の版と違う要素には触らない（当てなかった操作として返る）。座標は道具が計算するので、place・arrange・align の相対の指示を使う。\n\
 op の形:\n\
 - add: type（rectangle・ellipse・diamond・text・sticky・frame・arrow・line）, text, ref（後の操作で使う名前）, place {right_of|left_of|below|above: id か ref, gap（既定 40）, align: start|center|end}, x・y・w・h（任意）, inside（フレーム）, color（線・文字）, fill（塗り）, font_size。arrow・line は from・to（id か ref）。frame は contains（囲む要素。大きさは中身に合わせる）\n\
 - update: id, version（任意）, text, color, fill, fill_style, stroke_width, stroke_style, font_size, w・h, link\n\
@@ -151,10 +151,6 @@ pub fn relative(root: &Path, p: &str) -> Result<String, String> {
     Ok(rel)
 }
 
-fn busy_set(p: &live::Presence) -> HashSet<String> {
-    p.selected.iter().cloned().collect()
-}
-
 fn board_read(
     path: &Path,
     rel: &str,
@@ -171,27 +167,23 @@ fn board_read(
         frame: opt_str(args, "frame").map(String::from),
         instructions_only: args["instructions_only"].as_bool().unwrap_or(false),
         max_text: 0,
-        asked: Vec::new(),
+        selected: Vec::new(),
     };
     let mut opts = opts;
     let (scene, busy) = match live {
         Some((sp, p)) => {
             let ans = sp.request(path, json!({"kind": "read"}), WAIT)?;
             let scene = scene::Scene::parse(ans["scene"].as_str().unwrap_or(""))?;
-            let busy: HashSet<String> = ans["busy"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_else(|| busy_set(&p));
-            opts.asked = ans["asked"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect();
+            let busy: HashSet<String> = if ans["busy"].is_array() {
+                live::strings(&ans["busy"]).into_iter().collect()
+            } else {
+                p.busy.iter().cloned().collect()
+            };
+            opts.selected = if ans["selected"].is_array() {
+                live::strings(&ans["selected"])
+            } else {
+                p.selected
+            };
             (scene, Some(busy))
         }
         None => {

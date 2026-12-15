@@ -214,12 +214,11 @@ function App({ initial, config }) {
   useEffect(() => {
     if (!api) return;
     window.ccc2 = {
-      // Agent の差分を当てる。人間が選んでいる・編集している要素と、ccc2 が基にした版から変わった要素は触らない
+      // Agent の差分を当てる。人間が文字を編集中・描いている途中の要素と、ccc2 が基にした版から変わった要素は触らない
       applyRemote(reqId, payload) {
         const st = api.getAppState();
-        // 「選んで頼む」で送った要素（allow）は、選んだままでも触ってよい。文字の編集中・描いている途中は守る
-        const allow = new Set(payload.allow ?? []);
-        const busy = new Set(Object.keys(st.selectedElementIds ?? {}).filter((id) => !allow.has(id)));
+        // 人間が選んでいる要素も触ってよい。守るのは文字の編集中・描いている途中の要素だけ（人間の入力を消さないため）
+        const busy = new Set();
         if (st.editingTextElement) busy.add(st.editingTextElement.id);
         if (st.newElement) busy.add(st.newElement.id);
         const cur = api.getSceneElementsIncludingDeleted();

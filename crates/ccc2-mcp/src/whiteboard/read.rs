@@ -20,8 +20,8 @@ pub struct ReadOpts {
     pub instructions_only: bool,
     /// 文の最大の文字数（長い文は切る）
     pub max_text: usize,
-    /// 窓で「選んで頼む」で送った要素（選んだままでも board_apply で触れる）
-    pub asked: Vec<String>,
+    /// 窓で人間が今選んでいる要素（窓が開いているときだけ）
+    pub selected: Vec<String>,
 }
 
 /// 指示の印（付箋・フレーム）と、その対象。
@@ -189,7 +189,7 @@ pub fn line(scene: &Scene, el: &Value, groups: &BTreeMap<String, usize>, max: us
     out
 }
 
-/// board_read の本文。`busy` は窓で人間が選んでいる・編集している要素。
+/// board_read の本文。`busy` は窓で人間が文字を編集中・描いている途中の要素（窓が開いているときだけ Some）。
 pub fn summary(scene: &Scene, opts: &ReadOpts, busy: Option<&HashSet<String>>) -> String {
     let max = if opts.max_text == 0 {
         200
@@ -240,20 +240,38 @@ pub fn summary(scene: &Scene, opts: &ReadOpts, busy: Option<&HashSet<String>>) -
         scene.revision()
     );
     if let Some(b) = busy {
-        if !opts.asked.is_empty() {
+        // 消えた要素（選んだまま消したもの・囲みの中の文字）は出さない
+        let sel: Vec<&str> = opts
+            .selected
+            .iter()
+            .map(String::as_str)
+            .filter(|id| {
+                scene.get(id).is_some_and(|e| {
+                    !(s(e, "type") == "text"
+                        && e["containerId"]
+                            .as_str()
+                            .is_some_and(|c| opts.selected.iter().any(|x| x == c)))
+                })
+            })
+            .collect();
+        if sel.is_empty() {
+            out += "窓: 開いている。人間が今選んでいる要素: なし\n";
+        } else {
             out += &format!(
-                "窓: 開いている。「選んで頼む」で送った要素（選んだままでも board_apply で触れる。文字の編集中は除く）: {}\n",
-                opts.asked.join(", ")
+                "窓: 開いている。人間が今選んでいる要素: {}\n",
+                sel.join(", ")
             );
         }
-        if b.is_empty() {
-            out += "窓: 開いている（board_apply で触れない要素はない）\n";
-        } else {
-            let mut v: Vec<&String> = b.iter().collect();
-            v.sort();
+        let mut v: Vec<&str> = b
+            .iter()
+            .map(String::as_str)
+            .filter(|id| scene.get(id).is_some())
+            .collect();
+        v.sort();
+        if !v.is_empty() {
             out += &format!(
-                "窓: 開いている。人間が選んでいる・編集している要素（board_apply では触れない）: {}\n",
-                v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+                "人間が文字を編集中・描いている途中の要素（board_apply では触れない）: {}\n",
+                v.join(", ")
             );
         }
     }
