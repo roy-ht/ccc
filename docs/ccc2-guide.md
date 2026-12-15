@@ -696,6 +696,24 @@ Project のディレクトリや Epic の worktree の状態（checkout・手元
 - **ツリーの右クリック**: 相対パス（worktree の根から）・絶対パス・名前のコピー、Finder で表示、既定のアプリで開く、
   このパスについて Epic Agent / Main session に話す
 
+### ホワイトボード（Excalidraw）
+
+アイデアの整理や、図の一部を囲んで Agent に直しを頼むための窓。仕組みは [ccc2-whiteboard.md](ccc2-whiteboard.md)。
+
+- **開く・作る**: Explorer のツリーで `.excalidraw` を右クリック →「ホワイトボードで開く」。
+  フォルダを右クリック →「ここに新しいホワイトボードを作る」で `whiteboard.excalidraw`（あれば `whiteboard-2.excalidraw` …）を作って開く
+- **描く**: Excalidraw（日本語の UI）。日本語の入力（IME）・⌘C/⌘X/⌘V・⌘Z が使える。⌘W で閉じる
+- **保存**: 変わってから 1 秒で自動で書く（窓の題の「（未保存）」が消える）。⌘S ですぐ書く。閉じるときも書く。
+  ファイルは Excalidraw の JSON なので、git で履歴を残せる
+- **選んで頼む**: 要素を選んで右上の「選んで頼む」→ 指示の文を書いて「送る」（⌘Enter）。選んだ要素（ID・種類・位置・文）と指示の文が
+  送り先に届く。送り先は Main session（ボードのある Project の札付き）か、Epic の Explorer から開いたときはその Epic Agent（既定）
+- **指示の印**: 窓を開かずに頼むときは、薄い赤（色の一覧の `#ffc9c9`）の付箋に指示を書いて対象に重ねる（または付箋から対象へ矢印を引く）か、
+  名前が「指示」で始まるフレーム（例: 「指示: 2 象限で書き直して」）で囲む。Agent は `board_read` で指示と対象を読める
+- **Agent の変更**: Agent は `board_read`・`board_apply`・`board_export` で読み書きする。窓が開いていればその場で入り、
+  変わった所が橙の枠で光る。⌘Z で取り消せる。人間が選んでいる・編集している要素には Agent は触らない
+- **書き出し**: Agent に「svg（png・drawio）に書き出して」と頼む。正式な構成図は Agent が `.drawio` を書き、draw.io Desktop で開く
+- 外への通信はしない（画面のファイルはアプリに同梱。オフラインで動く）
+
 ## 4. ブランチとマージ
 
 Epic の成果は、ccc2 が Project ごとに管理するブランチ（**default ブランチ**と**フィーチャーブランチ**）へ自動でマージされる。

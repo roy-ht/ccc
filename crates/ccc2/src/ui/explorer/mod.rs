@@ -850,6 +850,33 @@ impl Explorer {
         cx.notify();
     }
 
+    /// ホワイトボードの窓で開く（`create` なら `p` のフォルダに新しく作ってから）。
+    fn open_board(&mut self, p: PathBuf, create: bool, cx: &mut Context<Self>) {
+        self.menu = None;
+        let path = if create {
+            match crate::ui::whiteboard::create(&p) {
+                Ok(f) => {
+                    self.rebuild();
+                    self.select(f.clone());
+                    f
+                }
+                Err(e) => {
+                    self.flash(format!("ホワイトボードを作れませんでした: {e}"));
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            p
+        };
+        let root = self.root.clone();
+        let owner = self.owner.clone();
+        if let Err(e) = crate::ui::whiteboard::open_from_explorer(path, root, owner, cx) {
+            self.flash(format!("ホワイトボードを開けませんでした: {e}"));
+        }
+        cx.notify();
+    }
+
     /// 既定のアプリで開く（動いてしまうものは Finder で示すだけ）。
     fn open_with_app(&mut self, p: &Path, reveal: bool, cx: &mut Context<Self>) {
         self.menu = None;
@@ -1328,6 +1355,29 @@ impl Explorer {
                     this.open_with_app(&p2, false, cx)
                 }),
             ));
+        }
+        if self.snap.is_none() {
+            // ホワイトボード（docs/ccc2-whiteboard.md）: .excalidraw を窓で開く・フォルダに新しく作る
+            let p5 = p.to_path_buf();
+            if !dir && crate::ui::whiteboard::is_board(p) {
+                v.push(item("m-board", "ホワイトボードで開く").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_board(p5.clone(), false, cx)
+                    }),
+                ));
+            } else if dir {
+                v.push(
+                    item("m-board-new", "ここに新しいホワイトボードを作る").on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_board(p5.clone(), true, cx)
+                        }),
+                    ),
+                );
+            }
         }
         if let Some(Dest::Epic(id)) = self.default_dest() {
             let p3 = p.to_path_buf();

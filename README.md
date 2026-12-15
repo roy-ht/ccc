@@ -61,3 +61,4 @@ Apache-2.0。同梱・取り込みしているもの:
 - herdr-core（Apache-2.0）: `crates/herdr-core`, `crates/ghostty-vt`
 - GPUI / gpui-pre（Apache-2.0）: `vendor/gpui`
 - Ghostty（MIT）: `third_party/ghostty`（submodule）
+- Excalidraw（`@excalidraw/excalidraw` 0.18.1・MIT）と React・React DOM（19.3.1・MIT）: ホワイトボードの窓の画面。`web/whiteboard` で pnpm により版を固定して取り込み、バンドルしたものを ccc2.app に同梱する（Excalidraw の字体（Excalifont・Virgil・Xiaolai など）は Excalidraw に含まれるもので、それぞれ OFL などのライセンス）

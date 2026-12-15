@@ -61,6 +61,57 @@ impl BoardApp {
     }
 }
 
+impl BoardApp {
+    /// ホワイトボードの「選んで頼む」（ui/whiteboard）。`epic` があればその Epic Agent へ、
+    /// 無ければ Main session へ、ボードのある Project の札を付けて送る（入力欄は通さない）。
+    pub fn send_board_ask(
+        &mut self,
+        epic: Option<i64>,
+        board: &Path,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let r = match epic {
+            Some(id) => self.instruct_epic(id, text),
+            None => {
+                self.release_on_send(launch::MAIN);
+                let text = match self.project_of_path(board) {
+                    Some(p) => ccc2_board::topic::with_tag(&p, &text),
+                    None => text,
+                };
+                self.board
+                    .enqueue_human(launch::MAIN, &text)
+                    .map(|_| "Main session に送りました".to_string())
+                    .map_err(|e| e.to_string())
+            }
+        };
+        match &r {
+            Ok(m) | Err(m) => self.flash(m.clone()),
+        }
+        self.reload();
+        cx.notify();
+        r
+    }
+
+    /// ファイルのある Project の名前（Project のディレクトリか、その Project の Epic の worktree の中なら）。
+    fn project_of_path(&self, p: &Path) -> Option<String> {
+        let under = |d: &str| !d.is_empty() && p.starts_with(d);
+        let by_dir = self
+            .projects
+            .iter()
+            .filter(|x| x.host.is_none() && under(&x.dir))
+            .max_by_key(|x| x.dir.len());
+        let by_epic = || {
+            self.epics
+                .iter()
+                .find(|e| e.workdir.as_deref().is_some_and(under))
+                .and_then(|e| e.project_id)
+                .and_then(|id| self.projects.iter().find(|x| x.id == id))
+        };
+        by_epic().or(by_dir).map(|x| x.name.clone())
+    }
+}
+
 /// 書きかけの文の後ろに引用を足す（書きかけがあれば空行を挟む）。
 fn append_quote(current: &str, quote: &str) -> String {
     if current.trim().is_empty() {

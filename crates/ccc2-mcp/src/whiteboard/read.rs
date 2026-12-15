@@ -74,7 +74,7 @@ pub fn is_instruction_frame(el: &Value) -> bool {
 }
 
 /// 本文として並べる要素（囲みに入れた文字は囲みの行にまとめるので外す）。
-fn top_level<'a>(scene: &'a Scene) -> impl Iterator<Item = &'a Value> {
+fn top_level(scene: &Scene) -> impl Iterator<Item = &Value> {
     scene.live().filter(|e| {
         !(s(e, "type") == "text"
             && e["containerId"]

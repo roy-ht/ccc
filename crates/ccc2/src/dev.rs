@@ -92,6 +92,22 @@ fn dev_command(line: &str, cx: &mut App) {
                 ui::explorer::open_at(root.to_string(), file, 0x6c7086, None, cx);
             }
         }
+        // wb-open <ボード> [受け渡しのディレクトリ]: アカウントの画面を通さずにホワイトボードの窓を開く
+        // （受け渡しのディレクトリを付けると、board_* の道具の頼みもそこで受ける。docs/ccc2-whiteboard.md 9 章）
+        "wb-open" => {
+            let mut it = rest.split_whitespace();
+            if let Some(p) = it.next().map(std::path::PathBuf::from) {
+                let root = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                let opener = ui::whiteboard::Opener {
+                    owner: None,
+                    account_dir: it.next().map(std::path::PathBuf::from),
+                    root,
+                };
+                if let Err(e) = ui::whiteboard::open(p, opener, cx) {
+                    eprintln!("ccc2: {e}");
+                }
+            }
+        }
         // xp <命令>: 開いている Explorer の窓への命令（ui/explorer/mod.rs の dev_command）
         "xp" => {
             for h in cx.windows() {

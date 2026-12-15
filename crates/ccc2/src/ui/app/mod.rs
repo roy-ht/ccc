@@ -1110,18 +1110,25 @@ impl BoardApp {
 
     fn submit_instruction(&mut self, text: String, cx: &mut Context<Self>) {
         let Sel::Epic(id) = self.sel else { return };
+        match self.instruct_epic(id, text) {
+            Ok(m) | Err(m) => self.flash(m),
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    /// Epic Agent に人間からの指示を送る（入力欄・ホワイトボードの「選んで頼む」）。返すのは知らせる文。
+    /// 終わった Epic には送らず、記録にだけ残す（Err）。
+    pub(super) fn instruct_epic(&mut self, id: i64, text: String) -> Result<String, String> {
         let Some(t) = self.epic(id).cloned() else {
-            return;
+            return Err(format!("Epic #{id} が見つかりません"));
         };
         if t.state.is_finished() {
             // 送信待ちには入れず、記録にだけ残す（終わった Epic の Epic Agent には届かない）
             let _ = self
                 .board
                 .add_message(&human_msg(Some(id), MessageKind::Instruction, text));
-            self.flash(ccc2_board::finished_epic_text(&t));
-            self.reload();
-            cx.notify();
-            return;
+            return Err(ccc2_board::finished_epic_text(&t));
         }
         self.release_on_send(&t.agent_name());
         let sent = self
@@ -1134,14 +1141,12 @@ impl BoardApp {
         match sent {
             Ok(_) => {
                 self.wake_reported(&t);
-                self.flash(format!("Epic #{id} の Epic Agent に指示を送りました"))
+                Ok(format!("Epic #{id} の Epic Agent に指示を送りました"))
             }
-            Err(e) => self.flash(format!(
+            Err(e) => Err(format!(
                 "Epic #{id} の Epic Agent に指示を送れませんでした: {e}"
             )),
         }
-        self.reload();
-        cx.notify();
     }
 
     fn submit_main(&mut self, text: String, cx: &mut Context<Self>) {

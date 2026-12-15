@@ -795,6 +795,7 @@ dependencies = [
 name = "ccc2"
 version = "0.1.0"
 dependencies = [
+ "block",
  "ccc2-board",
  "ccc2-gateway",
  "ccc2-github",

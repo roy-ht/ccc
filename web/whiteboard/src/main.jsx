@@ -249,6 +249,14 @@ function App({ initial, config }) {
           elements: order.map((id) => next.get(id)).filter(Boolean),
           captureUpdate: CaptureUpdateAction.IMMEDIATELY,
         });
+        // ccc2 の写しをすぐ新しくする（続けて来る頼みを、当てた後の中身に当てるため）
+        const after = api.getAppState();
+        post({
+          type: "scene",
+          json: serializeAsJSON(api.getSceneElements(), after, api.getFiles(), "local"),
+          selected: Object.keys(after.selectedElementIds ?? {}),
+          editing: after.editingTextElement?.id ?? after.newElement?.id ?? null,
+        });
         setTimeout(() => flash(touched), 50);
         post({ type: "applied", reqId, skipped: [...new Set(skipped)] });
       },

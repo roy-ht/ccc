@@ -42,6 +42,8 @@ indexmap = { version = "2.14.1", features = ["serde"] }
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.8", features = ["render-to-image"] }
 # メニューバーのアイコン（NSStatusItem）。gpui-pre-macos と同じ版
 objc = "0.2.7"
+# ホワイトボードの窓（WKWebView）の completionHandler・decisionHandler（Objective-C の block。Cargo.lock に既にある）
+block = "0.1.6"
 
 [dev-dependencies]
 # テストの一時ディレクトリ（失敗しても片付く・名前が重ならない）

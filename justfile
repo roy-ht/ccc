@@ -49,6 +49,11 @@ fmt:
 
 # --- 配布 ---
 
+# ホワイトボードの窓の画面（web/whiteboard の Excalidraw）を web/whiteboard/dist に作る。
+# 依存は pnpm-lock.yaml のとおりに入れる（最初の 1 回だけネットワークを使う。docs/ccc2-whiteboard.md 3 章）
+whiteboard:
+    cd web/whiteboard && pnpm install --frozen-lockfile --prefer-offline && node build.mjs
+
 # リリースビルド
 build:
     {{zig}} cargo build --locked --release -p ccc2 -p ccc2-mcp -p ccc2-runtime
@@ -75,11 +80,12 @@ icon:
 # 署名は scripts/sign-app.sh（安定した identifier と hardened runtime。既定は ad-hoc。
 # CCC2_SIGN_IDENTITY に identity を入れると、その証明書で署名する）
 # dist/ccc2.app を作る（署名は CCC2_SIGN_IDENTITY、無ければ ad-hoc）
-app: build
+app: build whiteboard
     rm -rf dist/ccc2.app
     mkdir -p dist/ccc2.app/Contents/MacOS dist/ccc2.app/Contents/Resources
     cp target/release/ccc2 target/release/ccc2-mcp target/release/ccc2-runtime dist/ccc2.app/Contents/MacOS/
     cp distribution/icon/ccc2.icns dist/ccc2.app/Contents/Resources/
+    cp -R web/whiteboard/dist dist/ccc2.app/Contents/Resources/whiteboard
     sed "s/@VERSION@/$(cargo metadata --offline --no-deps --format-version 1 | python3 -c 'import json,sys; print([p for p in json.load(sys.stdin)["packages"] if p["name"]=="ccc2"][0]["version"])')/" distribution/Info.plist > dist/ccc2.app/Contents/Info.plist
     bash scripts/sign-app.sh dist/ccc2.app
     @echo "dist/ccc2.app を作りました"
