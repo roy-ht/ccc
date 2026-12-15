@@ -559,6 +559,9 @@ fn handle_request(b: &mut Board, sp: &Spool, req: &Value) -> Option<String> {
     }
 }
 
+/// 「選んで頼む」の文の見出し（役割の説明の「ホワイトボード」の項と同じ名前）。
+pub const ASK_HEADER: &str = "[ホワイトボードの依頼]";
+
 /// 「選んで頼む」の文。
 pub fn ask_text(rel: &str, selection: &Value, text: &str) -> String {
     let items: Vec<String> = selection
@@ -586,15 +589,15 @@ pub fn ask_text(rel: &str, selection: &Value, text: &str) -> String {
             }
         })
         .collect();
+    // 決まった形（見出し＋項目）。受け取り方は役割の説明（launch.rs）にある
     let sel = if items.is_empty() {
-        "（要素は選んでいません）".to_string()
+        "selected: （なし）".to_string()
     } else {
-        format!("選んだ要素（{} 件）:\n{}", items.len(), items.join("\n"))
+        format!("selected:\n{}", items.join("\n"))
     };
-    format!(
-        "ホワイトボード {rel} から頼みます。\n\n{}\n\n{sel}\n\n（board_read・board_apply・board_export でこのボードを読み書きできます。窓は開いているので、当てた変更はその場で画面に入ります）",
-        text.trim()
-    )
+    // 複数行の指示は、続きの行を字下げして項目の中に収める
+    let desc = text.trim().replace('\n', "\n  ");
+    format!("{ASK_HEADER}\nfrom: {rel}\nwindow: open\ndescription: {desc}\n{sel}")
 }
 
 /// アカウントのウィンドウを通して送る。
@@ -653,14 +656,15 @@ mod tests {
             &json!([{"id": "e1", "type": "rectangle", "text": "価格\n安い", "x": 10, "y": 20, "w": 160, "h": 80}]),
             " ここを派手に ",
         );
-        assert!(t.contains("ホワイトボード docs/a.excalidraw"), "{t}");
-        assert!(t.contains("ここを派手に\n"), "{t}");
-        assert!(
-            t.contains("- [e1] 四角 (10,20 160x80)「価格 / 安い」"),
-            "{t}"
+        assert_eq!(
+            t,
+            "[ホワイトボードの依頼]\nfrom: docs/a.excalidraw\nwindow: open\ndescription: ここを派手に\nselected:\n- [e1] 四角 (10,20 160x80)「価格 / 安い」"
         );
-        let none = ask_text("a.excalidraw", &json!([]), "x");
-        assert!(none.contains("選んでいません"));
+        let none = ask_text("a.excalidraw", &json!([]), "1 行目\n2 行目");
+        assert!(
+            none.ends_with("description: 1 行目\n  2 行目\nselected: （なし）"),
+            "{none}"
+        );
     }
 
     #[test]

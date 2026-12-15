@@ -86,7 +86,19 @@ Excalidraw は字体を `EXCALIDRAW_ASSET_PATH`（= `ccc2wb://app/`）から読�
 
 ### 5.3 「選んで頼む」
 
-画面の右上の「選んで頼む」で欄を出し、指示の文を書いて送る。送る文は、ボードの場所・指示の文・選んだ要素（ID・種類・位置と大きさ・文）。
+画面の右上の「選んで頼む」で欄を出し、指示の文を書いて送る。送る文は決まった形（見出し＋項目）で、Main session・Epic Agent のどちらへも同じ:
+
+```
+[ホワイトボードの依頼]
+from: docs/idea.excalidraw
+window: open
+description: ここをもう少し派手に
+selected:
+- [abc123] 四角 (0,0 160x80)「価格」
+```
+
+- `from` は Explorer の根（Project・worktree）からの相対パス。`description` の 2 行目からは字下げする。選んでいなければ `selected: （なし）`
+- 受け取ったら board_* で扱うこと・窓が開いていれば変更がその場で入ることは、毎回の文には書かず、役割の説明（Main session・Epic Agent）の「Whiteboards」の項に書く
 
 - 送り先: Epic の worktree の中のボード（Epic の画面の Explorer から開いたもの）なら、その Epic Agent が既定。Main session も選べる
 - Main session へは、ボードのある Project の札（`[Project: X]`）を付けて送る（送信の猶予の間は取り消せる）
