@@ -1117,7 +1117,7 @@ impl BoardApp {
         cx.notify();
     }
 
-    /// Epic Agent に人間からの指示を送る（入力欄・ホワイトボードの「選んで頼む」）。返すのは知らせる文。
+    /// Epic Agent に人間からの指示を送る（入力欄・ホワイトボードの「頼む」）。返すのは知らせる文。
     /// 終わった Epic には送らず、記録にだけ残す（Err）。
     pub(super) fn instruct_epic(&mut self, id: i64, text: String) -> Result<String, String> {
         let Some(t) = self.epic(id).cloned() else {

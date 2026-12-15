@@ -62,7 +62,7 @@ impl BoardApp {
 }
 
 impl BoardApp {
-    /// ホワイトボードの「選んで頼む」（ui/whiteboard）。`epic` があればその Epic Agent へ、
+    /// ホワイトボードの「頼む」（ui/whiteboard）。`epic` があればその Epic Agent へ、
     /// 無ければ Main session へ、ボードのある Project の札を付けて送る（入力欄は通さない）。
     pub fn send_board_ask(
         &mut self,

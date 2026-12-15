@@ -3,7 +3,7 @@
 人間が Main session・Epic Agent と「ホワイトボード」を介してやり取りするための仕組み（Epic #296）。
 figjam・miro のような使い方を軽い範囲で実現する。主な使い道は、アイデアの整理と、図の一部を囲んで直しを頼むこと。
 
-- 人間: Explorer から `.excalidraw` を「ホワイトボードで開く」。手で描き・直し、要素を選んで「選んで頼む」
+- 人間: Explorer から `.excalidraw` を「ホワイトボードで開く」。手で描き・直し、「頼む」で Agent に頼む（選んでいる要素を添える）
 - Agent: MCP の道具 `board_read`・`board_apply`・`board_export` でボードを読み書きする（窓が開いていても閉じていても）
 - 正式な構成図は Agent が `.drawio` を書き、人間が draw.io Desktop で開く（8 章）
 
@@ -17,7 +17,7 @@ figjam・miro のような使い方を軽い範囲で実現する。主な使い
  ├ ui/whiteboard/mod.rs  … 窓の状態・保存・頼みの処理  ←─┐  │   窓が閉じている: .excalidraw を直接読み書き
  │   └ webview.rs（AppKit）… NSWindow + WKWebView        └──┤   窓が開いている: アカウントの whiteboard/ で窓に頼む
  │        └ ccc2wb://app/ … 同梱の画面（Excalidraw）         └ whiteboard/{scene,read,ops,export,live}.rs
- └ アカウントのウィンドウ … 「選んで頼む」を Main / Epic Agent へ
+ └ アカウントのウィンドウ … 「頼む」を Main / Epic Agent へ
 ```
 
 - ボードは Project（または Epic の worktree）の中の `.excalidraw` のファイル。Excalidraw の JSON そのもので、git で履歴を残せる
@@ -26,8 +26,8 @@ figjam・miro のような使い方を軽い範囲で実現する。主な使い
 ## 2. 窓の作り
 
 - ccc2 の画面は GPUI で Web の画面を持たないので、AppKit の `NSWindow` を別に開き、中に `WKWebView` を置く（`crates/ccc2/src/ui/whiteboard/webview.rs`。macOS だけ）
-- 画面は `web/whiteboard/src/main.jsx`。`@excalidraw/excalidraw` の React の部品に、ccc2 との行き来と「選んで頼む」の欄を足したもの。日本語の UI（`langCode="ja-JP"`）
-- 日本語の入力（IME）は WKWebView がそのまま扱う。「選んで頼む」の欄は、変換中の Enter では送らない（⌘Enter で送る）
+- 画面は `web/whiteboard/src/main.jsx`。`@excalidraw/excalidraw` の React の部品に、ccc2 との行き来と「頼む」の欄を足したもの。日本語の UI（`langCode="ja-JP"`）
+- 日本語の入力（IME）は WKWebView がそのまま扱う。「頼む」の欄は、変換中の Enter では送らない（⌘Enter で送る）
 - ccc2 のメニューに「編集」が無いので、窓が ⌘C・⌘X・⌘V を受けて responder chain に copy: などを流す（Excalidraw のコピー・貼り付けが動く）。⌘W で閉じる。⌘Z・⌘A などはそのまま画面（Excalidraw）が受ける
 - 同じファイルを 2 回開こうとすると、開いている窓を前に出す
 - `CCC2_WHITEBOARD_DEV=1` で起動すると、窓で Web Inspector（右クリックの「要素の詳細を表示」）が使える
@@ -66,7 +66,7 @@ Excalidraw は字体を `EXCALIDRAW_ASSET_PATH`（= `ccc2wb://app/`）から読�
 
 - JS → ccc2: `window.webkit.messageHandlers.ccc2.postMessage({type, ...})`（`WKScriptMessageHandler`）
   - `scene`: 中身（`serializeAsJSON`）・選んでいる要素・編集中の要素。変わるたびに 300ms に 1 回まで
-  - `save`（⌘S）・`ask`（選んで頼む）・`applied`・`exported`・`ready`・`error`
+  - `save`（⌘S）・`ask`（「頼む」）・`applied`・`exported`・`ready`・`error`
 - ccc2 → JS: `evaluateJavaScript` で `window.ccc2.applyRemote(id, 差分)`・`exportScene(id, 形式)`・`toast(文)`
 - 窓から届いたものは thread_local の列に積み、GPUI の側が 150ms ごとに受け取って処理する（AppKit の呼び出しはすべて main thread）
 
@@ -84,9 +84,9 @@ Excalidraw は字体を `EXCALIDRAW_ASSET_PATH`（= `ccc2wb://app/`）から読�
 - 印が 5 秒より古ければ、窓は閉じた（アプリが落ちた）ものとして扱い、道具はファイルを直接読み書きする
 - 道具は答えを 15 秒まで待つ。窓は画面に頼んだことの答えを 12 秒まで待ち、来なければ断る
 
-### 5.3 「選んで頼む」
+### 5.3 「頼む」
 
-画面の右上の「選んで頼む」で欄を出し、指示の文を書いて送る。送る文は決まった形（見出し＋項目）で、Main session・Epic Agent のどちらへも同じ:
+画面の右上の「頼む」で欄（見出しは「頼む（選んでいる要素 n 件を添える）」、選んでいなければ「頼む（選んでいる要素なし）」）を出し、指示の文を書いて送る。送る文は決まった形（見出し＋項目）で、Main session・Epic Agent のどちらへも同じ:
 
 ```
 [ホワイトボードの依頼]
@@ -118,7 +118,7 @@ selected:
 
 - Agent の変更は、版の番号付きの差分（変えた要素の最後の形・消した要素・当てる前の版）として窓に渡す
 - 人間が選んでいる要素も、選んでいない要素も触れる。どれを直すかは、依頼の文（「選択中の〜」など）と選びを見て Agent が決める。守るのは、人間が今まさに文字を編集している・描いている途中の要素だけ（人間の入力を消さないため）。道具の段階（窓が知らせた編集中の要素）と、画面で当てる段階（その瞬間の編集中の要素と、当てる前の版から変わっていないか）の 2 回確かめる。触らなかった要素は道具の答えに出る
-- `board_read` は、窓が開いていれば、人間が今選んでいる要素（消えた要素は出さない）と、編集中・描いている途中の要素（触れない）を分けて出す。「選んで頼む」の文の `selected` も、送ったときに選んでいた要素
+- `board_read` は、窓が開いていれば、人間が今選んでいる要素（消えた要素は出さない）と、編集中・描いている途中の要素（触れない）を分けて出す。「頼む」の文の `selected` も、送ったときに選んでいた要素
 - `board_apply` の操作に `version`（`board_read` が出す `v3` の数）を付けると、今の版と違う要素には当てない（人間が先に直した）
 - 当てた変更は Excalidraw の取り消しの履歴に入る（人間は ⌘Z で取り消せる）。足す・変える・消すを含む 1 回の board_apply は、1 回の ⌘Z でまとめて戻る（足した要素が消え、消した要素が戻る）。Excalidraw の履歴は要素の `versionNonce` の違いで変化を見つけるので、変えた要素・消した要素はすべて `versionNonce` を変えて渡す（消した要素は差分の `removed` に最後の形を入れる）。変わった所を 3 秒ほど橙の枠で光らせる
 - 1 つの操作は全部当てるか全部やめるか。1 つが失敗しても、ほかの操作は当てる
@@ -154,9 +154,9 @@ Main session・Epic Agent の両方が使う（`crates/ccc2-mcp/src/whiteboard/`
 1. Project の「Explorer」で、フォルダを右クリック →「ここに新しいホワイトボードを作る」。窓が開き、`whiteboard.excalidraw` ができる
 2. 四角・矢印・文字を描く。文字に日本語を入力する（変換の候補が出て、確定できる）。⌘C・⌘V で複製できる
 3. 窓の題に「（未保存）」が付き、1 秒ほどで消える（自動の保存）。⌘S で「保存しました」が出る。閉じて開き直すと残っている
-4. 要素を選んで右上の「選んで頼む」→ 指示を書いて送る。Main session（Epic の Explorer から開いたときは Epic Agent）に、`[ホワイトボードの依頼]` の形（from・window・description・selected）で届く。会話の欄では見出し・from・description の 3 行だけが見える
+4. 要素を選んで右上の「頼む」→ 指示を書いて送る。Main session（Epic の Explorer から開いたときは Epic Agent）に、`[ホワイトボードの依頼]` の形（from・window・description・selected）で届く。会話の欄では見出し・from・description の 3 行だけが見える
 5. Agent に「このボードに〇〇を右に並べて」と頼む。窓にその場で入り、橙の枠で光る。⌘Z で取り消せる。図形を変える依頼（足して消す。例: 四角を楕円に）も、1 回の ⌘Z で元に戻る
-6. 要素を選んだまま「選んで頼む」で「選択中の四角の文字を変えて」と送る。選んだままでも、その要素が変わる。選んでいない要素を名指しで頼んでも（例: 「左の丸を赤に」）変わる。会話の欄から Main session に「選択中の要素を〜」と頼んでも、窓で今選んでいる要素が変わる。どれも ⌘Z で戻る
+6. 要素を選んだまま「頼む」で「選択中の四角の文字を変えて」と送る。選んだままでも、その要素が変わる。選んでいない要素を名指しで頼んでも（例: 「左の丸を赤に」）変わる。会話の欄から Main session に「選択中の要素を〜」と頼んでも、窓で今選んでいる要素が変わる。どれも ⌘Z で戻る
 7. 薄い赤の付箋に指示を書いて対象に重ね、窓を閉じてから Agent に `board_read` で読ませる。指示と対象が出る
 8. 通信を止めていること: Wi-Fi を切っても開ける・字体（日本語の手書き）が出る
 

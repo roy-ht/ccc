@@ -1,6 +1,6 @@
 // ccc2 のホワイトボードの窓の画面。WKWebView の中で Excalidraw を動かし、ccc2（Rust）と次の形で行き来する。
 // - JS → ccc2: window.webkit.messageHandlers.ccc2.postMessage({type, ...})
-//   scene（画面の中身。変わるたびに間引いて送る）・save（⌘S）・ask（選んで頼む）・applied・exported・ready
+//   scene（画面の中身。変わるたびに間引いて送る）・save（⌘S）・ask（頼む）・applied・exported・ready
 // - ccc2 → JS: window.ccc2.applyRemote / exportScene / toast（evaluateJavaScript）
 // 設計は docs/ccc2-whiteboard.md。
 import "./asset-path.js";
@@ -115,7 +115,9 @@ function AskPanel({ api, config, onClose, onSent }) {
         fontSize: 13,
       }}
     >
-      <div style={{ fontWeight: 600, marginBottom: 6 }}>選んで頼む（選んだ要素 {count} 件）</div>
+      <div style={{ fontWeight: 600, marginBottom: 6 }}>
+        {count > 0 ? `頼む（選んでいる要素 ${count} 件を添える）` : "頼む（選んでいる要素なし）"}
+      </div>
       <textarea
         ref={ref}
         value={text}
@@ -339,7 +341,7 @@ function App({ initial, config }) {
             onClick={() => setAsking((v) => !v)}
             style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #a5d8ff", background: "#e7f5ff", cursor: "pointer" }}
           >
-            選んで頼む
+            頼む
           </button>
         )}
       />

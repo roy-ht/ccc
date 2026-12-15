@@ -88,7 +88,7 @@ ccc (Claude Code Conductor) は、Claude Code などのコーディングエー�
   Markdown のプレビュー・相対リンク・画像は同じコミットの中から解決する（使い方は docs/ccc2-guide.md の「Explorer で成果物を見る」）
 
 - ccc2: **ホワイトボード**（Excalidraw）。Explorer から `.excalidraw` を WKWebView の窓で開く・新しく作る。自動の保存・日本語の入力。
-  選んだ要素と指示の文を Main session / Epic Agent へ送る「選んで頼む」、指示の印（薄い赤の付箋・「指示」のフレーム）。
+  指示の文を選んでいる要素と一緒に Main session / Epic Agent へ送る「頼む」、指示の印（薄い赤の付箋・「指示」のフレーム）。
   Agent は MCP の道具 `board_read`・`board_apply`（相対の配置・版の番号・人間が触っている要素は避ける・窓にその場で反映）・
   `board_export`（svg・png・drawio）で読み書きする。画面はアプリに同梱し、外への通信は止める（docs/ccc2-whiteboard.md）
 

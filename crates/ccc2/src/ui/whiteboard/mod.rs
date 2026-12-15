@@ -4,7 +4,7 @@
 //! - 保存: 画面の中身は変わるたびに（300ms に 1 回まで）届く。変わってから 1 秒たったら自動で書き、⌘S ・閉じたときはすぐ書く
 //! - 道具（ccc2-mcp の board_*）からの頼みは、アカウントのディレクトリの whiteboard/ で受け渡す
 //!   （ccc2_mcp::whiteboard::live）。開いている間は 1 秒ごとに「開いている印」を書き直す
-//! - 「選んで頼む」は、選んだ要素と指示の文を、Main session（Project の札付き）か Epic Agent へ送る
+//! - 「頼む」は、選んだ要素と指示の文を、Main session（Project の札付き）か Epic Agent へ送る
 
 #[cfg(target_os = "macos")]
 mod webview;
@@ -575,10 +575,10 @@ fn handle_request(b: &mut Board, sp: &Spool, req: &Value) -> Option<String> {
     }
 }
 
-/// 「選んで頼む」の文の見出し（役割の説明の「ホワイトボード」の項と同じ名前）。
+/// 「頼む」の文の見出し（役割の説明の「ホワイトボード」の項と同じ名前）。
 pub const ASK_HEADER: &str = "[ホワイトボードの依頼]";
 
-/// 「選んで頼む」の文。
+/// 「頼む」の文。
 pub fn ask_text(rel: &str, selection: &Value, text: &str) -> String {
     let items: Vec<String> = selection
         .as_array()
@@ -616,7 +616,7 @@ pub fn ask_text(rel: &str, selection: &Value, text: &str) -> String {
     format!("{ASK_HEADER}\nfrom: {rel}\nwindow: open\ndescription: {desc}\n{sel}")
 }
 
-/// 会話の欄での「選んで頼む」の文の見せ方（表示だけ。Agent への入力・記録・検索は全文のまま）。
+/// 会話の欄での「頼む」の文の見せ方（表示だけ。Agent への入力・記録・検索は全文のまま）。
 pub struct AskDisplay {
     /// いつも見せる部分（見出しの行・from・description）
     pub shown: String,

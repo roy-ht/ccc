@@ -1082,7 +1082,7 @@ impl BoardApp {
         self.fold(sel, known, key, fold, text, at, cx)
     }
 
-    /// 発言の吹き出し。ホワイトボードの「選んで頼む」の文なら、from と description だけを見せ、
+    /// 発言の吹き出し。ホワイトボードの「頼む」の文なら、from と description だけを見せ、
     /// 残り（window・selected など）は閉じた折りたたみにする（表示だけ。Agent への入力・記録・検索は全文のまま）。
     #[allow(clippy::too_many_arguments)]
     fn board_ask_or_bubble(
