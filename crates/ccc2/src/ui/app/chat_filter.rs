@@ -204,7 +204,7 @@ impl BoardApp {
     }
 
     /// Epic の Project の名前。
-    fn epic_project_name(&self, epic_id: i64) -> Option<String> {
+    pub(super) fn epic_project_name(&self, epic_id: i64) -> Option<String> {
         let pid = self.epics.iter().find(|e| e.id == epic_id)?.project_id?;
         Some(self.project(pid)?.name.clone())
     }
@@ -276,7 +276,29 @@ impl BoardApp {
                 counts: true,
             }
         }));
+        // Epic Agent の確認（epic_prompts.rs）: 未読に数え、答え待ちは ?N に足す
+        let prompts: Vec<(String, i64, bool)> = self
+            .epic_prompts
+            .iter()
+            .map(|m| {
+                (
+                    self.epic_prompt_key(m),
+                    m.created_at,
+                    self.epic_prompt_open(m),
+                )
+            })
+            .collect();
+        entries.extend(prompts.iter().map(|(key, at, _)| Entry {
+            key: key.clone(),
+            at: *at,
+            counts: true,
+        }));
         let mut waiting: HashMap<String, usize> = HashMap::new();
+        for (key, _, open) in &prompts {
+            if *open {
+                *waiting.entry(key.clone()).or_default() += 1;
+            }
+        }
         for f in self.forms.iter().filter(|f| f.state == FormState::Open) {
             if let Some(k) = self.form_keys.get(&f.id) {
                 *waiting.entry(k.clone()).or_default() += 1;

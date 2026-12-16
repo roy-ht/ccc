@@ -979,6 +979,11 @@ pub struct Message {
     pub created_at: i64,
 }
 
+/// Epic Agent が確認・質問で止まった記録の参照（`prompt:<Epic>`）。Main の会話の欄に出す印。
+pub fn prompt_reference(epic_id: i64) -> String {
+    format!("prompt:{epic_id}")
+}
+
 /// `Message::notify_main`: 未通知（すぐ Main session に渡す）
 pub const NOTIFY_PENDING: i64 = 1;
 /// `Message::notify_main`: 未通知の、答えの要らない知らせ（Main session を起こさず、次の入力に添えて渡す）

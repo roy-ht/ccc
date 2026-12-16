@@ -153,6 +153,8 @@ pub(super) enum Item {
     Tools(Vec<String>),
     /// Main session が出したフォーム（`key` は選べる文字の鍵の起点）
     Form { id: i64, key: i64 },
+    /// Epic Agent が確認・質問で止まった記録（Task Board のやり取りの番号。epic_prompts.rs）
+    EpicPrompt { id: i64 },
     /// claude が差し込んだ知らせ（折りたたむ）
     System { idx: usize },
     /// 人間の文の部分（補足は折りたたむ）
@@ -568,6 +570,40 @@ impl BoardApp {
         } else {
             Default::default()
         };
+        // Epic Agent の確認（epic_prompts.rs）も、止まった時刻の位置に挟む。
+        // 並べている会話より前のものは、答え待ちだけ先頭に出す
+        let mut prompts: std::collections::VecDeque<(&Message, bool)> = if fold_ccc {
+            let first = self
+                .chat_msgs
+                .get(skip_before)
+                .map_or(i64::MAX, |m| m.created_at);
+            self.epic_prompts
+                .iter()
+                .map(|m| (m, self.epic_prompt_open(m)))
+                .filter(|(m, open)| m.created_at >= first || *open)
+                .filter(|(m, _)| shows(&self.epic_prompt_key(m)))
+                .collect()
+        } else {
+            Default::default()
+        };
+        let mut put_prompts = |items: &mut Vec<(Item, i64, u64)>,
+                               tools: &mut Vec<String>,
+                               tools_key: i64,
+                               before: Option<i64>| {
+            while let Some(&(m, open)) = prompts
+                .front()
+                .filter(|(m, _)| before.is_none_or(|t| m.created_at < t))
+            {
+                prompts.pop_front();
+                flush(items, tools, tools_key);
+                items.push((
+                    Item::EpicPrompt { id: m.id },
+                    // 答え待ちかどうかで別の行にする（答える欄の入力欄のフォーカスを list に渡し直すため）
+                    epic_prompts::PROMPT_KEY_BASE - 2 * m.id - open as i64,
+                    self.epic_prompt_sig(m, open),
+                ));
+            }
+        };
         let mut slots = HashMap::new();
         let mut put_forms = |items: &mut Vec<(Item, i64, u64)>,
                              tools: &mut Vec<String>,
@@ -602,6 +638,7 @@ impl BoardApp {
         };
         let mut prev_key = 0;
         for (idx, m) in self.chat_msgs.iter().enumerate() {
+            put_prompts(&mut items, &mut tools, tools_key, Some(m.created_at));
             put_forms(
                 &mut items,
                 &mut tools,
@@ -653,6 +690,7 @@ impl BoardApp {
                 _ => items.push((Item::Bubble { idx }, key, open(board_fold_key(key)))),
             }
         }
+        put_prompts(&mut items, &mut tools, tools_key, None);
         put_forms(&mut items, &mut tools, tools_key, None, prev_key);
         flush(&mut items, &mut tools, tools_key);
         // 書いている途中・書き終わったばかりの返答は、今のターン（最後の発言）の札で絞り込む
@@ -812,6 +850,7 @@ impl BoardApp {
                 }
                 None => div().into_any_element(),
             },
+            Item::EpicPrompt { id } => self.epic_prompt_row(*id, cx),
             Item::System { idx } => match msg(*idx) {
                 Some(m) => {
                     let ChatRole::System(kind) = m.role else {

@@ -334,7 +334,8 @@ impl Orchestrator {
 }
 
 /// Epic Agent の状態の報告を Epic に反映する（Task Board と通知の台帳だけを使う。テストのため切り離す）。
-/// - 確認待ちになったら: Epic を要判断にし、人間に知らせ（通知の台帳）、Main session にやり取りで知らせる
+/// - 確認待ちになったら: Epic を要判断にし、人間に知らせ（通知の台帳）、やり取りに残す（参照 `prompt:<Epic>`。
+///   Main の会話の欄に出る）。Main session を起こすのは、画面から見つけた確認だけ
 /// - 確認待ちでなくなったら: 要判断にした Epic を実行中に戻す
 /// - ログインのエラーの印（blocked・kind=auth）は確認待ちとみなさない（認証の扱いに任せる）
 pub(super) fn epic_status(
@@ -378,10 +379,15 @@ pub(super) fn epic_status(
             } else {
                 format!("権限の確認で止まっています: {what}")
             };
-            // 画面から見つけた確認は、人間が画面を開くまで気づけないので Main session にも知らせる
+            // 画面から見つけた確認は、人間が画面を開くまで気づけないので Main session にも知らせる。
+            // どの確認も参照 `prompt:<Epic>` を付け、Main の会話の欄に表示する（Main のモデルは起こさない。
+            // 権限の確認・質問には Main は答えられないため。ui/app/epic_prompts.rs）
             let screen = kind == Some(SCREEN_PROMPT_KIND);
-            board
-                .add_message(&ccc_msg(Some(epic_id), MessageKind::Decision, body).notify(screen))?;
+            board.add_message(
+                &ccc_msg(Some(epic_id), MessageKind::Decision, body)
+                    .reference(ccc2_board::prompt_reference(epic_id))
+                    .notify(screen),
+            )?;
             blocked_epics.insert(epic_id);
         }
     } else if blocked_epics.remove(&epic_id) && epic.state == EpicState::NeedsDecision {

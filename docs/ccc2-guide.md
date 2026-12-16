@@ -571,6 +571,9 @@ Main session や Epic Agent が人間に確認・質問をして止まると、�
   リモートの claude など。理由は小さく出る）。失敗ではない。「TUI で答える」を押すと TUI の画面に切り替わってキーボードが入るので、
   普通の端末と同じように ↑ ↓ で選んで Enter で決める（文字もそのまま打てる）
 - 「会話と画面を見る（直接話す）」で、左の欄に Epic Agent の会話と画面を出せる
+- Epic Agent の確認・質問は、Main の会話の欄にも「Epic Agent の確認」の枠で出る（その Epic の Project の札付き。Main のモデルは動かない）。
+  枠の中のボタンでその場で答えるか、「Epic を開く」で Epic の画面へ移る。片付くと「答え済み」の 1 行になる
+  （[ccc2-epic-prompts-in-main-chat.md](ccc2-epic-prompts-in-main-chat.md)）
 
 仕組みと確かめた結果は [ccc2-answer-buttons.md](ccc2-answer-buttons.md)。
 

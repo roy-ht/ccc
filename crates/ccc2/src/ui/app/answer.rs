@@ -267,6 +267,26 @@ impl BoardApp {
         self.reload();
     }
 
+    /// 答える欄の中身の目印（会話の欄の行を測り直すため。止まっていなければ 0）。
+    pub(super) fn prompt_sig(&self, agent: &str) -> u64 {
+        let Some(v) = self.prompts.get(agent) else {
+            return 0;
+        };
+        let state = self.answer_state(agent, &v.msg);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(
+            &(
+                &v.msg,
+                format!("{:?}", v.found),
+                &v.picks,
+                v.sent,
+                format!("{state:?}"),
+            ),
+            &mut h,
+        );
+        std::hash::Hasher::finish(&h)
+    }
+
     /// 答える欄（止まっていなければ None）。`prefix` は要素の id を分けるため。
     pub(super) fn prompt_card(
         &self,
@@ -591,8 +611,22 @@ impl BoardApp {
     }
 
     /// 画面確認用: エージェントが確認・質問で止まったことにする（実行基盤と中継の代わりに中身を入れる）。
+    /// `done` は確認が片付いたことにする（作業中に戻す。Main の会話の欄の表示が「答え済み」になる）。
+    /// Epic Agent（`epic-<N>`）のときは、オーケストレーターと同じく確認の記録（参照 `prompt:<N>`）も書く
+    /// （Main の会話の欄に出る。epic_prompts.rs）。
     pub(super) fn prompt_demo(&mut self, agent: &str, what: &str) {
         use ccc2_relay::{Choice, Event, Question, ToolDetail};
+        if what == "done" {
+            if let Some(a) = self.shared.lock().unwrap().agents.get_mut(agent) {
+                a.status = Some(ccc2_rt::Status {
+                    state: "working".into(),
+                    kind: None,
+                    msg: None,
+                    app: Some("claude-code".into()),
+                });
+            }
+            return;
+        }
         let choice = |l: &str, d: &str| Choice {
             label: l.into(),
             description: d.into(),
@@ -663,6 +697,18 @@ impl BoardApp {
             (ToolDetail::Questions { questions }, _) => prompt::question_msg(questions),
             _ => "approve Bash: cargo test -p ccc2".to_string(),
         };
+        if let Some(epic_id) = launch::epic_id_of_agent(agent) {
+            let body = if kind == "question" {
+                format!("質問への答えを待っています: {msg}")
+            } else {
+                format!("権限の確認で止まっています: {msg}")
+            };
+            let _ = self.board.add_message(
+                &crate::msg::ccc_msg(Some(epic_id), MessageKind::Decision, body)
+                    .reference(ccc2_board::prompt_reference(epic_id)),
+            );
+            self.reload_epic_prompts();
+        }
         self.streams.inject(
             agent,
             Event::ToolUse {

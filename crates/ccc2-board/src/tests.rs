@@ -185,6 +185,33 @@ fn questions_and_answers_follow_reference() {
     assert_eq!(thread[1].kind, MessageKind::Answer);
 }
 
+/// 確認・質問で止まった記録（参照 `prompt:<Epic>`）だけを、時刻で絞って読む
+#[test]
+fn prompt_messages_are_read_by_reference_prefix() {
+    let b = Board::open_in_memory().unwrap();
+    let e = b.create_epic(&epic("確認")).unwrap();
+    let mk = |reference: Option<String>| NewMessage {
+        epic_id: Some(e.id),
+        kind: MessageKind::Decision,
+        author: "ccc".into(),
+        body: "権限の確認で止まっています: x".into(),
+        reference,
+        notify_main: false,
+    };
+    let p = b.add_message(&mk(Some(prompt_reference(e.id)))).unwrap();
+    b.add_message(&mk(None)).unwrap();
+    b.add_message(&mk(Some(format!("epic:{}", e.id)))).unwrap();
+    b.add_message(&mk(Some("prompts".into()))).unwrap();
+    let got = b.prompt_messages_since(0).unwrap();
+    assert_eq!(got.iter().map(|m| m.id).collect::<Vec<_>>(), vec![p.id]);
+    assert_eq!(got[0].notify_main, 0);
+    assert!(
+        b.prompt_messages_since(p.created_at + 1)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[test]
 fn changes_are_upserted_and_held_ones_wait_for_approval() {
     let b = Board::open_in_memory().unwrap();

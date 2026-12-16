@@ -21,6 +21,7 @@ mod clear_recall;
 mod correct;
 mod detail;
 mod dev;
+mod epic_prompts;
 mod forms;
 mod github;
 mod header;
@@ -384,6 +385,8 @@ pub struct BoardApp {
     flash: Flash,
     /// Main session が出した質問のフォーム（答え待ちと、最近のもの。forms.rs）
     forms: Vec<Form>,
+    /// Epic Agent が確認・質問で止まった記録（会話の欄に出す。epic_prompts.rs）
+    epic_prompts: Vec<Message>,
     /// 答え待ちのフォームの、答える途中の状態（フォームの番号ごと）
     form_drafts: HashMap<i64, forms::FormDraft>,
     /// 会話の欄でフォームを描いた位置（会話の欄の list の何番目か。番号のボタンで飛ぶため）
@@ -703,6 +706,7 @@ impl BoardApp {
             last_read: HashMap::new(),
             flash: Flash::default(),
             forms: vec![],
+            epic_prompts: vec![],
             form_drafts: HashMap::new(),
             form_slots: Default::default(),
             form_jump: None,
@@ -800,6 +804,7 @@ impl BoardApp {
             self.feature_confirm = None;
         }
         self.reload_forms();
+        self.reload_epic_prompts();
         self.reload_thread();
         self.last_reload = Instant::now();
     }

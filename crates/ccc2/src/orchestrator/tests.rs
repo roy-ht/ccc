@@ -736,6 +736,11 @@ fn screen_prompt_on_epic_agent_reaches_main_session() {
         .find(|m| m.kind == MessageKind::Decision)
         .expect("Main session へのやり取り");
     assert_eq!(m.notify_main, 1, "Main session に知らせる");
+    assert_eq!(
+        m.reference.as_deref(),
+        Some(format!("prompt:{}", e.id).as_str()),
+        "Main の会話の欄に出す印"
+    );
     assert!(
         m.body.contains("Claude Code の確認の画面で止まっています") && m.body.contains("/x/y"),
         "{}",
@@ -761,6 +766,59 @@ fn screen_prompt_on_epic_agent_reaches_main_session() {
     // 確認が消えたら（元の状態が無い＝起動の直後）、実行中に戻す
     epic_status(&board, &al, &mut blocked, e.id, None).unwrap();
     assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Running);
+}
+
+/// 権限の確認・質問で止まった Epic Agent は、Main の会話の欄に出す印（参照 `prompt:<Epic>`）を付けて
+/// やり取りに残し、Main session は起こさない（notify_main = 0）
+#[test]
+fn permission_and_question_are_shown_in_main_chat_without_waking_main() {
+    use super::alerts::Alerter;
+    use super::runtime::epic_status;
+    for (kind, head) in [
+        ("permission", "権限の確認で止まっています"),
+        ("question", "質問への答えを待っています"),
+    ] {
+        let board = Board::open_in_memory().unwrap();
+        let e = board.create_epic(&NewEpic::new("e", "g")).unwrap();
+        board.set_epic_state(e.id, EpicState::Running).unwrap();
+        let al = Alerter {
+            board: &board,
+            account_id: "acct",
+            account_label: "acct",
+            hide_titles: false,
+        };
+        let mut blocked = HashSet::new();
+        let status = Status {
+            state: "blocked".into(),
+            kind: Some(kind.into()),
+            msg: Some("approve Bash: ls".into()),
+            app: None,
+        };
+        epic_status(&board, &al, &mut blocked, e.id, Some(&status)).unwrap();
+        let shown = board.prompt_messages_since(0).unwrap();
+        assert_eq!(shown.len(), 1, "{kind}");
+        let m = &shown[0];
+        assert_eq!(m.epic_id, Some(e.id));
+        assert_eq!(m.notify_main, 0, "{kind}: Main session は起こさない");
+        assert!(
+            m.body.starts_with(head) && m.body.contains("approve Bash: ls"),
+            "{}",
+            m.body
+        );
+        assert!(
+            board.pending_main_notifications().unwrap().is_empty(),
+            "{kind}"
+        );
+        // 答えて片付いたら実行中に戻る（表示は、止まっていないので答え済みになる）
+        let working = Status {
+            state: "working".into(),
+            kind: None,
+            msg: None,
+            app: None,
+        };
+        epic_status(&board, &al, &mut blocked, e.id, Some(&working)).unwrap();
+        assert_eq!(board.get_epic(e.id).unwrap().state, EpicState::Running);
+    }
 }
 
 #[test]

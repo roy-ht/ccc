@@ -75,6 +75,23 @@ impl Board {
         )
     }
 
+    /// Epic Agent が確認・質問で止まった記録（参照が `prompt:<Epic>`。[`prompt_reference`]）のうち、
+    /// `since`（ミリ秒）より後のもの（番号の順）。Main の会話の欄に出す（docs/ccc2-notifications.md）。
+    pub fn prompt_messages_since(&self, since: i64) -> Result<Vec<Message>> {
+        // 参照の索引を使うため、前方一致は範囲で書く（':' の次の文字は ';'）
+        query_list(
+            &self.conn,
+            &format!(
+                "SELECT {} FROM messages
+                 WHERE reference >= 'prompt:' AND reference < 'prompt;' AND created_at >= ?1
+                 ORDER BY id",
+                Message::COLUMNS
+            ),
+            [since],
+            Message::from_row,
+        )
+    }
+
     pub fn recent_messages(&self, limit: i64) -> Result<Vec<Message>> {
         query_list(
             &self.conn,

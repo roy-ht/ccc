@@ -58,7 +58,8 @@ Epic Agent を起動する前に、次のものだけを信頼済みとして記
 
 - 知らせ方は、claude が権限の確認を報告したときとそろえる（kind が `screen` の「確認待ち」の状態の報告を ccc2 が作り、同じ処理に渡す）
   - Epic Agent: Epic を「要判断」にし、人間に「権限の確認」の通知（macOS・Slack の設定どおり）、Epic のやり取りに
-    「Claude Code の確認の画面で止まっています…」を書く。これは Main session にも知らせる（人間が画面を開くまで気づけないため）
+    「Claude Code の確認の画面で止まっています…」を書く。これは Main session にも知らせる（人間が画面を開くまで気づけないため）。
+    Main の会話の欄にも「Epic Agent の確認」の枠が出る（`docs/ccc2-epic-prompts-in-main-chat.md`）
   - Main session: 「Main session の確認・質問」の通知
   - 画面: エージェントの状態が「確認待ち」になり、答える欄に「TUI の画面で答えてください」の案内が出る
 - 確認が消えたら（人間が答えた）、元の状態に戻し、Epic を実行中に戻す。claude が状態を報告したら、その報告に任せる
