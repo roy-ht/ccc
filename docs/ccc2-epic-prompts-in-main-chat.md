@@ -34,7 +34,11 @@ Main の画面を見ている人間はそれだけでは気づけないので、
 答え済みかは、Task Board に書かずに画面が今の状態から決める（Epic Agent の状態の報告と、記録の新しさ）。
 ccc2 を起動し直しても、止まったままの Epic は答え待ち、動いている Epic は答え済みに見える。
 
-画面から見つけた確認は、今までどおり Main session も起こす（`notify_main = 1`）。そろえて起こさないようにするかは、人間に提案して決める。
+画面から見つけた確認も、前は Main session を起こしていた（`notify_main = 1`）が、この表示を足したのに合わせて起こさないようにした
+（人間が決めた。Main は端末のキーを押せず答えられない。macOS・Slack の通知はこれまでどおり出る）。
+
+Main の役割の説明（`launch.rs`）の [ccc] の知らせの一覧からは「権限の確認」を外し、Epic Agent の確認・質問は Main には届かず、
+人間の会話の欄に答えのボタン付きで出ると書いた。
 
 ## 3. 会話の記録・直近の会話には入れない
 
@@ -47,7 +51,7 @@ ccc2 を起動し直しても、止まったままの Epic は答え待ち、動
 
 - `orchestrator::tests::permission_and_question_are_shown_in_main_chat_without_waking_main`: 権限の確認・質問で止まると参照 `prompt:<Epic>` の記録ができ、
   Main session は起こさない（`notify_main = 0`・未通知なし）。片付いたら実行中に戻る
-- `orchestrator::tests::screen_prompt_on_epic_agent_reaches_main_session`: 画面から見つけた確認も同じ参照を付ける（Main は起こす）
+- `orchestrator::tests::screen_prompt_on_epic_agent_is_shown_without_waking_main`: 画面から見つけた確認も同じ参照を付け、Main は起こさない
 - `ui::app::epic_prompts::tests`: 答え待ちの判定（同じ Epic の古い記録・止まっていない Epic は答え済み）
 - `ccc2-board` の `prompt_messages_are_read_by_reference_prefix`: 参照 `prompt:` の記録だけを時刻で絞って読む
 

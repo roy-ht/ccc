@@ -58,8 +58,8 @@ Epic Agent を起動する前に、次のものだけを信頼済みとして記
 
 - 知らせ方は、claude が権限の確認を報告したときとそろえる（kind が `screen` の「確認待ち」の状態の報告を ccc2 が作り、同じ処理に渡す）
   - Epic Agent: Epic を「要判断」にし、人間に「権限の確認」の通知（macOS・Slack の設定どおり）、Epic のやり取りに
-    「Claude Code の確認の画面で止まっています…」を書く。これは Main session にも知らせる（人間が画面を開くまで気づけないため）。
-    Main の会話の欄にも「Epic Agent の確認」の枠が出る（`docs/ccc2-epic-prompts-in-main-chat.md`）
+    「Claude Code の確認の画面で止まっています…」を書く。Main の会話の欄にも「Epic Agent の確認」の枠が出る。
+    Main session のモデルは起こさない（Epic #300 で変えた。前は起こしていた。`docs/ccc2-epic-prompts-in-main-chat.md`）
   - Main session: 「Main session の確認・質問」の通知
   - 画面: エージェントの状態が「確認待ち」になり、答える欄に「TUI の画面で答えてください」の案内が出る
 - 確認が消えたら（人間が答えた）、元の状態に戻し、Epic を実行中に戻す。claude が状態を報告したら、その報告に任せる
@@ -68,7 +68,7 @@ Epic Agent を起動する前に、次のものだけを信頼済みとして記
 
 - 単体テスト: `launch::tests::trusts_only_registered_directories_before_launch`、
   `profile::tests::claude_json_is_written_under_claudes_lock`、`orchestrator::tests::screen_prompts_are_recognized`、
-  `orchestrator::tests::screen_prompt_on_epic_agent_reaches_main_session`
+  `orchestrator::tests::screen_prompt_on_epic_agent_is_shown_without_waking_main`
 - 本物の claude で（手で動かす。本物の設定は書き換えない）:
   1. 一時のディレクトリ `<T>` に `repo`（`git init`。中に `experiments`）と `work` を作り、
      `<T>/acct/claude/.claude.json` に `{"hasCompletedOnboarding": true, "projects": {"<work の実体のパス>": {"hasTrustDialogAccepted": true}}}` を書く

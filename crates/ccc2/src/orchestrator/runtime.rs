@@ -235,7 +235,7 @@ impl Orchestrator {
     /// 状態の報告が無い・入力待ちのエージェントの画面を確かめ、Claude Code の確認で止まっていないかを見る。
     /// - 作業ディレクトリを信頼するかの確認: ccc2 が渡した作業ディレクトリなので答える
     /// - そのほかの確認（--add-dir の信頼など）: claude は状態を報告しないので、「確認待ち」の状態の報告を
-    ///   ccc2 が作り、権限の確認と同じ道（on_status）で人間と Main session に知らせ、画面にも出す
+    ///   ccc2 が作り、権限の確認と同じ道（on_status）で人間に知らせ、画面（Main の会話の欄も）に出す
     /// - 確認が消えたら、元の状態に戻す（claude が状態を報告したら、その報告に任せる）
     pub(super) fn scan_prompts(&mut self, c: &Client) {
         let candidates: Vec<(String, Duration)> = {
@@ -335,7 +335,7 @@ impl Orchestrator {
 
 /// Epic Agent の状態の報告を Epic に反映する（Task Board と通知の台帳だけを使う。テストのため切り離す）。
 /// - 確認待ちになったら: Epic を要判断にし、人間に知らせ（通知の台帳）、やり取りに残す（参照 `prompt:<Epic>`。
-///   Main の会話の欄に出る）。Main session を起こすのは、画面から見つけた確認だけ
+///   Main の会話の欄に出る）。Main session は起こさない
 /// - 確認待ちでなくなったら: 要判断にした Epic を実行中に戻す
 /// - ログインのエラーの印（blocked・kind=auth）は確認待ちとみなさない（認証の扱いに任せる）
 pub(super) fn epic_status(
@@ -379,14 +379,12 @@ pub(super) fn epic_status(
             } else {
                 format!("権限の確認で止まっています: {what}")
             };
-            // 画面から見つけた確認は、人間が画面を開くまで気づけないので Main session にも知らせる。
-            // どの確認も参照 `prompt:<Epic>` を付け、Main の会話の欄に表示する（Main のモデルは起こさない。
-            // 権限の確認・質問には Main は答えられないため。ui/app/epic_prompts.rs）
-            let screen = kind == Some(SCREEN_PROMPT_KIND);
+            // どの確認（権限・質問・画面から見つけた確認）も参照 `prompt:<Epic>` を付け、Main の会話の欄に表示する。
+            // Main のモデルは起こさない（Main は答えられず、起こしてもトークンを使うだけ。人間は表示と通知で気づける。
+            // ui/app/epic_prompts.rs）
             board.add_message(
                 &ccc_msg(Some(epic_id), MessageKind::Decision, body)
-                    .reference(ccc2_board::prompt_reference(epic_id))
-                    .notify(screen),
+                    .reference(ccc2_board::prompt_reference(epic_id)),
             )?;
             blocked_epics.insert(epic_id);
         }

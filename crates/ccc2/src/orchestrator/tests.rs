@@ -704,9 +704,9 @@ fn screen_prompts_are_recognized() {
 }
 
 /// 画面の確認で止まった Epic Agent は、権限の確認と同じく、Epic を要判断にし、人間に知らせ、
-/// Main session にやり取りで知らせる。確認が消えたら実行中に戻す
+/// Main の会話の欄に出す印を付けてやり取りに残す（Main session は起こさない）。確認が消えたら実行中に戻す
 #[test]
-fn screen_prompt_on_epic_agent_reaches_main_session() {
+fn screen_prompt_on_epic_agent_is_shown_without_waking_main() {
     use super::alerts::Alerter;
     use super::runtime::epic_status;
     let board = Board::open_in_memory().unwrap();
@@ -734,8 +734,9 @@ fn screen_prompt_on_epic_agent_reaches_main_session() {
     let m = msgs
         .iter()
         .find(|m| m.kind == MessageKind::Decision)
-        .expect("Main session へのやり取り");
-    assert_eq!(m.notify_main, 1, "Main session に知らせる");
+        .expect("要判断のやり取り");
+    assert_eq!(m.notify_main, 0, "Main session は起こさない");
+    assert!(board.pending_main_notifications().unwrap().is_empty());
     assert_eq!(
         m.reference.as_deref(),
         Some(format!("prompt:{}", e.id).as_str()),
